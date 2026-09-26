@@ -38,10 +38,11 @@ func view_ship() -> Ship:
 	if ship.alive:
 		return ship
 	if spectate == null or not spectate.alive:
+		spectate = null
+		# Prefer a surviving friendly, then anything still flying.
 		for s in battle.ships:
-			if s.alive:
+			if s.alive and s != ship and (spectate == null or (s.faction_id == ship.faction_id and spectate.faction_id != ship.faction_id)):
 				spectate = s
-				break
 	return spectate if spectate != null else ship
 
 

@@ -23,6 +23,7 @@ var _hits: Array = []      # [text, color, time]
 var _flash_text := ""
 var _flash_time := -100.0
 var _down_text := ""
+var _fit_cache: Dictionary = {}
 var _pause_panel: PanelContainer
 var _end_panel: PanelContainer
 var _end_title: Label
@@ -208,6 +209,21 @@ func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZO
 	draw_string(font, pos, text, align, width, size, color)
 
 
+## Truncates `text` with an ellipsis so it fits in `width` pixels.
+func _fit(text: String, width: float, fsize: int) -> String:
+	var key := "%s|%d|%d" % [text, int(width), fsize]
+	if _fit_cache.has(key):
+		return _fit_cache[key]
+	var out := text
+	if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > width:
+		var n := text.length()
+		while n > 1 and font.get_string_size(text.left(n) + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > width:
+			n -= 1
+		out = text.left(n).strip_edges() + "…"
+	_fit_cache[key] = out
+	return out
+
+
 ## Blends a color toward white for a moment after a hit at time `hit`.
 func _hit_flash(col: Color, hit: float) -> Color:
 	var since: float = battle.time - hit
@@ -230,7 +246,10 @@ func _draw() -> void:
 	if battle == null or battle.camera == null:
 		return
 	var cam: Camera3D = battle.camera
+	# While spectating, every readout follows the ship the camera is on.
 	var pl: Ship = battle.player
+	if not pl.alive or pl.derelict:
+		pl = battle.controller.view_ship()
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
 	if pl.alive and not pl.derelict:
@@ -546,7 +565,7 @@ func _draw_crew_panel(pl: Ship) -> void:
 	var col_w := 140.0
 	var i := 0
 	for m in shown_mods:
-		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), m.display_name.left(22), 11, _hit_flash(STATE_COLORS[m.state()], m.last_hit))
+		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), _fit(m.display_name, col_w - 6.0, 11), 11, _hit_flash(STATE_COLORS[m.state()], m.last_hit))
 		i += 1
 	var pf := float(pdc_ok) / maxf(pdc_n, 1)
 	var pc := STATE_COLORS[0] if pf > 0.99 else (STATE_COLORS[1] if pf > 0.6 else (STATE_COLORS[2] if pf > 0.0 else STATE_COLORS[3]))
@@ -737,6 +756,8 @@ func _draw_top(pl: Ship) -> void:
 	var cx := size.x * 0.5
 	var phase := "CLOSING" if fc.phase == "approach" else "ENGAGED"
 	var line := "%s  •  T+%s" % [phase, battle._fmt_time(battle.time)]
+	if pl != battle.player:
+		line = "SPECTATING %s  •  %s" % [pl.ship_name, line]
 	if ord != "":
 		line += "  •  FLEET ORDER: " + ord
 	# Dark backing strip keeps the line readable against the bright limb of Earth.
@@ -769,7 +790,7 @@ func _draw_top(pl: Ship) -> void:
 	if pl.alive and not pl.derelict and (pc == null or not pc.capable()):
 		var why := "PILOT UNCONSCIOUS" if pc != null and pc.unconscious else "HELM UNMANNED"
 		_txt(Vector2(cx - 400, size.y * 0.5 - 70), why + " — NO MAIN DRIVE, RCS ON COMPUTER", 22, Color(1.0, 0.5, 0.4, 0.9 if blink else 0.6), HORIZONTAL_ALIGNMENT_CENTER, 800)
-	if _down_text != "":
+	if _down_text != "" and not _end_panel.visible:
 		_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 800)
 		_txt(Vector2(cx - 400, size.y * 0.3 + 30), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)
 	if battle.time < 14.0 and not Game.autotest:

@@ -358,9 +358,9 @@ func _check_end() -> void:
 	var pf := player.faction_id
 	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
-	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Torpedoes: %d launched / %d hits / %d intercepted by %s PDCs." % [
+	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d." % [
 		fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
-		stats.torps_launched[pf], stats.torps_hit[pf], stats.torps_intercepted[pf], player.faction]
+		stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf]]
 	Game.last_result = {"title": title, "summary": summary}
 	hud.show_end(title, summary)
 	log_event("Battle over: %s" % title, 4, null)
