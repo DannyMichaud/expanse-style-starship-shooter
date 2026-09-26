@@ -54,7 +54,7 @@ func add_shake(amount: float) -> void:
 func _unhandled_input(ev: InputEvent) -> void:
 	if get_tree().paused:
 		return
-	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if ev is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode):
 		var sens := mouse_sens * (FOV_ZOOM / FOV_NORMAL if zoom else 1.0)
 		aim_basis = (aim_basis * Basis(Vector3.UP, -ev.relative.x * sens) * Basis(Vector3.RIGHT, -ev.relative.y * sens)).orthonormalized()
 		return

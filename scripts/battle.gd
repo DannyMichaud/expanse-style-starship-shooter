@@ -86,6 +86,7 @@ func _ready() -> void:
 	if Game.autotest:
 		player_autopilot = Game.autotest_player_ai
 		_shot_times = Game.autotest_shot_times.duplicate()
+		controller.test_mode = Game.autotest_fuzz
 		print("[autotest] battle started, player=%s (%s)" % [player.ship_name, player.class_id])
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -447,7 +448,7 @@ func _prof(stage: String, t0: int) -> int:
 
 
 func _autotest_tick() -> void:
-	if not player_autopilot:
+	if not player_autopilot and not Game.autotest_fuzz:
 		_autotest_manual_inputs()
 	if not _shot_times.is_empty() and time >= _shot_times[0]:
 		var st: float = _shot_times[0]
@@ -492,6 +493,8 @@ func _autotest_shots(name: String) -> void:
 		# "side" orbits the camera to a three-quarter side view; others are HUD overlays.
 		if v == "side":
 			controller.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
+		elif v == "pause":
+			hud._pause_panel.visible = true
 		else:
 			hud.set(StringName("show_" + v), true)
 		await get_tree().process_frame
@@ -500,6 +503,8 @@ func _autotest_shots(name: String) -> void:
 		Game.save_screenshot("%s_%s" % [name, v])
 		if v == "side":
 			controller.view_offset = Basis.IDENTITY
+		elif v == "pause":
+			hud._pause_panel.visible = false
 		else:
 			hud.set(StringName("show_" + v), false)
 

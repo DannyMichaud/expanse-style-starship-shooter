@@ -18,6 +18,9 @@ var autotest_shot_views: Array = []   # extra HUD overlays captured at each shot
 var autotest_restarts := 0             # extra battles to run back to back via the menu
 var autotest_restart_pending := false
 var autotest_seed := -1                # >= 0: seed the RNG at battle start for reproducible runs
+var autotest_fuzz := false             # inject random player input events (robustness test)
+var _fuzz_timer := 0.0
+var _fuzz_held: Dictionary = {}
 
 
 func _ready() -> void:
@@ -41,6 +44,9 @@ func _parse_args() -> void:
 				autotest_shot_times.append(float(t))
 		elif a.begins_with("--shot-views="):
 			autotest_shot_views = Array(a.substr(13).split(","))
+		elif a == "--fuzz":
+			autotest_fuzz = true
+			autotest_player_ai = false
 		elif a.begins_with("--seed="):
 			autotest_seed = int(a.substr(7))
 		elif a.begins_with("--restarts="):
@@ -55,6 +61,45 @@ func _parse_args() -> void:
 		get_tree().create_timer(1800.0, true, false, true).timeout.connect(func():
 			printerr("[autotest] watchdog timeout")
 			get_tree().quit(1))
+
+
+func _process(dt: float) -> void:
+	if autotest_fuzz:
+		_fuzz_step(dt)
+
+
+## Random player input, delivered as real events so every _input/_unhandled_input
+## handler (pause, toggles, targeting, weapons) sees it. Runs while paused too.
+func _fuzz_step(dt: float) -> void:
+	_fuzz_timer -= dt
+	if _fuzz_timer > 0.0:
+		return
+	_fuzz_timer = randf_range(0.05, 0.4)
+	for a in _fuzz_held.keys():
+		_fuzz_held[a] -= 1
+		if _fuzz_held[a] <= 0:
+			_fuzz_held.erase(a)
+			_send_action(a, false)
+	var actions := ["thrust", "flip_burn", "strafe_left", "strafe_right", "strafe_up", "strafe_down", "roll_left",
+		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "zoom", "launch_torpedo",
+		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "juice", "toggle_xray", "free_look", "pause",
+		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out"]
+	var a: String = actions[randi() % actions.size()]
+	if a == "pause" and randf() < 0.7:
+		return   # keep pauses rare so the battle still progresses
+	if not _fuzz_held.has(a):
+		_send_action(a, true)
+		_fuzz_held[a] = randi_range(1, 8)
+	var mm := InputEventMouseMotion.new()
+	mm.relative = Vector2(randf_range(-60, 60), randf_range(-40, 40))
+	Input.parse_input_event(mm)
+
+
+func _send_action(a: String, pressed: bool) -> void:
+	var ev := InputEventAction.new()
+	ev.action = a
+	ev.pressed = pressed
+	Input.parse_input_event(ev)
 
 
 func _unhandled_input(ev: InputEvent) -> void:

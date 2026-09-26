@@ -60,7 +60,8 @@ Options after `--`:
 | `--seconds=N` | Game time to run. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
-| `--shot-views=xray,tactical,help,side` | Also captures each of these at every shot time: the HUD overlays, plus `side`, a three-quarter camera orbit. |
+| `--shot-views=xray,tactical,help,pause,side` | Also captures each of these at every shot time: the HUD overlays, the pause menu, and `side`, a three-quarter camera orbit. |
+| `--fuzz` | Injects random player input (every action, plus mouse motion and pauses) as a robustness test. |
 | `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. |
 | `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |
 | `--menu-shot` | Screenshots the main menu. |
