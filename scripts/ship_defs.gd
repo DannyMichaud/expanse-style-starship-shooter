@@ -766,7 +766,7 @@ static func _truman() -> Dictionary:
 	d.description = "One of the longest-serving hulls in UN history. Broad, heavily armored and armed with two Farren-pattern heavy railgun turrets."
 	d.names = ["UNN Agatha King", "UNN Truman", "UNN Thomas Prince"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.06, "max_ang_vel": 0.13, "rcs_g": 0.15, "armor": 130.0,
-		"structure": 16000.0, "torpedoes": 40, "mass_t": 200000.0, "ecm": 0.8})
+		"structure": 17000.0, "torpedoes": 40, "mass_t": 200000.0, "ecm": 0.8})
 	# Broad armored forward block, a narrower waist with outboard magazine pods
 	# on exposed pylons, and a stepped command tower amidships.
 	var hull := [
