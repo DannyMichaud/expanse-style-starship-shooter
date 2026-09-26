@@ -1,0 +1,117 @@
+class_name Railgun
+extends RefCounted
+## Railgun: either keel-mounted (fixed along the bow with a tiny gimbal, the
+## ship must point at the target) or a heavy traversing turret.
+
+const KEEL_GIMBAL := 0.03        # rad (~1.7°) of fine-aim for keel guns
+const TURRET_ARC_COS := -0.1     # turrets cover slightly more than their hemisphere
+const TURRET_TRAVERSE := 0.4     # rad/s
+
+var ship: Ship
+var kind: String
+var mount_pos: Vector3
+var normal: Vector3
+var module: ShipModule
+var pen: float
+var dmg: float
+var muzzle_speed: float
+var reload: float
+var max_range: float
+var charge := 1.0
+var aim_local := Vector3.FORWARD
+var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
+var _yaw: Node3D
+var _pitch: Node3D
+var _muzzle: Node3D
+var _mount_basis := Basis.IDENTITY
+var shots := 0
+
+
+func setup(p_ship: Ship, d: Dictionary) -> void:
+	ship = p_ship
+	kind = d.kind
+	mount_pos = d.pos
+	normal = d.normal
+	module = ship.mod[d.module]
+	pen = d.pen
+	dmg = d.dmg
+	muzzle_speed = d.muzzle
+	reload = d.reload
+	max_range = d.range
+	charge = randf_range(0.6, 1.0)
+	if kind == "turret":
+		var scale: float = module.aabb.size.x / 1.1 * 0.85
+		var nodes := ShipBuilder.build_turret("rail", ship.faction, mount_pos, normal, scale)
+		ship.add_child(nodes[0])
+		_yaw = nodes[1]
+		_pitch = nodes[2]
+		_muzzle = nodes[3]
+		_mount_basis = ShipBuilder.mount_basis(normal)
+		aim_local = -_mount_basis.z
+
+
+func operational() -> bool:
+	return module.functional() and ship.alive and not ship.derelict
+
+
+func ready_to_fire() -> bool:
+	return charge >= 1.0 and operational() and ship.station_factor("gunner") > 0.0
+
+
+func update(dt: float) -> void:
+	if not operational():
+		return
+	var p := ship.power()
+	var gf := ship.station_factor("gunner")
+	if p > 0.0 and gf > 0.0 and charge < 1.0:
+		charge = minf(1.0, charge + dt / reload * p * module.efficiency() * (0.5 + 0.5 * gf))
+	if kind == "turret":
+		var desired := -_mount_basis.z
+		if cmd_dir != Vector3.ZERO:
+			desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * cmd_dir, normal, TURRET_ARC_COS)
+		aim_local = Ballistics.rotate_toward(aim_local, desired, TURRET_TRAVERSE * module.efficiency() * dt)
+		var dm := _mount_basis.inverse() * aim_local
+		_yaw.rotation.y = atan2(-dm.x, -dm.z)
+		_pitch.rotation.x = atan2(dm.y, Vector2(dm.x, dm.z).length())
+
+
+func world_dir() -> Vector3:
+	return ship.global_basis * aim_local
+
+
+func muzzle_world() -> Vector3:
+	if _muzzle:
+		return _muzzle.global_position
+	return ship.global_transform * mount_pos
+
+
+## Can this gun bear on a world direction at all?
+func can_bear(dir: Vector3) -> bool:
+	if kind == "keel":
+		return ship.forward().angle_to(dir) < KEEL_GIMBAL
+	return (ship.global_basis.inverse() * dir).dot(normal) >= TURRET_ARC_COS
+
+
+## Angle between where the gun (incl. gimbal) points and `dir`.
+func aim_error(dir: Vector3) -> float:
+	var e := world_dir().angle_to(dir)
+	if kind == "keel":
+		return maxf(0.0, e - KEEL_GIMBAL)
+	return e
+
+
+func fire(desired_dir := Vector3.ZERO) -> bool:
+	if not ready_to_fire():
+		return false
+	var dir := world_dir()
+	if desired_dir != Vector3.ZERO and aim_error(desired_dir) < 0.002:
+		dir = desired_dir
+	var sigma := 0.00015 * (1.0 + (1.0 - ship.sensor_quality()) * 5.0) / maxf(ship.station_factor("gunner"), 0.3)
+	sigma += (1.0 - module.efficiency()) * 0.0006
+	dir = Ballistics.perturb(dir, sigma)
+	var mp := muzzle_world()
+	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg)
+	ship.battle.effects.muzzle_flash(mp, dir, ship.length * (0.08 if kind == "keel" else 0.05), Color(0.6, 0.8, 1.0))
+	charge = 0.0
+	shots += 1
+	return true

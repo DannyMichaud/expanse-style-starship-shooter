@@ -1,0 +1,192 @@
+class_name ProjectileManager
+extends Node3D
+## Data-oriented pool for PDC rounds and railgun slugs: packed arrays,
+## swept-segment hit tests against ships/torpedoes, MultiMesh tracers.
+
+const KIND_PDC := 0
+const KIND_RAIL := 1
+const PDC_LIFE := 5.0
+const RAIL_LIFE := 8.0
+const TORP_HIT_R := 5.0
+const MAX_PDC_VIS := 6000
+const MAX_RAIL_VIS := 256
+
+var battle: Node
+var pos := PackedVector3Array()
+var vel := PackedVector3Array()
+var life := PackedFloat32Array()
+var kind := PackedInt32Array()
+var fac := PackedInt32Array()
+var pen := PackedFloat32Array()
+var dmg := PackedFloat32Array()
+var src: Array = []
+var aimed: Array = []
+
+var _pdc_mm: MultiMesh
+var _rail_mm: MultiMesh
+var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills": 0}
+
+
+func setup(p_battle: Node) -> void:
+	battle = p_battle
+	_pdc_mm = _make_mm(Color(1.0, 0.72, 0.35), 5.0, MAX_PDC_VIS)
+	_rail_mm = _make_mm(Color(0.65, 0.85, 1.0), 12.0, MAX_RAIL_VIS)
+
+
+func _make_mm(color: Color, energy: float, count: int) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var bm := BoxMesh.new()
+	bm.size = Vector3.ONE
+	bm.material = ShipBuilder.additive_material(color, energy)
+	mm.mesh = bm
+	mm.instance_count = count
+	mm.visible_instance_count = 0
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
+	add_child(mmi)
+	return mm
+
+
+func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
+	_add(p, v, PDC_LIFE, KIND_PDC, shooter, PDC.PEN, PDC.DMG, torp)
+	stats.pdc_fired += 1
+
+
+func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
+	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
+	stats.rail_fired += 1
+
+
+func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float, p_dmg: float, torp: Torpedo) -> void:
+	pos.append(p)
+	vel.append(v)
+	life.append(l)
+	kind.append(k)
+	fac.append(shooter.faction_id)
+	pen.append(p_pen)
+	dmg.append(p_dmg)
+	src.append(shooter)
+	aimed.append(torp)
+
+
+func _remove(i: int) -> void:
+	var last := pos.size() - 1
+	if i != last:
+		pos[i] = pos[last]
+		vel[i] = vel[last]
+		life[i] = life[last]
+		kind[i] = kind[last]
+		fac[i] = fac[last]
+		pen[i] = pen[last]
+		dmg[i] = dmg[last]
+		src[i] = src[last]
+		aimed[i] = aimed[last]
+	pos.resize(last)
+	vel.resize(last)
+	life.resize(last)
+	kind.resize(last)
+	fac.resize(last)
+	pen.resize(last)
+	dmg.resize(last)
+	src.resize(last)
+	aimed.resize(last)
+
+
+func step(dt: float) -> void:
+	var ships: Array = battle.ships
+	var i := 0
+	while i < pos.size():
+		var p0 := pos[i]
+		var v := vel[i]
+		var p1 := p0 + v * dt
+		var hit := false
+		var k := kind[i]
+		# PDC round vs the torpedo it was aimed at (relative-motion sweep).
+		if k == KIND_PDC:
+			var t = aimed[i]
+			if t != null and is_instance_valid(t) and t.alive:
+				var tp: Torpedo = t
+				var rel0 := p0 - tp.prev_position
+				var rel1 := p1 - tp.position
+				if Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
+					tp.kill(false)
+					stats.pdc_torp_kills += 1
+					battle.on_torpedo_intercepted(tp, src[i])
+					hit = true
+		if not hit:
+			var f := fac[i]
+			for s in ships:
+				var o: Ship = s
+				if o.faction_id == f or not o.alive:
+					continue
+				var a := p0 + (o.position - o.prev_position)
+				if Ballistics.point_segment_distance(o.position, a, p1) > o.radius:
+					continue
+				var h := o.hit_test(p0, p1)
+				if h.is_empty():
+					continue
+				hit = true
+				var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
+				var wp: Vector3 = o.global_transform * h.point
+				if k == KIND_RAIL:
+					stats.rail_hits += 1
+					var rep := o.take_kinetic(h, pen[i], dmg[i], 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
+					battle.effects.explosion(wp, maxf(6.0, o.length * 0.06), Color(0.8, 0.9, 1.0), true, 0.6)
+					battle.effects.debris(wp, o.velocity, 6, 0.8, o.faction)
+					battle.on_kinetic_hit(o, shooter, rep, true)
+				else:
+					var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)
+					battle.effects.spark(wp)
+					battle.on_kinetic_hit(o, shooter, rep, false)
+				break
+		life[i] -= dt
+		if hit or life[i] <= 0.0:
+			_remove(i)
+			continue
+		pos[i] = p1
+		i += 1
+	_render()
+
+
+func _render() -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cp := cam.global_position if cam else Vector3.ZERO
+	var np := 0
+	var nr := 0
+	for i in pos.size():
+		var p := pos[i]
+		var d := p.distance_to(cp)
+		var v := vel[i]
+		var sp := v.length()
+		if sp < 1.0:
+			continue
+		var dir := v / sp
+		var up := Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT
+		var b := Basis.looking_at(dir, up)
+		if kind[i] == KIND_PDC:
+			if np >= MAX_PDC_VIS:
+				continue
+			var w := maxf(0.35, d * 0.0011)
+			var l := maxf(18.0, d * 0.012)
+			_pdc_mm.set_instance_transform(np, Transform3D(Basis(b.x * w, b.y * w, b.z * l), p - dir * l * 0.5))
+			np += 1
+		else:
+			if nr >= MAX_RAIL_VIS:
+				continue
+			var w := maxf(1.2, d * 0.0018)
+			var l := maxf(250.0, d * 0.05)
+			_rail_mm.set_instance_transform(nr, Transform3D(Basis(b.x * w, b.y * w, b.z * l), p - dir * l * 0.5))
+			nr += 1
+	_pdc_mm.visible_instance_count = np
+	_rail_mm.visible_instance_count = nr
+
+
+func count_pdc() -> int:
+	var n := 0
+	for k in kind:
+		if k == KIND_PDC:
+			n += 1
+	return n

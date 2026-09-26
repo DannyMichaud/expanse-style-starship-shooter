@@ -1,0 +1,235 @@
+class_name PlayerController
+extends Node
+## Mouse-aim flight control (War Thunder style: the ship's RCS slews the
+## nose toward where you look), weapons input and the chase camera.
+
+const G := 9.81
+const FOV_NORMAL := 70.0
+const FOV_ZOOM := 14.0
+
+var battle: Node
+var ship: Ship
+var camera: Camera3D
+var aim_basis := Basis.IDENTITY     # -Z is the aim direction
+var throttle_g := 3.0
+var zoom := false
+var free_look := false
+var _locked_face := Vector3.FORWARD
+var _locked_up := Vector3.UP
+var _shake := 0.0
+var _cam_dist := 150.0
+var _cam_zoom_mul := 1.0
+var spectate: Ship = null
+var mouse_sens := 0.0022
+
+
+func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
+	battle = p_battle
+	ship = p_ship
+	camera = p_cam
+	aim_basis = ship.global_basis
+	_cam_dist = ship.radius * 2.4 + 40.0
+	throttle_g = minf(3.0, ship.def.max_g)
+	update_camera(0.0)
+
+
+func view_ship() -> Ship:
+	if ship.alive:
+		return ship
+	if spectate == null or not spectate.alive:
+		for s in battle.ships:
+			if s.alive:
+				spectate = s
+				break
+	return spectate if spectate != null else ship
+
+
+func add_shake(amount: float) -> void:
+	_shake = minf(_shake + amount, 2.0)
+
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if get_tree().paused:
+		return
+	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var sens := mouse_sens * (FOV_ZOOM / FOV_NORMAL if zoom else 1.0)
+		aim_basis = (aim_basis * Basis(Vector3.UP, -ev.relative.x * sens) * Basis(Vector3.RIGHT, -ev.relative.y * sens)).orthonormalized()
+		return
+	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		return
+	if ev.is_action_pressed("throttle_up"):
+		throttle_g = minf(ship.def.max_g, throttle_g + 0.5)
+	elif ev.is_action_pressed("throttle_down"):
+		throttle_g = maxf(0.5, throttle_g - 0.5)
+	elif ev.is_action_pressed("cut_throttle"):
+		throttle_g = 0.5
+	elif ev.is_action_pressed("cycle_target"):
+		_cycle_target()
+	elif ev.is_action_pressed("nearest_target"):
+		_nearest_target()
+	elif ev.is_action_pressed("aim_target"):
+		_target_under_crosshair()
+	elif ev.is_action_pressed("pdc_mode"):
+		ship.pdc_offensive = not ship.pdc_offensive
+		battle.hud.flash("PDCs: %s" % ("DEFENSIVE + OFFENSIVE" if ship.pdc_offensive else "DEFENSIVE ONLY"))
+	elif ev.is_action_pressed("juice"):
+		ship.juice = not ship.juice
+		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
+	elif ev.is_action_pressed("launch_torpedo"):
+		_launch_torpedo()
+	elif ev.is_action_pressed("fleet_autopilot"):
+		battle.player_autopilot = not battle.player_autopilot
+		battle.hud.flash("Fleet autopilot: %s" % ("ENGAGED — following fleet orders" if battle.player_autopilot else "OFF — manual control"))
+	elif ev.is_action_pressed("free_look"):
+		free_look = true
+		_locked_face = ship.ctl_face
+		_locked_up = ship.ctl_up
+	elif ev.is_action_released("free_look"):
+		free_look = false
+		aim_basis = Basis.looking_at(_locked_face, _locked_up)
+
+
+## Called by Battle every physics tick before ships step.
+func control(dt: float) -> void:
+	zoom = Input.is_action_pressed("zoom") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	var roll := Input.get_action_strength("roll_right") - Input.get_action_strength("roll_left")
+	if roll != 0.0:
+		aim_basis = (aim_basis * Basis(Vector3.FORWARD, roll * 0.9 * dt)).orthonormalized()
+	if not ship.alive or ship.derelict:
+		return
+	if battle.player_autopilot:
+		aim_basis = aim_basis.slerp(Basis.looking_at(ship.forward(), ship.global_basis.y), minf(1.0, dt * 2.0))
+		return
+	var aim := -aim_basis.z
+	if free_look:
+		ship.ctl_face = _locked_face
+		ship.ctl_up = _locked_up
+	else:
+		ship.ctl_face = aim
+		ship.ctl_up = aim_basis.y
+	ship.ctl_steer = true
+	ship.ctl_burn_g = throttle_g if Input.is_action_pressed("thrust") else 0.0
+	var rcs := Vector3(
+		Input.get_action_strength("strafe_right") - Input.get_action_strength("strafe_left"),
+		Input.get_action_strength("strafe_up") - Input.get_action_strength("strafe_down"), 0.0)
+	ship.ctl_rcs = rcs
+	if Input.is_action_pressed("flip_burn"):
+		var tv := ship.target.velocity if ship.target != null and not ship.target.is_out() else Vector3.ZERO
+		var dv := tv - ship.velocity
+		if dv.length() > 0.5:
+			Pilot.burn_toward(ship, dv, throttle_g * G)
+			ship.ctl_up = aim_basis.y
+	# Weapons: turrets track the aim point (or the lead pip when near it).
+	var firing := Input.is_action_pressed("fire_railgun") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	for r in ship.railguns:
+		var want := aim_assist(r)
+		r.cmd_dir = want
+		if firing and r.ready_to_fire() and r.aim_error(want) < (0.004 if r.kind == "turret" else 0.002):
+			r.fire(want)
+
+
+## Aim direction for a railgun: snaps to the target's lead solution when the
+## player's aim is within a few degrees of it.
+func aim_assist(r: Railgun) -> Vector3:
+	var aim := -aim_basis.z if not free_look else _locked_face
+	if r.kind == "keel":
+		aim = ship.forward()
+	var t := ship.target
+	if t == null or t.is_out():
+		return aim
+	var lead := Ballistics.lead_dir(r.muzzle_world(), ship.velocity, t.position, t.velocity, t.accel, r.muzzle_speed)
+	if lead == Vector3.ZERO:
+		return aim
+	var snap := 0.05 if r.kind == "turret" else Railgun.KEEL_GIMBAL
+	if aim.angle_to(lead) < snap:
+		return lead
+	return aim
+
+
+func lead_point(r: Railgun) -> Vector3:
+	var t := ship.target
+	if t == null or t.is_out():
+		return Vector3.INF
+	var mp := r.muzzle_world()
+	var rp := t.position - mp
+	var rv := t.velocity - ship.velocity
+	var tt := Ballistics.intercept_time(rp, rv, t.accel, r.muzzle_speed)
+	if tt < 0.0:
+		return Vector3.INF
+	return mp + Ballistics.aim_offset(rp, rv, t.accel, tt)
+
+
+func _launch_torpedo() -> void:
+	if ship.target == null or ship.target.is_out():
+		battle.hud.flash("No target locked (T / Y / middle mouse)")
+		return
+	if ship.launch_torpedo(ship.target):
+		battle.hud.flash("Torpedo away — %d remaining" % ship.torpedoes_left)
+	elif ship.torpedoes_left <= 0:
+		battle.hud.flash("Torpedo magazine empty")
+	else:
+		battle.hud.flash("Tubes reloading / unavailable")
+
+
+func _enemies() -> Array:
+	var out: Array = []
+	for s in battle.ships:
+		if s.faction_id != ship.faction_id and not s.is_out():
+			out.append(s)
+	out.sort_custom(func(a, b): return a.position.distance_to(ship.position) < b.position.distance_to(ship.position))
+	return out
+
+
+func _cycle_target() -> void:
+	if not ship.alive:
+		var alive: Array = []
+		for s in battle.ships:
+			if s.alive:
+				alive.append(s)
+		if not alive.is_empty():
+			var i := alive.find(spectate)
+			spectate = alive[(i + 1) % alive.size()]
+		return
+	var es := _enemies()
+	if es.is_empty():
+		return
+	var i := es.find(ship.target)
+	ship.target = es[(i + 1) % es.size()]
+
+
+func _nearest_target() -> void:
+	var es := _enemies()
+	if not es.is_empty():
+		ship.target = es[0]
+
+
+func _target_under_crosshair() -> void:
+	var aim := -aim_basis.z
+	var best: Ship = null
+	var best_a := 0.2
+	for s in battle.ships:
+		if s == ship or s.is_out():
+			continue
+		var a := aim.angle_to((s.position - camera.global_position).normalized())
+		if a < best_a:
+			best_a = a
+			best = s
+	if best != null and best.faction_id != ship.faction_id:
+		ship.target = best
+
+
+## Chase camera, updated after the ships step each tick.
+func update_camera(dt: float) -> void:
+	var vs := view_ship()
+	if vs != ship:
+		_cam_dist = vs.radius * 2.4 + 40.0
+	var fov_target := FOV_ZOOM if zoom else FOV_NORMAL
+	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * 10.0)) if dt > 0.0 else fov_target
+	var pos := vs.global_position + aim_basis * Vector3(0, _cam_dist * 0.2, _cam_dist)
+	var b := aim_basis
+	if _shake > 0.0:
+		var j := _shake * _cam_dist * 0.01
+		pos += aim_basis * Vector3(randf_range(-j, j), randf_range(-j, j), 0)
+		_shake = maxf(0.0, _shake - dt * 2.5)
+	camera.global_transform = Transform3D(b, pos)

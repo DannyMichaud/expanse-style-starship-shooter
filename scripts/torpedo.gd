@@ -1,0 +1,198 @@
+class_name Torpedo
+extends Node3D
+## Fusion-drive torpedo with zero-effort-miss guidance, arming delay,
+## proximity fuse and a blast warhead. Stepped by Battle.
+
+const ACCEL := 40.0 * 9.81
+const FUEL := 60.0
+const IGNITION := 0.8
+const ARM := 2.5
+const PROX := 14.0
+const BLAST_R := 32.0
+const BLAST_DMG := 950.0
+const LIFETIME := 150.0
+const MAX_CLOSING := 4500.0      # guidance stops accelerating along the LOS past this
+const JINK_RANGE := 9000.0       # terminal evasive maneuvering against PDC fire
+const JINK_FRAC := 0.35
+
+var battle: Node
+var shooter: Ship
+var target: Ship
+var faction_id: int
+var velocity := Vector3.ZERO
+var accel_vec := Vector3.ZERO
+var prev_position := Vector3.ZERO
+var age := 0.0
+var fuel := FUEL
+var alive := true
+var _jink := Vector3.ZERO
+var _jink_t := 0.0
+var _glow: Sprite3D
+var _plume: MeshInstance3D
+
+static var _body_mesh: Mesh
+static var _plume_mesh: Mesh
+static var _plume_mat: Material
+static var _glow_mats: Array = []
+
+
+func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
+	battle = p_battle
+	shooter = p_shooter
+	target = p_target
+	faction_id = shooter.faction_id
+	position = pos
+	prev_position = pos
+	velocity = vel
+	if _body_mesh == null:
+		var cm := CapsuleMesh.new()
+		cm.radius = 0.35
+		cm.height = 3.2
+		cm.radial_segments = 8
+		cm.rings = 2
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.25, 0.25, 0.27)
+		m.metallic = 0.7
+		cm.material = m
+		_body_mesh = cm
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.2
+		pm.bottom_radius = 0.9
+		pm.height = 1.0
+		pm.radial_segments = 8
+		pm.cap_top = false
+		pm.cap_bottom = false
+		_plume_mesh = pm
+		_plume_mat = ShipBuilder.additive_material(Color(0.7, 0.8, 1.0), 3.0)
+		_glow_mats = [
+			ShipBuilder.glow_sprite_material(Color(1.0, 0.55, 0.35), 2.5, true),
+			ShipBuilder.glow_sprite_material(Color(0.45, 0.75, 1.0), 2.5, true),
+		]
+	var body := MeshInstance3D.new()
+	body.mesh = _body_mesh
+	body.rotation.x = PI * 0.5
+	add_child(body)
+	_plume = MeshInstance3D.new()
+	_plume.mesh = _plume_mesh
+	_plume.material_override = _plume_mat
+	add_child(_plume)
+	_glow = Sprite3D.new()
+	_glow.texture = ShipBuilder.glow_texture()
+	_glow.material_override = _glow_mats[faction_id]
+	_glow.pixel_size = 0.00035
+	_glow.position = Vector3(0, 0, 2.0)
+	_glow.visible = false
+	add_child(_glow)
+	_plume.visible = false
+
+
+func step(dt: float) -> void:
+	if not alive:
+		return
+	age += dt
+	prev_position = position
+	var a := Vector3.ZERO
+	if age > IGNITION and fuel > 0.0:
+		if target == null or target.is_out():
+			target = _reacquire()
+		if target != null:
+			a = _guidance()
+			fuel -= dt
+	accel_vec = a
+	velocity += a * dt
+	position += velocity * dt
+	var look := a if a.length_squared() > 1.0 else velocity
+	if look.length_squared() > 1e-4:
+		var up := Vector3.UP if absf(look.normalized().y) < 0.95 else Vector3.RIGHT
+		global_basis = Basis.looking_at(look.normalized(), up)
+	var burning := a != Vector3.ZERO
+	_glow.visible = burning
+	_plume.visible = burning
+	if burning:
+		_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5).scaled(Vector3(1, 14.0, 1)), Vector3(0, 0, 8.6))
+	if age > ARM:
+		_check_hits()
+	if alive and age > LIFETIME:
+		kill(false)
+
+
+func _guidance() -> Vector3:
+	var r := target.position - position
+	var d := r.length()
+	if d < 1.0:
+		return Vector3.ZERO
+	var los := r / d
+	var vr := target.velocity - velocity
+	var closing := -vr.dot(los)
+	var tgo := (-closing + sqrt(maxf(closing * closing + 2.0 * ACCEL * d, 0.0))) / ACCEL
+	tgo = maxf(tgo, 0.05)
+	var zem := r + vr * tgo + target.accel * (0.5 * tgo * tgo)
+	var a_cmd := zem * (3.0 / (tgo * tgo))
+	var lateral := a_cmd - los * a_cmd.dot(los)
+	if lateral.length() >= ACCEL:
+		return lateral.normalized() * ACCEL
+	var fwd := sqrt(ACCEL * ACCEL - lateral.length_squared())
+	if closing > MAX_CLOSING:
+		fwd = 0.0
+	var a := lateral + los * fwd
+	# Terminal evasion: random lateral jinks spoil PDC firing solutions.
+	if d < JINK_RANGE and d > 600.0:
+		_jink_t -= get_physics_process_delta_time()
+		if _jink_t <= 0.0:
+			_jink_t = randf_range(0.2, 0.45)
+			var perp := los.cross(Vector3.UP if absf(los.y) < 0.9 else Vector3.RIGHT).normalized()
+			_jink = perp.rotated(los, randf() * TAU) * ACCEL * JINK_FRAC
+		a = (a + _jink).limit_length(ACCEL * 1.1)
+	return a
+
+
+func _reacquire() -> Ship:
+	var best: Ship = null
+	var best_d := 40000.0
+	for s in battle.ships:
+		var o: Ship = s
+		if o.faction_id == faction_id or o.is_out():
+			continue
+		var d := o.position.distance_to(position)
+		if d < best_d:
+			best_d = d
+			best = o
+	return best
+
+
+func _check_hits() -> void:
+	for s in battle.ships:
+		var o: Ship = s
+		if o.faction_id == faction_id or not o.alive:
+			continue
+		var reach := o.radius + PROX + velocity.distance_to(o.velocity) * 0.02
+		if Ballistics.point_segment_distance(o.position, prev_position + (o.position - o.prev_position), position) > reach:
+			continue
+		var h := o.hit_test(prev_position, position)
+		if not h.is_empty():
+			_detonate(o, h.point)
+			return
+		if o == target:
+			var pr := o.proximity(prev_position, position)
+			if pr[0] < PROX:
+				_detonate(o, pr[1])
+				return
+
+
+func _detonate(o: Ship, local_point: Vector3) -> void:
+	var wp := o.global_transform * local_point
+	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter)
+	battle.effects.explosion(wp, 45.0, Color(1.0, 0.75, 0.45), true, 1.6)
+	battle.effects.debris(wp, o.velocity, 10, 1.2, o.faction)
+	battle.on_torpedo_hit(self, o, rep)
+	kill(true)
+
+
+## Destroys the torpedo. `detonated` = warhead went off (vs. shot down / fizzled).
+func kill(detonated: bool) -> void:
+	if not alive:
+		return
+	alive = false
+	visible = false
+	if not detonated:
+		battle.effects.explosion(position, 8.0, Color(1.0, 0.8, 0.5), false, 0.5)

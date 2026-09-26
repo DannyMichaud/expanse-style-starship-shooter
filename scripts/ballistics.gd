@@ -1,0 +1,82 @@
+class_name Ballistics
+extends RefCounted
+## Intercept math shared by PDCs, railguns, the HUD lead pip and the AI.
+
+## Time for a projectile fired at `speed` (inheriting shooter velocity) to
+## reach a target with relative position/velocity/acceleration. -1 if none.
+static func intercept_time(rel_pos: Vector3, rel_vel: Vector3, rel_acc: Vector3, speed: float) -> float:
+	var a := rel_vel.dot(rel_vel) - speed * speed
+	var b := 2.0 * rel_pos.dot(rel_vel)
+	var c := rel_pos.dot(rel_pos)
+	var t := -1.0
+	if absf(a) < 1e-6:
+		if absf(b) > 1e-6:
+			t = -c / b
+	else:
+		var disc := b * b - 4.0 * a * c
+		if disc < 0.0:
+			return -1.0
+		var sq := sqrt(disc)
+		var t1 := (-b - sq) / (2.0 * a)
+		var t2 := (-b + sq) / (2.0 * a)
+		if t1 > 0.0 and t2 > 0.0:
+			t = minf(t1, t2)
+		else:
+			t = maxf(t1, t2)
+	if t <= 0.0:
+		return -1.0
+	if rel_acc != Vector3.ZERO:
+		for i in 3:
+			var aim := rel_pos + rel_vel * t + rel_acc * (0.5 * t * t)
+			t = aim.length() / speed
+	return t
+
+
+## World-space aim point (relative to shooter) for the given intercept time.
+static func aim_offset(rel_pos: Vector3, rel_vel: Vector3, rel_acc: Vector3, t: float) -> Vector3:
+	return rel_pos + rel_vel * t + rel_acc * (0.5 * t * t)
+
+
+## Returns normalized aim direction, or Vector3.ZERO if no firing solution.
+static func lead_dir(shooter_pos: Vector3, shooter_vel: Vector3, target_pos: Vector3, target_vel: Vector3,
+		target_acc: Vector3, speed: float) -> Vector3:
+	var rp := target_pos - shooter_pos
+	var rv := target_vel - shooter_vel
+	var t := intercept_time(rp, rv, target_acc, speed)
+	if t < 0.0:
+		return Vector3.ZERO
+	return aim_offset(rp, rv, target_acc, t).normalized()
+
+
+static func perturb(d: Vector3, sigma: float) -> Vector3:
+	if sigma <= 0.0:
+		return d
+	var perp := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
+	return d.rotated(perp, randfn(0.0, sigma)).rotated(d, randf() * TAU).normalized()
+
+
+## Closest distance between point c and segment a-b.
+static func point_segment_distance(c: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 < 1e-9:
+		return c.distance_to(a)
+	var t := clampf((c - a).dot(ab) / l2, 0.0, 1.0)
+	return c.distance_to(a + ab * t)
+
+
+static func rotate_toward(v: Vector3, target: Vector3, max_angle: float) -> Vector3:
+	var ang := v.angle_to(target)
+	if ang <= max_angle or ang < 1e-6:
+		return target
+	return v.slerp(target, max_angle / ang).normalized()
+
+
+static func clamp_to_cone(v: Vector3, axis: Vector3, cos_limit: float) -> Vector3:
+	var c := v.dot(axis)
+	if c >= cos_limit:
+		return v
+	var perp := v - axis * c
+	if perp.length_squared() < 1e-8:
+		perp = axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT)
+	return (perp.normalized() * sqrt(maxf(0.0, 1.0 - cos_limit * cos_limit)) + axis * cos_limit).normalized()

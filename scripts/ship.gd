@@ -1,0 +1,805 @@
+class_name Ship
+extends Node3D
+## A warship: Newtonian flight model, modules, crew stations, weapons and
+## damage state. Stepped explicitly by Battle in a fixed order (no
+## _physics_process) so projectile sweeps see consistent positions.
+
+const G := 9.81
+const STATIONS := ["pilot", "gunner", "captain"]
+const REPLACE_DELAY := 6.0
+const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
+
+var def: Dictionary
+var class_id: String
+var faction: String
+var faction_id: int
+var ship_name: String
+var role: String
+var length: float
+var battle: Node
+var is_player := false
+var ai: ShipAI = null
+
+# --- Physics state
+var velocity := Vector3.ZERO
+var ang_vel := Vector3.ZERO
+var prev_position := Vector3.ZERO
+var accel := Vector3.ZERO
+var g_load := 0.0
+
+# --- Control inputs (set by ShipAI / PlayerController before step)
+var ctl_burn_g := 0.0
+var ctl_rcs := Vector3.ZERO       # ship-local translation command, each axis -1..1
+var ctl_steer := false
+var ctl_face := Vector3.FORWARD   # desired world forward
+var ctl_up := Vector3.UP          # desired world up
+var juice := false
+
+# --- Class stats
+var max_accel: float
+var ang_accel: float
+var max_ang_vel: float
+var rcs_accel: float
+var armor: float
+var structure_max: float
+var structure: float
+var radius: float
+var crew_radius: float
+var hull_boxes: Array[AABB] = []
+
+# --- Components
+var modules: Array[ShipModule] = []
+var mod: Dictionary = {}
+var magazines: Array[ShipModule] = []
+var crew: Array[CrewMember] = []
+var stations: Dictionary = {"pilot": null, "gunner": null, "captain": null}
+var station_pos: Dictionary = {}
+var _replace_timers: Dictionary = {}
+var railguns: Array[Railgun] = []
+var pdcs: Array[PDC] = []
+var tubes: Array = []
+var tube_cd: PackedFloat32Array = PackedFloat32Array()
+var torpedoes_max := 0
+var torpedoes_left := 0
+var torp_queue: Array = []       # [{"target": Ship, "at": float}]
+var target: Ship = null
+var pdc_offensive := true
+
+# --- Status
+var alive := true
+var derelict := false
+var reactor_scrammed := false
+var breach_timer := -1.0
+var kills := 0
+var threats: Array = []          # [[priority, Torpedo], ...] sorted
+var pdc_assign: Dictionary = {}
+var incoming := 0
+var _threat_timer := 0.0
+var _repair_timer := 0.0
+var last_damage_time := -100.0
+
+# --- Visuals
+var hull_mesh: MeshInstance3D
+var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius]
+var _drive_light: OmniLight3D
+var _plume_mat: ShaderMaterial
+var _throttle_vis := 0.0
+
+
+func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
+	def = p_def
+	class_id = def.id
+	faction = def.faction
+	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
+	ship_name = p_name
+	name = p_name.replace(" ", "_")
+	role = def.role
+	length = def.length
+	battle = p_battle
+	max_accel = def.max_g * G
+	ang_accel = def.ang_accel
+	max_ang_vel = def.max_ang_vel
+	rcs_accel = def.rcs_g * G
+	armor = def.armor
+	structure_max = def.structure
+	structure = structure_max
+	torpedoes_max = def.torpedoes
+	torpedoes_left = torpedoes_max
+	crew_radius = maxf(1.0, length * 0.012)
+
+	var geo := ShipBuilder.get_geometry(def)
+	hull_boxes = geo.hull_boxes
+	radius = geo.radius
+	hull_mesh = MeshInstance3D.new()
+	hull_mesh.mesh = geo.mesh
+	add_child(hull_mesh)
+
+	for md in def.modules:
+		var m := ShipModule.new(md)
+		modules.append(m)
+		mod[m.id] = m
+		if m.type == "magazine":
+			magazines.append(m)
+
+	var names: Array = (ShipDefs.SURNAMES_MCRN if faction == ShipDefs.FACTION_MCRN else ShipDefs.SURNAMES_UNN).duplicate()
+	names.shuffle()
+	var i := 0
+	for cd in def.crew:
+		var c := CrewMember.new(names[i % names.size()], cd.role, cd.pos)
+		crew.append(c)
+		if stations.has(cd.role) and stations[cd.role] == null:
+			stations[cd.role] = c
+			station_pos[cd.role] = cd.pos
+		i += 1
+
+	for rd in def.railguns:
+		var r := Railgun.new()
+		r.setup(self, rd)
+		railguns.append(r)
+	for pd in def.pdcs:
+		var p := PDC.new()
+		p.setup(self, pd)
+		pdcs.append(p)
+	tubes = def.tubes
+	tube_cd.resize(tubes.size())
+	_build_drive_visuals()
+
+
+func _build_drive_visuals() -> void:
+	_plume_mat = ShaderMaterial.new()
+	_plume_mat.shader = preload("res://shaders/plume.gdshader")
+	var total_r := 0.0
+	for d in def.drives:
+		var r: float = d.radius
+		total_r = maxf(total_r, r)
+		var cm := CylinderMesh.new()
+		cm.top_radius = r * 0.55
+		cm.bottom_radius = r * 1.7
+		cm.height = 1.0
+		cm.radial_segments = 20
+		cm.rings = 1
+		cm.cap_top = false
+		cm.cap_bottom = false
+		var plume := MeshInstance3D.new()
+		plume.mesh = cm
+		plume.material_override = _plume_mat
+		plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(plume)
+		var glow := Sprite3D.new()
+		glow.texture = ShipBuilder.glow_texture()
+		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.75, 0.85, 1.0), 3.0)
+		glow.position = d.pos + Vector3(0, 0, r * 0.2)
+		glow.pixel_size = r * 5.0 / 128.0
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(glow)
+		_plumes.append([plume, glow, r, d.pos])
+	_drive_light = OmniLight3D.new()
+	_drive_light.light_color = Color(0.7, 0.8, 1.0)
+	_drive_light.omni_range = length * 1.5
+	_drive_light.omni_attenuation = 1.5
+	_drive_light.light_energy = 0.0
+	_drive_light.shadow_enabled = false
+	if def.drives.size() > 0:
+		_drive_light.position = def.drives[0].pos + Vector3(0, 0, total_r * 3.0)
+	add_child(_drive_light)
+
+
+# --- Queries ----------------------------------------------------------------
+
+func forward() -> Vector3:
+	return -global_basis.z
+
+
+func is_out() -> bool:
+	return not alive or derelict
+
+
+func power() -> float:
+	if not alive or reactor_scrammed or not mod.has("reactor"):
+		return 0.0
+	return mod.reactor.efficiency()
+
+
+func module_eff(id: String) -> float:
+	return mod[id].efficiency() if mod.has(id) else 1.0
+
+
+## 1.0 = qualified crew, 0.65 = substitute, 0.0 = unmanned.
+func station_factor(station: String) -> float:
+	var c: CrewMember = stations.get(station)
+	if c == null or not c.capable():
+		return 0.0
+	var f := 1.0 if c.base_role == station else 0.65
+	if c.hp < 75.0:
+		f *= 0.85
+	return f
+
+
+func thrust_factor() -> float:
+	if is_out():
+		return 0.0
+	var p := power()
+	if p <= 0.0:
+		return 0.0
+	var pilot := station_factor("pilot")
+	if pilot <= 0.0:
+		return 0.0
+	return module_eff("drive") * minf(1.0, p * 1.2) * (1.0 if pilot >= 1.0 else 0.8)
+
+
+func max_accel_now() -> float:
+	return max_accel * thrust_factor()
+
+
+func turn_alpha() -> float:
+	if is_out():
+		return 0.0
+	var rcs := (module_eff("rcs_fore") + module_eff("rcs_aft")) * 0.5
+	var pilot := station_factor("pilot")
+	var pf := 0.3 if pilot <= 0.0 else (1.0 if pilot >= 1.0 else 0.75)
+	return ang_accel * rcs * pf
+
+
+func sensor_quality() -> float:
+	return maxf(0.25, module_eff("sensors") * (0.6 + 0.4 * module_eff("cic")))
+
+
+func crew_capable_count() -> int:
+	var n := 0
+	for c in crew:
+		if c.capable():
+			n += 1
+	return n
+
+
+func has_weapons() -> bool:
+	for r in railguns:
+		if r.module.functional():
+			return true
+	if torpedoes_left > 0 and not tubes.is_empty():
+		return true
+	for p in pdcs:
+		if p.module.functional() and p.ammo > 0:
+			return true
+	return false
+
+
+## Fleet strength / threat estimate used by the AI.
+func combat_value() -> float:
+	if is_out():
+		return 0.0
+	var v := structure / structure_max * 0.5 + 0.5
+	var w := 0.0
+	for r in railguns:
+		w += 2.0 * r.module.efficiency()
+	for p in pdcs:
+		w += 0.3 * p.module.efficiency()
+	w += minf(torpedoes_left, 12) * 0.25
+	return v * w * (length / 100.0 + 0.5)
+
+
+func functional_pdc_count() -> int:
+	var n := 0
+	for p in pdcs:
+		if p.module.functional() and p.ammo > 0:
+			n += 1
+	return n
+
+
+func time() -> float:
+	return battle.time
+
+
+# --- Simulation step --------------------------------------------------------
+
+func step(dt: float) -> void:
+	prev_position = position
+	if not alive:
+		_integrate_free(dt)
+		return
+	_update_crew(dt)
+	_update_stations(dt)
+	_update_repairs(dt)
+	_update_breach(dt)
+	if derelict:
+		ctl_burn_g = 0.0
+		ctl_rcs = Vector3.ZERO
+		ctl_steer = false
+	_update_rotation(dt)
+	_update_translation(dt)
+	_update_weapons(dt)
+	_update_visuals(dt)
+
+
+func _integrate_free(dt: float) -> void:
+	position += velocity * dt
+	if ang_vel.length_squared() > 1e-10:
+		global_basis = Basis(ang_vel.normalized(), ang_vel.length() * dt) * global_basis
+	accel = Vector3.ZERO
+	g_load = 0.0
+
+
+func _update_rotation(dt: float) -> void:
+	var alpha := turn_alpha()
+	var desired_w := Vector3.ZERO
+	var fwd := forward()
+	if ctl_steer and alpha > 0.0:
+		var tgt := ctl_face.normalized()
+		var axis := fwd.cross(tgt)
+		var s := axis.length()
+		var c := fwd.dot(tgt)
+		var err := Vector3.ZERO
+		if s < 1e-6:
+			if c < 0.0:
+				err = global_basis.y * PI
+		else:
+			err = axis / s * atan2(s, c)
+		var up_des := ctl_up - tgt * ctl_up.dot(tgt)
+		if up_des.length_squared() > 1e-6:
+			var roll := global_basis.y.signed_angle_to(up_des.normalized(), fwd)
+			err += fwd * roll * (1.0 if s < 0.5 else 0.3)
+		var e := err.length()
+		if e > 1e-5:
+			var spd := minf(max_ang_vel, minf(sqrt(2.0 * alpha * e * 0.85), e * 3.0))
+			desired_w = err / e * spd
+	elif alpha > 0.0 and not ctl_steer:
+		desired_w = ang_vel  # hold current rates when nobody is steering
+	if alpha <= 0.0:
+		desired_w = ang_vel
+	var dw := desired_w - ang_vel
+	var max_dw := alpha * dt
+	if dw.length() > max_dw:
+		dw = dw.normalized() * max_dw
+	ang_vel += dw
+	if ang_vel.length_squared() > 1e-12:
+		global_basis = (Basis(ang_vel.normalized(), ang_vel.length() * dt) * global_basis).orthonormalized()
+
+
+func _update_translation(dt: float) -> void:
+	var a := Vector3.ZERO
+	var amax := max_accel_now()
+	var burn := clampf(ctl_burn_g * G, 0.0, amax)
+	a += forward() * burn
+	if ctl_rcs != Vector3.ZERO and power() > 0.0 and station_factor("pilot") > 0.0:
+		var rcs_eff := (module_eff("rcs_fore") + module_eff("rcs_aft")) * 0.5
+		a += global_basis * ctl_rcs.limit_length(1.0) * rcs_accel * rcs_eff
+	velocity += a * dt
+	position += velocity * dt
+	accel = a
+	g_load = a.length() / G
+	_throttle_vis = lerpf(_throttle_vis, burn / maxf(max_accel, 0.01), minf(1.0, dt * 6.0))
+
+
+func _update_weapons(dt: float) -> void:
+	_threat_timer -= dt
+	if _threat_timer <= 0.0:
+		_threat_timer = 0.2
+		_compute_threats()
+	for r in railguns:
+		r.update(dt)
+	for p in pdcs:
+		p.update(dt)
+	for i in tube_cd.size():
+		tube_cd[i] = maxf(0.0, tube_cd[i] - dt)
+	var t: float = battle.time
+	var i := 0
+	while i < torp_queue.size():
+		var q: Dictionary = torp_queue[i]
+		var tgt: Ship = q.target
+		if tgt == null or tgt.is_out() or torpedoes_left <= 0:
+			torp_queue.remove_at(i)
+			continue
+		if t >= q.at and launch_torpedo(tgt):
+			torp_queue.remove_at(i)
+			continue
+		i += 1
+
+
+func _compute_threats() -> void:
+	threats.clear()
+	pdc_assign.clear()
+	incoming = 0
+	for t in battle.torpedoes:
+		var tp: Torpedo = t
+		if not tp.alive or tp.faction_id == faction_id:
+			continue
+		var rel := tp.position - position
+		var d := rel.length()
+		if tp.target == self and d < 60000.0:
+			incoming += 1
+		if d > 8000.0:
+			continue
+		var rv := tp.velocity - velocity
+		var closing := -rv.dot(rel) / maxf(d, 1.0)
+		if closing < 0.0 and tp.target != self:
+			continue
+		var tgo := d / maxf(closing, 100.0)
+		var pri := tgo * (1.0 if tp.target == self else 1.8)
+		threats.append([pri, tp])
+	threats.sort_custom(func(a, b): return a[0] < b[0])
+
+
+func launch_torpedo(tgt: Ship) -> bool:
+	if is_out() or torpedoes_left <= 0 or tubes.is_empty() or tgt == null or tgt.is_out():
+		return false
+	if station_factor("gunner") <= 0.0 and station_factor("captain") <= 0.0:
+		return false
+	var mag_ok := false
+	for m in magazines:
+		if m.functional():
+			mag_ok = true
+	if not mag_ok:
+		return false
+	for i in tubes.size():
+		if tube_cd[i] <= 0.0:
+			tube_cd[i] = 2.5
+			torpedoes_left -= 1
+			var tb: Dictionary = tubes[i]
+			var wp: Vector3 = global_transform * tb.pos
+			var wd: Vector3 = global_basis * tb.dir
+			battle.spawn_torpedo(self, tgt, wp, velocity + wd * 60.0)
+			return true
+	return false
+
+
+func queue_torpedoes(tgt: Ship, count: int, at_time: float) -> int:
+	var n := mini(count, torpedoes_left - torp_queue.size())
+	for k in n:
+		torp_queue.append({"target": tgt, "at": at_time + k * 0.4})
+	return maxi(n, 0)
+
+
+# --- Crew -------------------------------------------------------------------
+
+func _update_crew(dt: float) -> void:
+	var any_capable := false
+	for c in crew:
+		if c.dead():
+			continue
+		var ev := c.update_g(g_load, juice, dt)
+		if ev == "blackout" and (is_player or c.role == "pilot"):
+			_log("%s: %s blacked out (%.1f g)" % [ship_name, c.title(), g_load], 1)
+		elif ev == "g_killed":
+			_log("%s: %s killed by g-force trauma" % [ship_name, c.title()], 2)
+		elif ev == "g_incapacitated":
+			_log("%s: %s suffered a g-induced stroke" % [ship_name, c.title()], 2)
+		if c.hp > CrewMember.INCAP_HP:
+			any_capable = true
+	if not any_capable and not derelict:
+		derelict = true
+		_log("%s is dead in space — no crew left standing" % ship_name, 3)
+		battle.on_ship_out(self, null, "crew")
+
+
+func _update_stations(dt: float) -> void:
+	for st in STATIONS:
+		var c: CrewMember = stations[st]
+		if c != null and c.capable():
+			_replace_timers.erase(st)
+			continue
+		var orig: CrewMember = null
+		for m in crew:
+			if m.base_role == st and m.capable() and (m.role == st or not stations.has(m.role)):
+				orig = m
+				break
+		if orig != null:
+			_assign(st, orig)
+			_replace_timers.erase(st)
+			continue
+		if not _replace_timers.has(st):
+			_replace_timers[st] = REPLACE_DELAY
+			continue
+		_replace_timers[st] -= dt
+		if _replace_timers[st] <= 0.0:
+			var sub := _find_substitute(st)
+			if sub != null:
+				_assign(st, sub)
+				_log("%s: %s takes over as %s" % [ship_name, sub.title(), ShipDefs.ROLE_TITLE[st]], 0)
+				_replace_timers.erase(st)
+			else:
+				_replace_timers[st] = REPLACE_DELAY
+
+
+func _find_substitute(st: String) -> CrewMember:
+	var best: CrewMember = null
+	var best_score := -1
+	for m in crew:
+		if not m.capable():
+			continue
+		if stations.has(m.role) and stations[m.role] == m:
+			# Only pull from a less important station.
+			if STATIONS.find(m.role) <= STATIONS.find(st):
+				continue
+		var score := 1
+		if m.base_role == "crew":
+			score = 4
+		elif m.base_role == "engineer":
+			score = 3 if _count_role("engineer") > 1 else 2
+		if score > best_score:
+			best = m
+			best_score = score
+	return best
+
+
+func _count_role(r: String) -> int:
+	var n := 0
+	for m in crew:
+		if m.base_role == r and m.capable():
+			n += 1
+	return n
+
+
+func _assign(st: String, c: CrewMember) -> void:
+	if stations.has(c.role) and stations[c.role] == c and c.role != st:
+		stations[c.role] = null
+	c.role = st
+	stations[st] = c
+	c.pos = station_pos.get(st, c.home_pos)
+
+
+func _update_repairs(dt: float) -> void:
+	_repair_timer -= dt
+	if _repair_timer > 0.0:
+		return
+	var step_t := 0.5
+	_repair_timer = step_t
+	if g_load > 3.5:
+		return
+	var crews: Array[CrewMember] = []
+	for c in crew:
+		if c.capable() and (c.base_role == "engineer" or c.base_role == "crew") and not (stations.has(c.role) and stations[c.role] == c):
+			crews.append(c)
+	if crews.is_empty():
+		return
+	var damaged: Array[ShipModule] = []
+	for m in modules:
+		if m.hp < m.repair_limit() - 0.01:
+			damaged.append(m)
+	if damaged.is_empty():
+		return
+	damaged.sort_custom(func(a, b): return REPAIR_PRIORITY.get(a.type, 8) < REPAIR_PRIORITY.get(b.type, 8))
+	for i in crews.size():
+		var m: ShipModule = damaged[i % damaged.size()]
+		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5)
+		var was_dead := m.hp <= 0.0
+		m.hp = minf(m.repair_limit(), m.hp + rate * step_t)
+		if was_dead and m.hp > 0.0 and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
+				and (is_player or m.type == "drive"):
+			_log("%s: %s back online (field repair)" % [ship_name, m.display_name], 0)
+
+
+func _update_breach(dt: float) -> void:
+	if breach_timer < 0.0:
+		return
+	breach_timer -= dt
+	if breach_timer <= 0.0:
+		breach_timer = -1.0
+		_log("%s: REACTOR CONTAINMENT FAILURE" % ship_name, 3)
+		destroy("reactor", null)
+
+
+# --- Damage -----------------------------------------------------------------
+
+## Sweeps a world-space segment (projectile motion over the last step) against
+## the hull, compensating for this ship's own motion. Returns {} on miss.
+func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
+	var a := p0 + (position - prev_position)
+	var inv := global_transform.affine_inverse()
+	var la := inv * a
+	var lb := inv * p1
+	var seg := lb - la
+	var seg_len := seg.length()
+	if seg_len < 1e-6:
+		return {}
+	var dir := seg / seg_len
+	var best_t := INF
+	var best_n := Vector3.ZERO
+	for b in hull_boxes:
+		var r := ray_aabb(la, dir, b)
+		if r.x >= 0.0 and r.x <= seg_len and r.x < best_t:
+			best_t = r.x
+			best_n = _aabb_normal(la + dir * r.x, b)
+	if best_t == INF:
+		return {}
+	return {"point": la + dir * best_t, "dir": dir, "normal": best_n, "frac": best_t / seg_len}
+
+
+## Closest approach of a world segment to the hull, returns [distance, local_point].
+func proximity(p0: Vector3, p1: Vector3) -> Array:
+	var a := p0 + (position - prev_position)
+	var inv := global_transform.affine_inverse()
+	var la := inv * a
+	var lb := inv * p1
+	var best := INF
+	var best_p := Vector3.ZERO
+	for k in 5:
+		var p := la.lerp(lb, k / 4.0)
+		for b in hull_boxes:
+			var d := aabb_distance(b, p)
+			if d < best:
+				best = d
+				best_p = p
+	return [best, best_p]
+
+
+func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship) -> Array:
+	if not alive:
+		return []
+	last_damage_time = battle.time
+	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
+	_after_damage(source)
+	return rep
+
+
+func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship) -> Array:
+	if not alive:
+		return []
+	last_damage_time = battle.time
+	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
+	_after_damage(source)
+	return rep
+
+
+func damage_structure(amount: float, _source: Ship) -> void:
+	structure = maxf(0.0, structure - amount)
+
+
+func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
+	var was := m.state()
+	if m.take_damage(amount):
+		report.append("%s destroyed" % m.display_name)
+		_on_module_destroyed(m, source)
+	elif m.state() > was and m.state() >= 2:
+		report.append("%s heavily damaged" % m.display_name)
+
+
+func damage_crew(c: CrewMember, amount: float, source: Ship, report: Array) -> void:
+	var r := c.wound(amount)
+	if r == "killed":
+		report.append("%s KIA" % c.title())
+		if is_player or (source != null and source.is_player):
+			_log("%s: %s (%s) killed" % [ship_name, c.title(), ShipDefs.ROLE_TITLE[c.base_role]], 2)
+	elif r == "incapacitated":
+		report.append("%s incapacitated" % c.title())
+		if is_player:
+			_log("%s: %s (%s) incapacitated" % [ship_name, c.title(), ShipDefs.ROLE_TITLE[c.base_role]], 2)
+
+
+func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
+	var sev := 1 if not is_player else 2
+	match m.type:
+		"reactor":
+			var eng := false
+			for c in crew:
+				if c.base_role == "engineer" and c.capable():
+					eng = true
+			if eng and randf() < 0.55:
+				reactor_scrammed = true
+				_log("%s: reactor SCRAM — emergency shutdown, drive offline" % ship_name, 2)
+			else:
+				breach_timer = randf_range(3.0, 7.0)
+				_log("%s: reactor containment failing!" % ship_name, 3)
+		"magazine":
+			var share := int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
+			var lost := mini(share, torpedoes_left)
+			torpedoes_left -= lost
+			if lost > 0 and randf() < 0.35:
+				_log("%s: torpedo magazine cook-off!" % ship_name, 3)
+				battle.effects.explosion(global_transform * m.aabb.get_center(), length * 0.25, Color(1.0, 0.6, 0.3))
+				DamageModel.blast(self, m.aabb.get_center(), maxf(m.aabb.size.length() * 1.2, 20.0), 700.0 + lost * 40.0, source)
+			else:
+				_log("%s: %s destroyed" % [ship_name, m.display_name], sev)
+		"drive":
+			_log("%s: drive destroyed" % ship_name, sev)
+		_:
+			if is_player:
+				_log("%s: %s destroyed" % [ship_name, m.display_name], 1)
+
+
+func _after_damage(source: Ship) -> void:
+	if alive and structure <= 0.0:
+		_log("%s: hull breaking apart" % ship_name, 3)
+		destroy("structure", source)
+
+
+func destroy(kind: String, source: Ship) -> void:
+	if not alive:
+		return
+	alive = false
+	for c in crew:
+		if kind == "reactor":
+			c.hp = 0.0
+		else:
+			c.wound(randf_range(30.0, 120.0))
+	torp_queue.clear()
+	ang_vel += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * (4.0 / length)
+	_throttle_vis = 0.0
+	_update_visuals(0.0)
+	_drive_light.visible = false
+	battle.on_ship_destroyed(self, source, kind)
+
+
+# --- Visuals ----------------------------------------------------------------
+
+func _update_visuals(_dt: float) -> void:
+	var t := _throttle_vis
+	for p in _plumes:
+		var plume: MeshInstance3D = p[0]
+		var glow: Sprite3D = p[1]
+		var r: float = p[2]
+		var dp: Vector3 = p[3]
+		var vis := t > 0.01
+		plume.visible = vis
+		glow.visible = vis
+		if vis:
+			var plen := r * (6.0 + 22.0 * t)
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5).scaled(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
+			glow.modulate = Color(1, 1, 1, clampf(0.4 + t, 0.0, 1.0))
+	_plume_mat.set_shader_parameter("intensity", clampf(0.35 + t * 0.9, 0.0, 1.3))
+	_drive_light.light_energy = t * 6.0
+
+
+func _log(text: String, severity: int) -> void:
+	battle.log_event(text, severity, self)
+
+
+# --- Geometry helpers --------------------------------------------------------
+
+## Ray vs AABB. Returns Vector2(t_enter, t_exit); (-1,-1) if no hit.
+static func ray_aabb(o: Vector3, d: Vector3, b: AABB) -> Vector2:
+	var tmin := -INF
+	var tmax := INF
+	var bmin := b.position
+	var bmax := b.end
+	for i in 3:
+		if absf(d[i]) < 1e-9:
+			if o[i] < bmin[i] or o[i] > bmax[i]:
+				return Vector2(-1, -1)
+		else:
+			var inv := 1.0 / d[i]
+			var t1 := (bmin[i] - o[i]) * inv
+			var t2 := (bmax[i] - o[i]) * inv
+			if t1 > t2:
+				var tt := t1
+				t1 = t2
+				t2 = tt
+			tmin = maxf(tmin, t1)
+			tmax = minf(tmax, t2)
+			if tmin > tmax:
+				return Vector2(-1, -1)
+	if tmax < 0.0:
+		return Vector2(-1, -1)
+	return Vector2(maxf(tmin, 0.0), tmax)
+
+
+static func ray_sphere(o: Vector3, d: Vector3, c: Vector3, r: float) -> float:
+	var oc := o - c
+	var b := oc.dot(d)
+	var cc := oc.dot(oc) - r * r
+	var h := b * b - cc
+	if h < 0.0:
+		return -1.0
+	var t := -b - sqrt(h)
+	if t < 0.0:
+		t = -b + sqrt(h)
+	return t
+
+
+static func aabb_distance(b: AABB, p: Vector3) -> float:
+	var q := p.clamp(b.position, b.end)
+	return q.distance_to(p)
+
+
+static func _aabb_normal(p: Vector3, b: AABB) -> Vector3:
+	var best := INF
+	var n := Vector3.UP
+	var faces := [
+		[absf(p.x - b.position.x), Vector3.LEFT], [absf(p.x - b.end.x), Vector3.RIGHT],
+		[absf(p.y - b.position.y), Vector3.DOWN], [absf(p.y - b.end.y), Vector3.UP],
+		[absf(p.z - b.position.z), Vector3.FORWARD], [absf(p.z - b.end.z), Vector3.BACK],
+	]
+	for f in faces:
+		if f[0] < best:
+			best = f[0]
+			n = f[1]
+	return n

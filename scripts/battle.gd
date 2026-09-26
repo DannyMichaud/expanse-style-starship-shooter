@@ -1,0 +1,331 @@
+extends Node3D
+## Battle scene root: builds the environment above Earth, spawns both fleets,
+## steps the whole simulation in a fixed order, and tracks the outcome.
+
+const SUN_DIR := Vector3(0.62, 0.32, -0.72)
+const MARS_START := Vector3(0, 3000, -72000)
+
+## Fleet rosters: [class id, fleet slot offset (x right, y up, z toward own rear)]
+const ROSTER := {
+	"MCRN": [
+		["donnager", Vector3(0, 0, 0)],
+		["morrigan", Vector3(-1800, 400, -2600)],
+		["corvette", Vector3(4500, 800, -1500)],
+		["corvette", Vector3(-4500, 1600, -1500)],
+	],
+	"UNN": [
+		["truman", Vector3(0, 0, 0)],
+		["munroe", Vector3(-1800, 400, -2600)],
+		["munroe", Vector3(1800, -400, -2600)],
+		["munroe", Vector3(0, 1500, -3200)],
+	],
+}
+
+var ships: Array[Ship] = []
+var torpedoes: Array[Torpedo] = []
+var projectiles: ProjectileManager
+var effects: Effects
+var commanders: Array[FleetCommander] = []
+var player: Ship = null
+var player_autopilot := false
+var controller: PlayerController
+var camera: Camera3D
+var hud: Hud
+var time := 0.0
+var ended := false
+var end_time := -1.0
+var winner := -1
+var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted": [0, 0], "player_kills": 0, "player_rail_hits": 0}
+
+var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
+var _next_report := 10.0
+var _shot_times: Array = []
+
+
+func _ready() -> void:
+	_build_environment()
+	effects = Effects.new()
+	effects.name = "Effects"
+	add_child(effects)
+	projectiles = ProjectileManager.new()
+	projectiles.name = "Projectiles"
+	add_child(projectiles)
+	projectiles.setup(self)
+	commanders = [FleetCommander.new(self, "MCRN"), FleetCommander.new(self, "UNN")]
+	_spawn_fleets()
+	camera = Camera3D.new()
+	camera.near = 0.5
+	camera.far = 400000.0
+	camera.fov = 70.0
+	add_child(camera)
+	camera.current = true
+	controller = PlayerController.new()
+	controller.name = "PlayerController"
+	add_child(controller)
+	controller.setup(self, player, camera)
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	hud = Hud.new()
+	hud.name = "Hud"
+	layer.add_child(hud)
+	hud.setup(self)
+	if Game.autotest:
+		player_autopilot = Game.autotest_player_ai
+		_shot_times = Game.autotest_shot_times.duplicate()
+		print("[autotest] battle started, player=%s (%s)" % [player.ship_name, player.class_id])
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	log_event("Battle stations. The MCRN fleet is burning for Earth; the UNN home fleet moves to intercept.", 4, null)
+
+
+func _build_environment() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sm := ShaderMaterial.new()
+	sm.shader = load("res://shaders/space_sky.gdshader")
+	sm.set_shader_parameter("sun_dir", SUN_DIR.normalized())
+	sm.set_shader_parameter("earth_dir", Vector3(0, -1, 0))
+	sm.set_shader_parameter("earth_ang_radius", 0.94)
+	sky.sky_material = sm
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.55
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.9
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.1
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.light_energy = 2.4
+	sun.light_color = Color(1.0, 0.97, 0.92)
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 3000.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	add_child(sun)
+	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
+	var earthshine := DirectionalLight3D.new()
+	earthshine.light_energy = 0.25
+	earthshine.light_color = Color(0.45, 0.6, 1.0)
+	earthshine.shadow_enabled = false
+	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	add_child(earthshine)
+	earthshine.global_basis = Basis.looking_at(Vector3(0.1, 1.0, 0.05).normalized(), Vector3.FORWARD)
+
+
+func _spawn_fleets() -> void:
+	var sel: String = Game.selected_class
+	var sel_faction: String = ShipDefs.get_def(sel).faction
+	for fac in ["MCRN", "UNN"]:
+		var origin := MARS_START if fac == "MCRN" else Vector3.ZERO
+		var facing := Vector3.BACK if fac == "MCRN" else Vector3.FORWARD
+		var fb := Basis.looking_at(facing, Vector3.UP)
+		var vel := facing * (650.0 if fac == "MCRN" else 150.0)
+		var used_names := {}
+		for entry in ROSTER[fac]:
+			var def := ShipDefs.get_def(entry[0])
+			var k: int = used_names.get(def.id, 0)
+			used_names[def.id] = k + 1
+			var s := Ship.new()
+			s.setup(def, def.names[k % def.names.size()], self)
+			add_child(s)
+			var off: Vector3 = entry[1]
+			s.position = origin + fb * Vector3(off.x, off.y, -off.z)
+			s.prev_position = s.position
+			s.global_basis = fb
+			s.velocity = vel
+			s.ctl_face = facing
+			ships.append(s)
+			if player == null and fac == sel_faction and def.id == sel:
+				player = s
+	if player == null:
+		player = ships[0]
+	player.is_player = true
+	player.juice = true
+	for s in ships:
+		s.ai = ShipAI.new(s)
+		s.ai.commander = commanders[s.faction_id]
+
+
+func _physics_process(dt: float) -> void:
+	time += dt
+	for c in commanders:
+		c.update(dt)
+	controller.control(dt)
+	for s in ships:
+		if s.is_player and not player_autopilot:
+			continue
+		if not s.is_out():
+			s.ai.update(dt)
+	for s in ships:
+		s.step(dt)
+	var i := 0
+	while i < torpedoes.size():
+		var t := torpedoes[i]
+		if not t.alive:
+			torpedoes.remove_at(i)
+			_dead_torps.append([t, time + 2.0])
+			continue
+		t.step(dt)
+		i += 1
+	while not _dead_torps.is_empty() and _dead_torps[0][1] < time:
+		_dead_torps.pop_front()[0].queue_free()
+	projectiles.step(dt)
+	effects.step(dt)
+	controller.update_camera(dt)
+	_check_end()
+	if Game.autotest:
+		_autotest_tick()
+
+
+func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> void:
+	var t := Torpedo.new()
+	add_child(t)
+	t.setup(self, shooter, target, pos, vel)
+	torpedoes.append(t)
+	stats.torps_launched[shooter.faction_id] += 1
+
+
+# --- Event callbacks ----------------------------------------------------------
+
+func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
+	if ship != null:
+		fac = ship.faction_id
+	if hud:
+		hud.add_log(text, severity, fac, ship != null and ship.is_player)
+	if Game.autotest:
+		print("[%6.1f] %s" % [time, text])
+
+
+func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
+	if shooter != null and shooter.is_player and is_rail:
+		stats.player_rail_hits += 1
+		hud.hit_report("HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
+	if target.is_player:
+		controller.add_shake(0.6 if is_rail else 0.06)
+		if is_rail:
+			hud.hit_report("RAILGUN HIT FROM %s: %s" % [shooter.ship_name if shooter else "?", ", ".join(report)], Color(1.0, 0.35, 0.3))
+
+
+func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
+	stats.torps_hit[t.faction_id] += 1
+	if t.shooter != null and is_instance_valid(t.shooter) and t.shooter.is_player:
+		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
+	if target.is_player:
+		controller.add_shake(1.2)
+		hud.hit_report("TORPEDO IMPACT: %s" % ", ".join(report), Color(1.0, 0.35, 0.3))
+
+
+func on_torpedo_intercepted(t: Torpedo, _by: Ship) -> void:
+	stats.torps_intercepted[1 - t.faction_id] += 1
+
+
+func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
+	var by := " by %s" % source.ship_name if source != null else ""
+	if kind == "reactor":
+		effects.explosion(s.global_position, s.length * 1.4, Color(1.0, 0.95, 0.85), true, 3.0)
+		effects.wreck_chunks(s, 5)
+		s.visible = false
+		log_event("%s destroyed — reactor breach%s" % [s.ship_name, by], 3, s)
+	else:
+		effects.explosion(s.global_position, s.length * 0.7, Color(1.0, 0.65, 0.35), true, 2.2)
+		effects.wreck_chunks(s, 3)
+		effects.debris(s.global_position, s.velocity, 20, s.length * 0.03, s.faction)
+		s.hull_mesh.transparency = 0.0
+		log_event("%s destroyed%s" % [s.ship_name, by], 3, s)
+	_credit(s, source)
+	if s.is_player:
+		hud.player_down("YOUR SHIP HAS BEEN DESTROYED")
+
+
+func on_ship_out(s: Ship, source: Ship, _reason: String) -> void:
+	_credit(s, source)
+	if s.is_player:
+		hud.player_down("YOUR CREW IS DOWN — SHIP DEAD IN SPACE")
+
+
+func _credit(s: Ship, source: Ship) -> void:
+	if s.has_meta("credited"):
+		return
+	s.set_meta("credited", true)
+	if source != null and is_instance_valid(source):
+		source.kills += 1
+		if source.is_player:
+			stats.player_kills += 1
+
+
+func _check_end() -> void:
+	if ended:
+		if Game.autotest and time > end_time + 5.0:
+			_autotest_finish()
+		return
+	var alive := [0, 0]
+	for s in ships:
+		if not s.is_out():
+			alive[s.faction_id] += 1
+	if alive[0] > 0 and alive[1] > 0:
+		return
+	ended = true
+	end_time = time
+	winner = 0 if alive[0] > 0 else (1 if alive[1] > 0 else -1)
+	var pf := player.faction_id
+	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
+	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
+	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Torpedoes: %d launched / %d hits / %d intercepted by %s PDCs." % [
+		fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
+		stats.torps_launched[pf], stats.torps_hit[pf], stats.torps_intercepted[pf], player.faction]
+	Game.last_result = {"title": title, "summary": summary}
+	hud.show_end(title, summary)
+	log_event("Battle over: %s" % title, 4, null)
+
+
+func _fmt_time(t: float) -> String:
+	return "%d:%02d" % [int(t) / 60, int(t) % 60]
+
+
+func toggle_pause() -> void:
+	get_tree().paused = not get_tree().paused
+
+
+# --- Autotest -----------------------------------------------------------------
+
+func _autotest_tick() -> void:
+	if not _shot_times.is_empty() and time >= _shot_times[0]:
+		Game.save_screenshot("battle_%04d" % int(_shot_times[0]))
+		_shot_times.pop_front()
+	if time >= _next_report:
+		_next_report += 10.0
+		var parts: Array = []
+		for s in ships:
+			var st := "OUT" if s.is_out() else "%d%%" % int(100.0 * s.structure / s.structure_max)
+			parts.append("%s:%s c%d t%d" % [s.ship_name.substr(5, 8), st, s.crew_capable_count(), s.torpedoes_left])
+		var dist := commanders[0].own_center.distance_to(commanders[1].own_center)
+		var ords: Array = []
+		for s in ships:
+			if not s.is_out():
+				var rv: float = (s.velocity - commanders[s.faction_id].enemy_velocity).length()
+				ords.append("%s:%s v%d g%.1f" % [s.ship_name.substr(5, 6), s.ai.order.get("type", "?"), int(rv), s.g_load])
+		print("        orders: ", ", ".join(ords))
+		print("[%6.1f] dist=%.1fkm torps=%d rounds=%d fps=%d | %s" % [time, dist / 1000.0, torpedoes.size(), projectiles.pos.size(),
+			Engine.get_frames_per_second(), " | ".join(parts)])
+	if time >= Game.autotest_seconds:
+		_autotest_finish()
+
+
+func _autotest_finish() -> void:
+	print("[autotest] finished at t=%.1f ended=%s winner=%d stats=%s proj=%s" % [time, ended, winner, stats, projectiles.stats])
+	for s in ships:
+		var mods: Array = []
+		for m in s.modules:
+			if m.state() > 0:
+				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
+		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), ",".join(mods)])
+	get_tree().quit()
