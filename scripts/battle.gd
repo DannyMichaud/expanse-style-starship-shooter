@@ -45,6 +45,7 @@ var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs s
 var _next_report := 10.0
 var _separated_time := 0.0
 var _shot_times: Array = []
+var _autotest_done := false
 
 
 func _ready() -> void:
@@ -468,6 +469,9 @@ func _autotest_shots(name: String) -> void:
 
 
 func _autotest_finish() -> void:
+	if _autotest_done:
+		return
+	_autotest_done = true
 	if ended:
 		Game.save_screenshot("battle_end")
 	print("[autotest] finished at t=%.1f ended=%s winner=%d stats=%s proj=%s" % [time, ended, winner, stats, projectiles.stats])
@@ -480,4 +484,12 @@ func _autotest_finish() -> void:
 			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
 			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), ",".join(mods)])
 		print("     ai-dbg: ", s.ai.dbg)
+	if Game.autotest_restarts > 0:
+		# Round-trip through the menu to exercise scene teardown and reload.
+		Game.autotest_restarts -= 1
+		Game.autotest_restart_pending = true
+		print("[autotest] restarting (%d left) objs=%d nodes=%d" % [Game.autotest_restarts,
+			Performance.get_monitor(Performance.OBJECT_COUNT), Performance.get_monitor(Performance.OBJECT_NODE_COUNT)])
+		Game.return_to_menu()
+		return
 	get_tree().quit()

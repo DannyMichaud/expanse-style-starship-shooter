@@ -44,6 +44,9 @@ func _ready() -> void:
 	if not ids.has(Game.selected_class):
 		Game.selected_class = ids[0]
 	_select(Game.selected_class)
+	if Game.autotest_restart_pending:
+		Game.autotest_restart_pending = false
+		Game.call_deferred("start_battle")
 	if Game.autotest_menu_shot:
 		_shot_timer = 2.5
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")

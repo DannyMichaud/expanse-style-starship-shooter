@@ -61,6 +61,7 @@ Options after `--`:
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
 | `--shot-views=xray,tactical,help` | Also captures each of these HUD overlays at every shot time. |
+| `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |
 | `--menu-shot` | Screenshots the main menu. |
 
 The run prints the battle log and per-ship stats at the end. A 30-minute watchdog stops runs that hang.

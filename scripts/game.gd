@@ -15,6 +15,8 @@ var autotest_shot_times: Array = []
 var autotest_menu_shot := false
 var autotest_player_ai := true
 var autotest_shot_views: Array = []   # extra HUD overlays captured at each shot time
+var autotest_restarts := 0             # extra battles to run back to back via the menu
+var autotest_restart_pending := false
 
 
 func _ready() -> void:
@@ -38,6 +40,8 @@ func _parse_args() -> void:
 				autotest_shot_times.append(float(t))
 		elif a.begins_with("--shot-views="):
 			autotest_shot_views = Array(a.substr(13).split(","))
+		elif a.begins_with("--restarts="):
+			autotest_restarts = int(a.substr(11))
 		elif a == "--menu-shot":
 			autotest_menu_shot = true
 		elif a == "--player-manual":
