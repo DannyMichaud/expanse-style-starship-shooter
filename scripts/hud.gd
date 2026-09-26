@@ -314,6 +314,11 @@ func _proj(cam: Camera3D, p: Vector3) -> Variant:
 	return cam.unproject_position(p)
 
 
+## An enemy stealth ship the player's side can't see (the observer sees all).
+func _concealed(sh: Ship, pl: Ship) -> bool:
+	return sh.hidden and sh.faction_id != pl.faction_id and not Game.observer
+
+
 func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var tgt := pl.target
 	var ships: Array = battle.ships
@@ -325,7 +330,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var order: Array[Vector2] = []
 	for i in ships.size():
 		var sh: Ship = ships[i]
-		if sh == pl or not sh.alive:
+		if sh == pl or not sh.alive or _concealed(sh, pl):
 			continue
 		ipos[i] = _ipos(sh)
 		order.append(Vector2(-1.0 if sh == tgt else ipos[i].distance_squared_to(cp), i))
@@ -545,6 +550,8 @@ func _draw_ship_panel(pl: Ship) -> void:
 	for rg in pl.railguns:
 		var lab := "RAIL" if rg.kind == "keel" else "TUR%d" % (pl.railguns.find(rg) + 1)
 		var st := ("READY" if rg.aim_clear() else "MASKED") if rg.ready_to_fire() else ("OFFLINE" if not rg.module.functional() else "CHARGING")
+		if rg.slew_locked() and rg.module.functional():
+			st = "THRUST LOCK"
 		var c := Color(0.5, 0.85, 1.0) if rg.ready_to_fire() else (STATE_COLORS[3] if not rg.module.functional() else Color(0.9, 0.7, 0.3))
 		_txt(Vector2(x, y), lab, 13, c)
 		_bar(Rect2(x + 50, y - 9, 120, 8), rg.charge, c)
@@ -700,7 +707,7 @@ func _draw_radar(pl: Ship) -> void:
 	var inv := vs.global_basis.inverse()
 	for s in battle.ships:
 		var sh: Ship = s
-		if not sh.alive:
+		if not sh.alive or _concealed(sh, pl):
 			continue
 		var l := inv * (sh.position - vs.position)
 		var p := Vector2(l.x, l.z) / rng * R
@@ -761,7 +768,7 @@ func _draw_tactical(pl: Ship) -> void:
 	var placed: Array[Rect2] = []
 	var inner := r.grow(-14.0)
 	# The viewed ship, then capitals, then escorts get first pick of label space.
-	var order: Array = battle.ships.filter(func(x): return x.alive)
+	var order: Array = battle.ships.filter(func(x): return x.alive and not _concealed(x, pl))
 	var rank := func(x: Ship) -> int: return 0 if x == pl else (3 if x.is_out() else (1 if x.role == "capital" else 2))
 	order.sort_custom(func(a, b): return rank.call(a) < rank.call(b))
 	for s in order:
@@ -899,7 +906,7 @@ func _draw_intro() -> void:
 		return
 	var fcol: Color = ShipDefs.FACTION_INFO[pl.faction].hud_color
 	_txt(Vector2(cx - 380, y + 28), "You command the %s  —  %s" % [pl.ship_name, pl.def.class_name], 16, Color(fcol, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
-	_txt(Vector2(cx - 380, y + 52), ShipDefs.ROLE_HINT.get(pl.role, ""), 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+	_txt(Vector2(cx - 380, y + 52), ShipDefs.role_hint(pl.def), 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	_txt(Vector2(cx - 380, y + 76), "F1 controls   •   P fleet autopilot   •   M tactical map", 13, Color(DIM, a * 0.8), HORIZONTAL_ALIGNMENT_CENTER, 760)
 
 

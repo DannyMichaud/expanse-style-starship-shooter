@@ -6,22 +6,24 @@ const SUN_DIR := Vector3(0.62, 0.32, -0.72)
 const MARS_START := Vector3(0, 3000, -62000)
 const TIME_LIMIT := 1200.0
 
-## One squadron of each fleet: [class id, slot offset (x right, y up, z toward
-## own rear)]. Bigger battles field several identical squadrons side by side.
-const ROSTER := {
+## Squadron templates of each fleet: [class id, slot] lists, slots given as
+## (x right, y up, z toward own rear) from the squadron's flagship. Squadron k
+## of a fleet flies template (start + k) % count: the player's fleet starts at
+## a template carrying their class, the other fleet at a random one.
+const MCRN_SLOTS := [Vector3(0, 0, 0), Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600),
+	Vector3(4500, 800, -1500), Vector3(-4500, 1600, -1500)]
+const UNN_SLOTS := [Vector3(0, 0, 0), Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600),
+	Vector3(0, 1500, -3200), Vector3(0, -1500, -3200)]
+const SQUADRONS := {
 	"MCRN": [
-		["donnager", Vector3(0, 0, 0)],
-		["morrigan", Vector3(-1800, 400, -2600)],
-		["morrigan", Vector3(1800, -400, -2600)],
-		["corvette", Vector3(4500, 800, -1500)],
-		["corvette", Vector3(-4500, 1600, -1500)],
+		["donnager", "morrigan", "morrigan", "corvette", "corvette"],
+		["scirocco", "morrigan", "light_cruiser", "heavy_frigate", "heavy_frigate"],
+		["scirocco", "light_cruiser", "morrigan", "heavy_frigate", "corvette"],
 	],
 	"UNN": [
-		["truman", Vector3(0, 0, 0)],
-		["munroe", Vector3(-1800, 400, -2600)],
-		["munroe", Vector3(1800, -400, -2600)],
-		["munroe", Vector3(0, 1500, -3200)],
-		["munroe", Vector3(0, -1500, -3200)],
+		["truman", "munroe", "munroe", "munroe", "munroe"],
+		["leonidas", "munroe", "munroe", "amun_ra", "amun_ra"],
+		["nathan_hale", "munroe", "munroe", "munroe", "amun_ra"],
 	],
 }
 ## Squadron k's offset from the fleet origin (same axes as the roster slots).
@@ -156,16 +158,25 @@ func _spawn_fleets() -> void:
 		var fb := Basis.looking_at(facing, Vector3.UP)
 		var vel := facing * (650.0 if fac == "MCRN" else 150.0)
 		var used_names := {}
+		var templates: Array = SQUADRONS[fac]
+		var slots: Array = MCRN_SLOTS if fac == "MCRN" else UNN_SLOTS
+		var start := randi() % templates.size()
+		if fac == sel_faction and not Game.observer:
+			for i in templates.size():
+				if templates[i].has(sel):
+					start = i
+					break
 		for sq in Game.squadrons:
-			for entry in ROSTER[fac]:
-				var def := ShipDefs.get_def(entry[0])
+			var tmpl: Array = templates[(start + sq) % templates.size()]
+			for slot_i in tmpl.size():
+				var def := ShipDefs.get_def(tmpl[slot_i])
 				var k: int = used_names.get(def.id, 0)
 				used_names[def.id] = k + 1
 				ShipBuilder.triangle_mesh(def)   # prewarm: hull-scar placement needs it mid-battle
 				var s := Ship.new()
 				s.setup(def, ShipDefs.ship_name(def, k), self)
 				add_child(s)
-				var off: Vector3 = entry[1] + squadron_offset(sq)
+				var off: Vector3 = slots[slot_i] + squadron_offset(sq)
 				s.position = origin + fb * Vector3(off.x, off.y, -off.z)
 				s.prev_position = s.position
 				s.global_basis = fb
@@ -205,7 +216,7 @@ func _process(_dt: float) -> void:
 func _physics_process(dt: float) -> void:
 	time += dt
 	var t0 := Prof.begin()
-	index.rebuild(ships)
+	index.rebuild(ships, time)
 	var pt := Prof.end(&"index", t0)
 	for c in commanders:
 		c.update(dt)
@@ -406,7 +417,7 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 	else:
 		effects.explosion(s.global_position, s.length * 0.7, Color(1.0, 0.65, 0.35), true, 2.2)
 		effects.wreck_chunks(s, 3)
-		effects.debris(s.global_position, s.velocity, 20, s.length * 0.03, s.faction)
+		effects.debris(s.global_position, s.velocity, 20, s.length * 0.03, s.def.livery)
 		s.hull_mesh.transparency = 0.0
 		log_event("%s destroyed%s" % [s.ship_name, by], 3, s)
 	_credit(s, source)

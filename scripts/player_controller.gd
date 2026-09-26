@@ -247,7 +247,7 @@ func _launch_salvo() -> void:
 func _enemies() -> Array:
 	var out: Array = []
 	for s in battle.ships:
-		if s.faction_id != ship.faction_id and not s.is_out():
+		if s.faction_id != ship.faction_id and not s.gone():
 			out.append(s)
 	out.sort_custom(func(a, b): return a.position.distance_to(ship.position) < b.position.distance_to(ship.position))
 	return out
@@ -287,7 +287,7 @@ func _target_under_crosshair() -> void:
 		if a < best_a:
 			best_a = a
 			best = s
-	if best != null and best.faction_id != ship.faction_id:
+	if best != null and best.faction_id != ship.faction_id and not best.hidden:
 		ship.target = best
 
 

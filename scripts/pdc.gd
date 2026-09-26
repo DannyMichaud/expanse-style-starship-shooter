@@ -41,7 +41,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	normal = d.normal
 	module = ship.mod[d.module]
 	var scale: float = d.scale
-	_rig = TurretRig.new("pdc", ship.faction, mount_pos, normal, scale)
+	_rig = TurretRig.new("pdc", ship.def.livery, mount_pos, normal, scale)
 	ship.add_child(_rig.yaw)
 	_mount_basis = ShipBuilder.mount_basis(normal)
 	aim_local = -_mount_basis.z
@@ -120,6 +120,7 @@ func _update_gun(dt: float) -> void:
 			ship.pdc_assign[target_torp] = maxi(0, ship.pdc_assign[target_torp] - 1)
 		return
 	firing = true
+	ship.reveal(Ship.REVEAL_PDC)
 	var spread := SPREAD * (2.0 - module.efficiency()) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
 	while _cd <= 0.0 and ammo > 0:
 		_cd += INTERVAL

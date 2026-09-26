@@ -16,8 +16,8 @@ var _mount_inv: Basis
 var _posed := Vector3.ZERO  # aim the nodes were last posed for
 
 
-func _init(kind: String, faction: String, pos: Vector3, normal: Vector3, scale: float) -> void:
-	var meshes := ShipBuilder.turret_meshes(kind, faction)
+func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: float) -> void:
+	var meshes := ShipBuilder.turret_meshes(kind, livery)
 	var mb := ShipBuilder.mount_basis(normal)
 	_mount_inv = mb.inverse()
 	_rest = mb.scaled(Vector3.ONE * scale)

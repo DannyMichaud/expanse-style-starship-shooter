@@ -22,7 +22,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	for part in def.parts:
 		_emit_loft(surfaces, part, boxes)
 		if part.greeble > 0:
-			_emit_greebles(surfaces, part, rng, def.length, ShipDefs.FACTION_INFO[def.faction].greebles)
+			_emit_greebles(surfaces, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
 	for l in def.lights:
 		var s: float = l.size
 		_emit_box(surfaces, "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
@@ -33,7 +33,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(surfaces[key][0])
 		arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(surfaces[key][1])
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(mesh.get_surface_count() - 1, material(def.faction, key))
+		mesh.surface_set_material(mesh.get_surface_count() - 1, material(def.livery, key))
 	var radius := 0.0
 	var bounds := boxes[0]
 	for b in boxes:
@@ -293,19 +293,17 @@ static func glow_texture() -> Texture2D:
 	return t
 
 
-static func material(faction: String, key: String) -> Material:
-	var ck := faction + ":" + key
+static func material(livery: String, key: String) -> Material:
+	var ck := livery + ":" + key
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
-	var info: Dictionary = ShipDefs.FACTION_INFO[faction]
+	var info: Dictionary = ShipDefs.LIVERIES[livery]
 	var m := StandardMaterial3D.new()
 	match key:
 		"hull", "hull2", "hull3", "accent":
-			# hull3 = lighter trim plating for tonal breakup at scale.
-			var mcrn := faction == ShipDefs.FACTION_MCRN
-			m.albedo_color = info.hull.lightened(0.18 if mcrn else 0.14) if key == "hull3" else info[key]
+			m.albedo_color = info.hull.lightened(info.trim) if key == "hull3" else info[key]
 			m.metallic = 0.3
-			m.roughness = 0.75 if mcrn else 0.9
+			m.roughness = info.roughness
 			m.albedo_texture = panel_texture()
 			m.roughness_texture = panel_texture()
 			m.uv1_triplanar = true
@@ -421,9 +419,9 @@ static func mount_basis(normal: Vector3) -> Basis:
 	return Basis(x, y, z)
 
 
-## [carriage mesh, barrel mesh] for a TurretRig, shared by every gun of a kind and faction.
-static func turret_meshes(kind: String, faction: String) -> Array:
-	var ck := kind + ":" + faction
+## [carriage mesh, barrel mesh] for a TurretRig, shared by every gun of a kind and livery.
+static func turret_meshes(kind: String, livery: String) -> Array:
+	var ck := kind + ":" + livery
 	if _turret_cache.has(ck):
 		return _turret_cache[ck]
 	var base_s: Dictionary = {}
@@ -453,7 +451,7 @@ static func turret_meshes(kind: String, faction: String) -> Array:
 			arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(s[key][0])
 			arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(s[key][1])
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-			mesh.surface_set_material(mesh.get_surface_count() - 1, material(faction, key))
+			mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, key))
 		out.append(mesh)
 	_turret_cache[ck] = out
 	return out

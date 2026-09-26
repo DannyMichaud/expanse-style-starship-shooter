@@ -1,0 +1,96 @@
+extends ShipDefs
+## MCRN Morrigan-class patrol destroyer.
+
+
+static func build() -> Dictionary:
+	var d := _new_def("morrigan", "Morrigan-class Patrol Destroyer", FACTION_MCRN, "escort", 120.0)
+	d.description = "Mass-produced Martian patrol destroyer: part torpedo boat, part frigate. Keel railgun, heavy torpedo sponsons and a dense PDC screen."
+	d.names = ["MCRN Hyperion", "MCRN Kittur", "MCRN Scipio Africanus", "MCRN Barkeith", "MCRN Iapetus", "MCRN Deimos"]
+	d.merge({"max_g": 8.0, "ang_accel": 0.3, "max_ang_vel": 0.5, "rcs_g": 0.4, "armor": 55.0,
+		"structure": 2800.0, "torpedoes": 20, "mass_t": 22000.0, "ecm": 0.7})
+	# Long flat-sided hull with a raked chisel bow (the deck leads, the keel
+	# trails), a raised aft superstructure and a drum-shrouded drive.
+	var ch := 0.2
+	var fwd := [_sec(-60, 18, 2, 9), _sec(-52.5, 22, 24, -2), _sec(-8, 24, 24, -2)]
+	var aft := [_sec(-10, 24, 24, -2), _sec(48, 24, 26, -1), _sec(51, 20, 22, -1)]
+	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 24})
+	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30})
+	var deck := _tier(d, aft, [[-12, 14, 0.5], [-2, 20, 8.0], [40, 20, 8.0], [48, 16, 5.0]], 1.0, "hull2", {"greeble": 10, "chamfer": 0.25})
+	var bridge := _tier(d, deck, [[0, 8, 0.5], [4, 12, 2.4], [16, 12, 2.4], [20, 8, 0.5]], 1.0, "hull3", {"collide": false, "chamfer": 0.3})
+	_strip(d, hull_point(bridge, 1.0, "top", 0.0, 0.3, 0.05), hull_point(bridge, 3.6, "top", 0.0, 0.3, 0.05),
+		Vector3(0, 1, -0.6), 0.15, 7.0, "window")
+	# Livery: orange bow and flank panels, grey chisel face, black lower belt
+	_plate(d, fwd, -60.0, -52.6, "bottom", -0.85, 0.85, 0.3, "hull3", ch)
+	for side in [-1.0, 1.0]:
+		var f := "left" if side < 0 else "right"
+		# Orange bow flanks broken by a grey band, black keel belt; orange
+		# panel blocks aft (Scipio Africanus livery)
+		_plate(d, fwd, -52.4, -16.0, f, -0.12, 0.92, 0.3, "accent", ch)
+		_plate(d, fwd, -16.0, -12.0, f, -0.92, 0.92, 0.3, "hull3", ch)
+		_plate(d, fwd, -50.0, -18.0, f, -0.3, -0.18, 0.3, "hull3", ch)
+		_plate(d, fwd, -46.0, -30.0, f, -0.9, -0.42, 0.34, "hull2", ch)
+		_plate(d, fwd, -52.0, -16.0, "bottom_" + f, -0.9, 0.9, 0.3, "accent", ch)
+		_plate(d, aft, -6.0, -3.0, f, -0.9, 0.9, 0.3, "accent", ch)
+		_plate(d, aft, 30.0, 46.0, f, 0.45, 0.9, 0.3, "accent", ch)
+		_plate(d, aft, 6.0, 30.0, f, 0.2, 0.8, 0.4, "hull2", ch)
+		_plate(d, aft, 8.0, 28.0, f, -0.6, -0.1, 0.3, "accent", ch)
+		_plate(d, deck, 4.0, 14.0, f, -0.4, 0.4, 0.3, "accent", 0.25)
+		_plate(d, deck, 16.0, 38.0, f, -0.8, 0.6, 0.3, "hull3", 0.25)
+		_text(d, "MCRN", hull_point(fwd, -30.0, f, 0.55, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 3.0)
+		_text(d, "512", hull_point(aft, 38.0, f, 0.67, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.4)
+		_text(d, "512", hull_point(fwd, -26.0, f, -0.62, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.0)
+		_windows(d, fwd, -50.0, -12.0, [0.1], 0.5, ch, 1)
+		# Torpedo sponsons along the lower flanks
+		var sp := [_sec(-35, 3, 5, -9, 12.4 * side), _sec(-32, 5, 8, -9, 13.2 * side), _sec(18, 5, 8, -9, 13.2 * side),
+			_sec(22, 3, 5, -9, 12.4 * side)]
+		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
+		_plate(d, sp, -30.0, 16.0, f, -0.7, 0.7, 0.15, "hull3", 0.3)
+		for ty in [-7.4, -10.6]:
+			_box(d, Vector3(13.2 * side, ty, -32.2), Vector3(2.6, 2.2, 0.4), "dark")
+			_tube(d, Vector3(13.2 * side, ty, -32.8))
+	_plate(d, fwd, -58.0, -12.0, "top", -0.9, 0.9, 0.3, "hull3", ch)
+	_plate(d, fwd, -50.0, -12.0, "bottom", -0.9, 0.9, 0.3, "hull2", ch)
+	_band(d, aft, 46.0, 48.0, "accent", 0.3, ch)
+	_mast(d, hull_point(bridge, 12.0, "top", 0.0, 0.3), 5.0, 0.22)
+	_dish(d, hull_point(deck, 30.0, "top", 0.5, 0.25), Vector3(0, 1, 0.3), 1.8)
+	# Drive: armored drum shroud over the bell
+	_bell(d, Vector3(0, -1, 0), [[49.0, 10.4], [51.0, 11.0], [58.0, 11.0], [59.5, 10.2]], "hull2", Basis.IDENTITY, 20)
+	_ring(d, Vector3(0, -1, 0), [[52.5, 11.1], [54.0, 11.1]], "accent", Basis.IDENTITY, 20)
+	_bell(d, Vector3(0, -1, 0), [[56.0, 5.5], [58.0, 6.5], [61.0, 8.0], [63.0, 8.6]], "engine", Basis.IDENTITY, 20)
+	d.drives.append({"pos": Vector3(0, -1, 63.0), "radius": 7.5})
+	# Keel railgun: barrel runs the keel and projects from the foot of the bow
+	_box(d, Vector3(0, -11.0, -62.0), Vector3(1.2, 1.2, 22.0), "metal")
+	_box(d, Vector3(0, -11.0, -72.6), Vector3(1.8, 1.8, 1.2), "metal")
+	_box(d, Vector3(0, -11.0, -53.0), Vector3(3.2, 3.2, 3.0), "hull2")
+	_railgun(d, "keel", Vector3(0, -11.0, -73.5), Vector3.FORWARD, RAIL_KEEL, Vector3(0, -10.0, -6.0), Vector3(3.4, 3.4, 96), 260.0)
+	_rcs_ring(d, fwd, [-46.0], 0.9, ["top", "left", "right"], ch)
+	_rcs_ring(d, aft, [44.0], 1.0, ["top", "bottom", "left", "right"], ch)
+	_light(d, Vector3(-12.6, 4.0, 40.0), "red", 0.8)
+	_light(d, Vector3(12.6, 4.0, 40.0), "green", 0.8)
+	_light(d, hull_point(bridge, 18.0, "top", 0.0, 0.3, 0.4), "white", 0.8)
+	# PDCs: dorsal turret, ventral mount and flank pairs fore and aft
+	_pdc(d, hull_point(deck, 26.0, "top", 0.0, 0.25, 0.4), Vector3.UP)
+	_pdc(d, hull_point(aft, 20.0, "bottom", 0.0, ch, 0.4), Vector3.DOWN)
+	for side in [-1.0, 1.0]:
+		var f := "left" if side < 0 else "right"
+		_pdc(d, hull_point(fwd, -40.0, f, 0.7, ch, 0.4), Vector3(side, 0.35, 0))
+		_pdc(d, hull_point(aft, 34.0, f, -0.1, ch, 0.4), Vector3(side, -0.2, 0))
+	_module(d, "cic", "cic", "CIC", Vector3(0, 4.0, -30.0), Vector3(6.0, 6.0, 10.0), 250.0, false, 20.0)
+	_module(d, "quarters", "compartment", "Crew Quarters", Vector3(0, 2.0, -12.0), Vector3(12.0, 14.0, 14.0), 300.0, false, 15.0)
+	_module(d, "engineering", "compartment", "Engineering", Vector3(0, -3.0, 8.0), Vector3(12.0, 10.0, 12.0), 300.0, false, 20.0)
+	_module(d, "reactor", "reactor", "Fusion Reactor", Vector3(0, 0, 24.0), Vector3(8.0, 9.0, 9.0), 430.0, false, 60.0)
+	_module(d, "drive", "drive", "Epstein Drive", Vector3(0, -1.0, 42.0), Vector3(10.0, 10.0, 12.0), 360.0, false, 60.0)
+	_module(d, "rcs_fore", "rcs", "Fwd Thrusters", Vector3(0, 0, -46.0), Vector3(8.0, 10.0, 6.0), 130.0, true, 15.0)
+	_module(d, "rcs_aft", "rcs", "Aft Thrusters", Vector3(0, 0, 44.0), Vector3(16.0, 18.0, 4.0), 130.0, true, 15.0)
+	_module(d, "sensors", "sensors", "Sensor Array", Vector3(0, 19.0, 12.0), Vector3(8.0, 3.0, 16.0), 120.0, true, 10.0)
+	_module(d, "magazine", "magazine", "Port Torpedo Magazine", Vector3(-11.5, -8.0, -6.0), Vector3(4.0, 7.0, 36.0), 180.0, false, 30.0, true)
+	_module(d, "magazine2", "magazine", "Stbd Torpedo Magazine", Vector3(11.5, -8.0, -6.0), Vector3(4.0, 7.0, 36.0), 180.0, false, 30.0, true)
+	_crew(d, "captain", Vector3(0, 4.5, -28.0))
+	_crew(d, "pilot", Vector3(1.2, 4.0, -33.0))
+	_crew(d, "gunner", Vector3(-1.2, 4.0, -33.0))
+	_crew(d, "engineer", Vector3(0, 1.0, 20.0))
+	_crew(d, "engineer", Vector3(2.0, -2.0, 10.0))
+	_crew(d, "crew", Vector3(-2.0, 3.0, -12.0))
+	_crew(d, "crew", Vector3(2.0, -3.0, 4.0))
+	_crew(d, "crew", Vector3(0, 12.0, 12.0))
+	return d

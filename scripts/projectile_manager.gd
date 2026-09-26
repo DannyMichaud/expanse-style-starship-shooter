@@ -202,7 +202,7 @@ func step(dt: float) -> void:
 						battle.effects.impact_scar(o, h.point, h.dir, h.normal, h.box,
 							clampf(o.length * 0.03, 2.0, 9.0) * (1.0 if penetrated else 0.7), 1.0 if penetrated else 0.0)
 						battle.effects.explosion(wp, maxf(6.0, o.length * 0.06), Color(0.8, 0.9, 1.0), true, 0.6)
-						battle.effects.debris(wp, o.velocity, 6, 0.8, o.faction)
+						battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
 						battle.on_kinetic_hit(o, shooter, rep, true)
 					else:
 						var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)

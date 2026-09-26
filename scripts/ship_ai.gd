@@ -56,15 +56,27 @@ func update(dt: float) -> void:
 		ship.ctl_steer = true
 	else:
 		Pilot.fly_to(ship, tpos, tvel, max_speed, g_limit, 400.0, gun_face)
+	if order.get("type", "formation") != "withdraw" and _turret_needs_coast():
+		ship.ctl_burn_g = 0.0
 	_apply_jink(dt)
 	_gunnery(gun_face)
 
 
+## Coast-only turrets can't slew under thrust: cut the drive while one that
+## is nearly charged still has to swing onto its target.
+func _turret_needs_coast() -> bool:
+	for r in ship.railguns:
+		if r.coast_only and r.cmd_dir != Vector3.ZERO and r.charge > 0.7 and r.operational() \
+				and r.aim_error(r.cmd_dir) > 0.01:
+			return true
+	return false
+
+
 func _select_target() -> void:
 	var t: Ship = order.get("target")
-	if t == null or t.is_out():
+	if t == null or t.gone():
 		t = commander.priority_target if commander else null
-	if t == null or t.is_out():
+	if t == null or t.gone():
 		var best := INF
 		for s in ship.battle.index.enemies_of(ship.faction_id):
 			var o: Ship = s
@@ -98,7 +110,7 @@ func _movement_goal() -> Dictionary:
 			return {"pos": goal, "vel": fc.enemy_velocity, "speed": float(order.get("speed", 500.0)), "urgency": 1.0}
 		"standoff":
 			var t: Ship = order.get("target")
-			if t == null or t.is_out():
+			if t == null or t.gone():
 				t = ship.target
 			if t == null:
 				return {"pos": ship.position, "vel": ship.velocity, "speed": 0.0, "urgency": 0.0}
@@ -119,7 +131,7 @@ func _movement_goal() -> Dictionary:
 			return {"pos": goal, "vel": p.velocity, "speed": 800.0, "urgency": clampf(d / 3000.0, 0.0, 1.0)}
 		"flank":
 			var t: Ship = order.get("target")
-			if t == null or t.is_out():
+			if t == null or t.gone():
 				t = ship.target
 			if t == null:
 				return {"pos": ship.position, "vel": ship.velocity, "speed": 0.0, "urgency": 0.0}
@@ -190,7 +202,7 @@ func _turret_target(r: Railgun) -> Ship:
 	var pt := ship.target
 	var mp := r.muzzle_world()
 	var inv := ship.global_basis.inverse()
-	if pt != null and not pt.is_out():
+	if pt != null and not pt.gone():
 		var rel := pt.position - mp
 		if r.turret_can_engage(inv * rel.normalized(), rel.length()):
 			return pt

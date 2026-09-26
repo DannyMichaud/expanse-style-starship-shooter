@@ -6,6 +6,7 @@ extends RefCounted
 const KEEL_GIMBAL := 0.045       # rad (~2.6°) of fine-aim for keel guns
 const TURRET_ARC_COS := -0.1     # turrets cover slightly more than their hemisphere
 const TURRET_TRAVERSE := 0.4     # rad/s
+const COAST_G := 0.05            # drive thrust that locks a coast-only turret
 
 var ship: Ship
 var kind: String
@@ -20,6 +21,7 @@ var max_range: float
 var charge := 1.0
 var aim_local := Vector3.FORWARD
 var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
+var coast_only := false          # can't traverse under thrust (underpowered mounts)
 var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var shots := 0
@@ -38,7 +40,8 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	max_range = d.range
 	charge = randf_range(0.6, 1.0)
 	if kind == "turret":
-		_rig = TurretRig.new("rail", ship.faction, mount_pos, normal, d.scale)
+		_rig = TurretRig.new("rail", ship.def.livery, mount_pos, normal, d.scale)
+		coast_only = ship.def.get("turrets_coast_only", false)
 		ship.add_child(_rig.yaw)
 		_mount_basis = ShipBuilder.mount_basis(normal)
 		aim_local = -_mount_basis.z
@@ -46,6 +49,11 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 
 func operational() -> bool:
 	return module.functional() and ship.alive and not ship.derelict
+
+
+## A coast-only turret is frozen on its bearing while the drive is lit.
+func slew_locked() -> bool:
+	return coast_only and ship.drive_g > COAST_G
 
 
 func ready_to_fire() -> bool:
@@ -59,7 +67,7 @@ func update(dt: float) -> void:
 	var gf := ship.station_factor("gunner")
 	if p > 0.0 and gf > 0.0 and charge < 1.0:
 		charge = minf(1.0, charge + dt / reload * p * module.efficiency() * (0.5 + 0.5 * gf))
-	if kind == "turret":
+	if kind == "turret" and not slew_locked():
 		var desired := -_mount_basis.z
 		if cmd_dir != Vector3.ZERO:
 			desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * cmd_dir, normal, TURRET_ARC_COS)
@@ -116,4 +124,5 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 		ship.battle.controller.add_shake(0.25)
 	charge = 0.0
 	shots += 1
+	ship.reveal()
 	return true

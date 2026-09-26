@@ -9,6 +9,7 @@ extends RefCounted
 const CELL := 2000.0
 
 var live: Array = [[], []]      # per faction: ships still in the fight (not is_out)
+var seen: Array = [[], []]      # per faction: its live ships the other side can see
 var alive: Array = [[], []]     # per faction: ships not destroyed (derelicts included)
 var max_radius := 0.0           # largest hull radius among alive ships
 var max_speed := 0.0            # fastest alive ship (m/s)
@@ -19,8 +20,9 @@ static func cell_of(p: Vector3, size: float) -> Vector3i:
 	return Vector3i(floori(p.x / size), floori(p.y / size), floori(p.z / size))
 
 
-func rebuild(ships: Array) -> void:
+func rebuild(ships: Array, now: float) -> void:
 	live = [[], []]
+	seen = [[], []]
 	alive = [[], []]
 	max_radius = 0.0
 	max_speed = 0.0
@@ -39,17 +41,33 @@ func rebuild(ships: Array) -> void:
 			_cells[c].append(o)
 		else:
 			_cells[c] = [o]
+	for f in 2:
+		for o: Ship in live[f]:
+			o.hidden = o.stealth_range > 0.0 and now >= o.revealed_until and not _enemy_near(o)
+			if not o.hidden:
+				seen[f].append(o)
 
 
+## Whether an enemy still in the fight is within `ship`'s stealth range (a
+## straight scan: the range spans too many grid cells for `near`).
+func _enemy_near(ship: Ship) -> bool:
+	var r2 := ship.stealth_range * ship.stealth_range
+	for o: Ship in live[1 - ship.faction_id]:
+		if o.position.distance_squared_to(ship.position) < r2:
+			return true
+	return false
+
+
+## Enemies of a faction still in the fight that it can see.
 func enemies_of(faction_id: int) -> Array:
-	return live[1 - faction_id]
+	return seen[1 - faction_id]
 
 
-## Whether any enemy still in the fight (only railgun-armed ones if
+## Whether any visible enemy still in the fight (only railgun-armed ones if
 ## `railgun_armed`) is within `r` of `p`.
 func enemy_within(faction_id: int, p: Vector3, r: float, railgun_armed := false) -> bool:
 	var r2 := r * r
-	for o: Ship in live[1 - faction_id]:
+	for o: Ship in seen[1 - faction_id]:
 		if o.position.distance_squared_to(p) < r2 and not (railgun_armed and o.railguns.is_empty()):
 			return true
 	return false

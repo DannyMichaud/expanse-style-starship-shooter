@@ -473,7 +473,7 @@ func _select(id: String) -> void:
 	var t := ""
 	t += "[color=#8c96a0]EXAMPLES[/color]\n%s\n\n" % ", ".join(PackedStringArray(def.names))
 	t += "%s\n\n" % def.description
-	t += "[color=#%s]%s[/color]\n\n" % [hc, ShipDefs.ROLE_HINT.get(def.role, "")]
+	t += "[color=#%s]%s[/color]\n\n" % [hc, ShipDefs.role_hint(def)]
 	t += "[color=#8c96a0]SPECIFICATIONS[/color]\n"
 	t += "[table=2]"
 	for row in [

@@ -1,0 +1,135 @@
+extends ShipDefs
+## MCRN Corvette-class light frigate (Tachi / Rocinante).
+
+
+static func build() -> Dictionary:
+	var d := _new_def("corvette", "Corvette-class Light Frigate", FACTION_MCRN, "strike", 46.0)
+	d.description = "Fast-attack light frigate with a keel-mounted railgun and PDC outriggers. Brutally agile — the same class as the Tachi, later known as the Rocinante."
+	d.names = ["MCRN Tachi", "MCRN Hecate", "MCRN Serrano", "MCRN Kestrel", "MCRN Sabre", "MCRN Raptor"]
+	d.merge({"max_g": 12.0, "ang_accel": 0.9, "max_ang_vel": 1.1, "rcs_g": 0.8, "armor": 32.0,
+		"structure": 900.0, "torpedoes": 12, "mass_t": 1500.0, "ecm": 0.8})
+	# Octagonal hull in four stepped sections: a faceted prow, the armored
+	# shoulders carrying the PDC outriggers, a machinery waist and the boxy
+	# engineering skirt over a squat drive bell.
+	var ch := 0.58
+	var fwd := [
+		_sec(-22.0, 4.8, 4.0, -0.3), _sec(-19.6, 8.6, 7.4, -0.1), _sec(-14.0, 11.2, 9.9), _sec(-8.0, 11.8, 10.6),
+	]
+	var sh := [_sec(-8.4, 11.8, 10.6), _sec(-7.2, 12.0, 11.6), _sec(2.6, 12.0, 11.6), _sec(3.6, 11.0, 10.6)]
+	var waist := [_sec(3.4, 10.4, 10.0), _sec(12.2, 10.4, 10.0)]
+	var skirt := [_sec(11.9, 11.0, 10.6), _sec(12.8, 12.6, 12.2), _sec(19.4, 12.6, 12.2), _sec(20.6, 10.4, 10.0)]
+	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 10})
+	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": ch})
+	_loft(d, waist, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 34})
+	_loft(d, skirt, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 8})
+	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
+	# Prow: black decks framed by orange on the outer facets and nose rim
+	_band(d, fwd, -22.0, -21.2, "accent", 0.12, ch)
+	for f in diag:
+		_plate(d, fwd, -21.2, -8.6, f, -0.1, 0.94, 0.16, "accent", ch)
+		_plate(d, fwd, -20.6, -8.6, f, -0.94, -0.12, 0.16, "hull2", ch)
+		_plate(d, fwd, -15.5, -12.5, f, 0.1, 0.8, 0.24, "hull2", ch)
+	for f in ["top", "bottom", "left", "right"]:
+		_plate(d, fwd, -20.5, -8.8, f, -0.8, 0.8, 0.2, "hull2", ch)
+	for f in ["left", "right"]:
+		_plate(d, fwd, -20.8, -8.6, f, -0.28, 0.28, 0.28, "accent", ch)
+	for f in ["top", "bottom"]:
+		_plate(d, fwd, -18.0, -12.8, f, -0.5, 0.5, 0.3, "hull3", ch)
+	_hatch(d, hull_point(fwd, -10.6, "top", 0.0, ch, 0.2), Vector3.UP, 2.4, 2.2, 0.3)
+	_tier(d, fwd, [[-20.4, 1.8, 0.2], [-19.4, 2.6, 0.7], [-15.4, 2.8, 0.7], [-14.6, 2.0, 0.2]], 1.0, "hull3",
+		{"collide": false, "chamfer": 0.3})
+	_box(d, Vector3(0, -0.3, -22.1), Vector3(2.2, 1.4, 0.4), "dark")
+	# Sensor masts off the nose and a dorsal cable run back to the shoulders
+	_plate(d, fwd, -21.0, -8.8, "top_left", -0.55, -0.25, 0.6, "hull2", ch)
+	_box(d, Vector3(-1.6, 1.2, -22.4), Vector3(0.8, 0.8, 1.4), "hull2")
+	_box(d, Vector3(-1.6, 1.2, -25.4), Vector3(0.26, 0.26, 5.0), "metal")
+	_box(d, Vector3(-1.6, 1.2, -26.6), Vector3(1.2, 0.14, 0.14), "metal")
+	_box(d, Vector3(1.6, 1.1, -22.3), Vector3(0.7, 0.7, 1.2), "hull2")
+	_box(d, Vector3(1.6, 1.1, -24.2), Vector3(0.22, 0.22, 3.4), "metal")
+	# Shoulders: grey chevron glacis, black deck with MCRN lettering, orange
+	# armor pads on the flanks carrying the PDC outriggers
+	for f in diag:
+		_plate(d, sh, -6.6, 2.4, f, -0.92, 0.92, 0.18, "hull2", ch)
+		_plate(d, sh, -6.6, -4.2, f, -0.92, 0.92, 0.26, "hull3", ch)
+	for f in ["top", "bottom"]:
+		_plate(d, sh, -6.5, 2.3, f, -0.9, 0.9, 0.18, "hull2", ch)
+	_plate(d, sh, -7.6, -6.6, "top", -0.9, 0.9, 0.3, "hull3", ch)
+	var letters := "MCRN"
+	for i in letters.length():
+		_text(d, letters[i], hull_point(sh, -4.6 + i * 1.9, "top", 0.0, ch, 0.08), Vector3.UP, Vector3.FORWARD, 1.35)
+	for side in [-1.0, 1.0]:
+		_text(d, "158", hull_point(sh, -2.0, "top", 0.72 * side, ch, 0.08), Vector3.UP, Vector3(side, 0, 0), 0.7)
+		var pad := [_sec(-7.6, 0.6, 5.6, 0, 5.9 * side), _sec(-6.4, 1.6, 7.6, 0, 6.3 * side),
+			_sec(1.8, 1.6, 7.6, 0, 6.3 * side), _sec(3.0, 0.6, 5.6, 0, 5.9 * side)]
+		_loft(d, pad, "accent", Transform3D.IDENTITY, {"chamfer": 0.3, "collide": false})
+		var f := "left" if side < 0 else "right"
+		_plate(d, pad, -5.0, 0.4, f, -0.75, 0.75, 0.12, "hull2", 0.3)
+		_text(d, "NAVY", hull_point(pad, -0.5, f, 0.0, 0.3, 0.06), Vector3(side, 0, 0), Vector3.UP, 0.8)
+	# Waist: machinery bay with orange side panels and the lower airlock
+	for f in ["left", "right"]:
+		_plate(d, waist, 4.2, 11.4, f, -0.8, 0.8, 0.2, "accent", ch)
+		_plate(d, waist, 6.0, 9.0, f, -0.5, 0.5, 0.3, "hull2", ch)
+	_plate(d, waist, 3.8, 6.6, "top", -0.4, 0.4, 0.2, "accent", ch)
+	_plate(d, waist, 7.0, 11.8, "top", -0.7, 0.7, 0.4, "hull3", ch)
+	_hatch(d, hull_point(waist, 7.5, "bottom", 0.0, ch, 0.12), Vector3.DOWN, 2.6, 2.2, 0.3)
+	for f in diag:
+		_plate(d, waist, 4.0, 11.6, f, -0.3, 0.3, 0.7, "metal", ch)
+		var tp := hull_point(waist, 7.4, f, 0.75, ch, 0.9)
+		_bell(d, tp, [[-3.2, 0.5], [-2.9, 0.62], [2.9, 0.62], [3.2, 0.5]], "accent", Basis.IDENTITY, 10)
+	# Engineering skirt: black block with an orange spine stripe
+	for f in ["top", "bottom", "left", "right"]:
+		_plate(d, skirt, 13.4, 18.8, f, -0.85, 0.85, 0.16, "hull2", ch)
+		_plate(d, skirt, 12.9, 19.3, f, -0.3, 0.3, 0.24, "accent", ch)
+	_band(d, skirt, 12.8, 13.3, "hull3", 0.14, ch)
+	_band(d, skirt, 18.9, 19.4, "hull3", 0.14, ch)
+	# Drive: banded Epstein bell hung from the skirt on struts
+	_bell(d, Vector3.ZERO, [[20.2, 4.4], [20.7, 3.4]], "hull2", Basis.IDENTITY, 16)
+	_bell(d, Vector3.ZERO, [[20.8, 2.7], [21.4, 3.0], [22.2, 3.5], [23.2, 4.2], [24.3, 4.8]], "engine", Basis.IDENTITY, 24)
+	for rz in [[21.6, 3.12], [22.6, 3.8], [23.6, 4.45]]:
+		_ring(d, Vector3.ZERO, [[rz[0] - 0.22, rz[1] + 0.06], [rz[0] + 0.22, rz[1] + 0.14]], "metal", Basis.IDENTITY, 24)
+	_ring(d, Vector3.ZERO, [[24.1, 4.78], [24.4, 4.92]], "metal", Basis.IDENTITY, 24)
+	for rr in [0.9, 1.6, 2.3]:
+		_ring(d, Vector3.ZERO, [[20.86, rr], [20.9, rr + 0.3]], "metal", Basis.IDENTITY, 20)
+	for i in 8:
+		var a := TAU * (i + 0.5) / 8.0
+		var dir := Vector3(cos(a), sin(a), 0)
+		_strip(d, dir * 4.8 + Vector3(0, 0, 20.4), dir * 3.4 + Vector3(0, 0, 22.4), dir, 0.3, 0.35, "metal")
+	d.drives.append({"pos": Vector3(0, 0, 24.3), "radius": 4.0})
+	# Keel railgun: runs the length of the keel and fires from under the nose
+	_bell(d, Vector3(0, -1.3, -22.0), [[-0.9, 0.55], [0.4, 0.62]], "metal", Basis.IDENTITY, 10)
+	_railgun(d, "keel", Vector3(0, -1.3, -23.0), Vector3.FORWARD, RAIL_LIGHT, Vector3(0, -2.4, -9.5), Vector3(1.8, 1.8, 26), 140.0)
+	# PDCs: nose pair, shoulder outriggers, dorsal and ventral waist mounts
+	for side in [-1.0, 1.0]:
+		_box(d, Vector3(5.6 * side, 0.3, -16.0), Vector3(1.0, 1.4, 1.6), "hull2")
+		_pdc(d, Vector3(6.3 * side, 0.3, -16.0), Vector3(side, 0.25, 0))
+		_box(d, Vector3(7.8 * side, 0.0, -3.0), Vector3(2.2, 1.2, 1.8), "hull2", true)
+		_box(d, Vector3(7.3 * side, 0.0, -3.0), Vector3(1.0, 2.6, 1.0), "hull3")
+		_pdc(d, Vector3(9.2 * side, 0.0, -3.0), Vector3(side, 0, 0))
+		_light(d, Vector3(8.0 * side, 0.9, -2.0), "red" if side < 0 else "green", 0.3)
+	for sy in [1.0, -1.0]:
+		_box(d, Vector3(0, 5.1 * sy, 8.5), Vector3(1.4, 1.6, 1.6), "hull2")
+		_pdc(d, Vector3(0, 6.0 * sy, 8.5), Vector3(0, sy, 0))
+	# Torpedo tubes in the shoulder glacis
+	for side in [-1.0, 1.0]:
+		_box(d, Vector3(3.3 * side, 3.9, -7.7), Vector3(1.3, 1.3, 0.6), "dark")
+		_tube(d, Vector3(3.3 * side, 3.9, -8.2))
+	# Control thrusters, lights
+	_rcs_ring(d, fwd, [-19.5], 0.35, ["top", "bottom", "left", "right"], ch)
+	_rcs_ring(d, skirt, [14.2], 0.45, ["top", "bottom", "left", "right"], ch)
+	_light(d, hull_point(skirt, 18.0, "top", 0.0, ch, 0.3), "white", 0.3)
+	# Modules
+	_module(d, "cic", "cic", "Ops Deck", Vector3(0, 1.0, -14.0), Vector3(4.0, 4.0, 7.0), 120.0, false, 20.0)
+	_module(d, "quarters", "compartment", "Crew Deck", Vector3(0, -0.8, -2.5), Vector3(6.0, 5.4, 7.0), 150.0, false, 15.0)
+	_module(d, "shop", "compartment", "Machine Shop", Vector3(0, -0.5, 5.4), Vector3(5.6, 6.0, 4.6), 150.0, false, 20.0)
+	_module(d, "reactor", "reactor", "Fusion Reactor", Vector3(0, 0.2, 9.8), Vector3(5.0, 5.2, 4.4), 160.0, false, 60.0)
+	_module(d, "drive", "drive", "Epstein Drive", Vector3(0, 0, 16.6), Vector3(5.4, 6.0, 5.0), 180.0, false, 60.0)
+	_module(d, "rcs_fore", "rcs", "Fwd Thrusters", Vector3(0, 0, -19.5), Vector3(4.0, 4.0, 3.0), 70.0, true, 15.0)
+	_module(d, "rcs_aft", "rcs", "Aft Thrusters", Vector3(0, 0, 14.2), Vector3(8.0, 10.0, 2.5), 70.0, true, 15.0)
+	_module(d, "sensors", "sensors", "Sensor Mast", Vector3(-1.8, 1.6, -21.0), Vector3(1.8, 1.8, 9.0), 60.0, true, 10.0)
+	_module(d, "magazine", "magazine", "Torpedo Magazine", Vector3(0, 3.0, -5.5), Vector3(5.0, 2.6, 6.0), 100.0, false, 30.0, true)
+	_crew(d, "captain", Vector3(0, 1.4, -12.5))
+	_crew(d, "pilot", Vector3(0.8, 1.2, -15.8))
+	_crew(d, "gunner", Vector3(-0.8, 1.2, -14.2))
+	_crew(d, "engineer", Vector3(0.8, 0.5, 8.0))
+	_crew(d, "crew", Vector3(-1.0, -1.0, 4.6))
+	return d

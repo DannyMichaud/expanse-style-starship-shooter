@@ -8,6 +8,8 @@ const G := 9.81
 const STATIONS := ["pilot", "gunner", "captain"]
 const REPLACE_DELAY := 6.0
 const THREAT_PERIOD := 0.2   # s between torpedo threat scans
+const REVEAL_TIME := 10.0    # s a stealth ship stays tracked after firing or being hit
+const REVEAL_PDC := 3.0      # s after a PDC burst (short, low-signature fire)
 const REPAIR_PERIOD := 0.5   # s between damage-control ticks
 const RAY_MISS := Vector2(-1, -1)
 const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
@@ -29,6 +31,7 @@ var ang_vel := Vector3.ZERO
 var prev_position := Vector3.ZERO
 var accel := Vector3.ZERO
 var g_load := 0.0
+var drive_g := 0.0               # main-drive thrust this tick
 
 # --- Control inputs (set by ShipAI / PlayerController before step)
 var ctl_burn_g := 0.0
@@ -87,6 +90,9 @@ var max_g_stress := 0.0          # worst g-stress among living crew, as of the l
 var _threat_timer := 0.0
 var _repair_timer := 0.0
 var last_damage_time := -100.0
+var stealth_range := 0.0          # enemies farther than this can't see us (0 = always seen)
+var revealed_until := -100.0      # battle time until which firing or hits give us away
+var hidden := false               # set by ShipIndex each tick: no enemy can see us
 
 # --- Visuals
 var hull_mesh: MeshInstance3D
@@ -122,6 +128,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	structure_max = def.structure
 	structure = structure_max
 	torpedoes_max = def.torpedoes
+	stealth_range = def.get("stealth_range", 0.0)
 	torpedoes_left = torpedoes_max
 	crew_radius = 1.0 + length * 0.004
 
@@ -421,6 +428,7 @@ func _update_translation(dt: float) -> void:
 	position += velocity * dt
 	accel = a
 	g_load = a.length() / G
+	drive_g = burn / G
 	_throttle_vis = lerpf(_throttle_vis, burn / maxf(max_accel, 0.01), minf(1.0, dt * 6.0))
 
 
@@ -508,6 +516,7 @@ func launch_torpedo(tgt: Ship) -> bool:
 			var wp: Vector3 = global_transform * tb.pos
 			var wd: Vector3 = global_basis * tb.dir
 			battle.spawn_torpedo(self, tgt, wp, velocity + wd * 60.0)
+			reveal()
 			return true
 	return false
 
@@ -724,10 +733,21 @@ func proximity(p0: Vector3, p1: Vector3) -> Array:
 	return [best, best_p]
 
 
+## Nothing for the enemy to aim at: out of the fight or hidden from them.
+func gone() -> bool:
+	return hidden or is_out()
+
+
+## Firing or being hit gives a stealth ship's position away for a while.
+func reveal(secs := REVEAL_TIME) -> void:
+	revealed_until = maxf(revealed_until, battle.time + secs)
+
+
 func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship) -> Array:
 	if not alive:
 		return []
 	last_damage_time = battle.time
+	reveal()
 	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
 	_after_damage(source)
 	return rep
@@ -737,6 +757,7 @@ func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: S
 	if not alive:
 		return []
 	last_damage_time = battle.time
+	reveal()
 	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
 	_after_damage(source)
 	return rep

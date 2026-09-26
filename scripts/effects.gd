@@ -292,12 +292,12 @@ func muzzle_flash(pos: Vector3, dir: Vector3, size: float, color: Color) -> void
 	_items.append([s, 0.0, 0.35, "fade", {"mat": s.material_override, "color": color, "light": l}])
 
 
-func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, faction: String) -> void:
+func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, livery: String) -> void:
 	for i in count:
 		if _items.size() > MAX_ACTIVE:
 			return
 		var mi := MeshInstance3D.new()
-		mi.mesh = _debris_mesh(faction)
+		mi.mesh = _debris_mesh(livery)
 		mi.position = pos
 		var s := size * randf_range(0.4, 1.6)
 		mi.scale = Vector3(s * randf_range(0.5, 2.0), s * randf_range(0.2, 0.6), s * randf_range(0.5, 2.0))
@@ -312,7 +312,7 @@ func wreck_chunks(ship: Ship, count: int) -> void:
 	var size := ship.length * 0.18
 	for i in count:
 		var mi := MeshInstance3D.new()
-		mi.mesh = _debris_mesh(ship.faction)
+		mi.mesh = _debris_mesh(ship.def.livery)
 		mi.position = ship.global_position + ship.global_basis * Vector3(randf_range(-0.1, 0.1), randf_range(-0.1, 0.1), randf_range(-0.45, 0.45)) * ship.length
 		mi.scale = Vector3(size * randf_range(0.3, 0.9), size * randf_range(0.3, 0.9), size * randf_range(0.6, 1.8))
 		mi.basis = Basis.from_euler(Vector3(randf() * TAU, randf() * TAU, randf() * TAU)).scaled(mi.scale)
@@ -428,13 +428,13 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	_trail_mesh.surface_add_vertex(b0)
 
 
-func _debris_mesh(faction: String) -> Mesh:
-	if _debris_meshes.has(faction):
-		return _debris_meshes[faction]
+func _debris_mesh(livery: String) -> Mesh:
+	if _debris_meshes.has(livery):
+		return _debris_meshes[livery]
 	var bm := BoxMesh.new()
 	bm.size = Vector3.ONE
-	bm.material = ShipBuilder.material(faction, "hull2")
-	_debris_meshes[faction] = bm
+	bm.material = ShipBuilder.material(livery, "hull2")
+	_debris_meshes[livery] = bm
 	return bm
 
 

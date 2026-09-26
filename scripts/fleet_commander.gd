@@ -67,7 +67,7 @@ func own_ships() -> Array:
 func enemy_ships() -> Array:
 	var out: Array = []
 	for s in battle.ships:
-		if s.faction_id != faction_id and not s.is_out():
+		if s.faction_id != faction_id and not s.gone():
 			out.append(s)
 	return out
 
@@ -161,7 +161,7 @@ func _choose_targets(own: Array, enemies: Array) -> void:
 			cur_score = score
 	# Hold a focus target for a while so the fleet doesn't dither between two
 	# similar targets; switch early only when it is gone or clearly worse.
-	var lost := priority_target == null or priority_target.is_out()
+	var lost := priority_target == null or priority_target.gone()
 	var dwell_ok: bool = battle.time - _priority_since > 25.0
 	if lost or (dwell_ok and best_score > cur_score * 1.35) or best_score > cur_score * 2.5:
 		if best != priority_target and best != null:
@@ -283,7 +283,9 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 			else:
 				var sgn := _flank_flip * (1.0 if strike_i % 2 == 0 else -1.0)
 				var side := (fr.x * sgn + fr.y * 0.35 * (1.0 if strike_i % 3 == 0 else -1.0)).normalized()
-				o = {"type": "flank", "target": tgt, "side": side, "range": strike_range,
+				# Stealth ships keep just outside the range enemies can see them at.
+				var rng := maxf(strike_range, ship.stealth_range * 1.15)
+				o = {"type": "flank", "target": tgt, "side": side, "range": rng,
 					"label": "Flanking run on %s (%s)" % [_nm(tgt), "starboard" if sgn > 0 else "port"]}
 			strike_i += 1
 		# Ships whose order is about movement (screen, formation, withdraw)
@@ -313,7 +315,7 @@ func _nm(s: Ship) -> String:
 
 ## A time-on-target salvo on `tgt` from the task group assigned to it.
 func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
-	if tgt == null or tgt.is_out():
+	if tgt == null or tgt.gone():
 		return
 	var defense := float(tgt.functional_pdc_count())
 	for e in enemies:

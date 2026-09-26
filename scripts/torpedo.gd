@@ -19,6 +19,7 @@ const JINK_FRAC := 0.35
 const ECM_RANGE := 16000.0       # the target's jamming works on the seeker inside this range
 const BURN_THROUGH := 1500.0     # closer than this the seeker burns through the jamming
 const ECM_BREAK_RATE := 0.06     # chance per second of a broken lock at ECM strength 1
+const STEALTH_SEEK := 5000.0     # the seeker only finds a hidden (stealth) target inside this range
 
 var battle: Node
 var shooter: Ship
@@ -177,13 +178,16 @@ func _guidance() -> Vector3:
 	return a
 
 
-## Seeker vs. the target's jamming. A broken lock leaves the torpedo coasting
-## (drive cut, no jinking) until it reacquires a couple of seconds later.
+## Seeker vs. the target's jamming and stealth. A broken lock leaves the
+## torpedo coasting (drive cut, no jinking) until it reacquires a couple of
+## seconds later; a hidden target is only found close in.
 func _seeker_locked(dt: float) -> bool:
 	if lost_lock > 0.0:
 		lost_lock -= dt
 		return false
 	var d := position.distance_to(target.position)
+	if target.hidden and d > STEALTH_SEEK:
+		return false
 	if d < ECM_RANGE and d > BURN_THROUGH and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
 		lost_lock = randf_range(1.5, 3.5)
 		if not _spoofed:   # stats count torpedoes, not individual lock breaks
@@ -234,7 +238,7 @@ func _detonate(o: Ship, local_point: Vector3) -> void:
 	var wp := o.global_transform * local_point
 	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter)
 	battle.effects.explosion(wp, 45.0, Color(1.0, 0.75, 0.45), true, 1.6)
-	battle.effects.debris(wp, o.velocity, 10, 1.2, o.faction)
+	battle.effects.debris(wp, o.velocity, 10, 1.2, o.def.livery)
 	if o.alive:
 		var n := Vector3(local_point.x, local_point.y, 0.0)
 		battle.effects.vent(o, local_point, n.normalized() if n.length() > 0.1 else Vector3.UP, 25.0)
