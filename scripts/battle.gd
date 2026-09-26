@@ -39,6 +39,7 @@ var player_autopilot := false
 var controller: PlayerController
 var camera: Camera3D
 var director: ObserverCamera
+var index := ShipIndex.new()     # per-tick proximity snapshot of the fleets
 var observer := false            # camera follows the action instead of one ship
 var _autopilot_before_observer := false
 var hud: Hud
@@ -170,7 +171,7 @@ func _spawn_fleets() -> void:
 				var s := Ship.new()
 				s.setup(def, ShipDefs.ship_name(def, k), self)
 				add_child(s)
-				var off: Vector3 = entry[1] + SQUADRON_OFFSETS[sq]
+				var off: Vector3 = entry[1] + squadron_offset(sq)
 				s.position = origin + fb * Vector3(off.x, off.y, -off.z)
 				s.prev_position = s.position
 				s.global_basis = fb
@@ -190,21 +191,34 @@ func _spawn_fleets() -> void:
 		s.ai.commander = commanders[s.faction_id]
 
 
+## Squadron k's slot offset: the fixed layout first, then rings further out
+## for very large fleets.
+static func squadron_offset(k: int) -> Vector3:
+	if k < SQUADRON_OFFSETS.size():
+		return SQUADRON_OFFSETS[k]
+	var j := k - SQUADRON_OFFSETS.size()
+	var a := TAU * (j % 8 + 0.5) / 8.0
+	return Vector3(cos(a) * 18000.0, sin(a) * 10000.0, 9000.0 + 3000.0 * (j / 8))
+
+
 func _physics_process(dt: float) -> void:
 	time += dt
-	var pt := Time.get_ticks_usec() if autotest else 0
+	var t0 := Prof.begin()
+	index.rebuild(ships)
+	var pt := Prof.end(&"index", t0)
 	for c in commanders:
 		c.update(dt)
 	controller.control(dt)
+	pt = Prof.end(&"cmd", pt)
 	for s in ships:
 		if s.is_player and not player_autopilot:
 			continue
 		if not s.is_out():
 			s.ai.update(dt)
-	pt = _prof("ai", pt)
+	pt = Prof.end(&"ai", pt)
 	for s in ships:
 		s.step(dt)
-	pt = _prof("ships", pt)
+	pt = Prof.end(&"ships", pt)
 	var i := 0
 	while i < torpedoes.size():
 		var t := torpedoes[i]
@@ -216,15 +230,14 @@ func _physics_process(dt: float) -> void:
 		i += 1
 	while not _dead_torps.is_empty() and _dead_torps[0][1] < time:
 		_dead_torps.pop_front()[0].queue_free()
-	pt = _prof("torps", pt)
+	pt = Prof.end(&"torps", pt)
 	projectiles.step(dt)
-	pt = _prof("proj", pt)
-	projectiles.render()
-	pt = _prof("tracers", pt)
+	pt = Prof.end(&"proj", pt)
 	effects.step(dt)
-	pt = _prof("fx", pt)
+	pt = Prof.end(&"fx", pt)
 	_update_audio()
 	_check_end()
+	Prof.end(&"tick", t0)
 	if autotest:
 		autotest.tick()
 
@@ -462,7 +475,3 @@ func _check_end() -> void:
 func _fmt_time(t: float) -> String:
 	return "%d:%02d" % [int(t) / 60, int(t) % 60]
 
-
-## Per-stage physics timing hook (autotest only); returns the next stage start.
-func _prof(stage: String, t0: int) -> int:
-	return autotest.prof(stage, t0) if autotest else 0

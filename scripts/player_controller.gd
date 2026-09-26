@@ -293,7 +293,9 @@ func _target_under_crosshair() -> void:
 
 func _process(dt: float) -> void:
 	if camera != null:
+		var pt := Prof.begin()
 		update_camera(dt)
+		Prof.end(&"frame.camera", pt)
 
 
 ## Chase camera, updated every rendered frame from interpolated ship

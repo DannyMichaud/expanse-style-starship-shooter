@@ -181,10 +181,8 @@ func _seeker_locked(dt: float) -> bool:
 func _reacquire() -> Ship:
 	var best: Ship = null
 	var best_d := 40000.0
-	for s in battle.ships:
+	for s in battle.index.enemies_of(faction_id):
 		var o: Ship = s
-		if o.faction_id == faction_id or o.is_out():
-			continue
 		var d := o.position.distance_to(position)
 		if d < best_d:
 			best_d = d
@@ -193,7 +191,13 @@ func _reacquire() -> Ship:
 
 
 func _check_hits() -> void:
-	for s in battle.ships:
+	# Candidates from the tick-start index: widen its radius by how far ships
+	# (and this torpedo) can have moved since, and by the largest reach below.
+	var index: ShipIndex = battle.index
+	var dt := get_physics_process_delta_time()
+	var seg := (position - prev_position).length() + index.max_speed * dt
+	var r := index.max_radius + PROX + (velocity.length() + index.max_speed) * 0.02 + seg + index.max_speed * dt
+	for s in index.near(position, r):
 		var o: Ship = s
 		if o.faction_id == faction_id or not o.alive:
 			continue

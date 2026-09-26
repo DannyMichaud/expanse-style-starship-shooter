@@ -1,7 +1,9 @@
 class_name ProjectileManager
 extends Node3D
 ## Data-oriented pool for PDC rounds and railgun slugs: packed arrays,
-## swept-segment hit tests against ships/torpedoes, MultiMesh tracers.
+## swept-segment hit tests against ships/torpedoes, and GPU-flown MultiMesh
+## tracers (shaders/tracer.gdshader): a round's tracer slot is written when it
+## is fired and freed when it is removed, never per tick.
 
 const KIND_PDC := 0
 const KIND_RAIL := 1
@@ -29,38 +31,76 @@ var dmg := PackedFloat32Array()
 var src: Array = []
 var aimed: Array = []
 var trail := PackedInt32Array()   # Effects rail-trail id, or -1
-var uid := PackedInt64Array()     # unique per round, to tell when a tracer slot changes hands
+var slot := PackedInt32Array()    # tracer instance in its kind's pool, or -1 (pool full)
 
-var _next_uid := 0
 var _grid: Dictionary = {}        # Vector3i cell -> ship indices, ascending
-
-var _pdc_mm: MultiMesh
-var _rail_mm: MultiMesh
-# uid of the round each tracer slot showed last tick (-1: never used); PDC
-# slots first, then rail slots.
-var _slot_uid := PackedInt64Array()
+var _tracers: Array[TracerPool] = []   # indexed by kind
 var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills": 0}
 
 
 func setup(p_battle: Node) -> void:
 	battle = p_battle
-	_pdc_mm = _make_mm(Color(1.0, 0.72, 0.35), 5.0, MAX_PDC_VIS)
-	_rail_mm = _make_mm(Color(0.65, 0.85, 1.0), 12.0, MAX_RAIL_VIS)
-	_slot_uid.resize(MAX_PDC_VIS + MAX_RAIL_VIS)
-	_slot_uid.fill(-1)
+	_tracers.resize(2)
+	_tracers[KIND_PDC] = TracerPool.new(self, MAX_PDC_VIS, Color(1.0, 0.72, 0.35), 5.0, 0.35, 0.0011, 18.0, 0.012)
+	_tracers[KIND_RAIL] = TracerPool.new(self, MAX_RAIL_VIS, Color(0.65, 0.85, 1.0), 12.0, 1.2, 0.0018, 250.0, 0.05)
 
 
-func _make_mm(color: Color, energy: float, count: int) -> MultiMesh:
-	var bm := BoxMesh.new()
-	bm.size = Vector3.ONE
-	bm.material = ShipBuilder.additive_material(color, energy)
-	var mm := ShipBuilder.pooled_multimesh(bm, count)
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
-	add_child(mmi)
-	return mm
+## Tracers are drawn at the battle time of the rendered frame: physics
+## interpolation shows everything else between the last two ticks.
+func _process(_dt: float) -> void:
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	var now: float = battle.time - dt * (1.0 - Engine.get_physics_interpolation_fraction())
+	for tp in _tracers:
+		tp.material.set_shader_parameter(&"now", now)
+
+
+## Fixed-capacity MultiMesh of tracers with a free list of instance slots.
+class TracerPool:
+	var mm: MultiMesh
+	var material: ShaderMaterial
+	var _free := PackedInt32Array()
+	var _used := 0   # slots handed out so far (the drawn range)
+
+	func _init(parent: Node3D, count: int, color: Color, energy: float,
+			min_w: float, w_per_m: float, min_l: float, l_per_m: float) -> void:
+		material = ShaderMaterial.new()
+		material.shader = preload("res://shaders/tracer.gdshader")
+		material.set_shader_parameter(&"color", Color(color.r * energy, color.g * energy, color.b * energy, 1.0))
+		material.set_shader_parameter(&"min_width", min_w)
+		material.set_shader_parameter(&"width_per_m", w_per_m)
+		material.set_shader_parameter(&"min_length", min_l)
+		material.set_shader_parameter(&"length_per_m", l_per_m)
+		var bm := BoxMesh.new()
+		bm.size = Vector3.ONE
+		bm.material = material
+		mm = ShipBuilder.pooled_multimesh(bm, count, true)
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
+		# Instances hold launch data, not per-tick poses: nothing to interpolate.
+		mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		parent.add_child(mmi)
+
+	## A slot showing a round that was at `p` with velocity `v` at time `t0`, or -1.
+	func open(p: Vector3, v: Vector3, t0: float) -> int:
+		var s: int
+		if not _free.is_empty():
+			s = _free[_free.size() - 1]
+			_free.resize(_free.size() - 1)
+		elif _used < mm.instance_count:
+			s = _used
+			_used += 1
+			mm.visible_instance_count = _used
+		else:
+			return -1
+		mm.set_instance_transform(s, Transform3D(Basis(v, Vector3.ZERO, Vector3.ZERO), p))
+		mm.set_instance_custom_data(s, Color(t0, 1.0, 0.0, 0.0))
+		return s
+
+	func close(s: int) -> void:
+		mm.set_instance_custom_data(s, Color(0.0, 0.0, 0.0, 0.0))
+		_free.append(s)
 
 
 func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
@@ -85,11 +125,13 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	src.append(shooter)
 	aimed.append(torp)
 	trail.append(-1)
-	uid.append(_next_uid)
-	_next_uid += 1
+	# It is stepped once this same tick, so its flight clock starts a tick back.
+	slot.append(_tracers[k].open(p, v, battle.time - get_physics_process_delta_time()))
 
 
 func _remove(i: int) -> void:
+	if slot[i] >= 0:
+		_tracers[kind[i]].close(slot[i])
 	var last := pos.size() - 1
 	if i != last:
 		pos[i] = pos[last]
@@ -102,7 +144,7 @@ func _remove(i: int) -> void:
 		src[i] = src[last]
 		aimed[i] = aimed[last]
 		trail[i] = trail[last]
-		uid[i] = uid[last]
+		slot[i] = slot[last]
 	pos.resize(last)
 	vel.resize(last)
 	life.resize(last)
@@ -113,7 +155,7 @@ func _remove(i: int) -> void:
 	src.resize(last)
 	aimed.resize(last)
 	trail.resize(last)
-	uid.resize(last)
+	slot.resize(last)
 
 
 func step(dt: float) -> void:
@@ -121,6 +163,8 @@ func step(dt: float) -> void:
 	_build_grid(ships)
 	var every_ship := range(ships.size())
 	var none: Array = []
+	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)   # rounds faster than this skip the grid
+	var inv_cell := 1.0 / GRID_CELL
 	var i := 0
 	while i < pos.size():
 		var p0 := pos[i]
@@ -129,30 +173,34 @@ func step(dt: float) -> void:
 		var hit := false
 		var hit_point := p1
 		var k := kind[i]
-		var step_len := v.length() * dt
 		# PDC round vs the torpedo it was aimed at (relative-motion sweep).
 		if k == KIND_PDC:
 			var t = aimed[i]
-			if t != null and is_instance_valid(t) and t.alive:
-				var tp: Torpedo = t
-				var rel0 := p0 - tp.prev_position
-				var rel1 := p1 - tp.position
-				var reach := TORP_HIT_R + (rel1 - rel0).length()
-				if rel1.length_squared() <= reach * reach and Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
-					tp.kill(false)
-					stats.pdc_torp_kills += 1
-					battle.on_torpedo_intercepted(tp, src[i])
-					hit = true
+			if t != null:
+				if is_instance_valid(t) and t.alive:
+					var tp: Torpedo = t
+					var rel0 := p0 - tp.prev_position
+					var rel1 := p1 - tp.position
+					var reach := TORP_HIT_R + (rel1 - rel0).length()
+					if rel1.length_squared() <= reach * reach and Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
+						tp.kill(false)
+						stats.pdc_torp_kills += 1
+						battle.on_torpedo_intercepted(tp, src[i])
+						hit = true
+				else:
+					aimed[i] = null   # its torpedo is gone: stop checking
 		if not hit:
 			var f := fac[i]
-			var cands: Array = every_ship if step_len > GRID_STEP else _grid.get(_cell(p1), none)
+			var fast := v.length_squared() > grid_v2
+			var cands: Array = every_ship if fast else _grid.get(
+				Vector3i(floori(p1.x * inv_cell), floori(p1.y * inv_cell), floori(p1.z * inv_cell)), none)
 			for j in cands:
 				var o: Ship = ships[j]
 				if o.faction_id == f or not o.alive:
 					continue
 				# Cheap reject before the swept test: the segment can't reach the
 				# hull sphere if its end is farther than radius + step length.
-				var reach: float = o.radius + step_len + (o.position - o.prev_position).length()
+				var reach: float = o.radius + v.length() * dt + (o.position - o.prev_position).length()
 				if p1.distance_squared_to(o.position) > reach * reach:
 					continue
 				var a := p0 + (o.position - o.prev_position)
@@ -193,8 +241,10 @@ func step(dt: float) -> void:
 		i += 1
 
 
+## Grid cell of `p` (must match the inline key in step()).
 static func _cell(p: Vector3) -> Vector3i:
-	return Vector3i(floori(p.x / GRID_CELL), floori(p.y / GRID_CELL), floori(p.z / GRID_CELL))
+	var inv_cell := 1.0 / GRID_CELL
+	return Vector3i(floori(p.x * inv_cell), floori(p.y * inv_cell), floori(p.z * inv_cell))
 
 
 func _build_grid(ships: Array) -> void:
@@ -215,52 +265,6 @@ func _build_grid(ships: Array) -> void:
 						_grid[c].append(j)
 					else:
 						_grid[c] = [j]
-
-
-## Places the tracer MultiMesh instances for the rounds' current positions
-## (once per physics tick, after step).
-func render() -> void:
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	var cp := cam.global_position if cam else Vector3.ZERO
-	var np := 0
-	var nr := 0
-	for i in pos.size():
-		var p := pos[i]
-		var d := p.distance_to(cp)
-		var v := vel[i]
-		var sp := v.length()
-		if sp < 1.0:
-			continue
-		var dir := v / sp
-		var up := Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT
-		var b := Basis.looking_at(dir, up)
-		if kind[i] == KIND_PDC:
-			if np >= MAX_PDC_VIS:
-				continue
-			var w := maxf(0.35, d * 0.0011)
-			var l := maxf(18.0, d * 0.012)
-			_place_tracer(_pdc_mm, np, np, uid[i], Transform3D(Basis(b.x * w, b.y * w, b.z * l), p - dir * l * 0.5))
-			np += 1
-		else:
-			if nr >= MAX_RAIL_VIS:
-				continue
-			var w := maxf(1.2, d * 0.0018)
-			var l := maxf(250.0, d * 0.05)
-			_place_tracer(_rail_mm, nr, MAX_PDC_VIS + nr, uid[i], Transform3D(Basis(b.x * w, b.y * w, b.z * l), p - dir * l * 0.5))
-			nr += 1
-	_pdc_mm.visible_instance_count = np
-	_rail_mm.visible_instance_count = nr
-
-
-## Tracer slots are packed each tick, so a slot can show a different round than
-## last tick (swap-removal, first use). Physics interpolation would then draw
-## it partway between two unrelated rounds, so such a slot starts from its new
-## transform instead.
-func _place_tracer(mm: MultiMesh, slot: int, key: int, id: int, xf: Transform3D) -> void:
-	mm.set_instance_transform(slot, xf)
-	if _slot_uid[key] != id:
-		_slot_uid[key] = id
-		mm.reset_instance_physics_interpolation(slot)
 
 
 func count_pdc() -> int:

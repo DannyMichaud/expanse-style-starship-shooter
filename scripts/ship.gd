@@ -79,6 +79,8 @@ var rail_hits := 0
 var threats: Array = []          # [[priority, Torpedo], ...] sorted
 var pdc_assign: Dictionary = {}
 var incoming := 0
+var close_enemies: Array = []    # enemies near PDC range as of the last threat scan
+var max_g_stress := 0.0          # worst g-stress among living crew, as of the last crew update
 var _threat_timer := 0.0
 var _repair_timer := 0.0
 var last_damage_time := -100.0
@@ -464,6 +466,16 @@ func _compute_threats() -> void:
 		var pri := tgo * (1.0 if tp.target == self else 1.8)
 		threats.append([pri, tp])
 	threats.sort_custom(func(a, b): return a[0] < b[0])
+	# Offensive PDC candidates until the next scan: the PDCs' own range test
+	# (from a mount, up to `radius` off the hull centre) plus the closing a
+	# pair can do in THREAT_PERIOD, and a margin for acceleration.
+	close_enemies.clear()
+	var reach := PDC.RANGE_SHIP + radius + 50.0
+	for o in battle.index.enemies_of(faction_id):
+		var e: Ship = o
+		var r := reach + e.radius * 0.5 + (e.velocity - velocity).length() * THREAT_PERIOD
+		if e.position.distance_squared_to(position) < r * r:
+			close_enemies.append(e)
 
 
 ## Whether this ship can launch at all right now (ignoring tube reload).
@@ -516,10 +528,12 @@ func queue_torpedoes(tgt: Ship, count: int, at_time: float) -> int:
 
 func _update_crew(dt: float) -> void:
 	var any_capable := false
+	max_g_stress = 0.0
 	for c in crew:
 		if c.dead():
 			continue
 		var ev := c.update_g(g_load, juice, dt)
+		max_g_stress = maxf(max_g_stress, c.g_stress)
 		if ev == "blackout" and (is_player or c.role == "pilot"):
 			_log("%s: %s blacked out (%.1f g)" % [ship_name, c.title(), g_load], 1)
 		elif ev == "g_killed":

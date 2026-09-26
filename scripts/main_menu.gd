@@ -140,11 +140,10 @@ func _show_ship(def: Dictionary) -> void:
 	mi.mesh = ShipBuilder.get_geometry(def).mesh
 	ship.add_child(mi)
 	for p in def.pdcs:
-		var nodes := ShipBuilder.build_turret("pdc", def.faction, p.pos, p.normal, p.scale)
-		ship.add_child(nodes[0])
+		ship.add_child(TurretRig.new("pdc", def.faction, p.pos, p.normal, p.scale).yaw)
 	for r in def.railguns:
 		if r.kind == "turret":
-			ship.add_child(ShipBuilder.build_turret("rail", def.faction, r.pos, r.normal, r.scale)[0])
+			ship.add_child(TurretRig.new("rail", def.faction, r.pos, r.normal, r.scale).yaw)
 	# Idle drive glow at the nozzles.
 	for d in def.drives:
 		var s := Sprite3D.new()

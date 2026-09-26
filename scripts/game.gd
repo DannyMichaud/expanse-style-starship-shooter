@@ -4,7 +4,7 @@ extends Node
 const MENU_SCENE := "res://scenes/main_menu.tscn"
 const BATTLE_SCENE := "res://scenes/battle.tscn"
 
-const MAX_SQUADRONS := 6
+const MAX_SQUADRONS := 12
 
 var selected_class: String = "corvette"
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own

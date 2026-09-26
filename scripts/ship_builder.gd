@@ -419,7 +419,8 @@ static func mount_basis(normal: Vector3) -> Basis:
 	return Basis(x, y, z)
 
 
-static func _turret_meshes(kind: String, faction: String) -> Array:
+## [carriage mesh, barrel mesh] for a TurretRig, shared by every gun of a kind and faction.
+static func turret_meshes(kind: String, faction: String) -> Array:
 	var ck := kind + ":" + faction
 	if _turret_cache.has(ck):
 		return _turret_cache[ck]
@@ -454,26 +455,3 @@ static func _turret_meshes(kind: String, faction: String) -> Array:
 		out.append(mesh)
 	_turret_cache[ck] = out
 	return out
-
-
-## Builds a turret: mount -> yaw -> pitch. Returns [mount, yaw, pitch, muzzle].
-static func build_turret(kind: String, faction: String, pos: Vector3, normal: Vector3, scale: float) -> Array:
-	var meshes := _turret_meshes(kind, faction)
-	var mount := Node3D.new()
-	mount.transform = Transform3D(mount_basis(normal), pos)
-	mount.scale = Vector3.ONE * scale
-	var yaw := Node3D.new()
-	mount.add_child(yaw)
-	var base := MeshInstance3D.new()
-	base.mesh = meshes[0]
-	yaw.add_child(base)
-	var pitch := Node3D.new()
-	pitch.position = Vector3(0, 0.45 if kind == "pdc" else 0.8, 0)
-	yaw.add_child(pitch)
-	var barrel := MeshInstance3D.new()
-	barrel.mesh = meshes[1]
-	pitch.add_child(barrel)
-	var muzzle := Node3D.new()
-	muzzle.position = Vector3(0, 0, -1.6 if kind == "pdc" else -3.7)
-	pitch.add_child(muzzle)
-	return [mount, yaw, pitch, muzzle]

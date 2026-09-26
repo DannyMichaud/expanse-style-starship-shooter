@@ -423,9 +423,12 @@ func _debris_mesh(faction: String) -> Mesh:
 
 
 func step(dt: float) -> void:
+	var pt := Prof.begin()
 	_step_vents(dt)
 	_step_scars(dt)
+	pt = Prof.end(&"fx.scars", pt)
 	_draw_trails(dt)
+	Prof.end(&"fx.trails", pt)
 	var i := 0
 	while i < _items.size():
 		var it: Array = _items[i]

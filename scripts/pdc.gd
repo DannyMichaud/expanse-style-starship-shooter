@@ -24,9 +24,7 @@ var target_ship: Ship = null
 var firing := false
 var _cd := 0.0
 var _retarget := 0.0
-var _yaw: Node3D
-var _pitch: Node3D
-var _muzzle: Node3D
+var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var _flash: Sprite3D
 
@@ -39,11 +37,8 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	normal = d.normal
 	module = ship.mod[d.module]
 	var scale: float = d.scale
-	var nodes := ShipBuilder.build_turret("pdc", ship.faction, mount_pos, normal, scale)
-	ship.add_child(nodes[0])
-	_yaw = nodes[1]
-	_pitch = nodes[2]
-	_muzzle = nodes[3]
+	_rig = TurretRig.new("pdc", ship.faction, mount_pos, normal, scale)
+	ship.add_child(_rig.yaw)
 	_mount_basis = ShipBuilder.mount_basis(normal)
 	aim_local = -_mount_basis.z
 	ammo = int(3000 * clampf(ship.length / 100.0, 0.8, 2.0))
@@ -54,10 +49,10 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	_flash.texture = ShipBuilder.glow_texture()
 	_flash.material_override = _flash_mat
 	_flash.pixel_size = scale * 2.5 / 128.0
-	_flash.position = Vector3(0, 0, -scale * 0.6)
+	_flash.position = _rig.muzzle + Vector3(0, 0, -scale * 0.6)
 	_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_flash.visible = false
-	_muzzle.add_child(_flash)
+	_rig.pitch.add_child(_flash)
 
 
 func update(dt: float) -> void:
@@ -76,22 +71,22 @@ func _update_gun(dt: float) -> void:
 	if _retarget <= 0.0:
 		_retarget = 0.15 + randf() * 0.1
 		_choose_target()
-	var mp := _muzzle.global_position
+	var has_torp := target_torp != null and target_torp.alive
+	var has_ship := not has_torp and target_ship != null and not target_ship.is_out()
+	var mp := _rig.muzzle_world() if has_torp or has_ship else Vector3.ZERO
 	var want := Vector3.ZERO
 	var in_range := false
-	if target_torp != null and target_torp.alive:
+	if has_torp:
 		want = Ballistics.lead_dir(mp, ship.velocity, target_torp.position, target_torp.velocity, target_torp.accel_vec, MUZZLE)
 		in_range = mp.distance_to(target_torp.position) < RANGE_TORP
-	elif target_ship != null and not target_ship.is_out():
+	elif has_ship:
 		want = Ballistics.lead_dir(mp, ship.velocity, target_ship.position, target_ship.velocity, target_ship.accel, MUZZLE)
 		in_range = mp.distance_to(target_ship.position) < RANGE_SHIP
 	var desired := -_mount_basis.z
 	if want != Vector3.ZERO:
 		desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * want, normal, ARC_COS)
 	aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * module.efficiency() * dt)
-	var dm := _mount_basis.inverse() * aim_local
-	_yaw.rotation.y = atan2(-dm.x, -dm.z)
-	_pitch.rotation.x = atan2(dm.y, Vector2(dm.x, dm.z).length())
+	_rig.pose(aim_local)
 	_cd -= dt
 	if want == Vector3.ZERO or not in_range or ammo <= 0:
 		_cd = maxf(_cd, 0.0)
@@ -135,9 +130,9 @@ func _choose_target() -> void:
 	if not ship.pdc_offensive:
 		return
 	var best_d := RANGE_SHIP
-	for s in ship.battle.ships:
+	for s in ship.close_enemies:
 		var o: Ship = s
-		if o.faction_id == ship.faction_id or o.is_out():
+		if o.is_out():
 			continue
 		var rel := o.position - mp
 		var d := rel.length() - o.radius * 0.5

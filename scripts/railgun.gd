@@ -20,9 +20,7 @@ var max_range: float
 var charge := 1.0
 var aim_local := Vector3.FORWARD
 var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
-var _yaw: Node3D
-var _pitch: Node3D
-var _muzzle: Node3D
+var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var shots := 0
 
@@ -40,11 +38,8 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	max_range = d.range
 	charge = randf_range(0.6, 1.0)
 	if kind == "turret":
-		var nodes := ShipBuilder.build_turret("rail", ship.faction, mount_pos, normal, d.scale)
-		ship.add_child(nodes[0])
-		_yaw = nodes[1]
-		_pitch = nodes[2]
-		_muzzle = nodes[3]
+		_rig = TurretRig.new("rail", ship.faction, mount_pos, normal, d.scale)
+		ship.add_child(_rig.yaw)
 		_mount_basis = ShipBuilder.mount_basis(normal)
 		aim_local = -_mount_basis.z
 
@@ -69,9 +64,7 @@ func update(dt: float) -> void:
 		if cmd_dir != Vector3.ZERO:
 			desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * cmd_dir, normal, TURRET_ARC_COS)
 		aim_local = Ballistics.rotate_toward(aim_local, desired, TURRET_TRAVERSE * module.efficiency() * dt)
-		var dm := _mount_basis.inverse() * aim_local
-		_yaw.rotation.y = atan2(-dm.x, -dm.z)
-		_pitch.rotation.x = atan2(dm.y, Vector2(dm.x, dm.z).length())
+		_rig.pose(aim_local)
 
 
 func world_dir() -> Vector3:
@@ -79,8 +72,8 @@ func world_dir() -> Vector3:
 
 
 func muzzle_world() -> Vector3:
-	if _muzzle:
-		return _muzzle.global_position
+	if _rig:
+		return _rig.muzzle_world()
 	return ship.global_transform * mount_pos
 
 

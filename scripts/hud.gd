@@ -11,6 +11,7 @@ const TEXT := Color(0.85, 0.92, 1.0)
 const DIM := Color(0.55, 0.62, 0.7)
 const PANEL_BG := Color(0.02, 0.04, 0.07, 0.62)
 const PANEL_BORDER := Color(0.4, 0.6, 0.8, 0.35)
+const STATUS_HZ := 30.0
 const STATE_COLORS := [Color(0.35, 0.85, 0.45), Color(0.95, 0.85, 0.3), Color(1.0, 0.5, 0.2), Color(0.9, 0.15, 0.12)]
 
 var battle: Node
@@ -25,9 +26,18 @@ var _flash_time := -100.0
 var _down_text := ""
 var _down_at := 0.0   # battle time the player's ship went down
 var _fit_cache: Dictionary = {}
-# Panel rects drawn last frame; world-marker labels avoid them.
-var _frame_panels: Array[Rect2] = []
-var _prev_panels: Array[Rect2] = []
+# The HUD draws in three layers, bottom to top: this node (world markers,
+# every frame), _status (ship, crew and target panels, redrawn at STATUS_HZ:
+# their contents change far slower than the frame rate) and _overlay (radar,
+# text and full-screen overlays, every frame). Every draw call goes through
+# _ci, the layer being drawn.
+var _ci: CanvasItem = self
+var _status: Control
+var _overlay: Control
+var _status_due := 0.0
+# Screen areas (panels, text) each layer covered when it last drew; the
+# world-marker labels avoid them.
+var _occupied: Dictionary = {}   # CanvasItem -> Array[Rect2]
 var menus: HudMenus
 var _vignette: ColorRect
 var _g_amount := 0.0
@@ -49,6 +59,8 @@ func setup(p_battle: Node) -> void:
 	# Tunnel vision darkens the world view; the HUD itself stays legible on top.
 	_vignette.show_behind_parent = true
 	add_child(_vignette)
+	_status = _add_layer(_draw_status, &"frame.hud.status")
+	_overlay = _add_layer(_draw_overlay, &"frame.hud.overlay")
 	menus = HudMenus.new()
 	add_child(menus)
 	menus.setup(self)
@@ -116,8 +128,15 @@ func damage_flash(amount: float) -> void:
 
 
 func _process(dt: float) -> void:
+	if battle == null:
+		return
 	queue_redraw()
-	if battle == null or battle.player == null:
+	_overlay.queue_redraw()
+	_status_due -= dt
+	if _status_due <= 0.0:
+		_status_due = maxf(_status_due + 1.0 / STATUS_HZ, 0.0)
+		_status.queue_redraw()
+	if battle.player == null:
 		return
 	# Grey-out tunnel vision tracks the pilot's g-stress (what "you" feel).
 	var pl: Ship = battle.player
@@ -141,13 +160,13 @@ func _process(dt: float) -> void:
 # --- Drawing ----------------------------------------------------------------------
 
 func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
-	draw_string(font, pos, text, align, width, size, color)
+	_ci.draw_string(font, pos, text, align, width, size, color)
 
 
 ## Text with a drop shadow, for lines drawn straight over the 3D view.
 func _txt_sh(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
-	draw_string(font, pos + Vector2(1, 1), text, align, width, size, Color(0, 0, 0, color.a * 0.8))
-	draw_string(font, pos, text, align, width, size, color)
+	_ci.draw_string(font, pos + Vector2(1, 1), text, align, width, size, Color(0, 0, 0, color.a * 0.8))
+	_ci.draw_string(font, pos, text, align, width, size, color)
 
 
 ## Screen rect covered by `text` drawn with its baseline at `pos`.
@@ -203,36 +222,67 @@ func _hit_flash(col: Color, hit: float) -> Color:
 	return col.lerp(Color.WHITE, (1.0 - since / 2.5) * (0.5 + 0.5 * sin(since * 18.0)))
 
 
+func _occupy(r: Rect2) -> void:
+	_occupied[_ci].append(r)
+
+
 func _panel(r: Rect2) -> void:
-	_frame_panels.append(r)
-	draw_rect(r, PANEL_BG)
-	draw_rect(r, PANEL_BORDER, false, 1.0)
+	_occupy(r)
+	_ci.draw_rect(r, PANEL_BG)
+	_ci.draw_rect(r, PANEL_BORDER, false, 1.0)
 
 
 func _bar(r: Rect2, frac: float, color: Color) -> void:
-	draw_rect(r, Color(0.1, 0.12, 0.15, 0.8))
-	draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(frac, 0.0, 1.0), r.size.y)), color)
+	_ci.draw_rect(r, Color(0.1, 0.12, 0.15, 0.8))
+	_ci.draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(frac, 0.0, 1.0), r.size.y)), color)
+
+
+func _add_layer(painter: Callable, section: StringName) -> Control:
+	var layer := Control.new()
+	layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.draw.connect(_paint.bind(layer, painter, section))
+	add_child(layer)
+	return layer
 
 
 func _draw() -> void:
+	_paint(self, _draw_world, &"frame.hud.world")
+
+
+## Draws one layer with `painter`. While spectating or observing, every
+## readout follows the ship the camera is on.
+func _paint(layer: CanvasItem, painter: Callable, section: StringName) -> void:
+	_occupied[layer] = [] as Array[Rect2]
 	if battle == null or battle.camera == null:
 		return
-	var cam: Camera3D = battle.camera
-	_prev_panels = _frame_panels
-	_frame_panels = []
-	# While spectating or observing, every readout follows the ship the camera is on.
 	var pl: Ship = battle.controller.view_ship()
 	if pl == null:
 		return
+	var pt := Prof.begin()
+	_ci = layer
+	painter.call(pl)
+	_ci = self
+	Prof.end(section, pt)
+
+
+func _draw_world(pl: Ship) -> void:
+	var cam: Camera3D = battle.camera
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
 	if not battle.observer and pl == battle.player and pl.alive and not pl.derelict:
 		_draw_crosshair(cam, pl)
 		if not battle.player_autopilot:
 			_draw_order_marker(cam, pl)
+
+
+func _draw_status(pl: Ship) -> void:
 	_draw_ship_panel(pl)
 	_draw_crew_panel(pl)
 	_draw_target_panel(pl)
+
+
+func _draw_overlay(pl: Ship) -> void:
 	_draw_radar(pl)
 	_draw_log()
 	_draw_top(pl)
@@ -264,52 +314,57 @@ func _proj(cam: Camera3D, p: Vector3) -> Variant:
 	return cam.unproject_position(p)
 
 
-func _px_radius(cam: Camera3D, p: Vector3, r: float) -> float:
-	var d := cam.global_position.distance_to(p)
-	return r / maxf(d * tan(deg_to_rad(cam.fov) * 0.5), 0.001) * size.y * 0.5
-
-
 func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var tgt := pl.target
-	var order: Array = battle.ships.duplicate()
+	var ships: Array = battle.ships
 	var cp := cam.global_position
-	order.sort_custom(func(a, b):
-		if a == tgt:
-			return b != tgt
-		if b == tgt:
-			return false
-		return a.global_position.distance_to(cp) < b.global_position.distance_to(cp))
-	var label_rects: Array[Rect2] = _prev_panels.duplicate()
-	for s in order:
-		var sh: Ship = s
-		if sh == pl and pl.alive:
+	# Nearest first so closer ships win label space, the target before all:
+	# Vector2(sort key, ship index) sorts natively, with no script comparator.
+	var ipos := PackedVector3Array()
+	ipos.resize(ships.size())
+	var order: Array[Vector2] = []
+	for i in ships.size():
+		var sh: Ship = ships[i]
+		if sh == pl or not sh.alive:
 			continue
-		if not sh.alive:
-			continue
-		var col := _side_color(sh.faction_id, pl)
-		if sh.derelict:
-			col = NEUTRAL
-		var sp: Variant = _proj(cam, _ipos(sh))
+		ipos[i] = _ipos(sh)
+		order.append(Vector2(-1.0 if sh == tgt else ipos[i].distance_squared_to(cp), i))
+	order.sort()
+	var screen := Rect2(Vector2.ZERO, size).grow(40)
+	var px_per_m := size.y * 0.5 / tan(deg_to_rad(cam.fov) * 0.5)
+	var from := _ipos(pl)
+	var label_rects: Array[Rect2] = []
+	for rects: Array[Rect2] in _occupied.values():
+		label_rects.append_array(rects)
+	var bracket := PackedVector2Array()
+	bracket.resize(16)
+	for k in order:
+		var sh: Ship = ships[int(k.y)]
+		var ip := ipos[int(k.y)]
+		var col := NEUTRAL if sh.derelict else _side_color(sh.faction_id, pl)
 		var is_t := sh == tgt
-		if sp == null:
+		if cam.is_position_behind(ip):
 			if is_t:
-				_edge_arrow(cam, _ipos(sh), col)
+				_edge_arrow(cam, ip, col)
 			continue
-		var p: Vector2 = sp
-		if not Rect2(Vector2.ZERO, size).grow(40).has_point(p):
+		var p := cam.unproject_position(ip)
+		if not screen.has_point(p):
 			if is_t:
-				_edge_arrow(cam, _ipos(sh), col)
+				_edge_arrow(cam, ip, col)
 			continue
-		var r := maxf(_px_radius(cam, _ipos(sh), sh.radius * 0.8), 10.0)
+		var r := maxf(sh.radius * 0.8 * px_per_m / maxf(cp.distance_to(ip), 0.001), 10.0)
 		var c := r * 0.4
-		var w := 2.0 if is_t else 1.2
-		for sx in [-1.0, 1.0]:
-			for sy in [-1.0, 1.0]:
+		var n := 0
+		for sx: float in [-1.0, 1.0]:
+			for sy: float in [-1.0, 1.0]:
 				var corner := p + Vector2(sx * r, sy * r)
-				draw_line(corner, corner - Vector2(sx * c, 0), col, w)
-				draw_line(corner, corner - Vector2(0, sy * c), col, w)
-		var d := _ipos(pl).distance_to(_ipos(sh))
-		var label := "%s  %.1f km" % [sh.ship_name, d / 1000.0]
+				bracket[n] = corner
+				bracket[n + 1] = corner - Vector2(sx * c, 0)
+				bracket[n + 2] = corner
+				bracket[n + 3] = corner - Vector2(0, sy * c)
+				n += 4
+		_ci.draw_multiline(bracket, col, 2.0 if is_t else 1.2)
+		var label := "%s  %.1f km" % [sh.ship_name, from.distance_to(ip) / 1000.0]
 		if sh.derelict:
 			label += "  [DERELICT]"
 		var fs := 15 if is_t else 13
@@ -318,7 +373,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		var lx := clampf(p.x - r, 6.0, size.x - maxf(lw, 170.0) - 6.0)
 		var ly_top := maxf(p.y - r - 8.0, 20.0)
 		var ly_bot := minf(p.y + r + 15.0, size.y - 6.0)
-		var lr := _text_rect(Vector2(lx, ly_bot), label, fs)
+		var lr := Rect2(lx, ly_bot - fs, lw, fs + 3)
 		if is_t:
 			lr = lr.merge(Rect2(Vector2(lx, ly_top - 12.0), Vector2(170, 16)))
 		if not _claim_rect(label_rects, lr):
@@ -336,7 +391,7 @@ func _edge_arrow(cam: Camera3D, world: Vector3, col: Color) -> void:
 	var ctr := size * 0.5
 	var p := ctr + dir * (minf(size.x, size.y) * 0.42)
 	var perp := Vector2(-dir.y, dir.x)
-	draw_colored_polygon(PackedVector2Array([p + dir * 14.0, p + perp * 8.0, p - perp * 8.0]), col)
+	_ci.draw_colored_polygon(PackedVector2Array([p + dir * 14.0, p + perp * 8.0, p - perp * 8.0]), col)
 
 
 func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
@@ -350,7 +405,7 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 		var p: Vector2 = sp
 		if battle.observer:
 			var fc: Color = ShipDefs.FACTION_INFO[["MCRN", "UNN"][tp.faction_id]].hud_color
-			draw_polyline(PackedVector2Array([p + Vector2(0, -4), p + Vector2(4, 0), p + Vector2(0, 4), p + Vector2(-4, 0), p + Vector2(0, -4)]),
+			_ci.draw_polyline(PackedVector2Array([p + Vector2(0, -4), p + Vector2(4, 0), p + Vector2(0, 4), p + Vector2(-4, 0), p + Vector2(0, -4)]),
 				Color(fc, 0.5 if tp.lost_lock > 0.0 else 0.9), 1.5)
 		elif tp.faction_id != pl.faction_id:
 			var at_me := tp.target == pl
@@ -358,9 +413,9 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 			if tp.lost_lock > 0.0:
 				c = Color(0.7, 0.7, 0.7, 0.6)   # seeker jammed: coasting
 			var s := 7.0 if at_me else 5.0
-			draw_polyline(PackedVector2Array([p + Vector2(0, -s), p + Vector2(s, 0), p + Vector2(0, s), p + Vector2(-s, 0), p + Vector2(0, -s)]), c, 1.5)
+			_ci.draw_polyline(PackedVector2Array([p + Vector2(0, -s), p + Vector2(s, 0), p + Vector2(0, s), p + Vector2(-s, 0), p + Vector2(0, -s)]), c, 1.5)
 		else:
-			draw_circle(p, 2.5, Color(0.4, 0.85, 1.0, 0.9))
+			_ci.draw_circle(p, 2.5, Color(0.4, 0.85, 1.0, 0.9))
 
 
 func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
@@ -371,28 +426,28 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 	var rg: Railgun = pl.railguns[0] if not pl.railguns.is_empty() else null
 	if ap != null:
 		var p: Vector2 = ap
-		draw_arc(p, 16, 0, TAU, 32, Color(1, 1, 1, 0.55), 1.2)
+		_ci.draw_arc(p, 16, 0, TAU, 32, Color(1, 1, 1, 0.55), 1.2)
 		if rg != null:
 			var ch := rg.charge
 			var cc := Color(0.5, 0.85, 1.0) if ch >= 1.0 else Color(0.9, 0.7, 0.3)
-			draw_arc(p, 21, -PI * 0.5, -PI * 0.5 + TAU * ch, 40, cc, 2.5)
+			_ci.draw_arc(p, 21, -PI * 0.5, -PI * 0.5 + TAU * ch, 40, cc, 2.5)
 	# Nose (where a keel railgun points)
 	var np: Variant = _proj(cam, _ipos(pl) + pl.forward() * far)
 	if np != null:
 		var p: Vector2 = np
 		var c := Color(0.6, 1.0, 0.7, 0.9)
-		draw_line(p + Vector2(-10, 0), p + Vector2(-4, 0), c, 1.5)
-		draw_line(p + Vector2(10, 0), p + Vector2(4, 0), c, 1.5)
-		draw_line(p + Vector2(0, -10), p + Vector2(0, -4), c, 1.5)
-		draw_line(p + Vector2(0, 10), p + Vector2(0, 4), c, 1.5)
-		draw_circle(p, 1.5, c)
+		_ci.draw_line(p + Vector2(-10, 0), p + Vector2(-4, 0), c, 1.5)
+		_ci.draw_line(p + Vector2(10, 0), p + Vector2(4, 0), c, 1.5)
+		_ci.draw_line(p + Vector2(0, -10), p + Vector2(0, -4), c, 1.5)
+		_ci.draw_line(p + Vector2(0, 10), p + Vector2(0, 4), c, 1.5)
+		_ci.draw_circle(p, 1.5, c)
 	# Turret barrels
 	for r in pl.railguns:
 		if r.kind != "turret":
 			continue
 		var tp: Variant = _proj(cam, r.muzzle_world() + r.world_dir() * far)
 		if tp != null:
-			draw_arc(tp, 6, 0, TAU, 12, Color(0.5, 0.85, 1.0, 0.8) if r.ready_to_fire() else Color(0.9, 0.6, 0.3, 0.7), 1.5)
+			_ci.draw_arc(tp, 6, 0, TAU, 12, Color(0.5, 0.85, 1.0, 0.8) if r.ready_to_fire() else Color(0.9, 0.6, 0.3, 0.7), 1.5)
 	# Lead pip
 	if rg != null and pl.target != null and not pl.target.is_out():
 		var lp := ctl.lead_point(rg)
@@ -403,12 +458,12 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 				var c := Color(1.0, 0.9, 0.3)
 				var pts := PackedVector2Array([p + Vector2(0, -8), p + Vector2(8, 0), p + Vector2(0, 8), p + Vector2(-8, 0)])
 				if rg.ready_to_fire():
-					draw_colored_polygon(pts, Color(c, 0.35))
+					_ci.draw_colored_polygon(pts, Color(c, 0.35))
 				pts.append(pts[0])
-				draw_polyline(pts, c, 1.5)
+				_ci.draw_polyline(pts, c, 1.5)
 				var tp: Variant = _proj(cam, pl.target.global_position)
 				if tp != null:
-					draw_line(p, tp, Color(c, 0.3), 1.0)
+					_ci.draw_line(p, tp, Color(c, 0.3), 1.0)
 	# Velocity markers relative to target (or absolute)
 	var ref := pl.target.velocity if pl.target != null and not pl.target.is_out() else Vector3.ZERO
 	var vrel := pl.velocity - ref
@@ -417,17 +472,17 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 		if pro != null:
 			var p: Vector2 = pro
 			var c := Color(0.75, 1.0, 0.4, 0.85)
-			draw_arc(p, 7, 0, TAU, 16, c, 1.5)
-			draw_line(p + Vector2(0, -7), p + Vector2(0, -13), c, 1.5)
-			draw_line(p + Vector2(7, 0), p + Vector2(13, 0), c, 1.5)
-			draw_line(p + Vector2(-7, 0), p + Vector2(-13, 0), c, 1.5)
+			_ci.draw_arc(p, 7, 0, TAU, 16, c, 1.5)
+			_ci.draw_line(p + Vector2(0, -7), p + Vector2(0, -13), c, 1.5)
+			_ci.draw_line(p + Vector2(7, 0), p + Vector2(13, 0), c, 1.5)
+			_ci.draw_line(p + Vector2(-7, 0), p + Vector2(-13, 0), c, 1.5)
 		var retro: Variant = _proj(cam, _ipos(pl) - vrel.normalized() * far)
 		if retro != null:
 			var p: Vector2 = retro
 			var c := Color(0.75, 1.0, 0.4, 0.85)
-			draw_arc(p, 7, 0, TAU, 16, c, 1.5)
-			draw_line(p + Vector2(-5, -5), p + Vector2(5, 5), c, 1.5)
-			draw_line(p + Vector2(-5, 5), p + Vector2(5, -5), c, 1.5)
+			_ci.draw_arc(p, 7, 0, TAU, 16, c, 1.5)
+			_ci.draw_line(p + Vector2(-5, -5), p + Vector2(5, 5), c, 1.5)
+			_ci.draw_line(p + Vector2(-5, 5), p + Vector2(5, -5), c, 1.5)
 
 
 ## Where the fleet commander wants the player's ship to be.
@@ -445,8 +500,8 @@ func _draw_order_marker(cam: Camera3D, pl: Ship) -> void:
 		_edge_arrow(cam, gp, Color(c, 0.5))
 		return
 	var p: Vector2 = sp
-	draw_polyline(PackedVector2Array([p + Vector2(0, -9), p + Vector2(9, 0), p + Vector2(0, 9), p + Vector2(-9, 0), p + Vector2(0, -9)]), c, 1.2)
-	draw_circle(p, 2.0, c)
+	_ci.draw_polyline(PackedVector2Array([p + Vector2(0, -9), p + Vector2(9, 0), p + Vector2(0, 9), p + Vector2(-9, 0), p + Vector2(0, -9)]), c, 1.2)
+	_ci.draw_circle(p, 2.0, c)
 	_txt(p + Vector2(12, 4), "FLEET POSITION %.1f km" % (d / 1000.0), 11, c)
 
 
@@ -593,8 +648,8 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 		var a: Vector2 = f.call(b.position)
 		var c: Vector2 = f.call(b.end)
 		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
-		draw_rect(rr, Color(0.5, 0.65, 0.8, 0.12))
-		draw_rect(rr, Color(0.5, 0.65, 0.8, 0.35), false, 1.0)
+		_ci.draw_rect(rr, Color(0.5, 0.65, 0.8, 0.12))
+		_ci.draw_rect(rr, Color(0.5, 0.65, 0.8, 0.35), false, 1.0)
 	if not detail:
 		return
 	for m in s.modules:
@@ -603,12 +658,12 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
 		rr = rr.grow_individual(0, 0, maxf(0.0, 2.0 - rr.size.x), maxf(0.0, 2.0 - rr.size.y))
 		var col: Color = STATE_COLORS[m.state()]
-		draw_rect(rr, Color(col, 0.45))
-		draw_rect(rr, Color(col, 0.9), false, 1.0)
+		_ci.draw_rect(rr, Color(col, 0.45))
+		_ci.draw_rect(rr, Color(col, 0.9), false, 1.0)
 		var since: float = battle.time - m.last_hit
 		if since < 2.5:
 			var pulse := (1.0 - since / 2.5) * (0.6 + 0.4 * sin(since * 18.0))
-			draw_rect(rr.grow(2.0), Color(1, 1, 1, pulse), false, 2.0)
+			_ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, pulse), false, 2.0)
 	for c in s.crew:
 		var p: Vector2 = f.call(c.pos)
 		var col := Color(0.9, 0.95, 1.0)
@@ -616,9 +671,9 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 			col = Color(0.9, 0.1, 0.1)
 		elif not c.capable():
 			col = Color(1.0, 0.55, 0.2)
-		draw_circle(p, 2.5, col)
+		_ci.draw_circle(p, 2.5, col)
 		if battle.time - c.last_hit < 2.5:
-			draw_arc(p, 5.0, 0, TAU, 12, Color(1, 1, 1, 1.0 - (battle.time - c.last_hit) / 2.5), 1.5)
+			_ci.draw_arc(p, 5.0, 0, TAU, 12, Color(1, 1, 1, 1.0 - (battle.time - c.last_hit) / 2.5), 1.5)
 
 
 func _draw_xray(pl: Ship) -> void:
@@ -633,12 +688,12 @@ func _draw_xray(pl: Ship) -> void:
 func _draw_radar(pl: Ship) -> void:
 	var R := 105.0
 	var ctr := Vector2(size.x - 130, 135)
-	_frame_panels.append(Rect2(ctr - Vector2(R, R), Vector2(R, R) * 2.0))
-	draw_circle(ctr, R, PANEL_BG)
-	draw_arc(ctr, R, 0, TAU, 48, PANEL_BORDER, 1.0)
-	draw_arc(ctr, R * 0.5, 0, TAU, 48, Color(PANEL_BORDER, 0.2), 1.0)
-	draw_line(ctr - Vector2(R, 0), ctr + Vector2(R, 0), Color(PANEL_BORDER, 0.2))
-	draw_line(ctr - Vector2(0, R), ctr + Vector2(0, R), Color(PANEL_BORDER, 0.2))
+	_occupy(Rect2(ctr - Vector2(R, R), Vector2(R * 2.0, R * 2.0 + 22.0)))   # with its caption
+	_ci.draw_circle(ctr, R, PANEL_BG)
+	_ci.draw_arc(ctr, R, 0, TAU, 48, PANEL_BORDER, 1.0)
+	_ci.draw_arc(ctr, R * 0.5, 0, TAU, 48, Color(PANEL_BORDER, 0.2), 1.0)
+	_ci.draw_line(ctr - Vector2(R, 0), ctr + Vector2(R, 0), Color(PANEL_BORDER, 0.2))
+	_ci.draw_line(ctr - Vector2(0, R), ctr + Vector2(0, R), Color(PANEL_BORDER, 0.2))
 	var rng := 60000.0
 	_txt(ctr + Vector2(-R, R + 16), "RADAR %d km" % int(rng / 1000), 11, DIM)
 	var vs: Ship = battle.controller.view_ship()
@@ -655,14 +710,14 @@ func _draw_radar(pl: Ship) -> void:
 		if sh.derelict:
 			col = NEUTRAL
 		var h := clampf(-l.y / rng * R, -30, 30)
-		draw_line(ctr + p, ctr + p + Vector2(0, h), Color(col, 0.5), 1.0)
+		_ci.draw_line(ctr + p, ctr + p + Vector2(0, h), Color(col, 0.5), 1.0)
 		var sz := 2.5 + clampf(sh.length / 120.0, 0.0, 3.0)
 		if sh == vs:
-			draw_colored_polygon(PackedVector2Array([ctr + Vector2(0, -6), ctr + Vector2(4, 4), ctr + Vector2(-4, 4)]), Color.WHITE)
+			_ci.draw_colored_polygon(PackedVector2Array([ctr + Vector2(0, -6), ctr + Vector2(4, 4), ctr + Vector2(-4, 4)]), Color.WHITE)
 		else:
-			draw_rect(Rect2(ctr + p + Vector2(-sz, -sz) + Vector2(0, h), Vector2(sz, sz) * 2), col)
+			_ci.draw_rect(Rect2(ctr + p + Vector2(-sz, -sz) + Vector2(0, h), Vector2(sz, sz) * 2), col)
 			if sh == pl.target:
-				draw_arc(ctr + p + Vector2(0, h), sz + 4, 0, TAU, 12, col, 1.0)
+				_ci.draw_arc(ctr + p + Vector2(0, h), sz + 4, 0, TAU, 12, col, 1.0)
 	for t in battle.torpedoes:
 		var tp: Torpedo = t
 		if not tp.alive:
@@ -670,15 +725,15 @@ func _draw_radar(pl: Ship) -> void:
 		var l := inv * (tp.position - vs.position)
 		var p := Vector2(l.x, l.z) / rng * R
 		if p.length() <= R:
-			draw_circle(ctr + p, 1.3, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
+			_ci.draw_circle(ctr + p, 1.3, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
 
 
 func _draw_tactical(pl: Ship) -> void:
 	var sz := minf(size.x, size.y) * 0.8
 	var r := Rect2((size.x - sz) * 0.5, (size.y - sz) * 0.5, sz, sz)
-	_frame_panels.append(r)
-	draw_rect(r, Color(PANEL_BG, 0.97))
-	draw_rect(r, PANEL_BORDER, false, 1.0)
+	_occupy(r)
+	_ci.draw_rect(r, Color(PANEL_BG, 0.97))
+	_ci.draw_rect(r, PANEL_BORDER, false, 1.0)
 	var fc: FleetCommander = battle.commanders[pl.faction_id]
 	var fr := fc.frame()
 	var inv := fr.inverse()
@@ -700,8 +755,8 @@ func _draw_tactical(pl: Ship) -> void:
 	var g := grid_km * 1000.0 * sc
 	var k := -int(sz * 0.5 / g)
 	while k <= int(sz * 0.5 / g):
-		draw_line(Vector2(ctr.x + k * g, r.position.y), Vector2(ctr.x + k * g, r.end.y), Color(1, 1, 1, 0.05))
-		draw_line(Vector2(r.position.x, ctr.y + k * g), Vector2(r.end.x, ctr.y + k * g), Color(1, 1, 1, 0.05))
+		_ci.draw_line(Vector2(ctr.x + k * g, r.position.y), Vector2(ctr.x + k * g, r.end.y), Color(1, 1, 1, 0.05))
+		_ci.draw_line(Vector2(r.position.x, ctr.y + k * g), Vector2(r.end.x, ctr.y + k * g), Color(1, 1, 1, 0.05))
 		k += 1
 	var placed: Array[Rect2] = []
 	var inner := r.grow(-14.0)
@@ -722,12 +777,12 @@ func _draw_tactical(pl: Ship) -> void:
 			col = Color(col, 0.6)
 		else:
 			var v := inv * (sh.velocity - fc.own_velocity)
-			draw_line(p, _clip_end(p, p + Vector2(v.x, v.z) * sc * 20.0, r), Color(col, 0.5), 1.0)
+			_ci.draw_line(p, _clip_end(p, p + Vector2(v.x, v.z) * sc * 20.0, r), Color(col, 0.5), 1.0)
 		var fw := inv * sh.forward()
 		var fd := Vector2(fw.x, fw.z).normalized()
 		var pp := Vector2(-fd.y, fd.x)
 		var s2 := 5.0 + clampf(sh.length / 80.0, 0.0, 5.0)
-		draw_colored_polygon(PackedVector2Array([p + fd * s2 * 1.4, p + pp * s2 * 0.7 - fd * s2, p - pp * s2 * 0.7 - fd * s2]), col)
+		_ci.draw_colored_polygon(PackedVector2Array([p + fd * s2 * 1.4, p + pp * s2 * 0.7 - fd * s2, p - pp * s2 * 0.7 - fd * s2]), col)
 		var lbl := sh.ship_name + (" (YOU)" if sh == battle.player else "")
 		if sh.is_out():
 			lbl += "  %.0f km [OUT]" % (sh.position.distance_to(pl.position) / 1000.0)
@@ -750,7 +805,7 @@ func _draw_tactical(pl: Ship) -> void:
 			var l := inv * (tp.position - ctr_w)
 			var tpp := ctr + Vector2(l.x, l.z) * sc
 			if r.has_point(tpp):
-				draw_circle(tpp, 1.5, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
+				_ci.draw_circle(tpp, 1.5, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
 
 
 func _draw_log() -> void:
@@ -765,7 +820,7 @@ func _draw_log() -> void:
 		var a := clampf(1.0 - (age - 12.0) / 4.0, 0.0, 1.0)
 		var c: Color = e[1]
 		_txt_sh(Vector2(16, y), e[0], 13, Color(c, a))
-		_frame_panels.append(_text_rect(Vector2(16, y), e[0], 13))
+		_occupy(_text_rect(Vector2(16, y), e[0], 13))
 		y += 17
 		shown += 1
 
@@ -784,7 +839,9 @@ func _draw_top(pl: Ship) -> void:
 		line += "  •  FLEET ORDER: " + ord
 	# Dark backing strip keeps the line readable against the bright limb of Earth.
 	var w := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
-	draw_rect(Rect2(cx - w * 0.5 - 12, 5, w + 24, 24), Color(0, 0, 0, 0.45))
+	var strip := Rect2(cx - w * 0.5 - 12, 5, w + 24, 24)
+	_occupy(strip)
+	_ci.draw_rect(strip, Color(0, 0, 0, 0.45))
 	_txt(Vector2(cx - 400, 22), line, 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 800)
 	var now := _now()
 	if now - _flash_time < 2.5:
@@ -796,6 +853,8 @@ func _draw_top(pl: Ship) -> void:
 		if tmin < INF:
 			s += "   IMPACT %.1fs" % tmin
 		_txt(Vector2(cx - 300, 48), s, 18, Color(1.0, 0.25, 0.2) if blink or tmin > 10.0 else Color(1.0, 0.6, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 600)
+		var sw := minf(font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x, 600.0)
+		_occupy(Rect2(cx - sw * 0.5, 30, sw, 22))
 	var max_stress := 0.0
 	for c in pl.crew:
 		if not c.dead():
@@ -831,7 +890,7 @@ func _draw_intro() -> void:
 	var pl: Ship = battle.player
 	var cx := size.x * 0.5
 	var y := size.y * 0.2
-	draw_rect(Rect2(cx - 380, y - 44, 760, 132), Color(0, 0, 0, 0.5 * a))
+	_ci.draw_rect(Rect2(cx - 380, y - 44, 760, 132), Color(0, 0, 0, 0.5 * a))
 	_txt(Vector2(cx - 380, y), "BATTLE ABOVE EARTH", 30, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	if pl == null:
 		var n: int = battle.ships.size() / 2
@@ -862,7 +921,7 @@ func _draw_hits() -> void:
 		var c: Color = h[1]
 		_txt(Vector2(size.x * 0.5 - 400, y), h[0], 14, Color(c, clampf(5.0 - age, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 800)
 		var hr := _text_rect(Vector2.ZERO, h[0], 14)
-		_frame_panels.append(Rect2(Vector2(size.x * 0.5 - minf(hr.size.x, 800.0) * 0.5, y - 14), Vector2(minf(hr.size.x, 800.0), 17)))
+		_occupy(Rect2(Vector2(size.x * 0.5 - minf(hr.size.x, 800.0) * 0.5, y - 14), Vector2(minf(hr.size.x, 800.0), 17)))
 		y += 18
 
 
@@ -874,9 +933,9 @@ func _draw_help() -> void:
 		n += 1 + sec[1].size()
 	var h := n * 19.0 + 34.0
 	var r := Rect2((size.x - w) * 0.5, (size.y - h) * 0.5, w, h)
-	_frame_panels.append(r)
-	draw_rect(r, Color(0.02, 0.04, 0.08, 0.97))
-	draw_rect(r, PANEL_BORDER, false, 1.0)
+	_occupy(r)
+	_ci.draw_rect(r, Color(0.02, 0.04, 0.08, 0.97))
+	_ci.draw_rect(r, PANEL_BORDER, false, 1.0)
 	var y := r.position.y + 26
 	for sec in ControlsRef.SECTIONS:
 		_txt(Vector2(r.position.x + 20, y), sec[0], 14, Color(0.5, 0.8, 1.0))

@@ -68,9 +68,10 @@ static func burn_toward(ship: Ship, dv: Vector3, amax: float, face := Vector3.ZE
 ## Velocity nudge away from nearby ships to avoid collisions.
 static func avoidance(ship: Ship) -> Vector3:
 	var push := Vector3.ZERO
-	for s in ship.battle.ships:
+	var index: ShipIndex = ship.battle.index
+	for s in index.near(ship.position, ship.radius + index.max_radius + 400.0):
 		var o: Ship = s
-		if o == ship or not o.alive:
+		if o == ship:
 			continue
 		var rel := ship.position - o.position
 		var d := rel.length()

@@ -22,15 +22,10 @@ func _init(p_ship: Ship) -> void:
 func update(dt: float) -> void:
 	if ship.is_out():
 		return
-	var enemy_near := _nearest_enemy_dist() < 90000.0
-	ship.juice = enemy_near
+	ship.juice = ship.battle.index.enemy_within(ship.faction_id, ship.position, 90000.0)
 	var g_limit := minf(ship.def.max_g, 6.0 if ship.juice else 3.0)
 	# Ease off when the crew is already stressed.
-	var stress := 0.0
-	for c in ship.crew:
-		if not c.dead():
-			stress = maxf(stress, c.g_stress)
-	if stress > 4.0:
+	if ship.max_g_stress > 4.0:
 		g_limit = minf(g_limit, 3.0)
 	_select_target()
 	var tgt := ship.target
@@ -65,28 +60,18 @@ func update(dt: float) -> void:
 	_gunnery(gun_face)
 
 
-func _nearest_enemy_dist() -> float:
-	var best := INF
-	for s in ship.battle.ships:
-		var o: Ship = s
-		if o.faction_id != ship.faction_id and not o.is_out():
-			best = minf(best, o.position.distance_to(ship.position))
-	return best
-
-
 func _select_target() -> void:
 	var t: Ship = order.get("target")
 	if t == null or t.is_out():
 		t = commander.priority_target if commander else null
 	if t == null or t.is_out():
 		var best := INF
-		for s in ship.battle.ships:
+		for s in ship.battle.index.enemies_of(ship.faction_id):
 			var o: Ship = s
-			if o.faction_id != ship.faction_id and not o.is_out():
-				var d := o.position.distance_to(ship.position)
-				if d < best:
-					best = d
-					t = o
+			var d := o.position.distance_to(ship.position)
+			if d < best:
+				best = d
+				t = o
 	ship.target = t
 
 
@@ -153,15 +138,7 @@ func _movement_goal() -> Dictionary:
 
 
 func _apply_jink(dt: float) -> void:
-	var threatened := false
-	for s in ship.battle.ships:
-		var o: Ship = s
-		if o.faction_id == ship.faction_id or o.is_out():
-			continue
-		if o.position.distance_to(ship.position) < 55000.0 and not o.railguns.is_empty():
-			threatened = true
-			break
-	if not threatened or ship.length > 300.0:
+	if ship.length > 300.0 or not ship.battle.index.enemy_within(ship.faction_id, ship.position, 55000.0, true):
 		return
 	_jink_timer -= dt
 	if _jink_timer <= 0.0:
@@ -212,16 +189,15 @@ func _dbg(k: String) -> void:
 
 func _turret_target(r: Railgun) -> Ship:
 	var pt := ship.target
-	if pt != null and not pt.is_out() and r.can_bear((pt.position - r.muzzle_world()).normalized()):
+	var mp := r.muzzle_world()
+	if pt != null and not pt.is_out() and r.can_bear((pt.position - mp).normalized()):
 		return pt
 	var best: Ship = null
 	var best_d := r.max_range
-	for s in ship.battle.ships:
+	for s in ship.battle.index.enemies_of(ship.faction_id):
 		var o: Ship = s
-		if o.faction_id == ship.faction_id or o.is_out():
-			continue
 		var d := o.position.distance_to(ship.position)
-		if d < best_d and r.can_bear((o.position - r.muzzle_world()).normalized()):
+		if d < best_d and r.can_bear((o.position - mp).normalized()):
 			best_d = d
 			best = o
 	return best if best != null else pt
@@ -230,9 +206,9 @@ func _turret_target(r: Railgun) -> Ship:
 ## Don't shoot through friendlies.
 func _line_clear(from: Vector3, t: Ship) -> bool:
 	var to := t.position
-	for s in ship.battle.ships:
+	for s in ship.battle.index.alive[ship.faction_id]:
 		var o: Ship = s
-		if o == ship or o.faction_id != ship.faction_id or not o.alive:
+		if o == ship:
 			continue
 		if Ballistics.point_segment_distance(o.position, from, to) < o.radius * 1.2:
 			return false

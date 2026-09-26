@@ -8,7 +8,8 @@ var battle: Node
 var _next_report := 10.0
 var _shot_times: Array = []
 var _done := false
-var _prof_acc: Dictionary = {}   # stage -> [sum_us, max_us, n]
+var _last_frame_us := 0
+var _draw_begin_us := 0
 var _fuzz_timer := 0.0
 var _fuzz_held: Dictionary = {}  # action -> steps left held
 
@@ -20,21 +21,17 @@ func setup(p_battle: Node) -> void:
 	battle.player_autopilot = Game.autotest_player_ai
 	battle.controller.test_mode = Game.autotest_fuzz
 	_shot_times = Game.autotest_shot_times.duplicate()
+	Prof.enabled = true
+	Prof.take()
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	# Wall time of the rendering server's whole draw step (culling, canvas and
+	# viewport rendering, presentation); render_cpu/gpu are parts of it.
+	RenderingServer.frame_pre_draw.connect(_on_pre_draw)
+	RenderingServer.frame_post_draw.connect(_on_post_draw)
 	if battle.player == null:
 		print("[autotest] battle started, observer, %d ships" % battle.ships.size())
 	else:
 		print("[autotest] battle started, player=%s (%s)" % [battle.player.ship_name, battle.player.class_id])
-
-
-## Per-stage physics timing: returns the new stage start time.
-func prof(stage: String, t0: int) -> int:
-	var now := Time.get_ticks_usec()
-	var a: Array = _prof_acc.get(stage, [0, 0, 0])
-	a[0] += now - t0
-	a[1] = maxi(a[1], now - t0)
-	a[2] += 1
-	_prof_acc[stage] = a
-	return now
 
 
 ## Called by Battle at the end of every physics tick.
@@ -60,6 +57,24 @@ func tick() -> void:
 func _process(dt: float) -> void:
 	if Game.autotest_fuzz:
 		_fuzz_step(dt)
+	# Wall-clock frame time (dt is fixed under --fixed-fps) and the renderer's
+	# own CPU/GPU cost of the previous frame, as profiler sections.
+	var now := Time.get_ticks_usec()
+	if _last_frame_us > 0:
+		Prof.end(&"frame", _last_frame_us)
+	_last_frame_us = now
+	var vp := get_viewport().get_viewport_rid()
+	Prof.add(&"frame.render_cpu", int(1000.0 * (RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu())))
+	Prof.add(&"frame.render_gpu", int(1000.0 * RenderingServer.viewport_get_measured_render_time_gpu(vp)))
+
+
+func _on_pre_draw() -> void:
+	_draw_begin_us = Time.get_ticks_usec()
+
+
+func _on_post_draw() -> void:
+	if _draw_begin_us > 0:
+		Prof.end(&"frame.draw", _draw_begin_us)
 
 
 func _report() -> void:
@@ -83,12 +98,30 @@ func _report() -> void:
 		Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
 		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
 		Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
-	var stages: Array = []
-	for k in _prof_acc:
-		var a: Array = _prof_acc[k]
-		stages.append("%s=%.2f/%.1fms" % [k, a[0] / maxf(a[2], 1) / 1000.0, a[1] / 1000.0])
-	print("        tick avg/max: ", " ".join(stages))
-	_prof_acc.clear()
+	_print_profile()
+
+
+## Profiler breakdown since the last report: physics sections as ms per tick
+## (plus the longest single call), frame sections as ms per frame.
+func _print_profile() -> void:
+	var acc := Prof.take()
+	var ticks: int = acc.get(&"tick", [0, 0, 1])[2]
+	var frames: int = acc.get(&"frame", [0, 0, 1])[2]
+	var keys := acc.keys()
+	keys.sort_custom(func(a, b): return acc[a][0] > acc[b][0])
+	var phys: Array = []
+	var frame: Array = []
+	for k in keys:
+		var a: Array = acc[k]
+		var is_frame := String(k).begins_with("frame")
+		var per: float = a[0] / 1000.0 / maxf(frames if is_frame else ticks, 1)
+		var item := "%s=%.2f/%.1f" % [k, per, a[1] / 1000.0]
+		if is_frame:
+			frame.append(item)
+		else:
+			phys.append(item)
+	print("        tick ms avg/max: ", " ".join(phys))
+	print("        frame ms avg/max (%d frames): %s" % [frames, " ".join(frame)])
 
 
 ## Scripted "human" inputs exercising the manual control path.
