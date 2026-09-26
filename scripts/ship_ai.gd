@@ -50,7 +50,10 @@ func update(dt: float) -> void:
 			var lead := Ballistics.lead_dir(mp, ship.velocity, tgt.position, tgt.velocity, tgt.accel, keel.muzzle_speed)
 			if lead != Vector3.ZERO:
 				gun_face = lead
-	if gun_face != Vector3.ZERO and urgency < 0.8:
+	# Take the shot when it doesn't cost much maneuvering: either we're
+	# roughly where we want to be, or the target is already near the bow.
+	var gun_mode := gun_face != Vector3.ZERO and (urgency < 0.9 or ship.forward().angle_to(gun_face) < 0.8)
+	if gun_mode:
 		var r := tpos - ship.position
 		var dv := (r.normalized() * minf(max_speed, r.length() * 0.02) - (ship.velocity - tvel)) + Pilot.avoidance(ship)
 		Pilot.burn_toward(ship, dv.limit_length(ship.rcs_accel * 2.0), 0.0, gun_face)
@@ -155,7 +158,7 @@ func _apply_jink(dt: float) -> void:
 		var o: Ship = s
 		if o.faction_id == ship.faction_id or o.is_out():
 			continue
-		if o.position.distance_to(ship.position) < 40000.0 and not o.railguns.is_empty():
+		if o.position.distance_to(ship.position) < 55000.0 and not o.railguns.is_empty():
 			threatened = true
 			break
 	if not threatened or ship.length > 300.0:
@@ -182,11 +185,29 @@ func _gunnery(keel_face: Vector3) -> void:
 		if lead == Vector3.ZERO:
 			continue
 		r.cmd_dir = lead
-		if dist > r.max_range or not r.ready_to_fire():
+		if not r.ready_to_fire():
+			_dbg("not_ready")
+			continue
+		if dist > r.max_range:
+			_dbg("range")
 			continue
 		var tol := maxf(atan2(t.radius * 0.35, dist), 0.0006)
-		if r.aim_error(lead) < tol and _line_clear(mp, t):
-			r.fire(lead)
+		if r.aim_error(lead) >= tol:
+			_dbg("aim")
+			continue
+		if not _line_clear(mp, t):
+			_dbg("blocked")
+			continue
+		r.fire(lead)
+		_dbg("fired")
+
+
+var dbg: Dictionary = {}
+
+
+func _dbg(k: String) -> void:
+	if Game.autotest:
+		dbg[k] = dbg.get(k, 0) + 1
 
 
 func _turret_target(r: Railgun) -> Ship:

@@ -140,6 +140,8 @@ func step(dt: float) -> void:
 				hit_point = wp
 				if k == KIND_RAIL:
 					stats.rail_hits += 1
+					if shooter != null:
+						shooter.rail_hits += 1
 					var rep := o.take_kinetic(h, pen[i], dmg[i], 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
 					if o.alive and not rep.has("Ricochet") and not rep.has("Non-penetration"):
 						battle.effects.vent(o, h.point, h.normal)

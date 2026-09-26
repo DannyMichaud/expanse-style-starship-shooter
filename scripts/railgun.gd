@@ -3,7 +3,7 @@ extends RefCounted
 ## Railgun: either keel-mounted (fixed along the bow with a tiny gimbal, the
 ## ship must point at the target) or a heavy traversing turret.
 
-const KEEL_GIMBAL := 0.03        # rad (~1.7°) of fine-aim for keel guns
+const KEEL_GIMBAL := 0.045       # rad (~2.6°) of fine-aim for keel guns
 const TURRET_ARC_COS := -0.1     # turrets cover slightly more than their hemisphere
 const TURRET_TRAVERSE := 0.4     # rad/s
 

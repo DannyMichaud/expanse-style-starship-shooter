@@ -73,6 +73,7 @@ var breach_timer := -1.0
 var kills := 0
 var torp_hits_taken := 0
 var pdc_kills := 0
+var rail_hits := 0
 var threats: Array = []          # [[priority, Torpedo], ...] sorted
 var pdc_assign: Dictionary = {}
 var incoming := 0
@@ -86,6 +87,7 @@ var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float r
 var _drive_light: OmniLight3D
 var _plume_mat: ShaderMaterial
 var _throttle_vis := 0.0
+var _prev_face := Vector3.ZERO
 
 
 func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
@@ -354,11 +356,19 @@ func _update_rotation(dt: float) -> void:
 			err += fwd * roll * (1.0 if s < 0.5 else 0.3)
 		var e := err.length()
 		if e > 1e-5:
-			var spd := minf(max_ang_vel, minf(sqrt(2.0 * alpha * e * 0.85), e * 3.0))
+			var spd := minf(max_ang_vel, minf(sqrt(2.0 * alpha * e * 0.85), e * 5.0))
 			desired_w = err / e * spd
-	elif alpha > 0.0 and not ctl_steer:
-		desired_w = ang_vel  # hold current rates when nobody is steering
-	if alpha <= 0.0:
+		# Feed-forward the commanded direction's own rotation (tracking a
+		# moving lead point) so the nose doesn't lag behind it.
+		if _prev_face != Vector3.ZERO and dt > 0.0:
+			var ff := _prev_face.cross(tgt) / dt
+			if ff.length() < max_ang_vel:
+				desired_w += ff
+		_prev_face = tgt
+	else:
+		_prev_face = Vector3.ZERO
+	if not ctl_steer or alpha <= 0.0:
+		# Nobody steering (or no RCS): hold current rates.
 		desired_w = ang_vel
 	var dw := desired_w - ang_vel
 	var max_dw := alpha * dt
@@ -700,7 +710,7 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 			for c in crew:
 				if c.base_role == "engineer" and c.capable():
 					eng = true
-			if eng and randf() < 0.55:
+			if eng and randf() < 0.7:
 				reactor_scrammed = true
 				_log("%s: reactor SCRAM — emergency shutdown, drive and railguns offline" % ship_name, 2)
 			else:

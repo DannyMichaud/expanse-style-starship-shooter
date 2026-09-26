@@ -227,6 +227,8 @@ func _draw() -> void:
 	_draw_torpedoes(cam, pl)
 	if pl.alive and not pl.derelict:
 		_draw_crosshair(cam, pl)
+		if not battle.player_autopilot:
+			_draw_order_marker(cam, pl)
 	_draw_ship_panel(pl)
 	_draw_crew_panel(pl)
 	_draw_target_panel(pl)
@@ -407,6 +409,26 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 			draw_arc(p, 7, 0, TAU, 16, c, 1.5)
 			draw_line(p + Vector2(-5, -5), p + Vector2(5, 5), c, 1.5)
 			draw_line(p + Vector2(-5, 5), p + Vector2(5, -5), c, 1.5)
+
+
+## Where the fleet commander wants the player's ship to be.
+func _draw_order_marker(cam: Camera3D, pl: Ship) -> void:
+	if pl.ai == null or pl.ai.commander == null:
+		return
+	var g: Dictionary = pl.ai._movement_goal()
+	var gp: Vector3 = g.pos
+	var d := gp.distance_to(pl.position)
+	if d < 800.0:
+		return
+	var c := Color(0.55, 0.85, 1.0, 0.75)
+	var sp: Variant = _proj(cam, gp)
+	if sp == null or not Rect2(Vector2.ZERO, size).has_point(sp):
+		_edge_arrow(cam, gp, Color(c, 0.5))
+		return
+	var p: Vector2 = sp
+	draw_polyline(PackedVector2Array([p + Vector2(0, -9), p + Vector2(9, 0), p + Vector2(0, 9), p + Vector2(-9, 0), p + Vector2(0, -9)]), c, 1.2)
+	draw_circle(p, 2.0, c)
+	_txt(p + Vector2(12, 4), "FLEET POSITION %.1f km" % (d / 1000.0), 11, c)
 
 
 func _draw_ship_panel(pl: Ship) -> void:

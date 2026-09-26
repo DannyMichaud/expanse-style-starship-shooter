@@ -14,7 +14,7 @@ void fragment() {
 	float grey = g_amount * 0.35;
 	float a = clamp(tunnel + grey * (1.0 - tunnel) + g_amount * g_amount * 0.6, 0.0, 1.0);
 	vec3 col = vec3(0.0);
-	float d = damage * smoothstep(0.2, 0.9, r);
+	float d = damage * smoothstep(0.45, 1.15, r) * 0.5;
 	col = mix(col, vec3(0.6, 0.02, 0.0), d / max(a + d, 0.001));
-	COLOR = vec4(col, clamp(a + d * 0.7, 0.0, 1.0));
+	COLOR = vec4(col, clamp(a + d, 0.0, 1.0));
 }

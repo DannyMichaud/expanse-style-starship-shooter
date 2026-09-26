@@ -3,7 +3,7 @@ extends Node3D
 ## steps the whole simulation in a fixed order, and tracks the outcome.
 
 const SUN_DIR := Vector3(0.62, 0.32, -0.72)
-const MARS_START := Vector3(0, 3000, -72000)
+const MARS_START := Vector3(0, 3000, -62000)
 const TIME_LIMIT := 1200.0
 
 ## Fleet rosters: [class id, fleet slot offset (x right, y up, z toward own rear)]
@@ -242,26 +242,50 @@ func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
 		sfx.play("hit_confirm")
-		hud.hit_report("HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
+		hud.hit_report("HIT %s: %s" % [target.ship_name, _rep(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
 		controller.add_shake(0.6 if is_rail else 0.06)
 		hud.damage_flash(0.45 if is_rail else 0.02)
 		if is_rail:
 			sfx.play("hull_hit")
 		if is_rail:
-			hud.hit_report("RAILGUN HIT FROM %s: %s" % [shooter.ship_name if shooter else "?", ", ".join(report)], Color(1.0, 0.35, 0.3))
+			hud.hit_report("RAILGUN HIT FROM %s: %s" % [shooter.ship_name if shooter else "?", _rep(report)], Color(1.0, 0.35, 0.3))
+
+
+## Hit-report text: most severe items first, capped for readability.
+func _rep(report: Array) -> String:
+	if report.is_empty():
+		return "hull damage"
+	var r := report.duplicate()
+	r.sort_custom(func(a, b): return _sev(a) > _sev(b))
+	var s := ", ".join(r.slice(0, 4))
+	if r.size() > 4:
+		s += " (+%d)" % (r.size() - 4)
+	return s
+
+
+func _sev(t: String) -> int:
+	if t.ends_with("KIA"):
+		return 4
+	if t.ends_with("destroyed"):
+		return 3
+	if t.ends_with("incapacitated"):
+		return 2
+	if t.ends_with("damaged"):
+		return 1
+	return 0
 
 
 func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
 	stats.torps_hit[t.faction_id] += 1
 	target.torp_hits_taken += 1
 	if t.shooter != null and is_instance_valid(t.shooter) and t.shooter.is_player:
-		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
+		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, _rep(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
 		controller.add_shake(1.2)
 		hud.damage_flash(0.9)
 		sfx.play("hull_hit", 2.0, 0.8)
-		hud.hit_report("TORPEDO IMPACT: %s" % ", ".join(report), Color(1.0, 0.35, 0.3))
+		hud.hit_report("TORPEDO IMPACT: %s" % _rep(report), Color(1.0, 0.35, 0.3))
 
 
 func on_torpedo_intercepted(t: Torpedo, by: Ship) -> void:
@@ -416,6 +440,8 @@ func _autotest_finish() -> void:
 		for m in s.modules:
 			if m.state() > 0:
 				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
-			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills, ",".join(mods)])
+		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
+			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), ",".join(mods)])
+		print("     ai-dbg: ", s.ai.dbg)
 	get_tree().quit()
