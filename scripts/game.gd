@@ -9,6 +9,7 @@ const MAX_SQUADRONS := 12
 var selected_class: String = "corvette"
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own
 var squadrons := 1       # battle size: each squadron adds five ships to either fleet
+var squadron_start := [-1, -1]   # per faction (MCRN, UNN): first squadron template, -1 = pick
 var last_result: Dictionary = {}
 
 # Automated test harness (enabled from the command line, see _parse_args).
@@ -64,6 +65,10 @@ func _parse_args() -> void:
 			autotest_player_ai = false
 		elif a == "--observer":
 			observer = true
+		elif a.begins_with("--templates="):
+			# --templates=M,U: the squadron template each fleet starts with (testing)
+			var parts := a.substr(12).split(",")
+			squadron_start = [int(parts[0]), int(parts[1]) if parts.size() > 1 else -1]
 		elif a.begins_with("--squadrons="):
 			squadrons = clampi(int(a.substr(12)), 1, MAX_SQUADRONS)
 	if autotest:

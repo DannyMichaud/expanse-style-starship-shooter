@@ -9,6 +9,21 @@ extends RefCounted
 const ENGAGE_RANGE := 45000.0
 const TORP_RANGE := 55000.0
 const SHIPS_PER_TARGET := 6
+const STANDOFF_MARGIN := 3000.0    # held beyond the enemy's gun reach
+
+## How each navy fights. The UNN has the bigger fleet and closes to where
+## its numbers tell. Mars is outnumbered but its guns outrange the UNN's:
+## its fleets hold just beyond the enemy's typical railgun reach, where their
+## own longer guns still bear, and work the enemy over with bigger and more
+## frequent torpedo salvos from their deeper magazines, closing in only once
+## those are spent.
+##   standoff      hold beyond the enemy's gun reach (else close in)
+##   salvo_size    torpedoes per salvo, relative to what saturates the target
+##   salvo_period  time between salvos
+const DOCTRINE := {
+	"MCRN": {"standoff": true, "salvo_size": 1.5, "salvo_period": 0.7},
+	"UNN": {"standoff": false, "salvo_size": 1.0, "salvo_period": 1.0},
+}
 
 var battle: Node
 var faction: String
@@ -33,12 +48,15 @@ var _flank_flip := 1.0
 var _knife_announced := false
 var _brawl_announced := false
 var _priority_since := -100.0
+var doctrine: Dictionary
+var hold_range := 0.0              # standoff doctrine: range held from the enemy, 0 = close in
 
 
 func _init(p_battle: Node, p_faction: String) -> void:
 	battle = p_battle
 	faction = p_faction
 	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
+	doctrine = DOCTRINE[faction]
 	_salvo_timer = randf_range(8.0, 14.0)
 	_timer = 0.5 * faction_id   # the two fleets replan on different ticks
 
@@ -124,7 +142,7 @@ func update(dt: float) -> void:
 	_assign_orders(own, enemies)
 	if phase == "engage" and _salvo_timer <= 0.0:
 		# Task groups take turns; more groups fire more often in all.
-		_salvo_timer = randf_range(20.0, 30.0) / sqrt(float(targets.size()))
+		_salvo_timer = randf_range(20.0, 30.0) / sqrt(float(targets.size())) * float(doctrine.salvo_period)
 		_plan_salvo(own, enemies, targets[_salvo_next % targets.size()])
 		_salvo_next += 1
 
@@ -217,6 +235,30 @@ func _assign_targets(own: Array) -> void:
 		count[pick] = count.get(pick, 0) + 1
 
 
+## The range beyond which half a fleet's railgun firepower (damage per
+## second of its working guns) can't reach; 0 without guns.
+static func gun_reach(ships: Array) -> float:
+	var guns: Array = []   # [range, dmg/s]
+	var total := 0.0
+	for s in ships:
+		for r: Railgun in s.railguns:
+			if r.operational():
+				guns.append([r.max_range, r.dmg / r.reload])
+				total += r.dmg / r.reload
+	guns.sort_custom(func(a, b): return a[0] > b[0])
+	var acc := 0.0
+	for g in guns:
+		acc += g[1]
+		if acc >= total * 0.5:
+			return g[0]
+	return 0.0
+
+
+## How far out this fleet launches: its torpedoes' reach.
+func _torp_range() -> float:
+	return TORP_RANGE * float(ShipDefs.FACTION_TECH[faction].torp_range)
+
+
 func _torps_left(own: Array) -> int:
 	var n := 0
 	for s in own:
@@ -243,6 +285,11 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 	var cap_range := 2800.0 if brawl else (8000.0 if knife else 20000.0)
 	var esc_range := 2500.0 if brawl else (5000.0 if knife else 11000.0)
 	var strike_range := 2000.0 if brawl else (3500.0 if knife else 6500.0)
+	hold_range = 0.0
+	if doctrine.standoff and not knife:
+		hold_range = clampf(gun_reach(enemies) + STANDOFF_MARGIN, cap_range, _torp_range() * 0.8)
+		cap_range = hold_range
+		strike_range = hold_range
 	var escort_i := 0
 	var strike_i := 0
 	var screen_slots := [Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600), Vector3(0, 1500, -3200), Vector3(0, -1500, -3200)]
@@ -257,12 +304,13 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 				_announce("%s is crippled — falling back behind %s" % [ship.ship_name, _nm(flagship)])
 		elif ship.role == "capital" or ship == flagship:
 			if phase == "approach":
-				o = {"type": "advance", "range": 26000.0, "speed": 450.0, "label": "Advance on the enemy fleet"}
+				o = {"type": "advance", "range": maxf(26000.0, hold_range), "speed": 450.0, "label": "Advance on the enemy fleet"}
 			else:
 				o = {"type": "standoff", "target": tgt, "range": cap_range,
 					"label": "Hold %s km standoff from %s" % [_km(cap_range), _nm(tgt)]}
 		elif ship.role == "escort":
-			if phase == "approach" or escort_i == 0:
+			# Holding off, the whole screen stays on the flagship.
+			if phase == "approach" or escort_i == 0 or hold_range > 0.0:
 				# Big fleets stack further rings of the screen outward.
 				var ring := escort_i / screen_slots.size()
 				var slot: Vector3 = screen_slots[escort_i % screen_slots.size()] * (1.0 + 0.8 * ring)
@@ -321,7 +369,8 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 	for e in enemies:
 		if e != tgt and e.position.distance_to(tgt.position) < 5000.0:
 			defense += e.functional_pdc_count() * 0.5
-	var needed := clampi(int(ceil(defense * 0.6)) + 2, 3, 16)
+	var size: float = doctrine.salvo_size
+	var needed := clampi(int(ceil(defense * 0.6 * size)) + 2, 3, int(16 * size))
 	var shooters: Array = []
 	for s in own:
 		var sh: Ship = s
@@ -331,7 +380,7 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 			continue
 		if sh.torpedoes_left - sh.torp_queue.size() <= 0 or sh.tubes.is_empty():
 			continue
-		if sh.position.distance_to(tgt.position) > TORP_RANGE:
+		if sh.position.distance_to(tgt.position) > _torp_range():
 			continue
 		if sh.station_factor("gunner") <= 0.0:
 			continue

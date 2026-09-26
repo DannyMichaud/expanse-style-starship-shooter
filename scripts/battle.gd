@@ -18,7 +18,7 @@ const SQUADRONS := {
 	"MCRN": [
 		["donnager", "morrigan", "morrigan", "corvette", "corvette"],
 		["scirocco", "morrigan", "light_cruiser", "heavy_frigate", "heavy_frigate"],
-		["scirocco", "light_cruiser", "morrigan", "heavy_frigate", "corvette"],
+		["scirocco", "light_cruiser", "light_cruiser", "morrigan", "heavy_frigate"],
 	],
 	"UNN": [
 		["truman", "munroe", "munroe", "munroe", "munroe"],
@@ -161,7 +161,10 @@ func _spawn_fleets() -> void:
 		var templates: Array = SQUADRONS[fac]
 		var slots: Array = MCRN_SLOTS if fac == "MCRN" else UNN_SLOTS
 		var start := randi() % templates.size()
-		if fac == sel_faction and not Game.observer:
+		var forced: int = Game.squadron_start[0 if fac == "MCRN" else 1]
+		if forced >= 0:
+			start = forced % templates.size()
+		elif fac == sel_faction and not Game.observer:
 			for i in templates.size():
 				if templates[i].has(sel):
 					start = i

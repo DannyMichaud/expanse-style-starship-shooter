@@ -29,18 +29,20 @@ const FACTION_INFO := {
 
 ## Fleet-wide technology and training (the UNN is the baseline). Mars fields
 ## the smaller but newer fleet: UNN guns are "often vastly outranged" by
-## Martian ones, Martian fire control and rangefinding are more advanced
-## (e.g. the K-19 "Banisher" point-defense computer), Martian PDCs retract
-## into the hull when idle, and Martian crews are better trained.
+## Martian ones and Martian missiles "have a greater range than most UNN
+## warships", Martian fire control and rangefinding are more advanced (e.g.
+## the K-19 "Banisher" point-defense computer), Martian PDCs retract into the
+## hull when idle, and Martian crews are better trained.
 ##   rail_range   railgun effective range
+##   torp_range   torpedo burn time (and so reach)
 ##   rail_spread  railgun aim error
 ##   pdc_spread   PDC burst dispersion
 ##   pdc_hp       PDC mount durability
 ##   stand_in     how well crew fill a station outside their own role
 ##   repair       damage-control rate
 const FACTION_TECH := {
-	"MCRN": {"rail_range": 1.25, "rail_spread": 0.6, "pdc_spread": 0.75, "pdc_hp": 1.5, "stand_in": 0.8, "repair": 1.3},
-	"UNN": {"rail_range": 1.0, "rail_spread": 1.0, "pdc_spread": 1.0, "pdc_hp": 1.0, "stand_in": 0.65, "repair": 1.0},
+	"MCRN": {"rail_range": 1.25, "torp_range": 1.3, "rail_spread": 0.6, "pdc_spread": 0.75, "pdc_hp": 1.5, "stand_in": 0.8, "repair": 1.3},
+	"UNN": {"rail_range": 1.0, "torp_range": 1.0, "rail_spread": 1.0, "pdc_spread": 1.0, "pdc_hp": 1.0, "stand_in": 0.65, "repair": 1.0},
 }
 
 ## Paint schemes, picked by a class's `livery` (its faction's by default).

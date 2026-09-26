@@ -3,6 +3,13 @@ extends RefCounted
 ## War Thunder-style damage resolution in ship-local space: armor
 ## penetration with incidence angle, a penetrator path through modules and
 ## crew, spall cones, and blast falloff. Returns short hit-report strings.
+##
+## A slug that gets through the armor punches clean through the ship, as in
+## The Expanse: the hole itself costs the hull little; what kills is whatever
+## lies on its line (reactor, drive, magazines, crew). Warheads wreck hulls.
+
+const HOLE_STRUCTURE := 0.2    # hull damage of a clean penetration, per unit slug damage
+const PATH_DAMAGE := 1.5       # damage to modules on the slug's line, per unit slug damage
 
 ## Kinetic penetrator. `hit` comes from Ship.hit_test (local point/dir/normal).
 static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n: int, spall_len: float,
@@ -25,7 +32,7 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			report.append("Non-penetration")
 		return report
 	var remaining := pen - eff_armor
-	ship.damage_structure(sdmg * 0.6, source)
+	ship.damage_structure(sdmg * HOLE_STRUCTURE, source)
 	_surface(ship, p, 1.5 + ship.length * 0.005, dmg * 0.4, source, report)
 	var items: Array = []
 	for m in ship.modules:
@@ -46,8 +53,8 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			var m: ShipModule = it[2]
 			# A slug punches a hole: devastating to a small component, a
 			# wound to a huge one.
-			var hole := clampf(9.0 / m.aabb.size.length(), 0.2, 1.0)
-			ship.damage_module(m, dmg * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
+			var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
+			ship.damage_module(m, dmg * PATH_DAMAGE * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
 			remaining -= m.density * it[3]
 		else:
 			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)

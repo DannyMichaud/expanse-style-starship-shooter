@@ -115,6 +115,8 @@ static func build() -> Dictionary:
 		for sy in [-1.0, 1.0]:
 			var fc := ("bottom_" if sy < 0 else "top_") + ("left" if sx < 0 else "right")
 			_pdc(d, Vector3(sx * 60.0, sy * 60.0, 170.0) + FACE_NORMALS[fc] * 44.0, FACE_NORMALS[fc])
+			# Aft nacelle mounts on each pod's outer rear corner cover the stern.
+			_pdc(d, Vector3(sx * 92.0, sy * 92.0, 229.5), Vector3(sx * 0.45, sy * 0.45, 1.0))
 	# Modules
 	_module(d, "cic", "cic", "Combat Information Center", Vector3(0, 0, -60), Vector3(24, 18, 30), 700.0, false, 25.0)
 	_module(d, "quarters", "compartment", "Fwd Crew Decks", Vector3(0, 16, -110), Vector3(44, 30, 44), 900.0, false, 15.0)

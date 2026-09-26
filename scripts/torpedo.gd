@@ -56,6 +56,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	shooter = p_shooter
 	target = p_target
 	faction_id = shooter.faction_id
+	fuel = FUEL * float(shooter.def.tech.torp_range)
 	position = pos
 	prev_position = pos
 	velocity = vel
