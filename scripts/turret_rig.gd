@@ -10,6 +10,8 @@ var yaw: MeshInstance3D     # add to the ship
 var pitch: MeshInstance3D
 var muzzle := Vector3.ZERO  # muzzle point in `pitch` space
 var _rest: Basis            # carriage basis at zero traverse (mount basis, scaled)
+var _pivot: Vector3         # barrel pivot in ship space
+var _barrel: float          # pivot-to-muzzle length in ship space
 var _mount_inv: Basis
 var _posed := Vector3.ZERO  # aim the nodes were last posed for
 
@@ -27,6 +29,8 @@ func _init(kind: String, faction: String, pos: Vector3, normal: Vector3, scale: 
 	pitch.position = Vector3(0, 0.45 if kind == "pdc" else 0.8, 0)
 	yaw.add_child(pitch)
 	muzzle = Vector3(0, 0, -1.6 if kind == "pdc" else -3.7)
+	_pivot = pos + _rest * pitch.position
+	_barrel = muzzle.length() * scale
 
 
 ## Points the barrel along `aim_local` (ship space, already inside the arc).
@@ -42,3 +46,14 @@ func pose(aim_local: Vector3) -> void:
 
 func muzzle_world() -> Vector3:
 	return pitch.global_transform * muzzle
+
+
+## Muzzle point in ship space with the barrel laid along unit `aim_local`.
+func muzzle_local(aim_local: Vector3) -> Vector3:
+	return _pivot + aim_local * _barrel
+
+
+## Whether a shot along unit ship-space `aim_local` at a target `reach` from
+## the muzzle would clear `ship`'s own hull.
+func line_clear(ship: Ship, aim_local: Vector3, reach: float) -> bool:
+	return ship.hull_clear(muzzle_local(aim_local), aim_local, reach)

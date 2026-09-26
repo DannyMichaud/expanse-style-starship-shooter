@@ -77,17 +77,18 @@ func muzzle_world() -> Vector3:
 	return ship.global_transform * mount_pos
 
 
-## Can this gun bear on a world direction at all?
-func can_bear(dir: Vector3) -> bool:
-	if kind == "keel":
-		return ship.forward().angle_to(dir) < KEEL_GIMBAL
-	return turret_can_bear(ship.global_basis.inverse() * dir)
+## Whether a turret can engage a target `reach` away along a unit direction
+## already in ship space (callers testing many directions transform them all
+## with one inverse basis): inside its arc, and its line of fire clears our
+## own hull.
+func turret_can_engage(local_dir: Vector3, reach := INF) -> bool:
+	return local_dir.dot(normal) >= TURRET_ARC_COS and _rig.line_clear(ship, local_dir, reach)
 
 
-## A turret's arc test for a direction already in ship space (callers testing
-## many directions transform them all with one inverse basis).
-func turret_can_bear(local_dir: Vector3) -> bool:
-	return local_dir.dot(normal) >= TURRET_ARC_COS
+## Whether a shot along the barrel's current line would clear our own hull
+## (keel guns fire straight off the bow).
+func aim_clear() -> bool:
+	return _rig == null or _rig.line_clear(ship, aim_local, INF)
 
 
 ## Angle between where the gun (incl. gimbal) points and `dir`.
@@ -99,7 +100,7 @@ func aim_error(dir: Vector3) -> float:
 
 
 func fire(desired_dir := Vector3.ZERO) -> bool:
-	if not ready_to_fire():
+	if not ready_to_fire() or not aim_clear():
 		return false
 	var dir := world_dir()
 	if desired_dir != Vector3.ZERO and aim_error(desired_dir) < 0.002:

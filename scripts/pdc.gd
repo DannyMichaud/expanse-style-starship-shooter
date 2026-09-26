@@ -12,6 +12,7 @@ const RANGE_SHIP := 3500.0
 const PEN := 65.0
 const DMG := 9.0
 const SPREAD := 0.0022
+const MASK_MEMORY := 0.5         # s a target found behind our own hull is passed over
 
 var ship: Ship
 var mount_pos: Vector3
@@ -28,6 +29,8 @@ var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var _flash: Sprite3D
 var _flash_on := false
+var _masked_id := 0              # instance id of the target whose line of fire our hull blocked
+var _masked_until := 0.0
 
 static var _flash_mat: Material
 
@@ -80,13 +83,16 @@ func _update_gun(dt: float) -> void:
 	var has_ship := not has_torp and target_ship != null and not target_ship.is_out()
 	var mp := _rig.muzzle_world() if has_torp or has_ship else Vector3.ZERO
 	var want := Vector3.ZERO
+	var dist := 0.0
 	var in_range := false
 	if has_torp:
 		want = Ballistics.lead_dir(mp, ship.velocity, target_torp.position, target_torp.velocity, target_torp.accel_vec, MUZZLE)
-		in_range = mp.distance_to(target_torp.position) < RANGE_TORP
+		dist = mp.distance_to(target_torp.position)
+		in_range = dist < RANGE_TORP
 	elif has_ship:
 		want = Ballistics.lead_dir(mp, ship.velocity, target_ship.position, target_ship.velocity, target_ship.accel, MUZZLE)
-		in_range = mp.distance_to(target_ship.position) < RANGE_SHIP
+		dist = mp.distance_to(target_ship.position)
+		in_range = dist < RANGE_SHIP
 	var desired := -_mount_basis.z
 	if want != Vector3.ZERO:
 		desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * want, normal, ARC_COS)
@@ -101,6 +107,18 @@ func _update_gun(dt: float) -> void:
 	if wd.angle_to(want) > 0.03:
 		_cd = maxf(_cd, 0.0)
 		return
+	if _cd <= 0.0 and not _rig.line_clear(ship, aim_local, dist):
+		# About to fire a burst, but our own hull is in the way (the lead
+		# point is behind it, or we turned): hold fire, stop counting as
+		# cover for this target so another mount takes it, and pick one this
+		# mount can reach.
+		_cd = maxf(_cd, 0.0)
+		_retarget = minf(_retarget, 0.05)
+		_masked_id = (target_torp if has_torp else target_ship).get_instance_id()
+		_masked_until = ship.battle.time + MASK_MEMORY
+		if has_torp and ship.pdc_assign.has(target_torp):
+			ship.pdc_assign[target_torp] = maxi(0, ship.pdc_assign[target_torp] - 1)
+		return
 	firing = true
 	var spread := SPREAD * (2.0 - module.efficiency()) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
 	while _cd <= 0.0 and ammo > 0:
@@ -113,23 +131,21 @@ func _update_gun(dt: float) -> void:
 func _choose_target() -> void:
 	target_torp = null
 	target_ship = null
-	var best_score := INF
 	var mp := ship.global_transform * mount_pos
 	var inv := ship.global_basis.inverse()
-	for th in ship.threats:
-		var t: Torpedo = th[1]
-		if not t.alive:
-			continue
-		var rel := t.position - mp
-		if rel.length() > RANGE_TORP * 1.3:
-			continue
-		if (inv * rel.normalized()).dot(normal) < ARC_COS:
-			continue
-		var n: int = ship.pdc_assign.get(t, 0)
-		var score: float = th[0] + n * 1.5
-		if score < best_score:
-			best_score = score
+	var skip: Array[int] = []
+	if ship.battle.time < _masked_until:
+		skip.append(_masked_id)
+	# The most urgent torpedo (discounted by the mounts already on it) this
+	# mount can actually shoot: its line of fire toward the torpedo, and
+	# toward the lead point the burst goes to, must clear our own hull. If
+	# the best one's lead line is masked, the runner-up gets one chance.
+	for attempt in 2:
+		var t := _best_torp(mp, inv, skip)
+		if t == null or _lead_clear(mp, inv, t):
 			target_torp = t
+			break
+		skip.append(t.get_instance_id())
 	if target_torp != null:
 		ship.pdc_assign[target_torp] = ship.pdc_assign.get(target_torp, 0) + 1
 		return
@@ -138,10 +154,45 @@ func _choose_target() -> void:
 	var best_d := RANGE_SHIP
 	for s in ship.close_enemies:
 		var o: Ship = s
-		if o.is_out():
+		if o.is_out() or (not skip.is_empty() and skip.has(o.get_instance_id())):
 			continue
 		var rel := o.position - mp
 		var d := rel.length() - o.radius * 0.5
-		if d < best_d and (inv * rel.normalized()).dot(normal) >= ARC_COS:
-			best_d = d
-			target_ship = o
+		if d < best_d:
+			var ld := inv * rel.normalized()
+			if ld.dot(normal) >= ARC_COS and _rig.line_clear(ship, ld, rel.length()):
+				best_d = d
+				target_ship = o
+
+
+## Best-scored live threat in range and arc with a clear line toward it,
+## passing over the instance ids in `skip`.
+func _best_torp(mp: Vector3, inv: Basis, skip: Array[int]) -> Torpedo:
+	var best: Torpedo = null
+	var best_score := INF
+	for th in ship.threats:
+		var t: Torpedo = th[1]
+		if not t.alive or (not skip.is_empty() and skip.has(t.get_instance_id())):
+			continue
+		var rel := t.position - mp
+		if rel.length() > RANGE_TORP * 1.3:
+			continue
+		var ld := inv * rel.normalized()
+		if ld.dot(normal) < ARC_COS:
+			continue
+		var n: int = ship.pdc_assign.get(t, 0)
+		var score: float = th[0] + n * 1.5
+		if score < best_score and _rig.line_clear(ship, ld, rel.length()):
+			best_score = score
+			best = t
+	return best
+
+
+## Whether this mount can fire on torpedo `t`'s lead point: inside its arc
+## and clear of our own hull (no solution yet: nothing to mask).
+func _lead_clear(mp: Vector3, inv: Basis, t: Torpedo) -> bool:
+	var lead := Ballistics.lead_dir(mp, ship.velocity, t.position, t.velocity, t.accel_vec, MUZZLE)
+	if lead == Vector3.ZERO:
+		return true
+	var ld := inv * lead
+	return ld.dot(normal) >= ARC_COS and _rig.line_clear(ship, ld, mp.distance_to(t.position))

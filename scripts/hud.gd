@@ -544,7 +544,7 @@ func _draw_ship_panel(pl: Ship) -> void:
 	y += 22
 	for rg in pl.railguns:
 		var lab := "RAIL" if rg.kind == "keel" else "TUR%d" % (pl.railguns.find(rg) + 1)
-		var st := "READY" if rg.ready_to_fire() else ("OFFLINE" if not rg.module.functional() else "CHARGING")
+		var st := ("READY" if rg.aim_clear() else "MASKED") if rg.ready_to_fire() else ("OFFLINE" if not rg.module.functional() else "CHARGING")
 		var c := Color(0.5, 0.85, 1.0) if rg.ready_to_fire() else (STATE_COLORS[3] if not rg.module.functional() else Color(0.9, 0.7, 0.3))
 		_txt(Vector2(x, y), lab, 13, c)
 		_bar(Rect2(x + 50, y - 9, 120, 8), rg.charge, c)

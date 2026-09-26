@@ -175,8 +175,7 @@ func _gunnery(keel_face: Vector3) -> void:
 		if not _line_clear(mp, t):
 			_dbg("blocked")
 			continue
-		r.fire(lead)
-		_dbg("fired")
+		_dbg("fired" if r.fire(lead) else "masked")
 
 
 var dbg: Dictionary = {}
@@ -190,17 +189,21 @@ func _dbg(k: String) -> void:
 func _turret_target(r: Railgun) -> Ship:
 	var pt := ship.target
 	var mp := r.muzzle_world()
-	if pt != null and not pt.is_out() and r.can_bear((pt.position - mp).normalized()):
-		return pt
+	var inv := ship.global_basis.inverse()
+	if pt != null and not pt.is_out():
+		var rel := pt.position - mp
+		if r.turret_can_engage(inv * rel.normalized(), rel.length()):
+			return pt
 	var best: Ship = null
 	var best_d := r.max_range
-	var inv := ship.global_basis.inverse()
 	for s in ship.battle.index.enemies_of(ship.faction_id):
 		var o: Ship = s
 		var d := o.position.distance_to(ship.position)
-		if d < best_d and r.turret_can_bear(inv * (o.position - mp).normalized()):
-			best_d = d
-			best = o
+		if d < best_d:
+			var rel := o.position - mp
+			if r.turret_can_engage(inv * rel.normalized(), rel.length()):
+				best_d = d
+				best = o
 	return best if best != null else pt
 
 

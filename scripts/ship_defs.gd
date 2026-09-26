@@ -800,7 +800,8 @@ static func _donnager() -> Dictionary:
 	_railgun(d, "turret", Vector3(0, -41.0, -70.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -45.0, -70.0), Vector3(24, 12, 40), 500.0)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
-		_pdc(d, hull_point(head, -172.0, f, 0.3, ch, 0.4), Vector3(side, 0.3, 0))
+		# Starboard, the annex covers the head's flank: that mount sits on the annex.
+		_pdc(d, hull_point(annex if side > 0 else head, -172.0, f, 0.3, ch, 0.4), Vector3(side, 0.3, 0))
 		_pdc(d, hull_point(spine, -124.0, f, 0.5, ch, 0.4), Vector3(side, 0.3, 0))
 		_pdc(d, hull_point(spine, -44.0, f, -0.5, ch, 0.4), Vector3(side, -0.3, 0))
 		_tube(d, Vector3(20.0 * side, -30.0, -138.0))

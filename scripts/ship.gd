@@ -50,6 +50,7 @@ var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
 var hull_bounds := AABB()   # union of hull_boxes: rejects most hit tests in one slab test
+var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire
 
 # --- Components
 var modules: Array[ShipModule] = []
@@ -130,6 +131,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	radius = geo.radius
 	hull_mesh = MeshInstance3D.new()
 	hull_mesh.mesh = geo.mesh
+	hull_tri = ShipBuilder.triangle_mesh(def)
 	add_child(hull_mesh)
 
 	for md in def.modules:
@@ -917,6 +919,14 @@ static func ray_sphere(o: Vector3, d: Vector3, c: Vector3, r: float) -> float:
 static func aabb_distance(b: AABB, p: Vector3) -> float:
 	var q := p.clamp(b.position, b.end)
 	return q.distance_to(p)
+
+
+## Whether a shot from ship-space point `from` (outside the hull, e.g. a
+## muzzle) along unit ship-space `dir` misses this ship's own drawn hull
+## before reaching a target `reach` away (hull beyond the target doesn't
+## matter: a torpedo closing on a flank has more hull behind it).
+func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
+	return hull_tri.intersect_segment(from, from + dir * minf(reach, radius * 2.0)).is_empty()
 
 
 ## Nearest hull-box surface point to a ship-local point: [point, outward normal, box].
