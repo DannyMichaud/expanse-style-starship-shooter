@@ -8,6 +8,9 @@ const MAX_ACTIVE := 400
 const RAIL_TRAIL_LIFE := 1.6
 const TORP_TRAIL_POINTS := 28
 const MAX_VENTS := 48
+const SCARS_PER_SHIP := 64
+const SCAR_COOL_TIME := 12.0
+const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
 
 var battle: Node
 var _items: Array = []   # [node, age, duration, kind, data]
@@ -18,6 +21,9 @@ var _rail_trails: Dictionary = {}  # id -> [from, to, age, finished]
 var _next_trail_id := 0
 var _vents: Array = []           # [CPUParticles3D, time_left]
 var _vent_mesh: QuadMesh
+var _scar_mesh: QuadMesh
+var _scars: Dictionary = {}      # Ship -> {"mm": MultiMesh, "next": int}
+var _hot_scars: Array = []       # [MultiMesh, index, age, seed, hole]
 
 
 func _ready() -> void:
@@ -50,6 +56,11 @@ func _ready() -> void:
 	vm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	vm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_vent_mesh.material = vm
+	_scar_mesh = QuadMesh.new()
+	_scar_mesh.size = Vector2.ONE
+	var sm := ShaderMaterial.new()
+	sm.shader = SCAR_SHADER
+	_scar_mesh.material = sm
 
 
 ## Starts a railgun trail; returns its id for update_rail_trail().
@@ -94,6 +105,61 @@ func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> v
 	ship.add_child(p)
 	p.emitting = true
 	_vents.append([p, duration])
+
+
+## Persistent scorch / breach mark on a hull at a ship-local surface point.
+## `hole` 0..1 blends from a surface scorch to a punched-through breach.
+func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float) -> void:
+	if not is_instance_valid(ship) or not ship.alive or local_n.length_squared() < 1e-6:
+		return
+	var entry: Dictionary = _scars.get(ship, {})
+	if entry.is_empty():
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = _scar_mesh
+		mm.instance_count = SCARS_PER_SHIP
+		mm.visible_instance_count = 0
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ship.add_child(mmi)
+		entry = {"mm": mm, "next": 0}
+		_scars[ship] = entry
+	var n := local_n.normalized()
+	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
+	var x := ref.cross(n).normalized()
+	var b := Basis(x, n.cross(x), n).rotated(n, randf() * TAU) * Basis.from_scale(Vector3.ONE * size)
+	var mm: MultiMesh = entry.mm
+	var idx: int = entry.next % SCARS_PER_SHIP   # ring buffer: oldest scars are reused
+	entry.next += 1
+	mm.visible_instance_count = mini(entry.next, SCARS_PER_SHIP)
+	# Scars sit on the collision boxes; lift them clear of plating and greebles
+	# that stand proud of those boxes.
+	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.8))
+	var seed := randf()
+	mm.set_instance_custom_data(idx, Color(1.0, seed, hole, 0.0))
+	_hot_scars.append([mm, idx, 0.0, seed, hole])
+
+
+func _step_scars(dt: float) -> void:
+	var i := 0
+	while i < _hot_scars.size():
+		var h: Array = _hot_scars[i]
+		h[2] += dt
+		var mm: MultiMesh = h[0]
+		if not is_instance_valid(mm):
+			_hot_scars.remove_at(i)
+			continue
+		var heat := maxf(0.0, 1.0 - h[2] / SCAR_COOL_TIME)
+		mm.set_instance_custom_data(h[1], Color(heat, h[3], h[4], 0.0))
+		if heat <= 0.0:
+			_hot_scars.remove_at(i)
+			continue
+		i += 1
+	for s in _scars.keys():
+		if not is_instance_valid(s):
+			_scars.erase(s)
 
 
 func explosion(pos: Vector3, size: float, color: Color, light := true, duration := 1.2) -> void:
@@ -245,10 +311,21 @@ func _draw_trails(dt: float) -> void:
 		_trail_mesh.surface_end()
 
 
-func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color) -> void:
+func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color, depth := 0) -> void:
 	var seg := b - a
 	if seg.length_squared() < 1e-6:
 		return
+	# Width is set per endpoint from camera distance, so a long segment passing
+	# near the camera would inherit the far end's width. Split until each piece
+	# is short relative to its distance from the camera.
+	if depth < 10:
+		var near := Ballistics.point_segment_distance(cp, a, b)
+		if seg.length() > maxf(near, 20.0) * 0.8:
+			var m := (a + b) * 0.5
+			var cm := ca.lerp(cb, 0.5)
+			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1)
+			_ribbon(m, b, cp, width_per_m, min_w, cm, cb, depth + 1)
+			return
 	var mid := (a + b) * 0.5
 	var side := seg.cross(mid - cp)
 	if side.length_squared() < 1e-9:
@@ -284,6 +361,7 @@ func _debris_mesh(faction: String) -> Mesh:
 
 func step(dt: float) -> void:
 	_step_vents(dt)
+	_step_scars(dt)
 	_draw_trails(dt)
 	var i := 0
 	while i < _items.size():

@@ -112,6 +112,7 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB
 		rings.append(_section_pts(s, part.chamfer, part.round))
 	var n: int = rings[0].size()
 	var smooth: bool = part.round > 0
+	var hollow: bool = part.get("hollow", false)   # open exit, interior walls visible
 	for i in range(secs.size() - 1):
 		var z0: float = secs[i][0]
 		var z1: float = secs[i + 1][0]
@@ -134,6 +135,9 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB
 				var nd := Vector3(d.x - c1.x, d.y - c1.y, 0).normalized()
 				_tri(sf, xf, a, b, c, out, na, nb, nc)
 				_tri(sf, xf, a, c, d, out, na, nc, nd)
+				if hollow:
+					_tri(sf, xf, a, b, c, -out, -na, -nb, -nc)
+					_tri(sf, xf, a, c, d, -out, -na, -nc, -nd)
 			else:
 				_tri(sf, xf, a, b, c, out)
 				_tri(sf, xf, a, c, d, out)
@@ -151,12 +155,14 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB
 				bb = bb.expand(xf * Vector3(p.x, p.y, z1))
 			boxes.append(bb)
 	# Caps
-	for end in [0, secs.size() - 1]:
+	for end in ([0] if hollow else [0, secs.size() - 1]):
 		var s: Array = secs[end]
 		var ring: PackedVector2Array = rings[end]
 		var zc: float = s[0]
 		var ctr := Vector3(s[4], s[3], zc)
 		var out := Vector3(0, 0, -1) if end == 0 else Vector3(0, 0, 1)
+		if hollow:
+			out = Vector3(0, 0, 1)   # throat plate seen from inside the nozzle
 		for k in n:
 			var k2 := (k + 1) % n
 			_tri(sf, xf, ctr, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k2].x, ring[k2].y, zc), out)

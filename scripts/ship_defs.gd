@@ -86,6 +86,7 @@ static func _loft(d: Dictionary, sections: Array, mat: String, xf := Transform3D
 		"kind": "loft", "sections": sections, "mat": mat, "xf": xf,
 		"chamfer": opts.get("chamfer", 0.22), "round": opts.get("round", 0),
 		"collide": opts.get("collide", true), "greeble": opts.get("greeble", 0),
+		"hollow": opts.get("hollow", false),
 	})
 
 
@@ -99,7 +100,8 @@ static func _bell(d: Dictionary, center: Vector3, rings: Array, mat: String, bas
 	var secs: Array = []
 	for r in rings:
 		secs.append(_sec(r[0], r[1] * 2.0, r[1] * 2.0))
-	_loft(d, secs, mat, Transform3D(basis, center), {"round": sides, "collide": false})
+	# Engine bells are open at the exit (last ring) so the nozzle reads as a nozzle.
+	_loft(d, secs, mat, Transform3D(basis, center), {"round": sides, "collide": false, "hollow": mat == "engine"})
 
 
 ## Paint band hugging a hull loft between z0 and z1.

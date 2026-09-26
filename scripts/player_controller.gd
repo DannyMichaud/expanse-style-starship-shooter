@@ -14,6 +14,7 @@ var aim_basis := Basis.IDENTITY     # -Z is the aim direction
 var throttle_g := 3.0
 var zoom := false
 var free_look := false
+var view_offset := Basis.IDENTITY   # extra camera orbit around the viewed ship (autotest side shots)
 var _locked_face := Vector3.FORWARD
 var _locked_up := Vector3.UP
 var _shake := 0.0
@@ -239,10 +240,10 @@ func update_camera(dt: float) -> void:
 	var fov_target := FOV_ZOOM if zoom else FOV_NORMAL
 	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * 10.0)) if dt > 0.0 else fov_target
 	var cd := _cam_dist * _cam_zoom_mul
-	var pos := vs.get_global_transform_interpolated().origin + aim_basis * Vector3(0, cd * 0.28, cd)
-	var b := aim_basis
+	var b := aim_basis * view_offset
+	var pos := vs.get_global_transform_interpolated().origin + b * Vector3(0, cd * 0.28, cd)
 	if _shake > 0.0:
 		var j := _shake * cd * 0.01
-		pos += aim_basis * Vector3(randf_range(-j, j), randf_range(-j, j), 0)
+		pos += b * Vector3(randf_range(-j, j), randf_range(-j, j), 0)
 		_shake = maxf(0.0, _shake - dt * 2.5)
 	camera.global_transform = Transform3D(b, pos)

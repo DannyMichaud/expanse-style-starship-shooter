@@ -460,12 +460,19 @@ func _autotest_tick() -> void:
 func _autotest_shots(name: String) -> void:
 	Game.save_screenshot(name)
 	for v in Game.autotest_shot_views:
-		hud.set(StringName("show_" + v), true)
+		# "side" orbits the camera to a three-quarter side view; others are HUD overlays.
+		if v == "side":
+			controller.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
+		else:
+			hud.set(StringName("show_" + v), true)
 		await get_tree().process_frame
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		Game.save_screenshot("%s_%s" % [name, v])
-		hud.set(StringName("show_" + v), false)
+		if v == "side":
+			controller.view_offset = Basis.IDENTITY
+		else:
+			hud.set(StringName("show_" + v), false)
 
 
 func _autotest_finish() -> void:

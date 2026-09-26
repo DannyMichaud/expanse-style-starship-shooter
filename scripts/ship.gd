@@ -835,6 +835,32 @@ static func aabb_distance(b: AABB, p: Vector3) -> float:
 	return q.distance_to(p)
 
 
+## Nearest hull-box surface point to a ship-local point: [point, outward normal].
+func surface_point(p: Vector3) -> Array:
+	var best := INF
+	var bp := p
+	var bn := Vector3.UP
+	for b in hull_boxes:
+		var c := p.clamp(b.position, b.end)
+		var d := c.distance_squared_to(p)
+		if c == p:
+			# Inside this box: push out through the nearest face.
+			var n := _aabb_normal(p, b)
+			var q := p
+			for ax in 3:
+				if n[ax] > 0.0:
+					q[ax] = b.end[ax]
+				elif n[ax] < 0.0:
+					q[ax] = b.position[ax]
+			c = q
+			d = q.distance_squared_to(p)
+		if d < best:
+			best = d
+			bp = c
+			bn = _aabb_normal(c, b)
+	return [bp, bn]
+
+
 static func _aabb_normal(p: Vector3, b: AABB) -> Vector3:
 	var best := INF
 	var n := Vector3.UP
