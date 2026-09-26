@@ -585,12 +585,11 @@ func _update_repairs(dt: float) -> void:
 	for i in crews.size():
 		var m: ShipModule = damaged[i % damaged.size()]
 		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5)
-		var was_dead := m.hp <= 0.0
-		m.hp = minf(m.repair_limit(), m.hp + rate * step_t)
+		var restored := m.repair(rate * step_t)
 		if m.type == "reactor" and reactor_scrammed and m.hp >= m.max_hp * 0.25:
 			reactor_scrammed = false
 			_log("%s: reactor restarted — power restored" % ship_name, 1)
-		if was_dead and m.hp > 0.0 and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
+		if restored and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
 				and (is_player or m.type == "drive"):
 			_log("%s: %s back online (field repair)" % [ship_name, m.display_name], 0)
 

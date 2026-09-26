@@ -24,6 +24,9 @@ var _flash_text := ""
 var _flash_time := -100.0
 var _down_text := ""
 var _fit_cache: Dictionary = {}
+# Panel rects drawn last frame; world-marker labels avoid them.
+var _frame_panels: Array[Rect2] = []
+var _prev_panels: Array[Rect2] = []
 var _pause_panel: PanelContainer
 var _end_panel: PanelContainer
 var _end_title: Label
@@ -209,6 +212,21 @@ func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZO
 	draw_string(font, pos, text, align, width, size, color)
 
 
+## Screen rect covered by `text` drawn with its baseline at `pos`.
+func _text_rect(pos: Vector2, text: String, fsize: int) -> Rect2:
+	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
+	return Rect2(pos - Vector2(0, fsize), Vector2(w, fsize + 3))
+
+
+## Label declutter: reserves `r` if it overlaps nothing already placed.
+func _claim_rect(placed: Array[Rect2], r: Rect2) -> bool:
+	for o in placed:
+		if o.intersects(r):
+			return false
+	placed.append(r)
+	return true
+
+
 ## Truncates `text` with an ellipsis so it fits in `width` pixels.
 func _fit(text: String, width: float, fsize: int) -> String:
 	var key := "%s|%d|%d" % [text, int(width), fsize]
@@ -233,6 +251,7 @@ func _hit_flash(col: Color, hit: float) -> Color:
 
 
 func _panel(r: Rect2) -> void:
+	_frame_panels.append(r)
 	draw_rect(r, PANEL_BG)
 	draw_rect(r, PANEL_BORDER, false, 1.0)
 
@@ -246,6 +265,8 @@ func _draw() -> void:
 	if battle == null or battle.camera == null:
 		return
 	var cam: Camera3D = battle.camera
+	_prev_panels = _frame_panels
+	_frame_panels = []
 	# While spectating, every readout follows the ship the camera is on.
 	var pl: Ship = battle.player
 	if not pl.alive or pl.derelict:
@@ -297,7 +318,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		if b == tgt:
 			return false
 		return a.global_position.distance_to(cp) < b.global_position.distance_to(cp))
-	var label_rects: Array[Rect2] = []
+	var label_rects: Array[Rect2] = _prev_panels.duplicate()
 	for s in order:
 		var sh: Ship = s
 		if sh == pl and pl.alive:
@@ -331,22 +352,21 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		if sh.derelict:
 			label += "  [DERELICT]"
 		var fs := 15 if is_t else 13
-		var lr := Rect2(p + Vector2(-r, r + 3), Vector2(label.length() * fs * 0.55, fs + 2))
+		var lw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		# Keep labels on screen when the ship sits near an edge.
+		var lx := clampf(p.x - r, 6.0, size.x - maxf(lw, 170.0) - 6.0)
+		var ly_top := maxf(p.y - r - 8.0, 20.0)
+		var ly_bot := minf(p.y + r + 15.0, size.y - 6.0)
+		var lr := _text_rect(Vector2(lx, ly_bot), label, fs)
 		if is_t:
-			lr = lr.merge(Rect2(p + Vector2(-r, -r - 20), Vector2(170, 16)))
-		var free := true
-		for o in label_rects:
-			if o.intersects(lr):
-				free = false
-				break
-		if not free:
+			lr = lr.merge(Rect2(Vector2(lx, ly_top - 12.0), Vector2(170, 16)))
+		if not _claim_rect(label_rects, lr):
 			continue
-		label_rects.append(lr)
-		_txt(p + Vector2(-r, r + 15), label, fs, col)
+		_txt(Vector2(lx, ly_bot), label, fs, col)
 		if is_t:
 			var rv := sh.velocity - pl.velocity
 			var closing := -rv.dot((sh.position - pl.position).normalized())
-			_txt(p + Vector2(-r, -r - 8), "TARGET  closing %+d m/s" % int(closing), 13, col)
+			_txt(Vector2(lx, ly_top), "TARGET  closing %+d m/s" % int(closing), 13, col)
 
 
 func _edge_arrow(cam: Camera3D, world: Vector3, col: Color) -> void:
@@ -644,6 +664,7 @@ func _draw_xray(pl: Ship) -> void:
 func _draw_radar(pl: Ship) -> void:
 	var R := 105.0
 	var ctr := Vector2(size.x - 130, 135)
+	_frame_panels.append(Rect2(ctr - Vector2(R, R), Vector2(R, R) * 2.0))
 	draw_circle(ctr, R, PANEL_BG)
 	draw_arc(ctr, R, 0, TAU, 48, PANEL_BORDER, 1.0)
 	draw_arc(ctr, R * 0.5, 0, TAU, 48, Color(PANEL_BORDER, 0.2), 1.0)
@@ -686,51 +707,81 @@ func _draw_radar(pl: Ship) -> void:
 func _draw_tactical(pl: Ship) -> void:
 	var sz := minf(size.x, size.y) * 0.8
 	var r := Rect2((size.x - sz) * 0.5, (size.y - sz) * 0.5, sz, sz)
-	_panel(r)
+	_frame_panels.append(r)
+	draw_rect(r, Color(PANEL_BG, 0.92))
+	draw_rect(r, PANEL_BORDER, false, 1.0)
 	var fc: FleetCommander = battle.commanders[pl.faction_id]
 	var fr := fc.frame()
 	var inv := fr.inverse()
 	var ctr_w := (fc.own_center + fc.enemy_center) * 0.5
-	var ext := 10000.0
+	# Fit the fighting ships; derelicts drifting off are pinned to the edge.
+	var ext := 8000.0
 	for s in battle.ships:
-		if s.alive:
+		if not s.is_out() or s == pl:
 			var l: Vector3 = inv * (s.position - ctr_w)
 			ext = maxf(ext, maxf(absf(l.x), absf(l.z)) * 1.15)
 	var sc := sz * 0.5 / ext
 	var ctr := r.get_center()
-	_txt(r.position + Vector2(14, 22), "TACTICAL — %s fleet frame, grid 10 km   (M to close)" % pl.faction, 14, DIM)
-	var g := 10000.0 * sc
+	var grid_km := 1.0
+	for gk in [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]:
+		grid_km = gk
+		if ext * 2.0 / (gk * 1000.0) <= 12.0:
+			break
+	_txt(r.position + Vector2(14, 22), "TACTICAL — %s fleet frame, grid %d km   (M to close)" % [pl.faction, int(grid_km)], 14, DIM)
+	var g := grid_km * 1000.0 * sc
 	var k := -int(sz * 0.5 / g)
 	while k <= int(sz * 0.5 / g):
 		draw_line(Vector2(ctr.x + k * g, r.position.y), Vector2(ctr.x + k * g, r.end.y), Color(1, 1, 1, 0.05))
 		draw_line(Vector2(r.position.x, ctr.y + k * g), Vector2(r.end.x, ctr.y + k * g), Color(1, 1, 1, 0.05))
 		k += 1
-	for s in battle.ships:
+	var placed: Array[Rect2] = []
+	var inner := r.grow(-14.0)
+	# The viewed ship, then capitals, then escorts get first pick of label space.
+	var order: Array = battle.ships.filter(func(x): return x.alive)
+	var rank := func(x: Ship) -> int: return 0 if x == pl else (3 if x.is_out() else (1 if x.role == "capital" else 2))
+	order.sort_custom(func(a, b): return rank.call(a) < rank.call(b))
+	for s in order:
 		var sh: Ship = s
-		if not sh.alive:
-			continue
 		var l := inv * (sh.position - ctr_w)
 		var p := ctr + Vector2(l.x, l.z) * sc
 		var col := FRIEND if sh.faction_id == pl.faction_id else ENEMY
 		if sh.derelict:
 			col = NEUTRAL
-		var v := inv * (sh.velocity - fc.own_velocity)
-		draw_line(p, p + Vector2(v.x, v.z) * sc * 20.0, Color(col, 0.5), 1.0)
+		var pinned := not inner.has_point(p)
+		if pinned:
+			p = Vector2(clampf(p.x, inner.position.x, inner.end.x), clampf(p.y, inner.position.y, inner.end.y))
+			col = Color(col, 0.6)
+		else:
+			var v := inv * (sh.velocity - fc.own_velocity)
+			draw_line(p, p + Vector2(v.x, v.z) * sc * 20.0, Color(col, 0.5), 1.0)
 		var fw := inv * sh.forward()
 		var fd := Vector2(fw.x, fw.z).normalized()
 		var pp := Vector2(-fd.y, fd.x)
 		var s2 := 5.0 + clampf(sh.length / 80.0, 0.0, 5.0)
 		draw_colored_polygon(PackedVector2Array([p + fd * s2 * 1.4, p + pp * s2 * 0.7 - fd * s2, p - pp * s2 * 0.7 - fd * s2]), col)
-		var lbl := sh.ship_name + (" (YOU)" if sh == pl else "")
-		_txt(p + Vector2(8, -6), lbl, 12, col)
-		var ord: String = sh.get_meta("fleet_order", "")
-		if sh.faction_id == pl.faction_id and ord != "":
-			_txt(p + Vector2(8, 8), ord, 10, Color(col, 0.7))
+		var lbl := sh.ship_name + (" (YOU)" if sh == battle.player else "")
+		if sh.is_out():
+			lbl += "  %.0f km [OUT]" % (sh.position.distance_to(pl.position) / 1000.0)
+		var ord: String = sh.get_meta("fleet_order", "") if sh.faction_id == pl.faction_id and not sh.is_out() else ""
+		var bw := _text_rect(Vector2.ZERO, lbl, 12).size.x
+		if ord != "":
+			bw = maxf(bw, _text_rect(Vector2.ZERO, ord, 10).size.x)
+		for off in [Vector2(9, -4), Vector2(9, 14), Vector2(-9, -4), Vector2(-9, 14), Vector2(9, 34), Vector2(9, -24), Vector2(-9, 34), Vector2(-9, -24)]:
+			var right: bool = off.x > 0.0
+			var at := p + Vector2(off.x if right else off.x - bw, off.y)
+			var box := Rect2(at - Vector2(0, 12), Vector2(bw, 16 + (13.0 if ord != "" else 0.0)))
+			if _claim_rect(placed, box):
+				_txt(at, lbl, 12, col)
+				if ord != "":
+					_txt(at + Vector2(0, 13), ord, 10, Color(col, 0.7))
+				break
 	for t in battle.torpedoes:
 		var tp: Torpedo = t
 		if tp.alive:
 			var l := inv * (tp.position - ctr_w)
-			draw_circle(ctr + Vector2(l.x, l.z) * sc, 1.5, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
+			var tpp := ctr + Vector2(l.x, l.z) * sc
+			if r.has_point(tpp):
+				draw_circle(tpp, 1.5, Color(1, 0.4, 0.3) if tp.faction_id != pl.faction_id else Color(0.4, 0.8, 1.0))
 
 
 func _draw_log() -> void:
@@ -798,8 +849,16 @@ func _draw_top(pl: Ship) -> void:
 
 
 func _draw_hits() -> void:
+	if show_tactical:
+		return
 	var now := _now()
 	var y := size.y * 0.5 + 56
+	if show_xray:
+		var n := 0
+		for h in _hits:
+			if now - h[2] <= 5.0:
+				n += 1
+		y = size.y - 392 - n * 18
 	for h in _hits:
 		var age: float = now - h[2]
 		if age > 5.0:

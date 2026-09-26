@@ -318,6 +318,7 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 
 func on_ship_out(s: Ship, source: Ship, _reason: String) -> void:
 	_credit(s, source)
+	s.set_meta("fleet_order", "")
 	if s.is_player:
 		hud.player_down("YOUR CREW IS DOWN — SHIP DEAD IN SPACE")
 
@@ -419,7 +420,7 @@ func _autotest_tick() -> void:
 	if not player_autopilot:
 		_autotest_manual_inputs()
 	if not _shot_times.is_empty() and time >= _shot_times[0]:
-		Game.save_screenshot("battle_%04d" % int(_shot_times[0]))
+		_autotest_shots("battle_%04d" % int(_shot_times[0]))
 		_shot_times.pop_front()
 	if time >= _next_report:
 		_next_report += 10.0
@@ -442,6 +443,19 @@ func _autotest_tick() -> void:
 			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
 	if time >= Game.autotest_seconds:
 		_autotest_finish()
+
+
+## Saves the current frame, then one frame per requested HUD overlay. The
+## overlay needs a couple of rendered frames before it shows in the capture.
+func _autotest_shots(name: String) -> void:
+	Game.save_screenshot(name)
+	for v in Game.autotest_shot_views:
+		hud.set(StringName("show_" + v), true)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		Game.save_screenshot("%s_%s" % [name, v])
+		hud.set(StringName("show_" + v), false)
 
 
 func _autotest_finish() -> void:

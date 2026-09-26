@@ -14,6 +14,7 @@ var autotest_shots_dir := ""
 var autotest_shot_times: Array = []
 var autotest_menu_shot := false
 var autotest_player_ai := true
+var autotest_shot_views: Array = []   # extra HUD overlays captured at each shot time
 
 
 func _ready() -> void:
@@ -35,6 +36,8 @@ func _parse_args() -> void:
 		elif a.begins_with("--shot-times="):
 			for t in a.substr(13).split(","):
 				autotest_shot_times.append(float(t))
+		elif a.begins_with("--shot-views="):
+			autotest_shot_views = Array(a.substr(13).split(","))
 		elif a == "--menu-shot":
 			autotest_menu_shot = true
 		elif a == "--player-manual":
