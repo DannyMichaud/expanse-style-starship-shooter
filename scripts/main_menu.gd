@@ -468,6 +468,7 @@ func _select(id: String) -> void:
 		["Key crew", "%d" % def.crew.size()],
 		["Railguns", "%d (%s)" % [def.railguns.size(), ", ".join(PackedStringArray(rail_txt))] if def.railguns.size() > 0 else "none"],
 		["PDCs", "%d" % def.pdcs.size()],
+		["ECM suite", "%d%%" % roundi(100.0 * def.get("ecm", 0.5))],
 		["Torpedo tubes", "%d  ·  %d torpedoes" % [def.tubes.size(), def.torpedoes]],
 	]:
 		t += "[cell][color=#aab4be]%s[/color]   [/cell][cell][b]%s[/b][/cell]" % row

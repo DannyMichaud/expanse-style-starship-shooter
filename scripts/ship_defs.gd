@@ -375,7 +375,7 @@ static func _corvette() -> Dictionary:
 	d.description = "Fast-attack light frigate with a keel-mounted railgun. Tall, narrow and brutally agile — the same class as the Tachi, later known as the Rocinante."
 	d.names = ["MCRN Tachi", "MCRN Hecate", "MCRN Serrano"]
 	d.merge({"max_g": 12.0, "ang_accel": 0.9, "max_ang_vel": 1.1, "rcs_g": 0.8, "armor": 32.0,
-		"structure": 900.0, "torpedoes": 12, "mass_t": 1500.0})
+		"structure": 900.0, "torpedoes": 12, "mass_t": 1500.0, "ecm": 0.8})
 	# Tall, narrow blade: pointed prow, slight waist amidships, deep stern.
 	var hull := [
 		_sec(-23, 0.6, 1.8, -1.2), _sec(-20, 2.8, 6.0, -0.4), _sec(-15, 4.6, 10.0, 0.4), _sec(-9, 5.6, 12.2, 0.6),
@@ -458,7 +458,7 @@ static func _morrigan() -> Dictionary:
 	d.description = "Mass-produced Martian patrol destroyer: part torpedo boat, part frigate. Keel railgun, heavy torpedo sponsons and a dense PDC screen."
 	d.names = ["MCRN Hyperion", "MCRN Xuesen", "MCRN Kittur"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.3, "max_ang_vel": 0.5, "rcs_g": 0.4, "armor": 55.0,
-		"structure": 2800.0, "torpedoes": 20, "mass_t": 22000.0})
+		"structure": 2800.0, "torpedoes": 20, "mass_t": 22000.0, "ecm": 0.7})
 	# Sleek wedge prow into a tall midbody; torpedo sponsons along the flanks.
 	var hull := [
 		_sec(-60, 1.4, 3.0, -1.5), _sec(-52, 6.0, 11.0, -0.5), _sec(-40, 10.5, 18.0, 0.5), _sec(-26, 13.0, 22.0, 1.0),
@@ -546,7 +546,7 @@ static func _donnager() -> Dictionary:
 	d.description = "Flagship of the Martian Navy. Nearly half a kilometer of armor, twin heavy railgun turrets, a vast torpedo magazine and a PDC screen that makes her close to untouchable."
 	d.names = ["MCRN Donnager", "MCRN Tharsis", "MCRN Olympus"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.05, "max_ang_vel": 0.12, "rcs_g": 0.15, "armor": 140.0,
-		"structure": 14000.0, "torpedoes": 48, "mass_t": 250000.0})
+		"structure": 14000.0, "torpedoes": 48, "mass_t": 250000.0, "ecm": 0.7})
 	# Long angular prow flowing into a taller armored citadel amidships.
 	var hull := [
 		_sec(-237, 6, 12, -7), _sec(-215, 28, 50, -4), _sec(-190, 38, 70, -6), _sec(-150, 50, 80, -6),
@@ -673,7 +673,7 @@ static func _munroe() -> Dictionary:
 	d.description = "Workhorse of the UN Navy. Six torpedo tubes for full-arc coverage and a single keel-mounted railgun in the forward arc."
 	d.names = ["UNN Arboghast", "UNN Nathan Hale", "UNN Seung Un", "UNN Ravi"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.28, "max_ang_vel": 0.45, "rcs_g": 0.4, "armor": 55.0,
-		"structure": 3000.0, "torpedoes": 24, "mass_t": 26000.0})
+		"structure": 3000.0, "torpedoes": 24, "mass_t": 26000.0, "ecm": 0.75})
 	# Broad, blocky hull with a squared armored nose and exposed framing.
 	var hull := [
 		_sec(-70, 10.0, 4.0, -0.5), _sec(-62, 22.0, 9.0, 0.0), _sec(-40, 28.0, 13.0, 0.0), _sec(-20, 30.0, 14.0, 0.5),
@@ -766,7 +766,7 @@ static func _truman() -> Dictionary:
 	d.description = "One of the longest-serving hulls in UN history. Broad, heavily armored and armed with two Farren-pattern heavy railgun turrets."
 	d.names = ["UNN Agatha King", "UNN Truman", "UNN Thomas Prince"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.06, "max_ang_vel": 0.13, "rcs_g": 0.15, "armor": 130.0,
-		"structure": 14000.0, "torpedoes": 40, "mass_t": 200000.0})
+		"structure": 16000.0, "torpedoes": 40, "mass_t": 200000.0, "ecm": 0.8})
 	# Broad armored forward block, a narrower waist with outboard magazine pods
 	# on exposed pylons, and a stepped command tower amidships.
 	var hull := [

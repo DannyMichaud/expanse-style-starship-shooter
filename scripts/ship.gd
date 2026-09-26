@@ -266,6 +266,14 @@ func sensor_quality() -> float:
 	return maxf(0.25, module_eff("sensors") * (0.6 + 0.4 * module_eff("cic")))
 
 
+## Electronic warfare strength against incoming torpedo seekers (0..~1):
+## the class's jamming suite, run from the sensor array by the tactical station.
+func ecm_strength() -> float:
+	if power() <= 0.0:
+		return 0.0
+	return float(def.get("ecm", 0.5)) * module_eff("sensors") * (0.4 + 0.6 * station_factor("gunner"))
+
+
 func crew_capable_count() -> int:
 	var n := 0
 	for c in crew:

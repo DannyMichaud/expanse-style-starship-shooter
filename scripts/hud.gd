@@ -431,6 +431,8 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 		if tp.faction_id != pl.faction_id:
 			var at_me := tp.target == pl
 			var c := Color(1.0, 0.2, 0.15) if at_me else Color(1.0, 0.55, 0.3, 0.8)
+			if tp.lost_lock > 0.0:
+				c = Color(0.7, 0.7, 0.7, 0.6)   # seeker jammed: coasting
 			var s := 7.0 if at_me else 5.0
 			draw_polyline(PackedVector2Array([p + Vector2(0, -s), p + Vector2(s, 0), p + Vector2(0, s), p + Vector2(-s, 0), p + Vector2(0, -s)]), c, 1.5)
 		else:
@@ -553,11 +555,12 @@ func _draw_ship_panel(pl: Ship) -> void:
 		_txt(Vector2(x + 250, y), "AUTO", 14, Color(0.4, 0.9, 1.0))
 	y += 22
 	var sys := [["DRV", pl.module_eff("drive") if pl.mod.drive.functional() else 0.0], ["PWR", pl.power()],
-		["RCS", (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) * 0.5], ["SNS", pl.module_eff("sensors")]]
+		["RCS", (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) * 0.5], ["SNS", pl.module_eff("sensors")],
+		["ECM", pl.ecm_strength() / maxf(float(pl.def.get("ecm", 0.5)), 0.01)]]
 	for i in sys.size():
 		var v: float = sys[i][1]
 		var c := STATE_COLORS[0] if v > 0.85 else (STATE_COLORS[1] if v > 0.6 else (STATE_COLORS[2] if v > 0.0 else STATE_COLORS[3]))
-		_txt(Vector2(x + i * 80, y), "%s %d%%" % [sys[i][0], int(v * 100)], 13, c)
+		_txt(Vector2(x + i * 64, y), "%s %d%%" % [sys[i][0], int(v * 100)], 12, c)
 	y += 22
 	for rg in pl.railguns:
 		var lab := "RAIL" if rg.kind == "keel" else "TUR%d" % (pl.railguns.find(rg) + 1)

@@ -14,6 +14,9 @@ const LIFETIME := 150.0
 const MAX_CLOSING := 4500.0      # guidance stops accelerating along the LOS past this
 const JINK_RANGE := 9000.0       # terminal evasive maneuvering against PDC fire
 const JINK_FRAC := 0.35
+const ECM_RANGE := 16000.0       # the target's jamming works on the seeker inside this range
+const BURN_THROUGH := 1500.0     # closer than this the seeker burns through the jamming
+const ECM_BREAK_RATE := 0.06     # chance per second of a broken lock at ECM strength 1
 
 var battle: Node
 var shooter: Ship
@@ -27,6 +30,7 @@ var fuel := FUEL
 var alive := true
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
+var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the lock
 var trail := PackedVector3Array()
 var _trail_t := 0.0
 var _glow: Sprite3D
@@ -97,7 +101,7 @@ func step(dt: float) -> void:
 	if age > IGNITION and fuel > 0.0:
 		if target == null or target.is_out():
 			target = _reacquire()
-		if target != null:
+		if target != null and _seeker_locked(dt):
 			a = _guidance()
 			fuel -= dt
 	accel_vec = a
@@ -155,6 +159,20 @@ func _guidance() -> Vector3:
 			_jink = perp.rotated(los, randf() * TAU) * ACCEL * JINK_FRAC
 		a = (a + _jink).limit_length(ACCEL * 1.1)
 	return a
+
+
+## Seeker vs. the target's jamming. A broken lock leaves the torpedo coasting
+## (drive cut, no jinking) until it reacquires a couple of seconds later.
+func _seeker_locked(dt: float) -> bool:
+	if lost_lock > 0.0:
+		lost_lock -= dt
+		return false
+	var d := position.distance_to(target.position)
+	if d < ECM_RANGE and d > BURN_THROUGH and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
+		lost_lock = randf_range(1.5, 3.5)
+		battle.on_torpedo_spoofed(self)
+		return false
+	return true
 
 
 func _reacquire() -> Ship:

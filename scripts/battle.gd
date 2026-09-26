@@ -39,7 +39,7 @@ var time := 0.0
 var ended := false
 var end_time := -1.0
 var winner := -1
-var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted": [0, 0], "player_kills": 0, "player_rail_hits": 0}
+var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted": [0, 0], "torps_spoofed": [0, 0], "player_kills": 0, "player_rail_hits": 0}
 
 var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
 var _separated_time := 0.0
@@ -257,6 +257,7 @@ func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> v
 # --- Crew callouts ---------------------------------------------------------------
 
 const SPLASH_LINES := ["Splash one.", "Scratch one bird.", "Got it — splash.", "Bird down."]
+const ECM_LINES := ["Bird's lost lock — jamming's holding.", "Spoofed one, it's drifting.", "ECM broke a lock."]
 const HIT_LINES := ["Good hit on %s!", "Slug on target — %s.", "Direct hit, %s."]
 var _callout_t: Dictionary = {}
 
@@ -342,6 +343,13 @@ func on_torpedo_intercepted(t: Torpedo, by: Ship) -> void:
 			callout("splash", "gunner", SPLASH_LINES[randi() % SPLASH_LINES.size()], 9.0)
 
 
+## A torpedo's lock was broken by its target's ECM (counted for the defender).
+func on_torpedo_spoofed(t: Torpedo) -> void:
+	stats.torps_spoofed[1 - t.faction_id] += 1
+	if t.target.is_player:
+		callout("ecm", "gunner", ECM_LINES[randi() % ECM_LINES.size()], 25.0)
+
+
 func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 	var by := " by %s" % source.ship_name if source != null else ""
 	if kind == "reactor":
@@ -402,9 +410,9 @@ func _check_end() -> void:
 	var pf := player.faction_id
 	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
-	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d." % [
+	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d, spoofed by ECM: %d." % [
 		fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
-		stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf]]
+		stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf], stats.torps_spoofed[pf]]
 	Game.last_result = {"title": title, "summary": summary}
 	hud.show_end(title, summary)
 	log_event("Battle over: %s" % title, 4, null)
