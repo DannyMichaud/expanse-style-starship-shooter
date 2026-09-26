@@ -623,8 +623,6 @@ static func _donnager() -> Dictionary:
 	_pdc(d, hull_point(keel, 20.0, "bottom", 0.0, 0.22, 0.3), Vector3.DOWN)
 	_pdc(d, hull_point(keel, 140.0, "bottom", 0.0, 0.22, 0.3), Vector3.DOWN)
 	for side in [-1.0, 1.0]:
-		_pdc(d, hull_corner(hull, -200.0, side, -1.0, ch, 0.3), Vector3(0.6 * side, -0.6, -0.4))
-	for side in [-1.0, 1.0]:
 		_pdc(d, hull_corner(hull, -190.0, side, 1.0, ch, 0.3), Vector3(0.5 * side, 0.7, -0.4))
 	_pdc(d, hull_point(hull, -150.0, "top", 0.0, ch, 1.9), Vector3.UP)
 	_pdc(d, hull_point(chin, -150.0, "bottom", 0.0, 0.22, 0.3), Vector3.DOWN)

@@ -20,6 +20,7 @@ const ROSTER := {
 		["munroe", Vector3(-1800, 400, -2600)],
 		["munroe", Vector3(1800, -400, -2600)],
 		["munroe", Vector3(0, 1500, -3200)],
+		["munroe", Vector3(0, -1500, -3200)],
 	],
 }
 

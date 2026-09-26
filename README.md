@@ -1,6 +1,6 @@
 # Flip & Burn — Battle Above Earth
 
-An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a set-piece battle in high Earth orbit. On one side is the MCRN fleet, the Donnager with two Morrigans and two Corvette-class frigates. On the other is the UNN home fleet, the Truman-class Agatha King with three Munroes. Every other ship is AI-controlled and follows fleet doctrine.
+An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a set-piece battle in high Earth orbit. On one side is the MCRN fleet, the Donnager with two Morrigans and two Corvette-class frigates. On the other is the UNN home fleet, the Truman-class Agatha King with four Munroes. Every other ship is AI-controlled and follows fleet doctrine.
 
 ## Running
 

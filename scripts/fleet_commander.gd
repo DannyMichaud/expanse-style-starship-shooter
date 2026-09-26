@@ -164,7 +164,7 @@ func _assign_orders(own: Array) -> void:
 	var strike_range := 3500.0 if knife else 6500.0
 	var escort_i := 0
 	var strike_i := 0
-	var screen_slots := [Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600), Vector3(0, 1500, -3200)]
+	var screen_slots := [Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600), Vector3(0, 1500, -3200), Vector3(0, -1500, -3200)]
 	for s in own:
 		var ship: Ship = s
 		var o := {}
