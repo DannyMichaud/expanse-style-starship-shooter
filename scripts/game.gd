@@ -88,8 +88,12 @@ func save_screenshot(name: String) -> void:
 	if autotest_shots_dir == "":
 		return
 	var img := get_viewport().get_texture().get_image()
+	DirAccess.make_dir_recursive_absolute(autotest_shots_dir)
 	var path := autotest_shots_dir.path_join(name + ".png")
-	img.save_png(path)
+	var err := img.save_png(path)
+	if err != OK:
+		printerr("[shot] failed to save %s: %s" % [path, error_string(err)])
+		return
 	print("[shot] ", path)
 
 

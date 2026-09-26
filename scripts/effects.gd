@@ -8,7 +8,8 @@ const MAX_ACTIVE := 400
 const RAIL_TRAIL_LIFE := 1.6
 const TORP_TRAIL_POINTS := 28
 const MAX_VENTS := 48
-const SCARS_PER_SHIP := 64
+const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
+const SCARS_MAX := 160
 const SCAR_COOL_TIME := 12.0
 const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
 
@@ -123,7 +124,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_custom_data = true
 		mm.mesh = _scar_mesh
-		mm.instance_count = SCARS_PER_SHIP
+		mm.instance_count = clampi(int(ship.length * 0.4), SCARS_MIN, SCARS_MAX)
 		mm.visible_instance_count = 0
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
@@ -136,13 +137,56 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	var x := ref.cross(n).normalized()
 	var b := Basis(x, n.cross(x), n).rotated(n, randf() * TAU) * Basis.from_scale(Vector3.ONE * size)
 	var mm: MultiMesh = entry.mm
-	var idx: int = entry.next % SCARS_PER_SHIP   # ring buffer: oldest scars are reused
+	var idx: int = entry.next % mm.instance_count   # ring buffer: oldest scars are reused
 	entry.next += 1
-	mm.visible_instance_count = mini(entry.next, SCARS_PER_SHIP)
+	mm.visible_instance_count = mini(entry.next, mm.instance_count)
 	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.12))
 	var seed := randf()
 	mm.set_instance_custom_data(idx, Color(1.0, seed, hole, 0.0))
 	_hot_scars.append([mm, idx, 0.0, seed, hole])
+
+
+## Torpedo blast damage around ship-local `local_p` (the fuse point, usually
+## just off the hull): a breach where the blast meets the drawn hull, ringed by
+## scorch marks that are each seated on the mesh so the burn follows the
+## stepped plating instead of one flat disc sinking into it.
+func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void:
+	if not is_instance_valid(ship) or not ship.alive:
+		return
+	var tm := ShipBuilder.triangle_mesh(ship.def)
+	var half := ship.length * 0.5
+	var axis := Vector3(0.0, 0.0, clampf(local_p.z, -half, half))
+	var dir := axis - local_p
+	var hit := {}
+	if dir.length() > 1.0:
+		dir = dir.normalized()
+		hit = tm.intersect_segment(local_p - dir * size, axis)
+	if hit.is_empty():
+		var sp := ship.surface_point(local_p)
+		hull_scar(ship, sp[0], sp[1], size * 0.5, hole, sp[2])
+		return
+	var c: Vector3 = hit.position
+	var n: Vector3 = hit.normal
+	if n.dot(dir) > 0.0:
+		n = -n
+	hull_scar(ship, c, n, size * 0.5, hole)
+	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
+	var u := ref.cross(n).normalized()
+	var v := n.cross(u)
+	var reach := maxf(4.0, ship.length * 0.03)
+	for i in 5:
+		var a := TAU * (i + randf() * 0.6) / 5.0
+		var q := c + (u * cos(a) + v * sin(a)) * size * randf_range(0.25, 0.45)
+		var h := tm.intersect_segment(q + n * reach, q - n * reach)
+		if h.is_empty():
+			continue   # off the edge of the hull
+		var hn: Vector3 = h.normal
+		hull_scar(ship, h.position, hn if hn.dot(n) >= 0.0 else -hn, size * randf_range(0.3, 0.42), 0.0)
+
+
+## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
+func scar_count(ship: Ship) -> int:
+	return _scars.get(ship, {}).get("next", 0)
 
 
 func _step_scars(dt: float) -> void:

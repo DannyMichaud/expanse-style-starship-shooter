@@ -177,11 +177,12 @@ func _shots(name: String) -> void:
 	var ctl: PlayerController = battle.controller
 	Game.save_screenshot(name)
 	for v in Game.autotest_shot_views:
-		# "side" orbits the camera to a three-quarter side view; "pause" and
+		# "side" / "side_r" orbit the camera to a three-quarter view of either flank; "pause" and
 		# "settings" show those menus; anything else is a HUD overlay flag show_<v>.
 		var panel: Control = hud.menus.get("%s_panel" % v) if v in ["pause", "settings"] else null
-		if v == "side":
-			ctl.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
+		if v == "side" or v == "side_r":
+			var yaw := 110.0 if v == "side" else -110.0
+			ctl.view_offset = Basis(Vector3.UP, deg_to_rad(yaw)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
 		elif panel != null:
 			panel.visible = true
 		else:
@@ -190,7 +191,7 @@ func _shots(name: String) -> void:
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		Game.save_screenshot("%s_%s" % [name, v])
-		if v == "side":
+		if v == "side" or v == "side_r":
 			ctl.view_offset = Basis.IDENTITY
 		elif panel != null:
 			panel.visible = false
@@ -211,9 +212,9 @@ func finish() -> void:
 		for m in s.modules:
 			if m.state() > 0:
 				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d scars=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
 			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
-			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), ",".join(mods)])
+			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), battle.effects.scar_count(s), ",".join(mods)])
 		print("     ai-dbg: ", s.ai.dbg)
 	if Game.autotest_restarts > 0:
 		# Round-trip through the menu to exercise scene teardown and reload.

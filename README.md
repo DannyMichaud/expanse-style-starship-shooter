@@ -63,7 +63,7 @@ Options after `--`:
 | `--seconds=N` | Game time to run. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
-| `--shot-views=xray,tactical,help,pause,settings,side` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side`, a three-quarter camera orbit. With `--menu-shot`, `controls` and `settings` open those menu panels. |
+| `--shot-views=xray,tactical,help,pause,settings,side,side_r` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side` / `side_r`, three-quarter camera orbits onto either flank. With `--menu-shot`, `controls` and `settings` open those menu panels. |
 | `--fuzz` | Injects random player input (every action, plus mouse motion and pauses) as a robustness test. |
 | `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. Runs with a display draw effects from the same RNG, so they diverge from headless runs on the same seed. |
 | `--kill-player=T` | Destroys the player's ship at time T, to check the spectator camera and end-of-battle flow. |
