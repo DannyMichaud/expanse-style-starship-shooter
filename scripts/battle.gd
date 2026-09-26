@@ -42,6 +42,7 @@ var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted"
 
 var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
 var _next_report := 10.0
+var _separated_time := 0.0
 var _shot_times: Array = []
 
 
@@ -339,7 +340,10 @@ func _check_end() -> void:
 		if not s.is_out() and s.has_weapons():
 			alive[s.faction_id] += 1
 			value[s.faction_id] += s.combat_value()
-	var timeout := time > TIME_LIMIT
+	# Fleets that drift out of range have effectively broken contact.
+	var sep := commanders[0].own_center.distance_to(commanders[1].own_center)
+	_separated_time = _separated_time + get_physics_process_delta_time() if sep > 90000.0 and time > 120.0 else 0.0
+	var timeout := time > TIME_LIMIT or _separated_time > 20.0
 	if alive[0] > 0 and alive[1] > 0 and not timeout:
 		return
 	ended = true
@@ -347,7 +351,7 @@ func _check_end() -> void:
 	winner = 0 if alive[0] > 0 else (1 if alive[1] > 0 else -1)
 	if timeout and alive[0] > 0 and alive[1] > 0:
 		winner = 0 if value[0] > value[1] else 1
-		log_event("Both fleets disengage — %s holds the stronger position" % ["MCRN", "UNN"][winner], 4, null)
+		log_event("The fleets break contact — %s holds the stronger position" % ["MCRN", "UNN"][winner], 4, null)
 	var pf := player.faction_id
 	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
