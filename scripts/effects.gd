@@ -120,12 +120,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	size = fit[1]
 	var entry: Dictionary = _scars.get(ship, {})
 	if entry.is_empty():
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_custom_data = true
-		mm.mesh = _scar_mesh
-		mm.instance_count = clampi(int(ship.length * 0.4), SCARS_MIN, SCARS_MAX)
-		mm.visible_instance_count = 0
+		var mm := ShipBuilder.pooled_multimesh(_scar_mesh, clampi(int(ship.length * 0.4), SCARS_MIN, SCARS_MAX), true)
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -143,6 +138,9 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.12))
 	var seed := randf()
 	mm.set_instance_custom_data(idx, Color(1.0, seed, hole, 0.0))
+	# Scars are fixed in ship space: no interpolating in from whatever the
+	# recycled slot held before.
+	mm.reset_instance_physics_interpolation(idx)
 	_hot_scars.append([mm, idx, 0.0, seed, hole])
 
 

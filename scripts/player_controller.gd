@@ -1,7 +1,9 @@
 class_name PlayerController
 extends Node
 ## Mouse-aim flight control (War Thunder style: the ship's RCS slews the
-## nose toward where you look), weapons input and the chase camera.
+## nose toward where you look), weapons input and the chase camera. While the
+## battle is in observer mode (or there is no ship of your own) the camera and
+## mouse belong to the battle's ObserverCamera instead.
 
 const G := 9.81
 const FOV_NORMAL := 70.0
@@ -29,13 +31,20 @@ func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
 	battle = p_battle
 	ship = p_ship
 	camera = p_cam
-	aim_basis = ship.global_basis
-	_cam_dist = ship.radius * 2.4 + 40.0
-	throttle_g = minf(3.0, ship.def.max_g)
+	if ship != null:
+		aim_basis = ship.global_basis
+		_cam_dist = ship.radius * 2.4 + 40.0
+		throttle_g = minf(3.0, ship.def.max_g)
 	update_camera(0.0)
 
 
+## The ship the camera and HUD readouts are on: the director's subject when
+## observing, else your ship, else (once it is lost) a spectated survivor.
 func view_ship() -> Ship:
+	if battle.observer:
+		if battle.director.subject != null:
+			return battle.director.subject
+		return ship if ship != null else battle.ships[0]
 	if ship.alive:
 		return ship
 	if spectate == null or not spectate.alive:
@@ -53,6 +62,12 @@ func add_shake(amount: float) -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if get_tree().paused:
+		return
+	if ev.is_action_pressed("observer_cam"):
+		battle.set_observer(not battle.observer)
+		return
+	if battle.observer:
+		_observer_input(ev)
 		return
 	if ev is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode):
 		var sens := mouse_sens * Settings.mouse_sens * (FOV_ZOOM / FOV_NORMAL if zoom else 1.0)
@@ -100,8 +115,29 @@ func _unhandled_input(ev: InputEvent) -> void:
 		aim_basis = Basis.looking_at(_locked_face, _locked_up)
 
 
+func _observer_input(ev: InputEvent) -> void:
+	var d: ObserverCamera = battle.director
+	if ev is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode):
+		var rel: Vector2 = ev.relative * Settings.mouse_sens
+		d.orbit(Vector2(rel.x, rel.y * (-1.0 if Settings.invert_y else 1.0)))
+	elif ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif ev.is_action_pressed("cam_in"):
+		d.zoom(1.0 / 1.15)
+	elif ev.is_action_pressed("cam_out"):
+		d.zoom(1.15)
+	elif ev.is_action_pressed("cycle_target"):
+		d.next_subject()
+		battle.hud.flash("Camera locked on %s (Y: follow the action)" % d.subject.ship_name)
+	elif ev.is_action_pressed("nearest_target"):
+		d.auto()
+		battle.hud.flash("Camera following the action")
+
+
 ## Called by Battle every physics tick before ships step.
 func control(dt: float) -> void:
+	if ship == null:
+		return
 	zoom = Input.is_action_pressed("zoom") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	var roll := Input.get_action_strength("roll_right") - Input.get_action_strength("roll_left")
 	if roll != 0.0:
@@ -256,13 +292,16 @@ func _target_under_crosshair() -> void:
 
 
 func _process(dt: float) -> void:
-	if camera != null and ship != null:
+	if camera != null:
 		update_camera(dt)
 
 
 ## Chase camera, updated every rendered frame from interpolated ship
 ## transforms (the camera itself opts out of physics interpolation).
 func update_camera(dt: float) -> void:
+	if battle.observer:
+		battle.director.update_camera(camera, dt)
+		return
 	var vs := view_ship()
 	if vs != ship:
 		_cam_dist = vs.radius * 2.4 + 40.0

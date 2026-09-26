@@ -258,8 +258,29 @@ func _build_ui() -> void:
 		lr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lv.add_child(lr)
 
+	var size_row := HBoxContainer.new()
+	size_row.add_theme_constant_override("separation", 6)
+	var size_lbl := _label("FLEETS", 12, COL_DIM)
+	size_lbl.custom_minimum_size = Vector2(52, 0)
+	size_row.add_child(size_lbl)
+	var size_group := ButtonGroup.new()
+	for n in [1, 2, 3]:
+		var sb := Button.new()
+		sb.text = "%d SHIPS" % (n * 10)
+		sb.toggle_mode = true
+		sb.button_group = size_group
+		sb.button_pressed = Game.squadrons == n
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sb.pressed.connect(func(): Game.squadrons = n)
+		size_row.add_child(sb)
+	lv.add_child(size_row)
+
+	var launch_row := HBoxContainer.new()
+	launch_row.add_theme_constant_override("separation", 8)
+	lv.add_child(launch_row)
 	var launch := Button.new()
 	launch.text = "LAUNCH"
+	launch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	launch.custom_minimum_size = Vector2(0, 52)
 	launch.add_theme_font_size_override("font_size", 22)
 	var ls := _panel_style(COL_ACCENT)
@@ -270,8 +291,18 @@ func _build_ui() -> void:
 	lh.bg_color = Color(0.5, 0.3, 0.08, 0.95)
 	launch.add_theme_stylebox_override("hover", lh)
 	launch.add_theme_color_override("font_color", Color(1.0, 0.9, 0.7))
-	launch.pressed.connect(func(): Game.start_battle())
-	lv.add_child(launch)
+	launch.pressed.connect(func():
+		Game.observer = false
+		Game.start_battle())
+	launch_row.add_child(launch)
+	var watch := Button.new()
+	watch.text = "OBSERVE"
+	watch.tooltip_text = "Watch an all-AI battle; the camera follows the heaviest fighting"
+	watch.custom_minimum_size = Vector2(120, 52)
+	watch.pressed.connect(func():
+		Game.observer = true
+		Game.start_battle())
+	launch_row.add_child(watch)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	lv.add_child(row)

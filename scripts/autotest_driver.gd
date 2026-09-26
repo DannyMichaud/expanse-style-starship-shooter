@@ -20,7 +20,10 @@ func setup(p_battle: Node) -> void:
 	battle.player_autopilot = Game.autotest_player_ai
 	battle.controller.test_mode = Game.autotest_fuzz
 	_shot_times = Game.autotest_shot_times.duplicate()
-	print("[autotest] battle started, player=%s (%s)" % [battle.player.ship_name, battle.player.class_id])
+	if battle.player == null:
+		print("[autotest] battle started, observer, %d ships" % battle.ships.size())
+	else:
+		print("[autotest] battle started, player=%s (%s)" % [battle.player.ship_name, battle.player.class_id])
 
 
 ## Per-stage physics timing: returns the new stage start time.
@@ -37,9 +40,9 @@ func prof(stage: String, t0: int) -> int:
 ## Called by Battle at the end of every physics tick.
 func tick() -> void:
 	var t: float = battle.time
-	if not battle.player_autopilot and not Game.autotest_fuzz:
+	if battle.player != null and not battle.player_autopilot and not Game.autotest_fuzz:
 		_manual_inputs()
-	if Game.autotest_kill_player >= 0.0 and t >= Game.autotest_kill_player and battle.player.alive:
+	if battle.player != null and Game.autotest_kill_player >= 0.0 and t >= Game.autotest_kill_player and battle.player.alive:
 		battle.player.destroy("structure", null)
 	if not _shot_times.is_empty() and t >= _shot_times[0]:
 		var st: float = _shot_times[0]
@@ -154,7 +157,7 @@ func _fuzz_step(dt: float) -> void:
 	var actions := ["thrust", "flip_burn", "strafe_left", "strafe_right", "strafe_up", "strafe_down", "roll_left",
 		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "zoom", "launch_torpedo", "torpedo_salvo",
 		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "juice", "toggle_xray", "free_look", "pause",
-		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out"]
+		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out", "observer_cam"]
 	var a: String = actions[randi() % actions.size()]
 	if a == "pause" and randf() < 0.7:
 		return   # keep pauses rare so the battle still progresses

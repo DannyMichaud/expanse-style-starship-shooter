@@ -69,6 +69,8 @@ func add_log(text: String, severity: int, fac: int, is_player_ship: bool) -> voi
 		c = Color(0.72, 1.0, 0.82)   # crew radio callout aboard your ship
 	elif is_player_ship:
 		c = [Color(0.7, 0.9, 1.0), Color(1.0, 0.85, 0.4), Color(1.0, 0.45, 0.35), Color(1.0, 0.25, 0.2)][clampi(severity, 0, 3)]
+	elif fac >= 0 and battle.player == null:
+		c = ShipDefs.FACTION_INFO[["MCRN", "UNN"][fac]].hud_color.lerp(TEXT, 0.35)
 	elif fac >= 0:
 		c = FRIEND.lerp(TEXT, 0.4) if fac == pf else ENEMY.lerp(TEXT, 0.3)
 		if severity == 3:
@@ -218,13 +220,13 @@ func _draw() -> void:
 	var cam: Camera3D = battle.camera
 	_prev_panels = _frame_panels
 	_frame_panels = []
-	# While spectating, every readout follows the ship the camera is on.
-	var pl: Ship = battle.player
-	if not pl.alive or pl.derelict:
-		pl = battle.controller.view_ship()
+	# While spectating or observing, every readout follows the ship the camera is on.
+	var pl: Ship = battle.controller.view_ship()
+	if pl == null:
+		return
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
-	if pl == battle.player and pl.alive and not pl.derelict:
+	if not battle.observer and pl == battle.player and pl.alive and not pl.derelict:
 		_draw_crosshair(cam, pl)
 		if not battle.player_autopilot:
 			_draw_order_marker(cam, pl)
@@ -241,6 +243,14 @@ func _draw() -> void:
 		_draw_tactical(pl)
 	if show_help:
 		_draw_help()
+
+
+## Marker color for a ship of faction `fac` as seen from `pl`: friend/enemy
+## aboard a ship, the fleets' own colors when observing.
+func _side_color(fac: int, pl: Ship) -> Color:
+	if battle.observer:
+		return ShipDefs.FACTION_INFO[["MCRN", "UNN"][fac]].hud_color
+	return FRIEND if fac == pl.faction_id else ENEMY
 
 
 ## Render-interpolated position (matches what's on screen between physics ticks).
@@ -265,7 +275,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var cp := cam.global_position
 	order.sort_custom(func(a, b):
 		if a == tgt:
-			return true
+			return b != tgt
 		if b == tgt:
 			return false
 		return a.global_position.distance_to(cp) < b.global_position.distance_to(cp))
@@ -276,7 +286,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			continue
 		if not sh.alive:
 			continue
-		var col := FRIEND if sh.faction_id == pl.faction_id else ENEMY
+		var col := _side_color(sh.faction_id, pl)
 		if sh.derelict:
 			col = NEUTRAL
 		var sp: Variant = _proj(cam, _ipos(sh))
@@ -338,7 +348,11 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 		if sp == null:
 			continue
 		var p: Vector2 = sp
-		if tp.faction_id != pl.faction_id:
+		if battle.observer:
+			var fc: Color = ShipDefs.FACTION_INFO[["MCRN", "UNN"][tp.faction_id]].hud_color
+			draw_polyline(PackedVector2Array([p + Vector2(0, -4), p + Vector2(4, 0), p + Vector2(0, 4), p + Vector2(-4, 0), p + Vector2(0, -4)]),
+				Color(fc, 0.5 if tp.lost_lock > 0.0 else 0.9), 1.5)
+		elif tp.faction_id != pl.faction_id:
 			var at_me := tp.target == pl
 			var c := Color(1.0, 0.2, 0.15) if at_me else Color(1.0, 0.55, 0.3, 0.8)
 			if tp.lost_lock > 0.0:
@@ -457,11 +471,12 @@ func _draw_ship_panel(pl: Ship) -> void:
 		gc = Color(1.0, 0.35, 0.3)
 	_txt(Vector2(x, y), "ACCEL %.1f g" % pl.g_load, 14, gc)
 	_bar(Rect2(x + 110, y - 10, 100, 8), pl.g_load / pl.def.max_g, gc)
-	_txt(Vector2(x + 220, y), "SET %.1f g" % ctl.throttle_g, 14, TEXT)
+	if pl == battle.player:
+		_txt(Vector2(x + 220, y), "SET %.1f g" % ctl.throttle_g, 14, TEXT)
 	y += 20
 	_txt(Vector2(x, y), "JUICE %s" % ("ON" if pl.juice else "OFF"), 14, Color(0.5, 1.0, 0.8) if pl.juice else DIM)
 	_txt(Vector2(x + 110, y), "PDC %s" % ("OFFENSIVE" if pl.pdc_offensive else "DEFENSIVE"), 14, TEXT)
-	if battle.player_autopilot:
+	if pl == battle.player and battle.player_autopilot:
 		_txt(Vector2(x + 250, y), "AUTO", 14, Color(0.4, 0.9, 1.0))
 	y += 22
 	var sys := [["DRV", pl.module_eff("drive") if pl.mod.drive.functional() else 0.0], ["PWR", pl.power()],
@@ -552,7 +567,7 @@ func _draw_target_panel(pl: Ship) -> void:
 		return
 	var r := Rect2(size.x - 316, 270, 300, 160)
 	_panel(r)
-	var col := FRIEND if t.faction_id == pl.faction_id else ENEMY
+	var col := _side_color(t.faction_id, pl)
 	_txt(r.position + Vector2(10, 20), t.ship_name.to_upper(), 15, col)
 	_txt(r.position + Vector2(10, 36), t.def.class_name, 11, DIM)
 	var d := pl.position.distance_to(t.position)
@@ -636,7 +651,7 @@ func _draw_radar(pl: Ship) -> void:
 		var p := Vector2(l.x, l.z) / rng * R
 		if p.length() > R:
 			p = p.normalized() * R
-		var col := FRIEND if sh.faction_id == pl.faction_id else ENEMY
+		var col := _side_color(sh.faction_id, pl)
 		if sh.derelict:
 			col = NEUTRAL
 		var h := clampf(-l.y / rng * R, -30, 30)
@@ -698,7 +713,7 @@ func _draw_tactical(pl: Ship) -> void:
 		var sh: Ship = s
 		var l := inv * (sh.position - ctr_w)
 		var p := ctr + Vector2(l.x, l.z) * sc
-		var col := FRIEND if sh.faction_id == pl.faction_id else ENEMY
+		var col := _side_color(sh.faction_id, pl)
 		if sh.derelict:
 			col = NEUTRAL
 		var pinned := not inner.has_point(p)
@@ -761,7 +776,9 @@ func _draw_top(pl: Ship) -> void:
 	var cx := size.x * 0.5
 	var phase := "CLOSING" if fc.phase == "approach" else "ENGAGED"
 	var line := "%s  •  T+%s" % [phase, battle._fmt_time(battle.time)]
-	if pl != battle.player:
+	if battle.observer:
+		line = "OBSERVER — %s %s  •  %s" % ["LOCKED ON" if battle.director.manual else "FOLLOWING", pl.ship_name, line]
+	elif pl != battle.player:
 		line = "SPECTATING %s  •  %s" % [pl.ship_name, line]
 	if ord != "":
 		line += "  •  FLEET ORDER: " + ord
@@ -796,7 +813,10 @@ func _draw_top(pl: Ship) -> void:
 			_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3, a), HORIZONTAL_ALIGNMENT_CENTER, 800)
 		_txt_sh(Vector2(cx - 400, lerpf(size.y - 24.0, size.y * 0.3 + 30.0, a)), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)
 	_draw_intro()
-	if battle.time < 14.0 and not Game.autotest:
+	if battle.observer and not Game.autotest:
+		var back := "   •   O: back to your ship" if battle.player != null else ""
+		_txt_sh(Vector2(cx - 450, size.y - 12), "Mouse: orbit   •   Wheel: zoom   •   T: lock on next ship   •   Y: follow the action" + back + "   •   M: tactical map", 13, DIM, HORIZONTAL_ALIGNMENT_CENTER, 900)
+	elif battle.time < 14.0 and not Game.autotest:
 		_txt(Vector2(cx - 300, size.y - 30), "F1: controls   •   Mouse: aim   •   W: burn   •   LMB: railgun   •   Space: torpedo   •   P: fleet autopilot", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600)
 
 
@@ -811,9 +831,14 @@ func _draw_intro() -> void:
 	var pl: Ship = battle.player
 	var cx := size.x * 0.5
 	var y := size.y * 0.2
-	var fcol: Color = ShipDefs.FACTION_INFO[pl.faction].hud_color
 	draw_rect(Rect2(cx - 380, y - 44, 760, 132), Color(0, 0, 0, 0.5 * a))
 	_txt(Vector2(cx - 380, y), "BATTLE ABOVE EARTH", 30, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+	if pl == null:
+		var n: int = battle.ships.size() / 2
+		_txt(Vector2(cx - 380, y + 28), "Observing: MCRN fleet (%d ships) vs UNN home fleet (%d ships)" % [n, n], 16, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+		_txt(Vector2(cx - 380, y + 52), "The camera follows the heaviest fighting.", 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+		return
+	var fcol: Color = ShipDefs.FACTION_INFO[pl.faction].hud_color
 	_txt(Vector2(cx - 380, y + 28), "You command the %s  —  %s" % [pl.ship_name, pl.def.class_name], 16, Color(fcol, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	_txt(Vector2(cx - 380, y + 52), ShipDefs.ROLE_HINT.get(pl.role, ""), 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	_txt(Vector2(cx - 380, y + 76), "F1 controls   •   P fleet autopilot   •   M tactical map", 13, Color(DIM, a * 0.8), HORIZONTAL_ALIGNMENT_CENTER, 760)

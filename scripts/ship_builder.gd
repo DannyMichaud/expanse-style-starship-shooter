@@ -362,6 +362,27 @@ static func material(faction: String, key: String) -> Material:
 	return m
 
 
+## MultiMesh pool of `count` instances (3D transforms, optional custom data)
+## drawn through `visible_instance_count`, with every slot zeroed up front.
+## Godot leaves never-written slots as uninitialized memory yet still folds all
+## `instance_count` slots into the MultiMesh AABB; garbage there makes the
+## AABB inf/NaN, which breaks the renderer's transparent depth sort ("bad
+## comparison function"). Zeroed slots are harmless points at the origin.
+static func pooled_multimesh(mesh: Mesh, count: int, custom_data := false) -> MultiMesh:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = custom_data
+	mm.mesh = mesh
+	mm.instance_count = count
+	var buf := PackedFloat32Array()
+	buf.resize(count * (16 if custom_data else 12))
+	buf.fill(0.0)
+	mm.buffer = buf
+	mm.reset_instances_physics_interpolation()
+	mm.visible_instance_count = 0
+	return mm
+
+
 static func additive_material(color: Color, energy := 1.0, fixed_size := false) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

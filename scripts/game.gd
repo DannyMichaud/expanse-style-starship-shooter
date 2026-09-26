@@ -4,7 +4,11 @@ extends Node
 const MENU_SCENE := "res://scenes/main_menu.tscn"
 const BATTLE_SCENE := "res://scenes/battle.tscn"
 
+const MAX_SQUADRONS := 6
+
 var selected_class: String = "corvette"
+var observer := false    # watch an all-AI battle through the director camera, no ship of your own
+var squadrons := 1       # battle size: each squadron adds five ships to either fleet
 var last_result: Dictionary = {}
 
 # Automated test harness (enabled from the command line, see _parse_args).
@@ -58,6 +62,10 @@ func _parse_args() -> void:
 			autotest_menu_shot = true
 		elif a == "--player-manual":
 			autotest_player_ai = false
+		elif a == "--observer":
+			observer = true
+		elif a.begins_with("--squadrons="):
+			squadrons = clampi(int(a.substr(12)), 1, MAX_SQUADRONS)
 	if autotest:
 		call_deferred("start_battle")
 		# Watchdog: never leave a broken test run hanging.
@@ -130,6 +138,7 @@ func _setup_input() -> void:
 	_key("help", KEY_F1)
 	_key("tactical", KEY_M)
 	_key("fleet_autopilot", KEY_P)
+	_key("observer_cam", KEY_O)
 	_key("fullscreen", KEY_F11)
 
 

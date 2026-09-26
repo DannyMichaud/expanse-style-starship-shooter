@@ -6,7 +6,8 @@ const SUN_DIR := Vector3(0.62, 0.32, -0.72)
 const MARS_START := Vector3(0, 3000, -62000)
 const TIME_LIMIT := 1200.0
 
-## Fleet rosters: [class id, fleet slot offset (x right, y up, z toward own rear)]
+## One squadron of each fleet: [class id, slot offset (x right, y up, z toward
+## own rear)]. Bigger battles field several identical squadrons side by side.
 const ROSTER := {
 	"MCRN": [
 		["donnager", Vector3(0, 0, 0)],
@@ -23,6 +24,9 @@ const ROSTER := {
 		["munroe", Vector3(0, -1500, -3200)],
 	],
 }
+## Squadron k's offset from the fleet origin (same axes as the roster slots).
+const SQUADRON_OFFSETS := [Vector3(0, 0, 0), Vector3(-9000, 1500, 2500), Vector3(9000, -1500, 2500),
+	Vector3(0, 6000, 5000), Vector3(0, -6000, 5000), Vector3(-9000, -4500, 7500)]
 
 var ships: Array[Ship] = []
 var torpedoes: Array[Torpedo] = []
@@ -30,10 +34,13 @@ var projectiles: ProjectileManager
 var effects: Effects
 var sfx: Sfx
 var commanders: Array[FleetCommander] = []
-var player: Ship = null
+var player: Ship = null          # null in an observer-only battle
 var player_autopilot := false
 var controller: PlayerController
 var camera: Camera3D
+var director: ObserverCamera
+var observer := false            # camera follows the action instead of one ship
+var _autopilot_before_observer := false
 var hud: Hud
 var time := 0.0
 var ended := false
@@ -80,6 +87,8 @@ func _ready() -> void:
 	fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	fill.basis = Basis(Vector3.UP, deg_to_rad(-20.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0))
 	camera.add_child(fill)
+	director = ObserverCamera.new(self)
+	observer = player == null
 	controller = PlayerController.new()
 	controller.name = "PlayerController"
 	add_child(controller)
@@ -97,7 +106,8 @@ func _ready() -> void:
 		autotest.setup(self)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	log_event("Battle stations. The MCRN fleet is burning for Earth; the UNN home fleet moves to intercept.", 4, null)
+	var n := ships.size() / 2
+	log_event("Battle stations. The MCRN fleet (%d ships) is burning for Earth; the UNN home fleet (%d ships) moves to intercept." % [n, n], 4, null)
 
 
 func _build_environment() -> void:
@@ -151,28 +161,30 @@ func _spawn_fleets() -> void:
 		var fb := Basis.looking_at(facing, Vector3.UP)
 		var vel := facing * (650.0 if fac == "MCRN" else 150.0)
 		var used_names := {}
-		for entry in ROSTER[fac]:
-			var def := ShipDefs.get_def(entry[0])
-			var k: int = used_names.get(def.id, 0)
-			used_names[def.id] = k + 1
-			ShipBuilder.triangle_mesh(def)   # prewarm: hull-scar placement needs it mid-battle
-			var s := Ship.new()
-			s.setup(def, def.names[k % def.names.size()], self)
-			add_child(s)
-			var off: Vector3 = entry[1]
-			s.position = origin + fb * Vector3(off.x, off.y, -off.z)
-			s.prev_position = s.position
-			s.global_basis = fb
-			s.velocity = vel
-			s.ctl_face = facing
-			s.reset_physics_interpolation()
-			ships.append(s)
-			if player == null and fac == sel_faction and def.id == sel:
-				player = s
-	if player == null:
+		for sq in Game.squadrons:
+			for entry in ROSTER[fac]:
+				var def := ShipDefs.get_def(entry[0])
+				var k: int = used_names.get(def.id, 0)
+				used_names[def.id] = k + 1
+				ShipBuilder.triangle_mesh(def)   # prewarm: hull-scar placement needs it mid-battle
+				var s := Ship.new()
+				s.setup(def, ShipDefs.ship_name(def, k), self)
+				add_child(s)
+				var off: Vector3 = entry[1] + SQUADRON_OFFSETS[sq]
+				s.position = origin + fb * Vector3(off.x, off.y, -off.z)
+				s.prev_position = s.position
+				s.global_basis = fb
+				s.velocity = vel
+				s.ctl_face = facing
+				s.reset_physics_interpolation()
+				ships.append(s)
+				if player == null and not Game.observer and fac == sel_faction and def.id == sel:
+					player = s
+	if player == null and not Game.observer:
 		player = ships[0]
-	player.is_player = true
-	player.juice = true
+	if player != null:
+		player.is_player = true
+		player.juice = true
 	for s in ships:
 		s.ai = ShipAI.new(s)
 		s.ai.commander = commanders[s.faction_id]
@@ -207,6 +219,8 @@ func _physics_process(dt: float) -> void:
 	pt = _prof("torps", pt)
 	projectiles.step(dt)
 	pt = _prof("proj", pt)
+	projectiles.render()
+	pt = _prof("tracers", pt)
 	effects.step(dt)
 	pt = _prof("fx", pt)
 	_update_audio()
@@ -215,10 +229,27 @@ func _physics_process(dt: float) -> void:
 		autotest.tick()
 
 
-## Continuous sounds follow the player's ship state.
+## Switches the camera between the director and your own ship. Your ship
+## flies on fleet autopilot while you watch.
+func set_observer(on: bool) -> void:
+	if player == null or on == observer:
+		return
+	if on:
+		director.reset(controller.view_ship())
+		_autopilot_before_observer = player_autopilot
+		player_autopilot = true
+		hud.flash("Observer camera — your ship is on fleet autopilot (O to return)")
+	observer = on
+	if not on:
+		player_autopilot = _autopilot_before_observer
+		hud.flash("Back aboard the %s" % player.ship_name)
+
+
+## Continuous sounds follow the player's ship state (the watched ship's when
+## observing, minus the alarm).
 func _update_audio() -> void:
-	var pl := player
-	if not pl.alive:
+	var pl: Ship = controller.view_ship() if observer else player
+	if pl == null or not pl.alive:
 		sfx.set_pdc_firing(false)
 		sfx.set_alarm(false)
 		sfx.set_drive(0.0)
@@ -228,8 +259,8 @@ func _update_audio() -> void:
 		if p.firing:
 			firing += 1
 	sfx.set_pdc_firing(firing > 0, clampf(firing / 3.0, 0.4, 1.0))
-	sfx.set_alarm(pl.incoming > 0 and not pl.derelict)
-	if pl.incoming > 0 and pl.min_impact_eta() < 4.0:
+	sfx.set_alarm(not observer and pl.incoming > 0 and not pl.derelict)
+	if not observer and pl.incoming > 0 and pl.min_impact_eta() < 4.0:
 		callout("brace", "captain", "Brace for impact!", 12.0)
 	sfx.set_drive(pl.g_load / maxf(pl.def.max_g, 1.0))
 
@@ -365,6 +396,7 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 		s.hull_mesh.transparency = 0.0
 		log_event("%s destroyed%s" % [s.ship_name, by], 3, s)
 	_credit(s, source)
+	director.on_ship_lost(s)
 	if s.is_player:
 		hud.player_down("YOUR SHIP HAS BEEN DESTROYED")
 
@@ -408,12 +440,20 @@ func _check_end() -> void:
 	if timeout and alive[0] > 0 and alive[1] > 0:
 		winner = 0 if value[0] > value[1] else 1
 		log_event("The fleets break contact — %s holds the stronger position" % ["MCRN", "UNN"][winner], 4, null)
-	var pf := player.faction_id
-	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
-	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d, lured off by ECM: %d." % [
-		fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
-		stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf], stats.torps_spoofed[pf]]
+	var title: String
+	var summary: String
+	if player == null:
+		title = "%s VICTORY" % fname if winner >= 0 else "MUTUAL DESTRUCTION"
+		summary = "%s holds the field after %s. Ships left: MCRN %d, UNN %d. Torpedoes launched / hit: MCRN %d / %d, UNN %d / %d. Shot down by PDCs: MCRN %d, UNN %d." % [
+			fname, _fmt_time(time), alive[0], alive[1], stats.torps_launched[0], stats.torps_hit[0],
+			stats.torps_launched[1], stats.torps_hit[1], stats.torps_intercepted[0], stats.torps_intercepted[1]]
+	else:
+		var pf := player.faction_id
+		title = "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
+		summary = "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d, lured off by ECM: %d." % [
+			fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
+			stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf], stats.torps_spoofed[pf]]
 	Game.last_result = {"title": title, "summary": summary}
 	hud.show_end(title, summary)
 	log_event("Battle over: %s" % title, 4, null)

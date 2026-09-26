@@ -204,12 +204,16 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 					"label": "Hold %s km standoff from %s" % [_km(cap_range), _nm(priority_target)]}
 		elif ship.role == "escort":
 			if phase == "approach" or escort_i == 0:
-				var slot: Vector3 = screen_slots[escort_i % screen_slots.size()]
+				# Big fleets stack further rings of the screen outward.
+				var ring := escort_i / screen_slots.size()
+				var slot: Vector3 = screen_slots[escort_i % screen_slots.size()] * (1.0 + 0.8 * ring)
 				o = {"type": "screen", "protect": flagship, "offset": slot,
 					"label": "Screen %s against torpedoes" % _nm(flagship)}
 			else:
 				var side := fr.x * (1.0 if escort_i % 2 == 0 else -1.0)
-				o = {"type": "flank", "target": priority_target, "side": (side * 0.7 - axis * 0.7).normalized(), "range": esc_range,
+				# Escorts past the first four (big fleets) spread above and below.
+				var lift := fr.y * 0.45 * float([0, 1, -1][(escort_i / screen_slots.size()) % 3])
+				o = {"type": "flank", "target": priority_target, "side": (side * 0.7 + lift - axis * 0.7).normalized(), "range": esc_range,
 					"label": "Engage %s at %s km" % [_nm(priority_target), _km(esc_range)]}
 			escort_i += 1
 		else:

@@ -28,6 +28,7 @@ const SECTIONS := [
 		["Tab", "X-ray damage view"],
 		["M", "Tactical map"],
 		["P", "Fleet autopilot — your ship follows fleet orders"],
+		["O", "Observer camera — follows the heaviest fighting (T / Y: lock on a ship / follow the action)"],
 		["F1", "This help"],
 		["F11", "Fullscreen"],
 		["Esc", "Pause menu"],

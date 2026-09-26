@@ -67,6 +67,15 @@ static func all_ids() -> Array:
 	return _order
 
 
+## Name for the `k`-th ship of a class in a fleet; once the class's names run
+## out they repeat with a roman-numeral suffix.
+static func ship_name(def: Dictionary, k: int) -> String:
+	var names: Array = def.names
+	var gen := k / names.size()
+	var base: String = names[k % names.size()]
+	return base if gen == 0 else "%s %s" % [base, ["II", "III", "IV", "V", "VI", "VII", "VIII"][mini(gen - 1, 6)]]
+
+
 static func get_def(id: String) -> Dictionary:
 	_ensure()
 	return _defs[id]
@@ -464,7 +473,7 @@ static func _text(d: Dictionary, text: String, center: Vector3, normal: Vector3,
 static func _corvette() -> Dictionary:
 	var d := _new_def("corvette", "Corvette-class Light Frigate", FACTION_MCRN, "strike", 46.0)
 	d.description = "Fast-attack light frigate with a keel-mounted railgun and PDC outriggers. Brutally agile — the same class as the Tachi, later known as the Rocinante."
-	d.names = ["MCRN Tachi", "MCRN Hecate", "MCRN Serrano"]
+	d.names = ["MCRN Tachi", "MCRN Hecate", "MCRN Serrano", "MCRN Kestrel", "MCRN Sabre", "MCRN Raptor"]
 	d.merge({"max_g": 12.0, "ang_accel": 0.9, "max_ang_vel": 1.1, "rcs_g": 0.8, "armor": 32.0,
 		"structure": 900.0, "torpedoes": 12, "mass_t": 1500.0, "ecm": 0.8})
 	# Octagonal hull in four stepped sections: a faceted prow, the armored
@@ -599,7 +608,7 @@ static func _corvette() -> Dictionary:
 static func _morrigan() -> Dictionary:
 	var d := _new_def("morrigan", "Morrigan-class Patrol Destroyer", FACTION_MCRN, "escort", 120.0)
 	d.description = "Mass-produced Martian patrol destroyer: part torpedo boat, part frigate. Keel railgun, heavy torpedo sponsons and a dense PDC screen."
-	d.names = ["MCRN Hyperion", "MCRN Xuesen", "MCRN Kittur"]
+	d.names = ["MCRN Hyperion", "MCRN Xuesen", "MCRN Kittur", "MCRN Scipio Africanus", "MCRN Barkeith", "MCRN Leonidas"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.3, "max_ang_vel": 0.5, "rcs_g": 0.4, "armor": 55.0,
 		"structure": 2800.0, "torpedoes": 20, "mass_t": 22000.0, "ecm": 0.7})
 	# Long flat-sided hull with a raked chisel bow (the deck leads, the keel
@@ -837,7 +846,8 @@ static func _donnager() -> Dictionary:
 static func _munroe() -> Dictionary:
 	var d := _new_def("munroe", "Munroe-class Light Destroyer", FACTION_UNN, "escort", 200.0)
 	d.description = "Workhorse of the UN Navy. Six torpedo tubes for full-arc coverage and a single keel-mounted railgun in the forward arc."
-	d.names = ["UNN Arboghast", "UNN Nathan Hale", "UNN Seung Un", "UNN Ravi"]
+	d.names = ["UNN Arboghast", "UNN Nathan Hale", "UNN Seung Un", "UNN Ravi", "UNN Tempest", "UNN Magellan",
+		"UNN Bolivar", "UNN Kenyatta", "UNN Mandela", "UNN Dauntless", "UNN Ashanti", "UNN Okonkwo"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.28, "max_ang_vel": 0.45, "rcs_g": 0.4, "armor": 55.0,
 		"structure": 3000.0, "torpedoes": 24, "mass_t": 26000.0, "ecm": 0.75})
 	# Slender hull: a blade prow whose deck runs out to a point, stepped in
