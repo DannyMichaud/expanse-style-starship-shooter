@@ -648,14 +648,16 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	var dir := seg / seg_len
 	var best_t := INF
 	var best_n := Vector3.ZERO
+	var best_b := AABB()
 	for b in hull_boxes:
 		var r := ray_aabb(la, dir, b)
 		if r.x >= 0.0 and r.x <= seg_len and r.x < best_t:
 			best_t = r.x
 			best_n = _aabb_normal(la + dir * r.x, b)
+			best_b = b
 	if best_t == INF:
 		return {}
-	return {"point": la + dir * best_t, "dir": dir, "normal": best_n, "frac": best_t / seg_len}
+	return {"point": la + dir * best_t, "dir": dir, "normal": best_n, "frac": best_t / seg_len, "box": best_b}
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
@@ -847,11 +849,12 @@ static func aabb_distance(b: AABB, p: Vector3) -> float:
 	return q.distance_to(p)
 
 
-## Nearest hull-box surface point to a ship-local point: [point, outward normal].
+## Nearest hull-box surface point to a ship-local point: [point, outward normal, box].
 func surface_point(p: Vector3) -> Array:
 	var best := INF
 	var bp := p
 	var bn := Vector3.UP
+	var bb := AABB()
 	for b in hull_boxes:
 		var c := p.clamp(b.position, b.end)
 		var d := c.distance_squared_to(p)
@@ -870,7 +873,53 @@ func surface_point(p: Vector3) -> Array:
 			best = d
 			bp = c
 			bn = _aabb_normal(c, b)
-	return [bp, bn]
+			bb = b
+	return [bp, bn, bb]
+
+
+## Seat for a flat surface mark of diameter `size` centred on ship-local `p`
+## with outward normal `n`. Plating and greebles stand proud of the hull boxes,
+## so the drawn mesh is sampled at the centre and around the rim and the mark
+## is lifted to the highest sample. Returns [point, normal].
+func visual_surface(p: Vector3, n: Vector3, size: float) -> Array:
+	var tm := ShipBuilder.triangle_mesh(def)
+	var reach := maxf(4.0, length * 0.03)
+	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
+	var u := ref.cross(n).normalized()
+	var v := n.cross(u)
+	var top := -INF
+	var normal := n
+	var r := size * 0.4
+	for off in [Vector3.ZERO, u * r, -u * r, v * r, -v * r]:
+		var q: Vector3 = p + off
+		var hit := tm.intersect_segment(q + n * reach, q - n * reach)
+		if hit.is_empty():
+			continue
+		var h: float = (hit.position - p).dot(n)
+		if off == Vector3.ZERO:
+			var hn: Vector3 = hit.normal
+			normal = hn if hn.dot(n) >= 0.0 else -hn
+		top = maxf(top, h)
+	if top == -INF:
+		return [p, n]
+	return [p + n * top, normal]
+
+
+## Shrinks and slides a round mark of diameter `size` centred at `p` so it stays
+## on the box face with outward normal `n`. Returns [point, size].
+static func fit_to_face(p: Vector3, n: Vector3, box: AABB, size: float) -> Array:
+	if box.size == Vector3.ZERO:
+		return [p, size]
+	var s := size
+	for ax in 3:
+		if absf(n[ax]) < 0.5:
+			s = minf(s, box.size[ax] * 0.9)
+	var r := s * 0.5
+	var q := p
+	for ax in 3:
+		if absf(n[ax]) < 0.5:
+			q[ax] = clampf(p[ax], box.position[ax] + r, box.end[ax] - r)
+	return [q, s]
 
 
 static func _aabb_normal(p: Vector3, b: AABB) -> Vector3:

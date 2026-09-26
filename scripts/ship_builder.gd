@@ -43,6 +43,16 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	return g
 
 
+## Triangle BVH of a class's visual hull (plating, greebles and all), built on
+## first use. Used to seat surface decals on what is actually drawn.
+static func triangle_mesh(def: Dictionary) -> TriangleMesh:
+	var g := get_geometry(def)
+	if not g.has("tri"):
+		var mesh: ArrayMesh = g.mesh
+		g["tri"] = mesh.generate_triangle_mesh()
+	return g.tri
+
+
 # --- Loft emission ----------------------------------------------------------
 
 static func _section_pts(s: Array, chamfer: float, round_sides: int) -> PackedVector2Array:

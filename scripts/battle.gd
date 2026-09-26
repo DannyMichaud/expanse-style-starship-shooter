@@ -145,6 +145,7 @@ func _spawn_fleets() -> void:
 			var def := ShipDefs.get_def(entry[0])
 			var k: int = used_names.get(def.id, 0)
 			used_names[def.id] = k + 1
+			ShipBuilder.triangle_mesh(def)   # prewarm: hull-scar placement needs it mid-battle
 			var s := Ship.new()
 			s.setup(def, def.names[k % def.names.size()], self)
 			add_child(s)

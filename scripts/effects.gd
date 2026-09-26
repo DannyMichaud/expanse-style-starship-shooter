@@ -109,9 +109,14 @@ func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> v
 
 ## Persistent scorch / breach mark on a hull at a ship-local surface point.
 ## `hole` 0..1 blends from a surface scorch to a punched-through breach.
-func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float) -> void:
+func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float, face := AABB()) -> void:
 	if not is_instance_valid(ship) or not ship.alive or local_n.length_squared() < 1e-6:
 		return
+	var fit := Ship.fit_to_face(local_p, local_n, face, size)
+	var vs := ship.visual_surface(fit[0], local_n.normalized(), fit[1])
+	local_p = vs[0]
+	local_n = vs[1]
+	size = fit[1]
 	var entry: Dictionary = _scars.get(ship, {})
 	if entry.is_empty():
 		var mm := MultiMesh.new()
@@ -134,9 +139,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	var idx: int = entry.next % SCARS_PER_SHIP   # ring buffer: oldest scars are reused
 	entry.next += 1
 	mm.visible_instance_count = mini(entry.next, SCARS_PER_SHIP)
-	# Scars sit on the collision boxes; lift them clear of plating and greebles
-	# that stand proud of those boxes.
-	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.8))
+	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.12))
 	var seed := randf()
 	mm.set_instance_custom_data(idx, Color(1.0, seed, hole, 0.0))
 	_hot_scars.append([mm, idx, 0.0, seed, hole])

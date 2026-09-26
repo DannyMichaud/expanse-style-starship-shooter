@@ -199,7 +199,7 @@ func _detonate(o: Ship, local_point: Vector3) -> void:
 		var n := Vector3(local_point.x, local_point.y, 0.0)
 		battle.effects.vent(o, local_point, n.normalized() if n.length() > 0.1 else Vector3.UP, 25.0)
 		var sp := o.surface_point(local_point)
-		battle.effects.hull_scar(o, sp[0], sp[1], clampf(o.length * 0.1, 7.0, 36.0), 0.6)
+		battle.effects.hull_scar(o, sp[0], sp[1], clampf(o.length * 0.1, 7.0, 36.0), 0.6, sp[2])
 	battle.on_torpedo_hit(self, o, rep)
 	kill(true)
 
