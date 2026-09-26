@@ -46,9 +46,12 @@ var _next_report := 10.0
 var _separated_time := 0.0
 var _shot_times: Array = []
 var _autotest_done := false
+var _prof_acc: Dictionary = {}
 
 
 func _ready() -> void:
+	if Game.autotest and Game.autotest_seed >= 0:
+		seed(Game.autotest_seed)
 	_build_environment()
 	effects = Effects.new()
 	effects.name = "Effects"
@@ -168,6 +171,7 @@ func _spawn_fleets() -> void:
 
 func _physics_process(dt: float) -> void:
 	time += dt
+	var pt := Time.get_ticks_usec() if Game.autotest else 0
 	for c in commanders:
 		c.update(dt)
 	controller.control(dt)
@@ -176,8 +180,10 @@ func _physics_process(dt: float) -> void:
 			continue
 		if not s.is_out():
 			s.ai.update(dt)
+	pt = _prof("ai", pt)
 	for s in ships:
 		s.step(dt)
+	pt = _prof("ships", pt)
 	var i := 0
 	while i < torpedoes.size():
 		var t := torpedoes[i]
@@ -189,8 +195,11 @@ func _physics_process(dt: float) -> void:
 		i += 1
 	while not _dead_torps.is_empty() and _dead_torps[0][1] < time:
 		_dead_torps.pop_front()[0].queue_free()
+	pt = _prof("torps", pt)
 	projectiles.step(dt)
+	pt = _prof("proj", pt)
 	effects.step(dt)
+	pt = _prof("fx", pt)
 	_update_audio()
 	_check_end()
 	if Game.autotest:
@@ -424,6 +433,19 @@ func _autotest_manual_inputs() -> void:
 		controller._launch_torpedo()
 
 
+## Autotest-only per-stage physics timing: accumulates [sum_us, max_us, n].
+func _prof(stage: String, t0: int) -> int:
+	if not Game.autotest:
+		return 0
+	var now := Time.get_ticks_usec()
+	var a: Array = _prof_acc.get(stage, [0, 0, 0])
+	a[0] += now - t0
+	a[1] = maxi(a[1], now - t0)
+	a[2] += 1
+	_prof_acc[stage] = a
+	return now
+
+
 func _autotest_tick() -> void:
 	if not player_autopilot:
 		_autotest_manual_inputs()
@@ -451,6 +473,12 @@ func _autotest_tick() -> void:
 			Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
 			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
 			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
+		var stages: Array = []
+		for k in _prof_acc:
+			var a: Array = _prof_acc[k]
+			stages.append("%s=%.2f/%.1fms" % [k, a[0] / maxf(a[2], 1) / 1000.0, a[1] / 1000.0])
+		print("        tick avg/max: ", " ".join(stages))
+		_prof_acc.clear()
 	if time >= Game.autotest_seconds:
 		_autotest_finish()
 

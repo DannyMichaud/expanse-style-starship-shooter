@@ -17,6 +17,7 @@ var autotest_player_ai := true
 var autotest_shot_views: Array = []   # extra HUD overlays captured at each shot time
 var autotest_restarts := 0             # extra battles to run back to back via the menu
 var autotest_restart_pending := false
+var autotest_seed := -1                # >= 0: seed the RNG at battle start for reproducible runs
 
 
 func _ready() -> void:
@@ -40,6 +41,8 @@ func _parse_args() -> void:
 				autotest_shot_times.append(float(t))
 		elif a.begins_with("--shot-views="):
 			autotest_shot_views = Array(a.substr(13).split(","))
+		elif a.begins_with("--seed="):
+			autotest_seed = int(a.substr(7))
 		elif a.begins_with("--restarts="):
 			autotest_restarts = int(a.substr(11))
 		elif a == "--menu-shot":

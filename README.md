@@ -61,7 +61,8 @@ Options after `--`:
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
 | `--shot-views=xray,tactical,help,side` | Also captures each of these at every shot time: the HUD overlays, plus `side`, a three-quarter camera orbit. |
+| `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. |
 | `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |
 | `--menu-shot` | Screenshots the main menu. |
 
-The run prints the battle log and per-ship stats at the end. A 30-minute watchdog stops runs that hang.
+The run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.

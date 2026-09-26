@@ -110,6 +110,7 @@ func step(dt: float) -> void:
 		var hit := false
 		var hit_point := p1
 		var k := kind[i]
+		var step_len := v.length() * dt
 		# PDC round vs the torpedo it was aimed at (relative-motion sweep).
 		if k == KIND_PDC:
 			var t = aimed[i]
@@ -117,7 +118,8 @@ func step(dt: float) -> void:
 				var tp: Torpedo = t
 				var rel0 := p0 - tp.prev_position
 				var rel1 := p1 - tp.position
-				if Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
+				var reach := TORP_HIT_R + (rel1 - rel0).length()
+				if rel1.length_squared() <= reach * reach and Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
 					tp.kill(false)
 					stats.pdc_torp_kills += 1
 					battle.on_torpedo_intercepted(tp, src[i])
@@ -127,6 +129,11 @@ func step(dt: float) -> void:
 			for s in ships:
 				var o: Ship = s
 				if o.faction_id == f or not o.alive:
+					continue
+				# Cheap reject before the swept test: the segment can't reach the
+				# hull sphere if its end is farther than radius + step length.
+				var reach: float = o.radius + step_len + (o.position - o.prev_position).length()
+				if p1.distance_squared_to(o.position) > reach * reach:
 					continue
 				var a := p0 + (o.position - o.prev_position)
 				if Ballistics.point_segment_distance(o.position, a, p1) > o.radius:
