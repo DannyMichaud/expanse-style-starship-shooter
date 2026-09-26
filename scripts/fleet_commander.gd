@@ -25,6 +25,7 @@ var _salvo_timer := 12.0
 var _flank_timer := 0.0
 var _flank_flip := 1.0
 var _knife_announced := false
+var _priority_since := -100.0
 
 
 func _init(p_battle: Node, p_faction: String) -> void:
@@ -86,12 +87,21 @@ func update(dt: float) -> void:
 	var dist := to_enemy.length()
 
 	# Flagship: the biggest healthy hull.
+	var prev_flag := flagship
 	var best_v := -1.0
 	for s in own:
 		var v: float = s.length * (0.3 + s.structure / s.structure_max)
 		if v > best_v:
 			best_v = v
 			flagship = s
+	if prev_flag != null and flagship != prev_flag:
+		var why := "damaged"
+		if prev_flag.is_out():
+			why = "lost"
+		elif _is_crippled(prev_flag):
+			why = "crippled and falling back"
+			prev_flag.set_meta("withdrawn", true)   # already announced here
+		_announce("%s %s — %s takes command of the fleet" % [prev_flag.ship_name, why, flagship.ship_name])
 
 	var new_phase := "approach" if dist > ENGAGE_RANGE else "engage"
 	if new_phase != phase:
@@ -136,9 +146,13 @@ func _choose_priority(enemies: Array) -> void:
 			best = s
 		if s == priority_target:
 			cur_score = score
-	if priority_target == null or priority_target.is_out() or best_score > cur_score * 1.35:
+	# Hold a focus target for a while so the fleet doesn't dither between two
+	# similar targets; switch early only when it is gone or clearly worse.
+	var lost := priority_target == null or priority_target.is_out()
+	var dwell_ok: bool = battle.time - _priority_since > 25.0
+	if lost or (dwell_ok and best_score > cur_score * 1.35) or best_score > cur_score * 2.5:
 		if best != priority_target and best != null:
-			priority_target = best
+			_priority_since = battle.time
 			if phase == "engage":
 				_announce("focus fire on %s" % best.ship_name)
 		priority_target = best
@@ -168,8 +182,7 @@ func _assign_orders(own: Array) -> void:
 	for s in own:
 		var ship: Ship = s
 		var o := {}
-		var crippled: bool = ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.drive_capability() < 0.15
-		if crippled and ship != flagship:
+		if _is_crippled(ship) and ship != flagship:
 			o = {"type": "withdraw", "label": "Withdraw behind the fleet"}
 			if not ship.has_meta("withdrawn"):
 				ship.set_meta("withdrawn", true)
@@ -205,6 +218,11 @@ func _assign_orders(own: Array) -> void:
 			ship.ai.order = o
 			ship.ai.commander = self
 		ship.set_meta("fleet_order", o.get("label", ""))
+
+
+## Too damaged to fight: pulls back behind the flagship.
+func _is_crippled(ship: Ship) -> bool:
+	return ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.drive_capability() < 0.15
 
 
 func _nm(s: Ship) -> String:
