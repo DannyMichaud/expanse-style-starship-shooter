@@ -25,6 +25,8 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_setup_input()
 	_parse_args()
+	Settings.persist = not autotest
+	Settings.load_and_apply()
 
 
 func _parse_args() -> void:
@@ -63,8 +65,7 @@ func _parse_args() -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("fullscreen"):
-		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		Settings.toggle_fullscreen()
 
 
 func start_battle() -> void:

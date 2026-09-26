@@ -175,12 +175,13 @@ func _shots(name: String) -> void:
 	var ctl: PlayerController = battle.controller
 	Game.save_screenshot(name)
 	for v in Game.autotest_shot_views:
-		# "side" orbits the camera to a three-quarter side view; "pause" shows the
-		# pause menu; anything else is a HUD overlay flag show_<v>.
+		# "side" orbits the camera to a three-quarter side view; "pause" and
+		# "settings" show those menus; anything else is a HUD overlay flag show_<v>.
+		var panel: Control = hud.get("_%s_panel" % v) if v in ["pause", "settings"] else null
 		if v == "side":
 			ctl.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
-		elif v == "pause":
-			hud._pause_panel.visible = true
+		elif panel != null:
+			panel.visible = true
 		else:
 			hud.set(StringName("show_" + v), true)
 		await get_tree().process_frame
@@ -189,8 +190,8 @@ func _shots(name: String) -> void:
 		Game.save_screenshot("%s_%s" % [name, v])
 		if v == "side":
 			ctl.view_offset = Basis.IDENTITY
-		elif v == "pause":
-			hud._pause_panel.visible = false
+		elif panel != null:
+			panel.visible = false
 		else:
 			hud.set(StringName("show_" + v), false)
 

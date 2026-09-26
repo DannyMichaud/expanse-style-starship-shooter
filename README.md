@@ -44,6 +44,8 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 | P | Fleet autopilot |
 | F1 / Esc / F11 | Help / pause / fullscreen |
 
+Volume, mouse sensitivity, invert-Y and fullscreen are under Settings in the main and pause menus, and are saved to `user://settings.cfg` (autotest runs ignore it).
+
 ## Automated testing
 
 Headless battle with AI flying the player ship:
@@ -60,7 +62,7 @@ Options after `--`:
 | `--seconds=N` | Game time to run. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
-| `--shot-views=xray,tactical,help,pause,side` | Also captures each of these at every shot time: the HUD overlays, the pause menu, and `side`, a three-quarter camera orbit. |
+| `--shot-views=xray,tactical,help,pause,settings,side` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side`, a three-quarter camera orbit. With `--menu-shot`, `controls` and `settings` open those menu panels. |
 | `--fuzz` | Injects random player input (every action, plus mouse motion and pauses) as a robustness test. |
 | `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. |
 | `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |

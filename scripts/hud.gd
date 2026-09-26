@@ -28,6 +28,7 @@ var _fit_cache: Dictionary = {}
 var _frame_panels: Array[Rect2] = []
 var _prev_panels: Array[Rect2] = []
 var _pause_panel: PanelContainer
+var _settings_panel: PanelContainer
 var _end_panel: PanelContainer
 var _end_title: Label
 var _end_summary: Label
@@ -52,6 +53,7 @@ func setup(p_battle: Node) -> void:
 	_vignette.show_behind_parent = true
 	add_child(_vignette)
 	_build_pause_panel()
+	_build_settings_panel()
 	_build_end_panel()
 
 
@@ -140,8 +142,23 @@ func _build_pause_panel() -> void:
 	_pause_panel = p[0]
 	_button(p[1], "Resume", _resume)
 	_button(p[1], "Controls (F1)", func(): show_help = not show_help)
+	_button(p[1], "Settings", func():
+		_pause_panel.visible = false
+		_settings_panel.visible = true)
 	_button(p[1], "Return to Menu", func(): Game.return_to_menu())
 	_button(p[1], "Quit to Desktop", func(): get_tree().quit())
+
+
+func _build_settings_panel() -> void:
+	var p := _make_panel("SETTINGS")
+	_settings_panel = p[0]
+	p[1].add_child(SettingsPanel.new())
+	_button(p[1], "Back", _close_settings)
+
+
+func _close_settings() -> void:
+	_settings_panel.visible = false
+	_pause_panel.visible = get_tree().paused
 
 
 func _build_end_panel() -> void:
@@ -163,12 +180,15 @@ func _build_end_panel() -> void:
 func _resume() -> void:
 	get_tree().paused = false
 	_pause_panel.visible = false
+	_settings_panel.visible = false
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("pause"):
-		if get_tree().paused:
+		if _settings_panel.visible:
+			_close_settings()
+		elif get_tree().paused:
 			_resume()
 		else:
 			get_tree().paused = true
@@ -712,7 +732,7 @@ func _draw_tactical(pl: Ship) -> void:
 	var sz := minf(size.x, size.y) * 0.8
 	var r := Rect2((size.x - sz) * 0.5, (size.y - sz) * 0.5, sz, sz)
 	_frame_panels.append(r)
-	draw_rect(r, Color(PANEL_BG, 0.92))
+	draw_rect(r, Color(PANEL_BG, 0.97))
 	draw_rect(r, PANEL_BORDER, false, 1.0)
 	var fc: FleetCommander = battle.commanders[pl.faction_id]
 	var fr := fc.frame()

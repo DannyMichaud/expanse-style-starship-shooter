@@ -21,6 +21,7 @@ var _details: RichTextLabel
 var _class_title: Label
 var _faction_label: Label
 var _controls_panel: PanelContainer
+var _settings_panel: PanelContainer
 var _ship_buttons: Dictionary = {}
 var _shot_timer := -1.0
 var _sfx: Sfx
@@ -44,6 +45,14 @@ func _ready() -> void:
 	if Game.autotest_menu_shot:
 		_shot_timer = 2.5
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")
+		_settings_panel.visible = Game.autotest_shot_views.has("settings")
+
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if ev.is_action_pressed("pause") and (_controls_panel.visible or _settings_panel.visible):
+		_controls_panel.visible = false
+		_settings_panel.visible = false
+		get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
@@ -275,8 +284,13 @@ func _build_ui() -> void:
 	var ctl := Button.new()
 	ctl.text = "CONTROLS"
 	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ctl.pressed.connect(func(): _controls_panel.visible = not _controls_panel.visible)
+	ctl.pressed.connect(func(): _toggle_overlay(_controls_panel))
 	row.add_child(ctl)
+	var st := Button.new()
+	st.text = "SETTINGS"
+	st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	st.pressed.connect(func(): _toggle_overlay(_settings_panel))
+	row.add_child(st)
 	var quit := Button.new()
 	quit.text = "QUIT"
 	quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -310,19 +324,9 @@ func _build_ui() -> void:
 	_details.add_theme_color_override("default_color", COL_TEXT)
 	rv.add_child(_details)
 
-	# Controls overlay.
-	_controls_panel = PanelContainer.new()
-	var cps := _panel_style(COL_ACCENT)
-	cps.bg_color = Color(0.03, 0.04, 0.06, 0.96)
-	_controls_panel.add_theme_stylebox_override("panel", cps)
-	_controls_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_controls_panel.visible = false
-	add_child(_controls_panel)
-	var cv := VBoxContainer.new()
-	cv.add_theme_constant_override("separation", 6)
-	_controls_panel.add_child(cv)
-	cv.add_child(_label("CONTROLS", 18, COL_ACCENT))
-	cv.add_child(_separator())
+	# Controls and settings overlays.
+	var cv := _overlay("CONTROLS")
+	_controls_panel = cv.get_parent()
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 24)
@@ -331,19 +335,49 @@ func _build_ui() -> void:
 	for c in ControlsRef.rows():
 		grid.add_child(_label(c[0], 14, COL_ACCENT))
 		grid.add_child(_label(c[1], 14))
+	_overlay_close(cv)
+	var sv := _overlay("SETTINGS")
+	_settings_panel = sv.get_parent()
+	sv.add_child(SettingsPanel.new())
+	_overlay_close(sv)
+
+
+## Centred modal panel with a title; returns the content box. Hidden by default.
+func _overlay(title: String) -> VBoxContainer:
+	var pc := PanelContainer.new()
+	var ps := _panel_style(COL_ACCENT)
+	ps.bg_color = Color(0.03, 0.04, 0.06, 0.96)
+	pc.add_theme_stylebox_override("panel", ps)
+	pc.set_anchors_preset(Control.PRESET_CENTER)
+	pc.visible = false
+	add_child(pc)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	pc.add_child(v)
+	v.add_child(_label(title, 18, COL_ACCENT))
+	v.add_child(_separator())
+	pc.resized.connect(func():
+		pc.offset_left = -pc.size.x * 0.5
+		pc.offset_right = pc.size.x * 0.5
+		pc.offset_top = -pc.size.y * 0.5
+		pc.offset_bottom = pc.size.y * 0.5)
+	return v
+
+
+func _overlay_close(v: VBoxContainer) -> void:
 	var close := Button.new()
 	close.text = "CLOSE"
-	close.pressed.connect(func(): _controls_panel.visible = false)
-	cv.add_child(close)
-	_controls_panel.resized.connect(_center_controls)
+	var pc: Control = v.get_parent()
+	close.pressed.connect(func(): pc.visible = false)
+	v.add_child(close)
 
 
-func _center_controls() -> void:
-	var s := _controls_panel.size
-	_controls_panel.offset_left = -s.x * 0.5
-	_controls_panel.offset_right = s.x * 0.5
-	_controls_panel.offset_top = -s.y * 0.5
-	_controls_panel.offset_bottom = s.y * 0.5
+## Shows `panel` and hides the other overlay.
+func _toggle_overlay(panel: Control) -> void:
+	var show := not panel.visible
+	_controls_panel.visible = false
+	_settings_panel.visible = false
+	panel.visible = show
 
 
 func _separator() -> Control:
