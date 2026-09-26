@@ -2,7 +2,6 @@ extends Control
 ## Main menu: ship selection with a live 3D preview above Earth, class
 ## details, controls reference and launch.
 
-const SKY_SHADER := preload("res://shaders/space_sky.gdshader")
 const SUN_DIR := Vector3(0.6, 0.35, -0.72)
 
 const COL_BG := Color(0.03, 0.04, 0.06, 0.82)
@@ -83,14 +82,8 @@ func _build_preview() -> void:
 	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	svc.add_child(vp)
 
-	var mat := ShaderMaterial.new()
-	mat.shader = SKY_SHADER
-	mat.set_shader_parameter("sun_dir", SUN_DIR.normalized())
-	mat.set_shader_parameter("earth_dir", Vector3(0.15, -1.0, 0.25).normalized())
-	mat.set_shader_parameter("earth_ang_radius", 1.12)
-	mat.set_shader_parameter("star_intensity", 1.0)
-	var sky := Sky.new()
-	sky.sky_material = mat
+	# The menu's narrow FOV magnifies the Earth past what a baked map resolves.
+	var sky := SpaceSky.create(vp, SUN_DIR, Vector3(0.15, -1.0, 0.25), 1.12, false)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky

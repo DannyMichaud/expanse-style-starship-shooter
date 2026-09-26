@@ -44,7 +44,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	ammo = int(3000 * clampf(ship.length / 100.0, 0.8, 2.0))
 	_retarget = randf() * 0.2
 	if _flash_mat == null:
-		_flash_mat = ShipBuilder.glow_sprite_material(Color(1.0, 0.75, 0.4), 4.0)
+		_flash_mat = ShipBuilder.glow_sprite_material(Color(1.0, 0.75, 0.4), 2.0)
 	_flash = Sprite3D.new()
 	_flash.texture = ShipBuilder.glow_texture()
 	_flash.material_override = _flash_mat

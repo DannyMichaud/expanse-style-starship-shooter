@@ -5,8 +5,9 @@ extends Node3D
 
 const MAX_ACTIVE := 400
 
-const RAIL_TRAIL_LIFE := 1.6
-const TORP_TRAIL_POINTS := 28
+const RAIL_WAKE_TIME := 0.2      # s of a slug's flight its glowing wake spans
+const RAIL_TRAIL_LIFE := 0.5     # s a wake takes to fade once its slug is gone
+const TORP_TRAIL_POINTS := 14    # torpedo exhaust wake samples (Torpedo.TRAIL_STEP apart)
 const MAX_VENTS := 48
 const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
@@ -18,7 +19,7 @@ var _items: Array = []   # [node, age, duration, kind, data]
 var _sphere: SphereMesh
 var _debris_meshes: Dictionary = {}
 var _trail_mesh: ImmediateMesh
-var _rail_trails: Dictionary = {}  # id -> [from, to, age, finished]
+var _rail_trails: Dictionary = {}  # id -> [from, head, age since finished, finished, wake length]
 var _next_trail_id := 0
 var _vents: Array = []           # [CPUParticles3D, time_left]
 var _vent_mesh: QuadMesh
@@ -64,10 +65,11 @@ func _ready() -> void:
 	_scar_mesh.material = sm
 
 
-## Starts a railgun trail; returns its id for update_rail_trail().
-func rail_trail(from: Vector3) -> int:
+## Starts the wake of a railgun slug fired from `from` at `speed` m/s;
+## returns its id for update_rail_trail().
+func rail_trail(from: Vector3, speed: float) -> int:
 	_next_trail_id += 1
-	_rail_trails[_next_trail_id] = [from, from, 0.0, false]
+	_rail_trails[_next_trail_id] = [from, from, 0.0, false, speed * RAIL_WAKE_TIME]
 	return _next_trail_id
 
 
@@ -340,7 +342,8 @@ func _draw_trails(dt: float) -> void:
 		return
 	var cp := cam.global_position
 	var started := false
-	# Railgun trails: bright line from muzzle to the slug's end point, fading.
+	# Railgun wakes: a short glowing streak behind the slug, bright at the
+	# slug and fading to nothing behind it; it fades out once the slug is gone.
 	for id in _rail_trails.keys():
 		var tr: Array = _rail_trails[id]
 		if tr[3]:
@@ -348,12 +351,19 @@ func _draw_trails(dt: float) -> void:
 		if tr[2] > RAIL_TRAIL_LIFE:
 			_rail_trails.erase(id)
 			continue
+		var head: Vector3 = tr[1]
+		var path: Vector3 = head - tr[0]
+		var plen := path.length()
+		if plen < 1.0:
+			continue
 		var a: float = 1.0 - tr[2] / RAIL_TRAIL_LIFE
 		if not started:
 			_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 			started = true
-		_ribbon(tr[0], tr[1], cp, 0.0012, 0.6, Color(0.55, 0.75, 1.0, 0.8 * a * a), Color(0.8, 0.9, 1.0, 0.9 * a))
-	# Torpedo trails.
+		var tail := head - path * (minf(plen, tr[4]) / plen)
+		_ribbon(tail, head, cp, 0.0012, 0.6, Color(0.55, 0.75, 1.0, 0.0), Color(0.8, 0.9, 1.0, 0.9 * a * a))
+	# Torpedo exhaust wakes: a short, faint streak of the last moments of the
+	# drive's path (no smoke in vacuum; the plume itself is on the torpedo).
 	if battle != null:
 		for t in battle.torpedoes:
 			var tp: Torpedo = t
@@ -363,13 +373,13 @@ func _draw_trails(dt: float) -> void:
 			if not started:
 				_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 				started = true
-			var col := Color(1.0, 0.6, 0.35) if tp.faction_id == 0 else Color(0.45, 0.7, 1.0)
+			var col := Color(0.6, 0.75, 1.0)
 			var n := pts.size()
 			for k in range(n - 1):
 				var a0 := float(k) / float(n)
 				var a1 := float(k + 1) / float(n)
-				_ribbon(pts[k], pts[k + 1], cp, 0.0008, 0.25, Color(col, a0 * 0.5), Color(col, a1 * 0.5))
-			_ribbon(pts[n - 1], tp.global_position, cp, 0.0008, 0.25, Color(col, 0.5), Color(col, 0.6))
+				_ribbon(pts[k], pts[k + 1], cp, 0.0006, 0.2, Color(col, a0 * a0 * 0.35), Color(col, a1 * a1 * 0.35))
+			_ribbon(pts[n - 1], tp.global_position, cp, 0.0006, 0.2, Color(col, 0.35), Color(col, 0.4))
 	if started:
 		_trail_mesh.surface_end()
 

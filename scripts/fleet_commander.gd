@@ -1,19 +1,25 @@
 class_name FleetCommander
 extends RefCounted
-## Fleet-level doctrine. Picks a focus-fire target, keeps capital ships at
-## standoff range behind an escort screen, sends strike craft on flanking
-## runs, pulls crippled ships back and coordinates time-on-target torpedo
-## salvos sized to saturate the target's point defense.
+## Fleet-level doctrine. Picks focus-fire targets (one for a small fleet,
+## one per task group of about SHIPS_PER_TARGET ships for a big one), keeps
+## capital ships at standoff range behind an escort screen, sends strike craft
+## on flanking runs, pulls crippled ships back and coordinates time-on-target
+## torpedo salvos sized to saturate each target's point defense.
 
 const ENGAGE_RANGE := 45000.0
 const TORP_RANGE := 55000.0
+const SHIPS_PER_TARGET := 6
 
 var battle: Node
 var faction: String
 var faction_id: int
 var phase := "approach"
 var flagship: Ship = null
-var priority_target: Ship = null
+var priority_target: Ship = null   # the fleet's primary focus target
+var targets: Array[Ship] = []      # focus targets, primary first
+var _assigned: Dictionary = {}     # own Ship -> the focus target its group engages
+var _scores: Dictionary = {}       # enemy Ship -> target value as of the last replan
+var _salvo_next := 0               # focus target the next salvo goes to
 var axis := Vector3.FORWARD
 var own_center := Vector3.ZERO
 var own_velocity := Vector3.ZERO
@@ -110,14 +116,17 @@ func update(dt: float) -> void:
 		phase = new_phase
 		if phase == "engage":
 			_announce("entering weapons range — escorts to screening positions, strike group begin flanking run")
-	_choose_priority(enemies)
+	_choose_targets(own, enemies)
+	_assign_targets(own)
 	if _flank_timer <= 0.0:
 		_flank_timer = randf_range(35.0, 55.0)
 		_flank_flip = -_flank_flip
 	_assign_orders(own, enemies)
 	if phase == "engage" and _salvo_timer <= 0.0:
-		_salvo_timer = randf_range(20.0, 30.0)
-		_plan_salvo(own, enemies)
+		# Task groups take turns; more groups fire more often in all.
+		_salvo_timer = randf_range(20.0, 30.0) / sqrt(float(targets.size()))
+		_plan_salvo(own, enemies, targets[_salvo_next % targets.size()])
+		_salvo_next += 1
 
 
 func _centroid(ships: Array) -> Array:
@@ -132,7 +141,9 @@ func _centroid(ships: Array) -> Array:
 	return [p / w, v / w]
 
 
-func _choose_priority(enemies: Array) -> void:
+func _choose_targets(own: Array, enemies: Array) -> void:
+	_scores.clear()
+	var ranked: Array = []   # [score, Ship], best first
 	var best: Ship = null
 	var best_score := -1.0
 	var cur_score := -1.0
@@ -141,8 +152,8 @@ func _choose_priority(enemies: Array) -> void:
 		var d := s.position.distance_to(own_center)
 		var frac := s.structure / s.structure_max
 		var score := s.combat_value() * (1.6 - frac) / (1.0 + d / 25000.0)
-		if s.derelict:
-			score = 0.0
+		_scores[s] = score
+		ranked.append([score, s])
 		if score > best_score:
 			best_score = score
 			best = s
@@ -158,6 +169,52 @@ func _choose_priority(enemies: Array) -> void:
 			if phase == "engage":
 				_announce("focus fire on %s" % best.ship_name)
 		priority_target = best
+	# Big fleets split their fire: one more focus target per task group. Groups
+	# keep a target while it stays among the best candidates.
+	var k := clampi(ceili(own.size() / float(SHIPS_PER_TARGET)), 1, enemies.size())
+	ranked.sort_custom(func(x, y): return x[0] > y[0])
+	var contenders := {}
+	for i in mini(ranked.size(), 2 * k):
+		contenders[ranked[i][1]] = true
+	var keep: Array[Ship] = [priority_target]
+	for t in targets:
+		if keep.size() < k and t != priority_target and contenders.has(t):
+			keep.append(t)
+	for r in ranked:
+		if keep.size() < k and not keep.has(r[1]):
+			keep.append(r[1])
+	targets = keep
+
+
+## Splits the fleet across `targets` in groups of equal size. A ship stays
+## with its group while there is room; the rest join the group whose target
+## is worth most to them (value, discounted by their own distance to it).
+func _assign_targets(own: Array) -> void:
+	var cap := ceili(own.size() / float(targets.size()))
+	var count := {}
+	var prev := _assigned
+	_assigned = {}
+	var free: Array = []
+	for s in own:
+		var t: Ship = prev.get(s)
+		if t != null and targets.has(t) and count.get(t, 0) < cap:
+			_assigned[s] = t
+			count[t] = count.get(t, 0) + 1
+		else:
+			free.append(s)
+	for s in free:
+		var ship: Ship = s
+		var pick: Ship = null
+		var pick_v := -1.0
+		for t in targets:
+			if count.get(t, 0) >= cap:
+				continue
+			var v: float = _scores[t] / (1.0 + ship.position.distance_to(t.position) / 25000.0)
+			if v > pick_v:
+				pick_v = v
+				pick = t
+		_assigned[ship] = pick
+		count[pick] = count.get(pick, 0) + 1
 
 
 func _torps_left(own: Array) -> int:
@@ -191,6 +248,7 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 	var screen_slots := [Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600), Vector3(0, 1500, -3200), Vector3(0, -1500, -3200)]
 	for s in own:
 		var ship: Ship = s
+		var tgt: Ship = _assigned.get(ship, priority_target)
 		var o := {}
 		if _is_crippled(ship) and ship != flagship:
 			o = {"type": "withdraw", "label": "Withdraw behind the fleet"}
@@ -201,8 +259,8 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 			if phase == "approach":
 				o = {"type": "advance", "range": 26000.0, "speed": 450.0, "label": "Advance on the enemy fleet"}
 			else:
-				o = {"type": "standoff", "target": priority_target, "range": cap_range,
-					"label": "Hold %s km standoff from %s" % [_km(cap_range), _nm(priority_target)]}
+				o = {"type": "standoff", "target": tgt, "range": cap_range,
+					"label": "Hold %s km standoff from %s" % [_km(cap_range), _nm(tgt)]}
 		elif ship.role == "escort":
 			if phase == "approach" or escort_i == 0:
 				# Big fleets stack further rings of the screen outward.
@@ -214,8 +272,8 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 				var side := fr.x * (1.0 if escort_i % 2 == 0 else -1.0)
 				# Escorts past the first four (big fleets) spread above and below.
 				var lift := fr.y * 0.45 * float([0, 1, -1][(escort_i / screen_slots.size()) % 3])
-				o = {"type": "flank", "target": priority_target, "side": (side * 0.7 + lift - axis * 0.7).normalized(), "range": esc_range,
-					"label": "Engage %s at %s km" % [_nm(priority_target), _km(esc_range)]}
+				o = {"type": "flank", "target": tgt, "side": (side * 0.7 + lift - axis * 0.7).normalized(), "range": esc_range,
+					"label": "Engage %s at %s km" % [_nm(tgt), _km(esc_range)]}
 			escort_i += 1
 		else:
 			if phase == "approach":
@@ -225,9 +283,13 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 			else:
 				var sgn := _flank_flip * (1.0 if strike_i % 2 == 0 else -1.0)
 				var side := (fr.x * sgn + fr.y * 0.35 * (1.0 if strike_i % 3 == 0 else -1.0)).normalized()
-				o = {"type": "flank", "target": priority_target, "side": side, "range": strike_range,
-					"label": "Flanking run on %s (%s)" % [_nm(priority_target), "starboard" if sgn > 0 else "port"]}
+				o = {"type": "flank", "target": tgt, "side": side, "range": strike_range,
+					"label": "Flanking run on %s (%s)" % [_nm(tgt), "starboard" if sgn > 0 else "port"]}
 			strike_i += 1
+		# Ships whose order is about movement (screen, formation, withdraw)
+		# still fire on their group's target.
+		if not o.has("target"):
+			o["target"] = tgt
 		if ship.ai != null:
 			ship.ai.order = o
 			ship.ai.commander = self
@@ -249,8 +311,8 @@ func _nm(s: Ship) -> String:
 	return s.ship_name if s != null else "enemy"
 
 
-func _plan_salvo(own: Array, enemies: Array) -> void:
-	var tgt := priority_target
+## A time-on-target salvo on `tgt` from the task group assigned to it.
+func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 	if tgt == null or tgt.is_out():
 		return
 	var defense := float(tgt.functional_pdc_count())
@@ -262,6 +324,8 @@ func _plan_salvo(own: Array, enemies: Array) -> void:
 	for s in own:
 		var sh: Ship = s
 		if sh.is_player and not battle.player_autopilot:
+			continue
+		if _assigned.get(sh) != tgt:
 			continue
 		if sh.torpedoes_left - sh.torp_queue.size() <= 0 or sh.tubes.is_empty():
 			continue

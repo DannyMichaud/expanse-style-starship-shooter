@@ -114,13 +114,7 @@ func _ready() -> void:
 func _build_environment() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	var sm := ShaderMaterial.new()
-	sm.shader = load("res://shaders/space_sky.gdshader")
-	sm.set_shader_parameter("sun_dir", SUN_DIR.normalized())
-	sm.set_shader_parameter("earth_dir", Vector3(0, -1, 0))
-	sm.set_shader_parameter("earth_ang_radius", 0.94)
-	sky.sky_material = sm
+	var sky := SpaceSky.create(self, SUN_DIR, Vector3(0, -1, 0), 0.94)
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY

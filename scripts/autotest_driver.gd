@@ -122,6 +122,14 @@ func _print_profile() -> void:
 			phys.append(item)
 	print("        tick ms avg/max: ", " ".join(phys))
 	print("        frame ms avg/max (%d frames): %s" % [frames, " ".join(frame)])
+	# Frame time the sections don't cover: engine work around the script tick
+	# (transform propagation, interpolation), input, process callbacks.
+	var known := 0
+	for k in [&"tick", &"frame.draw", &"frame.hud.world", &"frame.hud.status", &"frame.hud.overlay", &"frame.camera"]:
+		known += acc.get(k, [0, 0, 0])[0]
+	var total: int = acc.get(&"frame", [0, 0, 0])[0]
+	print("        per frame: %.2f ticks, unattributed %.2f ms" % [float(ticks) / maxf(frames, 1),
+		(total - known) / 1000.0 / maxf(frames, 1)])
 
 
 ## Scripted "human" inputs exercising the manual control path.

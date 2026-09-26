@@ -41,8 +41,11 @@ var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills":
 func setup(p_battle: Node) -> void:
 	battle = p_battle
 	_tracers.resize(2)
-	_tracers[KIND_PDC] = TracerPool.new(self, MAX_PDC_VIS, Color(1.0, 0.72, 0.35), 5.0, 0.35, 0.0011, 18.0, 0.012)
-	_tracers[KIND_RAIL] = TracerPool.new(self, MAX_RAIL_VIS, Color(0.65, 0.85, 1.0), 12.0, 1.2, 0.0018, 250.0, 0.05)
+	# PDC tracers stay near the glow threshold: a burst reads as a dashed line
+	# (as on the show) and only dense crossfire blooms.
+	_tracers[KIND_PDC] = TracerPool.new(self, MAX_PDC_VIS, Color(1.0, 0.78, 0.45), 1.2, 0.25, 0.0009, 12.0, 0.005)
+	# Slugs: a compact white-hot head; Effects draws the fading wake behind.
+	_tracers[KIND_RAIL] = TracerPool.new(self, MAX_RAIL_VIS, Color(0.75, 0.88, 1.0), 6.0, 0.8, 0.0015, 40.0, 0.015)
 
 
 ## Tracers are drawn at the battle time of the rendered frame: physics
@@ -82,8 +85,9 @@ class TracerPool:
 		mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		parent.add_child(mmi)
 
-	## A slot showing a round that was at `p` with velocity `v` at time `t0`, or -1.
-	func open(p: Vector3, v: Vector3, t0: float) -> int:
+	## A slot showing a round that was at `p` with velocity `v` (`rel` relative to
+	## its shooter) at time `t0`, or -1.
+	func open(p: Vector3, v: Vector3, rel: Vector3, t0: float) -> int:
 		var s: int
 		if not _free.is_empty():
 			s = _free[_free.size() - 1]
@@ -94,7 +98,7 @@ class TracerPool:
 			mm.visible_instance_count = _used
 		else:
 			return -1
-		mm.set_instance_transform(s, Transform3D(Basis(v, Vector3.ZERO, Vector3.ZERO), p))
+		mm.set_instance_transform(s, Transform3D(Basis(v, rel, Vector3.ZERO), p))
 		mm.set_instance_custom_data(s, Color(t0, 1.0, 0.0, 0.0))
 		return s
 
@@ -110,7 +114,7 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
 	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
-	trail[trail.size() - 1] = battle.effects.rail_trail(p)
+	trail[trail.size() - 1] = battle.effects.rail_trail(p, v.length())
 	stats.rail_fired += 1
 
 
@@ -126,7 +130,7 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	aimed.append(torp)
 	trail.append(-1)
 	# It is stepped once this same tick, so its flight clock starts a tick back.
-	slot.append(_tracers[k].open(p, v, battle.time - get_physics_process_delta_time()))
+	slot.append(_tracers[k].open(p, v, v - shooter.velocity, battle.time - get_physics_process_delta_time()))
 
 
 func _remove(i: int) -> void:

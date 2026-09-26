@@ -5,7 +5,9 @@ extends Node3D
 
 const ACCEL := 40.0 * 9.81
 const FUEL := 60.0
-const IGNITION := 0.8
+const IGNITION := 0.8            # s of cold coast out of the tube before the drive lights
+const TRAIL_STEP := 0.05         # s between exhaust wake samples
+const PLUME_LENGTH := 36.0
 const ARM := 2.5
 const PROX := 14.0
 const BLAST_R := 32.0
@@ -40,7 +42,7 @@ var _plume: MeshInstance3D
 static var _body_mesh: Mesh
 static var _plume_mesh: Mesh
 static var _plume_mat: Material
-static var _glow_mats: Array = []
+static var _glow_mat: Material
 
 
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
@@ -62,19 +64,22 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 		m.metallic = 0.7
 		cm.material = m
 		_body_mesh = cm
+		# A miniature Epstein drive, as on the show: a long blue-white plume
+		# and a hot point at the nozzle that reads at any range. Both fleets'
+		# drives look alike; the HUD tells them apart.
 		var pm := CylinderMesh.new()
-		pm.top_radius = 0.2
-		pm.bottom_radius = 0.9
+		pm.top_radius = 0.25
+		pm.bottom_radius = 1.3
 		pm.height = 1.0
 		pm.radial_segments = 8
 		pm.cap_top = false
 		pm.cap_bottom = false
 		_plume_mesh = pm
-		_plume_mat = ShipBuilder.additive_material(Color(0.7, 0.8, 1.0), 3.0)
-		_glow_mats = [
-			ShipBuilder.glow_sprite_material(Color(1.0, 0.55, 0.35), 2.5, true),
-			ShipBuilder.glow_sprite_material(Color(0.45, 0.75, 1.0), 2.5, true),
-		]
+		var sm := ShaderMaterial.new()
+		sm.shader = preload("res://shaders/plume.gdshader")
+		sm.set_shader_parameter("intensity", 1.1)
+		_plume_mat = sm
+		_glow_mat = ShipBuilder.glow_sprite_material(Color(0.75, 0.85, 1.0), 3.0, true)
 	var body := MeshInstance3D.new()
 	body.mesh = _body_mesh
 	body.rotation.x = PI * 0.5
@@ -82,11 +87,15 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_plume = MeshInstance3D.new()
 	_plume.mesh = _plume_mesh
 	_plume.material_override = _plume_mat
+	_plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Unit cone along +Y (nozzle end) turned to trail behind (+Z), stretched.
+	_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, PLUME_LENGTH, 1)),
+		Vector3(0, 0, 1.6 + PLUME_LENGTH * 0.5))
 	add_child(_plume)
 	_glow = Sprite3D.new()
 	_glow.texture = ShipBuilder.glow_texture()
-	_glow.material_override = _glow_mats[faction_id]
-	_glow.pixel_size = 0.00035
+	_glow.material_override = _glow_mat
+	_glow.pixel_size = 0.00012   # a hot point on screen at any range (fixed size)
 	_glow.position = Vector3(0, 0, 2.0)
 	_glow.visible = false
 	add_child(_glow)
@@ -96,8 +105,11 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 func step(dt: float) -> void:
 	if not alive:
 		return
+	var was_cold := age <= IGNITION
 	age += dt
 	prev_position = position
+	if was_cold and age > IGNITION:
+		battle.effects.muzzle_flash(position + global_basis.z * 1.6, global_basis.z, 1.5, Color(0.7, 0.82, 1.0))
 	var a := Vector3.ZERO
 	if age > IGNITION and fuel > 0.0:
 		if target == null or target.is_out():
@@ -115,7 +127,7 @@ func step(dt: float) -> void:
 	var burning := a != Vector3.ZERO
 	_trail_t -= dt
 	if _trail_t <= 0.0:
-		_trail_t = 0.12
+		_trail_t = TRAIL_STEP
 		if burning:
 			trail.append(position)
 		elif not trail.is_empty():
@@ -124,8 +136,6 @@ func step(dt: float) -> void:
 			trail.remove_at(0)
 	_glow.visible = burning
 	_plume.visible = burning
-	if burning:
-		_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, 14.0, 1)), Vector3(0, 0, 8.6))
 	if age > ARM:
 		_check_hits()
 	if alive and age > LIFETIME:
