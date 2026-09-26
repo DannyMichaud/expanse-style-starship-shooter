@@ -186,7 +186,9 @@ func _resume() -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("pause"):
-		if _settings_panel.visible:
+		if _end_panel.visible:
+			pass   # the end panel is already a menu; don't stack the pause menu on it
+		elif _settings_panel.visible:
 			_close_settings()
 		elif get_tree().paused:
 			_resume()
@@ -240,6 +242,21 @@ func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZO
 func _text_rect(pos: Vector2, text: String, fsize: int) -> Rect2:
 	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
 	return Rect2(pos - Vector2(0, fsize), Vector2(w, fsize + 3))
+
+
+## Endpoint of segment a→b cut off where it leaves `rect` (a must be inside).
+func _clip_end(a: Vector2, b: Vector2, rect: Rect2) -> Vector2:
+	var d := b - a
+	var t := 1.0
+	if d.x > 0.0:
+		t = minf(t, (rect.end.x - a.x) / d.x)
+	elif d.x < 0.0:
+		t = minf(t, (rect.position.x - a.x) / d.x)
+	if d.y > 0.0:
+		t = minf(t, (rect.end.y - a.y) / d.y)
+	elif d.y < 0.0:
+		t = minf(t, (rect.position.y - a.y) / d.y)
+	return a + d * maxf(t, 0.0)
 
 
 ## Label declutter: reserves `r` if it overlaps nothing already placed.
@@ -777,7 +794,7 @@ func _draw_tactical(pl: Ship) -> void:
 			col = Color(col, 0.6)
 		else:
 			var v := inv * (sh.velocity - fc.own_velocity)
-			draw_line(p, p + Vector2(v.x, v.z) * sc * 20.0, Color(col, 0.5), 1.0)
+			draw_line(p, _clip_end(p, p + Vector2(v.x, v.z) * sc * 20.0, r), Color(col, 0.5), 1.0)
 		var fw := inv * sh.forward()
 		var fd := Vector2(fw.x, fw.z).normalized()
 		var pp := Vector2(-fd.y, fd.x)
