@@ -2,7 +2,7 @@ class_name Hud
 extends Control
 ## Immediate-mode combat HUD: target brackets, lead pip, velocity markers,
 ## torpedo warnings, ship/crew/module status, x-ray schematic, radar,
-## tactical map, event log, and the pause / end-of-battle menus.
+## tactical map and event log. The pause / settings / end menus are HudMenus.
 
 const FRIEND := Color(0.45, 1.0, 0.6)
 const ENEMY := Color(1.0, 0.36, 0.26)
@@ -23,15 +23,12 @@ var _hits: Array = []      # [text, color, time]
 var _flash_text := ""
 var _flash_time := -100.0
 var _down_text := ""
+var _down_at := 0.0   # battle time the player's ship went down
 var _fit_cache: Dictionary = {}
 # Panel rects drawn last frame; world-marker labels avoid them.
 var _frame_panels: Array[Rect2] = []
 var _prev_panels: Array[Rect2] = []
-var _pause_panel: PanelContainer
-var _settings_panel: PanelContainer
-var _end_panel: PanelContainer
-var _end_title: Label
-var _end_summary: Label
+var menus: HudMenus
 var _vignette: ColorRect
 var _g_amount := 0.0
 var _damage_flash := 0.0
@@ -52,9 +49,9 @@ func setup(p_battle: Node) -> void:
 	# Tunnel vision darkens the world view; the HUD itself stays legible on top.
 	_vignette.show_behind_parent = true
 	add_child(_vignette)
-	_build_pause_panel()
-	_build_settings_panel()
-	_build_end_panel()
+	menus = HudMenus.new()
+	add_child(menus)
+	menus.setup(self)
 
 
 func _now() -> float:
@@ -94,110 +91,17 @@ func flash(text: String) -> void:
 
 func player_down(text: String) -> void:
 	_down_text = text
+	_down_at = battle.time
 
 
 func show_end(title: String, summary: String) -> void:
-	_end_title.text = title
-	_end_summary.text = summary
-	_end_panel.visible = true
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	menus.show_end(title, summary)
 
 
-# --- Menus ------------------------------------------------------------------------
-
-func _make_panel(title: String) -> Array:
-	var pc := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.02, 0.04, 0.08, 0.9)
-	sb.border_color = Color(0.4, 0.6, 0.9, 0.6)
-	sb.set_border_width_all(1)
-	sb.set_content_margin_all(24)
-	pc.add_theme_stylebox_override("panel", sb)
-	pc.set_anchors_preset(Control.PRESET_CENTER)
-	pc.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	pc.grow_vertical = Control.GROW_DIRECTION_BOTH
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	pc.add_child(vb)
-	var l := Label.new()
-	l.text = title
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.add_theme_font_size_override("font_size", 30)
-	vb.add_child(l)
-	add_child(pc)
-	pc.visible = false
-	return [pc, vb, l]
-
-
-func _button(vb: VBoxContainer, text: String, cb: Callable) -> void:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(280, 40)
-	b.pressed.connect(cb)
-	vb.add_child(b)
-
-
-func _build_pause_panel() -> void:
-	var p := _make_panel("PAUSED")
-	_pause_panel = p[0]
-	_button(p[1], "Resume", _resume)
-	_button(p[1], "Controls (F1)", func(): show_help = not show_help)
-	_button(p[1], "Settings", func():
-		_pause_panel.visible = false
-		_settings_panel.visible = true)
-	_button(p[1], "Return to Menu", func(): Game.return_to_menu())
-	_button(p[1], "Quit to Desktop", func(): get_tree().quit())
-
-
-func _build_settings_panel() -> void:
-	var p := _make_panel("SETTINGS")
-	_settings_panel = p[0]
-	p[1].add_child(SettingsPanel.new())
-	_button(p[1], "Back", _close_settings)
-
-
-func _close_settings() -> void:
-	_settings_panel.visible = false
-	_pause_panel.visible = get_tree().paused
-
-
-func _build_end_panel() -> void:
-	var p := _make_panel("")
-	_end_panel = p[0]
-	_end_title = p[2]
-	_end_title.add_theme_font_size_override("font_size", 44)
-	_end_summary = Label.new()
-	_end_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_end_summary.custom_minimum_size = Vector2(560, 0)
-	_end_summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	p[1].add_child(_end_summary)
-	_button(p[1], "Return to Menu", func(): Game.return_to_menu())
-	_button(p[1], "Keep Watching", func():
-		_end_panel.visible = false
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED)
-
-
-func _resume() -> void:
-	get_tree().paused = false
-	_pause_panel.visible = false
-	_settings_panel.visible = false
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-
+# --- Input ----------------------------------------------------------------------
 
 func _unhandled_input(ev: InputEvent) -> void:
-	if ev.is_action_pressed("pause"):
-		if _end_panel.visible:
-			pass   # the end panel is already a menu; don't stack the pause menu on it
-		elif _settings_panel.visible:
-			_close_settings()
-		elif get_tree().paused:
-			_resume()
-		else:
-			get_tree().paused = true
-			_pause_panel.visible = true
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		get_viewport().set_input_as_handled()
-	elif ev.is_action_pressed("help"):
+	if ev.is_action_pressed("help"):
 		show_help = not show_help
 	elif ev.is_action_pressed("toggle_xray"):
 		show_xray = not show_xray
@@ -235,6 +139,12 @@ func _process(dt: float) -> void:
 # --- Drawing ----------------------------------------------------------------------
 
 func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
+	draw_string(font, pos, text, align, width, size, color)
+
+
+## Text with a drop shadow, for lines drawn straight over the 3D view.
+func _txt_sh(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0) -> void:
+	draw_string(font, pos + Vector2(1, 1), text, align, width, size, Color(0, 0, 0, color.a * 0.8))
 	draw_string(font, pos, text, align, width, size, color)
 
 
@@ -314,7 +224,7 @@ func _draw() -> void:
 		pl = battle.controller.view_ship()
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
-	if pl.alive and not pl.derelict:
+	if pl == battle.player and pl.alive and not pl.derelict:
 		_draw_crosshair(cam, pl)
 		if not battle.player_autopilot:
 			_draw_order_marker(cam, pl)
@@ -839,8 +749,7 @@ func _draw_log() -> void:
 			break
 		var a := clampf(1.0 - (age - 12.0) / 4.0, 0.0, 1.0)
 		var c: Color = e[1]
-		_txt(Vector2(17, y + 1), e[0], 13, Color(0, 0, 0, a * 0.8))
-		_txt(Vector2(16, y), e[0], 13, Color(c, a))
+		_txt_sh(Vector2(16, y), e[0], 13, Color(c, a))
 		_frame_panels.append(_text_rect(Vector2(16, y), e[0], 13))
 		y += 17
 		shown += 1
@@ -880,9 +789,12 @@ func _draw_top(pl: Ship) -> void:
 	if pl.alive and not pl.derelict and (pc == null or not pc.capable()):
 		var why := "PILOT UNCONSCIOUS" if pc != null and pc.unconscious else "HELM UNMANNED"
 		_txt(Vector2(cx - 400, size.y * 0.5 - 70), why + " — NO MAIN DRIVE, RCS ON COMPUTER", 22, Color(1.0, 0.5, 0.4, 0.9 if blink else 0.6), HORIZONTAL_ALIGNMENT_CENTER, 800)
-	if _down_text != "" and not _end_panel.visible:
-		_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 800)
-		_txt(Vector2(cx - 400, size.y * 0.3 + 30), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)
+	if _down_text != "" and not menus.end_panel.visible:
+		# Big banner for a few seconds, then just a spectator hint at the bottom.
+		var a := clampf(1.0 - (battle.time - _down_at - 6.0) / 2.0, 0.0, 1.0)
+		if a > 0.0:
+			_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3, a), HORIZONTAL_ALIGNMENT_CENTER, 800)
+		_txt_sh(Vector2(cx - 400, lerpf(size.y - 24.0, size.y * 0.3 + 30.0, a)), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)
 	_draw_intro()
 	if battle.time < 14.0 and not Game.autotest:
 		_txt(Vector2(cx - 300, size.y - 30), "F1: controls   •   Mouse: aim   •   W: burn   •   LMB: railgun   •   Space: torpedo   •   P: fleet autopilot", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600)

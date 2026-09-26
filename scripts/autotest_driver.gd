@@ -39,6 +39,8 @@ func tick() -> void:
 	var t: float = battle.time
 	if not battle.player_autopilot and not Game.autotest_fuzz:
 		_manual_inputs()
+	if Game.autotest_kill_player >= 0.0 and t >= Game.autotest_kill_player and battle.player.alive:
+		battle.player.destroy("structure", null)
 	if not _shot_times.is_empty() and t >= _shot_times[0]:
 		var st: float = _shot_times[0]
 		_shots("battle_%04d" % int(st) if is_equal_approx(st, roundf(st)) else "battle_%06.1f" % st)
@@ -177,7 +179,7 @@ func _shots(name: String) -> void:
 	for v in Game.autotest_shot_views:
 		# "side" orbits the camera to a three-quarter side view; "pause" and
 		# "settings" show those menus; anything else is a HUD overlay flag show_<v>.
-		var panel: Control = hud.get("_%s_panel" % v) if v in ["pause", "settings"] else null
+		var panel: Control = hud.menus.get("%s_panel" % v) if v in ["pause", "settings"] else null
 		if v == "side":
 			ctl.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
 		elif panel != null:

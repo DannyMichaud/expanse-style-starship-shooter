@@ -19,6 +19,7 @@ var autotest_restarts := 0             # extra battles to run back to back via t
 var autotest_restart_pending := false
 var autotest_seed := -1                # >= 0: seed the RNG at battle start for reproducible runs
 var autotest_fuzz := false             # inject random player input events (robustness test)
+var autotest_kill_player := -1.0       # >= 0: destroy the player's ship at this time (spectate/end flow)
 
 
 func _ready() -> void:
@@ -44,6 +45,8 @@ func _parse_args() -> void:
 				autotest_shot_times.append(float(t))
 		elif a.begins_with("--shot-views="):
 			autotest_shot_views = Array(a.substr(13).split(","))
+		elif a.begins_with("--kill-player="):
+			autotest_kill_player = float(a.substr(14))
 		elif a == "--fuzz":
 			autotest_fuzz = true
 			autotest_player_ai = false
