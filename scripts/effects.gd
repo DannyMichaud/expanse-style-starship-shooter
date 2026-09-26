@@ -146,6 +146,30 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	_hot_scars.append([mm, idx, 0.0, seed, hole])
 
 
+## First point where the ship-local segment from→to meets the drawn hull, with
+## the surface normal turned to face back along the segment: [point, normal],
+## or [] on a miss.
+func _mesh_hit(ship: Ship, from: Vector3, to: Vector3) -> Array:
+	var h := ShipBuilder.triangle_mesh(ship.def).intersect_segment(from, to)
+	if h.is_empty():
+		return []
+	var n: Vector3 = h.normal
+	return [h.position, n if n.dot(to - from) <= 0.0 else -n]
+
+
+## Slug impact mark where a railgun round's path (ship-local entry point on the
+## hit box and direction) meets the drawn hull; falls back to the box face.
+func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector3, box: AABB, size: float, hole: float) -> void:
+	if not is_instance_valid(ship) or not ship.alive:
+		return
+	var reach := maxf(4.0, ship.length * 0.03)
+	var mh := _mesh_hit(ship, local_p - local_dir * reach, local_p + local_dir * reach)
+	if mh.is_empty():
+		hull_scar(ship, local_p, box_n, size, hole, box)
+	else:
+		hull_scar(ship, mh[0], mh[1], size, hole)
+
+
 ## Torpedo blast damage around ship-local `local_p` (the fuse point, usually
 ## just off the hull): a breach where the blast meets the drawn hull, ringed by
 ## scorch marks that are each seated on the mesh so the burn follows the
@@ -153,22 +177,18 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void:
 	if not is_instance_valid(ship) or not ship.alive:
 		return
-	var tm := ShipBuilder.triangle_mesh(ship.def)
 	var half := ship.length * 0.5
 	var axis := Vector3(0.0, 0.0, clampf(local_p.z, -half, half))
 	var dir := axis - local_p
-	var hit := {}
+	var mh := []
 	if dir.length() > 1.0:
-		dir = dir.normalized()
-		hit = tm.intersect_segment(local_p - dir * size, axis)
-	if hit.is_empty():
+		mh = _mesh_hit(ship, local_p - dir.normalized() * size, axis)
+	if mh.is_empty():
 		var sp := ship.surface_point(local_p)
 		hull_scar(ship, sp[0], sp[1], size * 0.5, hole, sp[2])
 		return
-	var c: Vector3 = hit.position
-	var n: Vector3 = hit.normal
-	if n.dot(dir) > 0.0:
-		n = -n
+	var c: Vector3 = mh[0]
+	var n: Vector3 = mh[1]
 	hull_scar(ship, c, n, size * 0.5, hole)
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
 	var u := ref.cross(n).normalized()
@@ -177,11 +197,9 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 	for i in 5:
 		var a := TAU * (i + randf() * 0.6) / 5.0
 		var q := c + (u * cos(a) + v * sin(a)) * size * randf_range(0.25, 0.45)
-		var h := tm.intersect_segment(q + n * reach, q - n * reach)
-		if h.is_empty():
-			continue   # off the edge of the hull
-		var hn: Vector3 = h.normal
-		hull_scar(ship, h.position, hn if hn.dot(n) >= 0.0 else -hn, size * randf_range(0.3, 0.42), 0.0)
+		var sh := _mesh_hit(ship, q + n * reach, q - n * reach)
+		if not sh.is_empty():   # else off the edge of the hull
+			hull_scar(ship, sh[0], sh[1], size * randf_range(0.3, 0.42), 0.0)
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
