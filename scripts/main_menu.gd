@@ -46,6 +46,7 @@ func _ready() -> void:
 	_select(Game.selected_class)
 	if Game.autotest_menu_shot:
 		_shot_timer = 2.5
+		_controls_panel.visible = Game.autotest_shot_views.has("controls")
 
 
 func _process(delta: float) -> void:
