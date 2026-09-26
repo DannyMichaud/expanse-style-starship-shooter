@@ -362,6 +362,10 @@ static func _donnager() -> Dictionary:
 	_pdc(d, Vector3(0, -66, 140), Vector3.DOWN)
 	_pdc(d, Vector3(-20, -30, -200), Vector3(-0.6, -0.6, -0.4))
 	_pdc(d, Vector3(20, -30, -200), Vector3(0.6, -0.6, -0.4))
+	_pdc(d, Vector3(-18, 34, -190), Vector3(-0.5, 0.7, -0.4))
+	_pdc(d, Vector3(18, 34, -190), Vector3(0.5, 0.7, -0.4))
+	_pdc(d, Vector3(0, 61, -150), Vector3.UP)
+	_pdc(d, Vector3(0, -54, -150), Vector3.DOWN)
 	for side in [-1.0, 1.0]:
 		for y in [-18.0, 0.0, 18.0]:
 			_tube(d, Vector3(33.0 * side, y, -150.0))

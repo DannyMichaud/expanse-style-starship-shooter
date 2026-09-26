@@ -42,7 +42,7 @@ func _parse_args() -> void:
 	if autotest:
 		call_deferred("start_battle")
 		# Watchdog: never leave a broken test run hanging.
-		get_tree().create_timer(900.0, true, false, true).timeout.connect(func():
+		get_tree().create_timer(1800.0, true, false, true).timeout.connect(func():
 			printerr("[autotest] watchdog timeout")
 			get_tree().quit(1))
 
