@@ -195,6 +195,13 @@ static func squadron_offset(k: int) -> Vector3:
 	return Vector3(cos(a) * 18000.0, sin(a) * 10000.0, 9000.0 + 3000.0 * (j / 8))
 
 
+## GPU-animated effects (GpuPool) are drawn at the battle time of the rendered
+## frame: physics interpolation shows everything else between the last two ticks.
+func _process(_dt: float) -> void:
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	RenderingServer.global_shader_parameter_set(&"battle_now", time - dt * (1.0 - Engine.get_physics_interpolation_fraction()))
+
+
 func _physics_process(dt: float) -> void:
 	time += dt
 	var t0 := Prof.begin()

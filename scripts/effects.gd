@@ -1,9 +1,12 @@
 class_name Effects
 extends Node3D
 ## Lightweight transient visual effects: explosions, flashes, sparks,
-## muzzle flashes and tumbling debris. All animated from step().
+## muzzle flashes and tumbling debris. Animated from step(), except impact
+## sparks, which fade on the GPU (GpuPool).
 
 const MAX_ACTIVE := 400
+const MAX_SPARKS := 512          # hull-impact sparks alive at once (GPU-faded ring)
+const SPARK_LIFE := 0.25
 
 const RAIL_WAKE_TIME := 0.2      # s of a slug's flight its glowing wake spans
 const RAIL_TRAIL_LIFE := 0.5     # s a wake takes to fade once its slug is gone
@@ -26,6 +29,7 @@ var _vent_mesh: QuadMesh
 var _scar_mesh: QuadMesh
 var _scars: Dictionary = {}      # Ship -> {"mm": MultiMesh, "next": int}
 var _hot_scars: Array = []       # [MultiMesh, index, age, seed, hole]
+var _sparks: GpuPool
 
 
 func _ready() -> void:
@@ -63,6 +67,14 @@ func _ready() -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = SCAR_SHADER
 	_scar_mesh.material = sm
+	var spark_mat := ShaderMaterial.new()
+	spark_mat.shader = preload("res://shaders/glow_burst.gdshader")
+	spark_mat.set_shader_parameter(&"color", Vector3(1.0, 0.7, 0.4))
+	spark_mat.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
+	var spark_mesh := QuadMesh.new()
+	spark_mesh.size = Vector2.ONE
+	spark_mesh.material = spark_mat
+	_sparks = GpuPool.new(self, spark_mesh, MAX_SPARKS)
 
 
 ## Starts the wake of a railgun slug fired from `from` at `speed` m/s;
@@ -257,16 +269,10 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	_items.append([root, 0.0, duration, "explosion", {"ball": ball, "mat": m, "fmat": fm, "size": size, "light": l, "color": color}])
 
 
+## Brief glow where a PDC round strikes a hull (3-6 m across, fading out on the GPU).
 func spark(pos: Vector3) -> void:
-	if _items.size() > MAX_ACTIVE:
-		return
-	var s := Sprite3D.new()
-	s.texture = ShipBuilder.glow_texture()
-	s.material_override = ShipBuilder.glow_sprite_material(Color(1.0, 0.7, 0.4), 3.0)
-	s.pixel_size = randf_range(3.0, 6.0) / 128.0
-	s.position = pos
-	add_child(s)
-	_items.append([s, 0.0, 0.25, "fade", {"mat": s.material_override, "color": Color(1.0, 0.7, 0.4)}])
+	var size := randf_range(3.0, 6.0)
+	_sparks.cycle(Transform3D(Basis.from_scale(Vector3(size, size, size)), pos), Color(battle.time, SPARK_LIFE, 0.0, 0.0))
 
 
 func muzzle_flash(pos: Vector3, dir: Vector3, size: float, color: Color) -> void:

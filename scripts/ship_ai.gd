@@ -194,10 +194,11 @@ func _turret_target(r: Railgun) -> Ship:
 		return pt
 	var best: Ship = null
 	var best_d := r.max_range
+	var inv := ship.global_basis.inverse()
 	for s in ship.battle.index.enemies_of(ship.faction_id):
 		var o: Ship = s
 		var d := o.position.distance_to(ship.position)
-		if d < best_d and r.can_bear((o.position - mp).normalized()):
+		if d < best_d and r.turret_can_bear(inv * (o.position - mp).normalized()):
 			best_d = d
 			best = o
 	return best if best != null else pt

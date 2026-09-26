@@ -29,6 +29,10 @@ static func intercept_time(rel_pos: Vector3, rel_vel: Vector3, rel_acc: Vector3,
 		for i in 3:
 			var aim := rel_pos + rel_vel * t + rel_acc * (0.5 * t * t)
 			t = aim.length() / speed
+		# From an absurdly long first solution (near-parallel velocities) the
+		# refinement diverges past float range: no usable solution either way.
+		if not is_finite(t) or not aim_offset(rel_pos, rel_vel, rel_acc, t).is_finite():
+			return -1.0
 	return t
 
 

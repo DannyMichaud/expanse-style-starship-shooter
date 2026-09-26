@@ -81,7 +81,13 @@ func muzzle_world() -> Vector3:
 func can_bear(dir: Vector3) -> bool:
 	if kind == "keel":
 		return ship.forward().angle_to(dir) < KEEL_GIMBAL
-	return (ship.global_basis.inverse() * dir).dot(normal) >= TURRET_ARC_COS
+	return turret_can_bear(ship.global_basis.inverse() * dir)
+
+
+## A turret's arc test for a direction already in ship space (callers testing
+## many directions transform them all with one inverse basis).
+func turret_can_bear(local_dir: Vector3) -> bool:
+	return local_dir.dot(normal) >= TURRET_ARC_COS
 
 
 ## Angle between where the gun (incl. gimbal) points and `dir`.

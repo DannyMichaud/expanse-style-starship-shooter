@@ -27,6 +27,7 @@ var _retarget := 0.0
 var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var _flash: Sprite3D
+var _flash_on := false
 
 static var _flash_mat: Material
 
@@ -57,9 +58,13 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 
 func update(dt: float) -> void:
 	_update_gun(dt)
-	# Flickering muzzle flash while the mount is firing.
-	_flash.visible = firing and randf() < 0.8
-	if _flash.visible:
+	# Flickering muzzle flash while the mount is firing (the node is only
+	# touched when that changes: most mounts sit idle most ticks).
+	var show := firing and randf() < 0.8
+	if show != _flash_on:
+		_flash_on = show
+		_flash.visible = show
+	if show:
 		_flash.scale = Vector3.ONE * randf_range(0.6, 1.25)
 
 
@@ -85,8 +90,9 @@ func _update_gun(dt: float) -> void:
 	var desired := -_mount_basis.z
 	if want != Vector3.ZERO:
 		desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * want, normal, ARC_COS)
-	aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * module.efficiency() * dt)
-	_rig.pose(aim_local)
+	if aim_local != desired:   # idle mounts rest at their stow direction
+		aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * module.efficiency() * dt)
+		_rig.pose(aim_local)
 	_cd -= dt
 	if want == Vector3.ZERO or not in_range or ammo <= 0:
 		_cd = maxf(_cd, 0.0)

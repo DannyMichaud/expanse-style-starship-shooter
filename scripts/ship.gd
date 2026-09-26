@@ -9,6 +9,7 @@ const STATIONS := ["pilot", "gunner", "captain"]
 const REPLACE_DELAY := 6.0
 const THREAT_PERIOD := 0.2   # s between torpedo threat scans
 const REPAIR_PERIOD := 0.5   # s between damage-control ticks
+const RAY_MISS := Vector2(-1, -1)
 const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
 
 var def: Dictionary
@@ -48,6 +49,7 @@ var structure: float
 var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
+var hull_bounds := AABB()   # union of hull_boxes: rejects most hit tests in one slab test
 
 # --- Components
 var modules: Array[ShipModule] = []
@@ -91,6 +93,8 @@ var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float r
 var _drive_light: OmniLight3D
 var _plume_mat: ShaderMaterial
 var _throttle_vis := 0.0
+var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
+var _vis_lit := true              # plumes, glows and drive light shown
 var _prev_face := Vector3.ZERO
 
 
@@ -122,6 +126,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 
 	var geo := ShipBuilder.get_geometry(def)
 	hull_boxes = geo.hull_boxes
+	hull_bounds = geo.hull_bounds
 	radius = geo.radius
 	hull_mesh = MeshInstance3D.new()
 	hull_mesh.mesh = geo.mesh
@@ -681,18 +686,22 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	if seg_len < 1e-6:
 		return {}
 	var dir := seg / seg_len
+	# A box's slab interval lies inside the union's, so missing the union
+	# misses every box.
+	var u := ray_aabb(la, dir, hull_bounds)
+	if u.x < 0.0 or u.x > seg_len:
+		return {}
 	var best_t := INF
-	var best_n := Vector3.ZERO
 	var best_b := AABB()
 	for b in hull_boxes:
 		var r := ray_aabb(la, dir, b)
 		if r.x >= 0.0 and r.x <= seg_len and r.x < best_t:
 			best_t = r.x
-			best_n = _aabb_normal(la + dir * r.x, b)
 			best_b = b
 	if best_t == INF:
 		return {}
-	return {"point": la + dir * best_t, "dir": dir, "normal": best_n, "frac": best_t / seg_len, "box": best_b}
+	var point := la + dir * best_t
+	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t / seg_len, "box": best_b}
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
@@ -809,27 +818,37 @@ func destroy(kind: String, source: Ship) -> void:
 	ang_vel += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * (4.0 / length)
 	_throttle_vis = 0.0
 	_update_visuals(0.0)
-	_drive_light.visible = false
 	battle.on_ship_destroyed(self, source, kind)
 
 
 # --- Visuals ----------------------------------------------------------------
 
+## Drive plumes, glows and light follow the smoothed throttle. Nodes are only
+## touched when it changes, and a coasting drive's light (energy <= 0.06) is
+## switched off rather than left in the renderer's light list.
 func _update_visuals(_dt: float) -> void:
 	var t := _throttle_vis
+	if t == _vis_throttle:
+		return
+	_vis_throttle = t
+	var lit := t > 0.01
+	if lit != _vis_lit:
+		_vis_lit = lit
+		for p in _plumes:
+			p[0].visible = lit
+			p[1].visible = lit
+		_drive_light.visible = lit
+	if not lit:
+		return
 	for p in _plumes:
 		var plume: MeshInstance3D = p[0]
 		var glow: Sprite3D = p[1]
 		var r: float = p[2]
 		var dp: Vector3 = p[3]
-		var vis := t > 0.01
-		plume.visible = vis
-		glow.visible = vis
-		if vis:
-			var plen := r * (6.0 + 22.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
-			glow.modulate = Color(1, 1, 1, clampf(0.4 + t, 0.0, 1.0))
-	_plume_mat.set_shader_parameter("intensity", clampf(0.25 + t * 0.6, 0.0, 0.9))
+		var plen := r * (6.0 + 22.0 * t)
+		plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
+		glow.modulate = Color(1, 1, 1, clampf(0.4 + t, 0.0, 1.0))
+	_plume_mat.set_shader_parameter(&"intensity", clampf(0.25 + t * 0.6, 0.0, 0.9))
 	_drive_light.light_energy = t * 6.0
 
 
@@ -841,28 +860,44 @@ func _log(text: String, severity: int) -> void:
 
 ## Ray vs AABB. Returns Vector2(t_enter, t_exit); (-1,-1) if no hit.
 static func ray_aabb(o: Vector3, d: Vector3, b: AABB) -> Vector2:
+	# Slab test, unrolled per axis (hot: every round inside a hull's sphere).
+	var lo := b.position
+	var hi := b.end
 	var tmin := -INF
 	var tmax := INF
-	var bmin := b.position
-	var bmax := b.end
-	for i in 3:
-		if absf(d[i]) < 1e-9:
-			if o[i] < bmin[i] or o[i] > bmax[i]:
-				return Vector2(-1, -1)
-		else:
-			var inv := 1.0 / d[i]
-			var t1 := (bmin[i] - o[i]) * inv
-			var t2 := (bmax[i] - o[i]) * inv
-			if t1 > t2:
-				var tt := t1
-				t1 = t2
-				t2 = tt
-			tmin = maxf(tmin, t1)
-			tmax = minf(tmax, t2)
-			if tmin > tmax:
-				return Vector2(-1, -1)
+	if absf(d.x) < 1e-9:
+		if o.x < lo.x or o.x > hi.x:
+			return RAY_MISS
+	else:
+		var inv := 1.0 / d.x
+		var t1 := (lo.x - o.x) * inv
+		var t2 := (hi.x - o.x) * inv
+		tmin = minf(t1, t2)
+		tmax = maxf(t1, t2)
+	if absf(d.y) < 1e-9:
+		if o.y < lo.y or o.y > hi.y:
+			return RAY_MISS
+	else:
+		var inv := 1.0 / d.y
+		var t1 := (lo.y - o.y) * inv
+		var t2 := (hi.y - o.y) * inv
+		tmin = maxf(tmin, minf(t1, t2))
+		tmax = minf(tmax, maxf(t1, t2))
+		if tmin > tmax:
+			return RAY_MISS
+	if absf(d.z) < 1e-9:
+		if o.z < lo.z or o.z > hi.z:
+			return RAY_MISS
+	else:
+		var inv := 1.0 / d.z
+		var t1 := (lo.z - o.z) * inv
+		var t2 := (hi.z - o.z) * inv
+		tmin = maxf(tmin, minf(t1, t2))
+		tmax = minf(tmax, maxf(t1, t2))
+		if tmin > tmax:
+			return RAY_MISS
 	if tmax < 0.0:
-		return Vector2(-1, -1)
+		return RAY_MISS
 	return Vector2(maxf(tmin, 0.0), tmax)
 
 
@@ -957,16 +992,24 @@ static func fit_to_face(p: Vector3, n: Vector3, box: AABB, size: float) -> Array
 	return [q, s]
 
 
+## Outward normal of the face of `b` nearest `p` (first in -x,+x,-y,+y,-z,+z on ties).
 static func _aabb_normal(p: Vector3, b: AABB) -> Vector3:
-	var best := INF
-	var n := Vector3.UP
-	var faces := [
-		[absf(p.x - b.position.x), Vector3.LEFT], [absf(p.x - b.end.x), Vector3.RIGHT],
-		[absf(p.y - b.position.y), Vector3.DOWN], [absf(p.y - b.end.y), Vector3.UP],
-		[absf(p.z - b.position.z), Vector3.FORWARD], [absf(p.z - b.end.z), Vector3.BACK],
-	]
-	for f in faces:
-		if f[0] < best:
-			best = f[0]
-			n = f[1]
+	var lo := p - b.position
+	var hi := b.end - p
+	var best := absf(lo.x)
+	var n := Vector3.LEFT
+	if absf(hi.x) < best:
+		best = absf(hi.x)
+		n = Vector3.RIGHT
+	if absf(lo.y) < best:
+		best = absf(lo.y)
+		n = Vector3.DOWN
+	if absf(hi.y) < best:
+		best = absf(hi.y)
+		n = Vector3.UP
+	if absf(lo.z) < best:
+		best = absf(lo.z)
+		n = Vector3.FORWARD
+	if absf(hi.z) < best:
+		n = Vector3.BACK
 	return n

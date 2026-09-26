@@ -11,7 +11,7 @@ static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
 
 
-## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "radius": float}
+## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB, "radius": float}
 static func get_geometry(def: Dictionary) -> Dictionary:
 	if _geom_cache.has(def.id):
 		return _geom_cache[def.id]
@@ -35,10 +35,12 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(def.faction, key))
 	var radius := 0.0
+	var bounds := boxes[0]
 	for b in boxes:
+		bounds = bounds.merge(b)
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
-	var g := {"mesh": mesh, "hull_boxes": boxes, "radius": radius}
+	var g := {"mesh": mesh, "hull_boxes": boxes, "hull_bounds": bounds, "radius": radius}
 	_geom_cache[def.id] = g
 	return g
 

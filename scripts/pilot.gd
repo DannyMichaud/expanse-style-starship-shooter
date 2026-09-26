@@ -40,10 +40,12 @@ static func flip_time(ship: Ship, angle: float) -> float:
 static func burn_toward(ship: Ship, dv: Vector3, amax: float, face := Vector3.ZERO) -> void:
 	var dvl := dv.length()
 	var rcs_a := maxf(ship.rcs_accel, 0.01)
-	ship.ctl_up = ship.global_basis.y
+	var basis := ship.global_basis
+	var fwd := -basis.z
+	ship.ctl_up = basis.y
 	if dvl > rcs_a * 2.5 and amax > 0.1:
 		var dir := dv / dvl
-		var align := ship.forward().dot(dir)
+		var align := fwd.dot(dir)
 		ship.ctl_steer = true
 		ship.ctl_face = dir
 		if align > 0.985:
@@ -52,17 +54,13 @@ static func burn_toward(ship: Ship, dv: Vector3, amax: float, face := Vector3.ZE
 			ship.ctl_burn_g = minf(amax, dvl * 1.2) / G * 0.3
 		else:
 			ship.ctl_burn_g = 0.0
-		var perp := dv - ship.forward() * dv.dot(ship.forward())
-		ship.ctl_rcs = (ship.global_basis.inverse() * perp / rcs_a).limit_length(1.0)
+		var perp := dv - fwd * dv.dot(fwd)
+		ship.ctl_rcs = (basis.inverse() * perp / rcs_a).limit_length(1.0)
 	else:
 		ship.ctl_burn_g = 0.0
-		ship.ctl_rcs = (ship.global_basis.inverse() * dv / (rcs_a * 0.6)).limit_length(1.0)
-		if face != Vector3.ZERO:
-			ship.ctl_steer = true
-			ship.ctl_face = face
-		else:
-			ship.ctl_steer = true
-			ship.ctl_face = ship.forward()
+		ship.ctl_rcs = (basis.inverse() * dv / (rcs_a * 0.6)).limit_length(1.0)
+		ship.ctl_steer = true
+		ship.ctl_face = face if face != Vector3.ZERO else fwd
 
 
 ## Velocity nudge away from nearby ships to avoid collisions.

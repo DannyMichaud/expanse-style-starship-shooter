@@ -30,6 +30,9 @@ var prev_position := Vector3.ZERO
 var age := 0.0
 var fuel := FUEL
 var alive := true
+var uid := 0   # unique per torpedo; PDC rounds fired at it refer to it by this
+
+static var _next_uid := 0
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
 var _spoofed := false
@@ -47,6 +50,8 @@ static var _glow_mat: Material
 
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
 	battle = p_battle
+	_next_uid += 1
+	uid = _next_uid
 	shooter = p_shooter
 	target = p_target
 	faction_id = shooter.faction_id

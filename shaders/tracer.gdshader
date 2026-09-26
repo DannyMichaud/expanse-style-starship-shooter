@@ -11,8 +11,8 @@ shader_type spatial;
 // frame points well off it whenever the shooter is moving.
 render_mode blend_add, unshaded, cull_disabled, skip_vertex_transform, shadows_disabled, depth_draw_never;
 
+global uniform float battle_now;   // battle time of the rendered frame
 uniform vec4 color : source_color = vec4(1.0);
-uniform float now = 0.0;          // battle time of the rendered frame
 uniform float min_width = 0.35;
 uniform float width_per_m = 0.0011;
 uniform float min_length = 18.0;
@@ -24,7 +24,7 @@ void vertex() {
 	if (INSTANCE_CUSTOM.g < 0.5 || sp < 1.0) {
 		VERTEX = vec3(0.0, 0.0, 1.0);   // behind the camera: clipped
 	} else {
-		vec3 p = MODEL_MATRIX[3].xyz + v * (now - INSTANCE_CUSTOM.r);
+		vec3 p = MODEL_MATRIX[3].xyz + v * (battle_now - INSTANCE_CUSTOM.r);
 		vec3 cam = INV_VIEW_MATRIX[3].xyz;
 		float d = length(p - cam);
 		float w = max(min_width, d * width_per_m);
