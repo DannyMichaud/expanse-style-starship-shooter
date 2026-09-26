@@ -218,6 +218,7 @@ func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -
 
 func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
 	stats.torps_hit[t.faction_id] += 1
+	target.torp_hits_taken += 1
 	if t.shooter != null and is_instance_valid(t.shooter) and t.shooter.is_player:
 		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
@@ -225,8 +226,10 @@ func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
 		hud.hit_report("TORPEDO IMPACT: %s" % ", ".join(report), Color(1.0, 0.35, 0.3))
 
 
-func on_torpedo_intercepted(t: Torpedo, _by: Ship) -> void:
+func on_torpedo_intercepted(t: Torpedo, by: Ship) -> void:
 	stats.torps_intercepted[1 - t.faction_id] += 1
+	if by != null and is_instance_valid(by):
+		by.pdc_kills += 1
 
 
 func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
@@ -375,6 +378,6 @@ func _autotest_finish() -> void:
 		for m in s.modules:
 			if m.state() > 0:
 				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
-			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), ",".join(mods)])
+		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills, ",".join(mods)])
 	get_tree().quit()
