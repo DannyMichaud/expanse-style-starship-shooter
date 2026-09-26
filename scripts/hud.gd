@@ -48,6 +48,8 @@ func setup(p_battle: Node) -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = preload("res://shaders/vignette.gdshader")
 	_vignette.material = sm
+	# Tunnel vision darkens the world view; the HUD itself stays legible on top.
+	_vignette.show_behind_parent = true
 	add_child(_vignette)
 	_build_pause_panel()
 	_build_end_panel()

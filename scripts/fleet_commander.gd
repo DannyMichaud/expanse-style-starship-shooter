@@ -168,7 +168,7 @@ func _assign_orders(own: Array) -> void:
 	for s in own:
 		var ship: Ship = s
 		var o := {}
-		var crippled: bool = ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.thrust_factor() < 0.15
+		var crippled: bool = ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.drive_capability() < 0.15
 		if crippled and ship != flagship:
 			o = {"type": "withdraw", "label": "Withdraw behind the fleet"}
 			if not ship.has_meta("withdrawn"):

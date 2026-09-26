@@ -232,15 +232,21 @@ func station_factor(station: String) -> float:
 
 
 func thrust_factor() -> float:
+	var pilot := station_factor("pilot")
+	if pilot <= 0.0:
+		return 0.0
+	return drive_capability() * (1.0 if pilot >= 1.0 else 0.8)
+
+
+## Thrust the hardware could deliver, ignoring whether anyone is at the helm
+## (a blacked-out pilot is a temporary problem, a wrecked drive is not).
+func drive_capability() -> float:
 	if is_out():
 		return 0.0
 	var p := power()
 	if p <= 0.0:
 		return 0.0
-	var pilot := station_factor("pilot")
-	if pilot <= 0.0:
-		return 0.0
-	return module_eff("drive") * minf(1.0, p * 1.2) * (1.0 if pilot >= 1.0 else 0.8)
+	return module_eff("drive") * minf(1.0, p * 1.2)
 
 
 func max_accel_now() -> float:

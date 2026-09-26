@@ -385,6 +385,8 @@ func _autotest_manual_inputs() -> void:
 			Input.action_release(a)
 		return
 	controller.test_mode = true
+	# 25-45 s: flat-out burn to exercise g-stress, blackout and the g-LOC vignette.
+	controller.throttle_g = pl.def.max_g if time > 25.0 and time < 45.0 else minf(3.0, pl.def.max_g)
 	if int(time * 60.0) % 300 == 0:
 		controller._nearest_target()
 	var t := pl.target
@@ -398,7 +400,12 @@ func _autotest_manual_inputs() -> void:
 			dir = lead
 	var d := pl.position.distance_to(t.position)
 	var closing := -(t.velocity - pl.velocity).dot((t.position - pl.position).normalized())
-	if closing > 600.0 and d < 25000.0:
+	if controller.throttle_g > 3.0:
+		# High-g phase: burn straight at the target's lead.
+		Input.action_release("flip_burn")
+		Input.action_press("thrust")
+		controller.aim_basis = Basis.looking_at(dir, controller.aim_basis.y)
+	elif closing > 600.0 and d < 25000.0:
 		Input.action_press("flip_burn")
 		Input.action_release("thrust")
 	else:
