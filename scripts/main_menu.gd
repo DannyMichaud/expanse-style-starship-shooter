@@ -18,29 +18,6 @@ const ROLE_HINT := {
 }
 const ROLE_LABEL := {"strike": "STRIKE", "escort": "ESCORT", "capital": "CAPITAL"}
 
-const CONTROLS := [
-	["Mouse", "Aim — ship rotates to follow"],
-	["W", "Main drive burn"],
-	["S", "Flip-and-burn (kill relative velocity)"],
-	["A / D / R / F", "RCS translate left / right / up / down"],
-	["Q / E", "Roll"],
-	["Shift / Ctrl  (+ / -)", "Burn g-limit up / down"],
-	["X", "Reset burn to 0.5 g"],
-	["Mouse wheel", "Camera distance"],
-	["LMB", "Fire railgun"],
-	["RMB", "Zoom"],
-	["Space", "Launch torpedo at target"],
-	["T / Y / MMB", "Cycle target / nearest enemy / under crosshair"],
-	["V", "PDC mode (defensive / offensive)"],
-	["J", "Juice (combat drugs) — higher g tolerance"],
-	["Tab", "X-ray damage view"],
-	["C", "Free look"],
-	["M", "Tactical map"],
-	["P", "Fleet autopilot"],
-	["F1", "Help"],
-	["Esc", "Pause"],
-]
-
 var _ship_root: Node3D
 var _cam: Camera3D
 var _orbit := 0.0
@@ -353,7 +330,7 @@ func _build_ui() -> void:
 	grid.add_theme_constant_override("h_separation", 24)
 	grid.add_theme_constant_override("v_separation", 4)
 	cv.add_child(grid)
-	for c in CONTROLS:
+	for c in ControlsRef.rows():
 		grid.add_child(_label(c[0], 14, COL_ACCENT))
 		grid.add_child(_label(c[1], 14))
 	var close := Button.new()

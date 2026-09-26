@@ -871,35 +871,21 @@ func _draw_hits() -> void:
 
 
 func _draw_help() -> void:
-	var lines := [
-		"FLIGHT (Newtonian — you keep your velocity until you burn against it)",
-		"  Mouse ............ aim; RCS slews the nose toward your aim point",
-		"  W ................ main drive burn at the set g",
-		"  Shift/Ctrl, +/- .. raise / lower burn g        X  reset to 0.5 g",
-		"  Mouse wheel ...... camera distance",
-		"  S ................ flip-and-burn: kill velocity relative to target",
-		"  A/D  R/F ......... RCS translate left/right, up/down",
-		"  Q/E .............. roll         C (hold) .. free look",
-		"  J ................ juice (combat drugs: higher g tolerance, slow toxicity)",
-		"WEAPONS",
-		"  LMB .............. railgun (keel guns fire along the nose; turrets track the aim)",
-		"                     the yellow diamond is the lead solution — aim at it",
-		"  Space ............ launch torpedo at target",
-		"  T / Y / MMB ...... cycle target / nearest enemy / target under crosshair",
-		"  V ................ PDC mode (defensive only / also engage ships < 3.5 km)",
-		"  RMB .............. zoom",
-		"INFO",
-		"  Tab .............. x-ray damage view      M .. tactical map",
-		"  P ................ fleet autopilot (your ship follows fleet orders)",
-		"  Esc .............. pause menu            F1 .. this help",
-	]
-	var w := 640.0
-	var h := lines.size() * 19 + 30
+	var key_w := 170.0
+	var w := 680.0
+	var n := 0
+	for sec in ControlsRef.SECTIONS:
+		n += 1 + sec[1].size()
+	var h := n * 19.0 + 34.0
 	var r := Rect2((size.x - w) * 0.5, (size.y - h) * 0.5, w, h)
-	draw_rect(r, Color(0.02, 0.04, 0.08, 0.92))
+	_frame_panels.append(r)
+	draw_rect(r, Color(0.02, 0.04, 0.08, 0.97))
 	draw_rect(r, PANEL_BORDER, false, 1.0)
 	var y := r.position.y + 26
-	for l in lines:
-		var c := TEXT if l.begins_with("  ") else Color(0.5, 0.8, 1.0)
-		draw_string(ThemeDB.fallback_font, Vector2(r.position.x + 20, y), l, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, c)
+	for sec in ControlsRef.SECTIONS:
+		_txt(Vector2(r.position.x + 20, y), sec[0], 14, Color(0.5, 0.8, 1.0))
 		y += 19
+		for row in sec[1]:
+			_txt(Vector2(r.position.x + 32, y), row[0], 14, Color(0.95, 0.75, 0.4))
+			_txt(Vector2(r.position.x + 32 + key_w, y), row[1], 14, TEXT)
+			y += 19
