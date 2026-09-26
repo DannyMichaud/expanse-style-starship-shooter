@@ -472,6 +472,18 @@ func launch_torpedo(tgt: Ship) -> bool:
 	return false
 
 
+## Seconds until the nearest torpedo aimed at this ship arrives (INF if none).
+func min_impact_eta() -> float:
+	var tmin := INF
+	for th in threats:
+		var tp: Torpedo = th[1]
+		if tp.target == self and tp.alive:
+			var rel := tp.position - position
+			var rv := tp.velocity - velocity
+			tmin = minf(tmin, rel.length() / maxf(-rv.dot(rel.normalized()), 1.0))
+	return tmin
+
+
 func queue_torpedoes(tgt: Ship, count: int, at_time: float) -> int:
 	var n := mini(count, torpedoes_left - torp_queue.size())
 	for k in n:

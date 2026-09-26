@@ -221,6 +221,8 @@ func _update_audio() -> void:
 			firing += 1
 	sfx.set_pdc_firing(firing > 0, clampf(firing / 3.0, 0.4, 1.0))
 	sfx.set_alarm(pl.incoming > 0 and not pl.derelict)
+	if pl.incoming > 0 and pl.min_impact_eta() < 4.0:
+		callout("brace", "captain", "Brace for impact!", 12.0)
 	sfx.set_drive(pl.g_load / maxf(pl.def.max_g, 1.0))
 
 
@@ -240,6 +242,26 @@ func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> v
 	t.reset_physics_interpolation()
 	torpedoes.append(t)
 	stats.torps_launched[shooter.faction_id] += 1
+	if shooter.is_player:
+		callout("birds", "gunner", "Birds away.", 6.0)
+
+
+# --- Crew callouts ---------------------------------------------------------------
+
+const SPLASH_LINES := ["Splash one.", "Scratch one bird.", "Got it — splash.", "Bird down."]
+const HIT_LINES := ["Good hit on %s!", "Slug on target — %s.", "Direct hit, %s."]
+var _callout_t: Dictionary = {}
+
+
+## Radio call from a crew member aboard the player's ship, rate-limited per kind.
+func callout(kind: String, station: String, text: String, cooldown: float) -> void:
+	if player == null or player.is_out() or time - _callout_t.get(kind, -1e9) < cooldown:
+		return
+	var c: CrewMember = player.stations.get(station)
+	if c == null or not c.capable():
+		return
+	_callout_t[kind] = time
+	log_event("%s: \"%s\"" % [c.title(), text], 5, null, player.faction_id)
 
 
 # --- Event callbacks ----------------------------------------------------------
@@ -256,6 +278,7 @@ func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
 func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
+		callout("hit", "gunner", HIT_LINES[randi() % HIT_LINES.size()] % target.ship_name, 12.0)
 		sfx.play("hit_confirm")
 		hud.hit_report("HIT %s: %s" % [target.ship_name, _rep(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
@@ -307,6 +330,8 @@ func on_torpedo_intercepted(t: Torpedo, by: Ship) -> void:
 	stats.torps_intercepted[1 - t.faction_id] += 1
 	if by != null and is_instance_valid(by):
 		by.pdc_kills += 1
+		if by.is_player:
+			callout("splash", "gunner", SPLASH_LINES[randi() % SPLASH_LINES.size()], 9.0)
 
 
 func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
@@ -342,6 +367,7 @@ func _credit(s: Ship, source: Ship) -> void:
 		source.kills += 1
 		if source.is_player:
 			stats.player_kills += 1
+			callout("kill", "captain", "%s is out of the fight. Good shooting." % s.ship_name, 0.0)
 
 
 func _check_end() -> void:

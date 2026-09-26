@@ -66,6 +66,8 @@ func add_log(text: String, severity: int, fac: int, is_player_ship: bool) -> voi
 	var pf: int = battle.player.faction_id if battle.player else 0
 	if severity == 4:
 		c = ShipDefs.FACTION_INFO[["MCRN", "UNN"][fac]].hud_color if fac >= 0 else Color(0.8, 0.9, 1.0)
+	elif severity == 5:
+		c = Color(0.72, 1.0, 0.82)   # crew radio callout aboard your ship
 	elif is_player_ship:
 		c = [Color(0.7, 0.9, 1.0), Color(1.0, 0.85, 0.4), Color(1.0, 0.45, 0.35), Color(1.0, 0.25, 0.2)][clampi(severity, 0, 3)]
 	elif fac >= 0:
@@ -822,13 +824,7 @@ func _draw_top(pl: Ship) -> void:
 		_txt(Vector2(cx - 300, 70), _flash_text, 16, Color(0.6, 0.9, 1.0, clampf(2.5 - (now - _flash_time), 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600)
 	var blink := int(now * 3.0) % 2 == 0
 	if pl.alive and pl.incoming > 0:
-		var tmin := INF
-		for th in pl.threats:
-			var tp: Torpedo = th[1]
-			if tp.target == pl:
-				var rv := tp.velocity - pl.velocity
-				var rel := tp.position - pl.position
-				tmin = minf(tmin, rel.length() / maxf(-rv.dot(rel.normalized()), 1.0))
+		var tmin := pl.min_impact_eta()
 		var s := "TORPEDOES INBOUND: %d" % pl.incoming
 		if tmin < INF:
 			s += "   IMPACT %.1fs" % tmin
