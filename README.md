@@ -1,0 +1,65 @@
+# Flip & Burn — Battle Above Earth
+
+An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a set-piece battle in high Earth orbit. On one side is the MCRN fleet, the Donnager with two Morrigans and two Corvette-class frigates. On the other is the UNN home fleet, the Truman-class Agatha King with three Munroes. Every other ship is AI-controlled and follows fleet doctrine.
+
+## Running
+
+```sh
+./run.sh            # or: godot --path .
+```
+
+`run.sh` imports the project once on a fresh checkout so the `class_name` scripts are registered. Set `GODOT=/path/to/godot` if the binary is not on `PATH`.
+
+## What's simulated
+
+- **Newtonian flight.** There is no drag or speed limit. Ships rotate with a limited angular rate and brake by flipping and burning. The Epstein drive plume scales with throttle.
+- **Crew and g-forces.** Crew sit at stations: captain, pilot, tactical, engineers and damage control. Sustained high g raises stress, which leads to blackout and then injury. Juice raises g tolerance but builds toxicity. When crew are wounded or killed, others take over their stations after a delay.
+- **Component damage.** Railgun slugs, PDC rounds and torpedo blasts go through armor, where incidence angle matters. They then pass through modules and crew, with spall.
+- **Module effects.** Damaged drives, reactors, thrusters, sensors, magazines and weapons degrade the ship. Engineers repair modules in the field. A reactor hit can SCRAM, or it can breach and destroy the ship.
+- **Weapons:**
+  - Keel-mounted and turreted railguns.
+  - PDCs that engage torpedoes first and ships second.
+  - Torpedoes with 40 g drives, terminal jinking and proximity fuses.
+- **Fleet AI** runs at two levels:
+  - The fleet commander picks a focus-fire target and runs approach/engage phases. Escorts screen the flagship, strike craft make flanking runs and crippled ships withdraw.
+  - It plans time-on-target torpedo salvos sized to saturate the target's PDCs. Once the magazines run dry, it closes to knife-fight range.
+  - Each ship flies its order with a flip-and-burn autopilot and runs its own gunnery.
+- **War Thunder-style readouts.** Hit reports, a damage schematic of the target, an x-ray view (Tab) and crew status.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| Mouse | Aim (the ship rotates to follow) |
+| W / S | Main drive burn / flip-and-burn to kill relative velocity |
+| A D R F | RCS translate |
+| Q / E | Roll |
+| Shift / Ctrl | Burn g-limit up / down |
+| LMB / RMB | Fire railgun / zoom |
+| Space | Launch torpedo at target |
+| T / Y / MMB | Cycle target / nearest enemy / target under crosshair |
+| V | PDC mode |
+| J | Juice |
+| Tab / M / C | X-ray / tactical map / free look |
+| P | Fleet autopilot |
+| F1 / Esc / F11 | Help / pause / fullscreen |
+
+## Automated testing
+
+Headless battle with AI flying the player ship:
+
+```sh
+godot --headless --path . --fixed-fps 60 -- --autotest --ship=donnager --seconds=900
+```
+
+Options after `--`:
+
+| Option | Effect |
+| --- | --- |
+| `--ship=<id>` | Player ship. One of `corvette`, `morrigan`, `donnager`, `munroe`, `truman`. |
+| `--seconds=N` | Game time to run. |
+| `--player-manual` | Uses a scripted input sequence instead of the AI. |
+| `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
+| `--menu-shot` | Screenshots the main menu. |
+
+The run prints the battle log and per-ship stats at the end. A 30-minute watchdog stops runs that hang.

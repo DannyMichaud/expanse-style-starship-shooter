@@ -440,6 +440,8 @@ func _autotest_tick() -> void:
 
 
 func _autotest_finish() -> void:
+	if ended:
+		Game.save_screenshot("battle_end")
 	print("[autotest] finished at t=%.1f ended=%s winner=%d stats=%s proj=%s" % [time, ended, winner, stats, projectiles.stats])
 	for s in ships:
 		var mods: Array = []

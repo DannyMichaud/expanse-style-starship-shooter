@@ -52,13 +52,17 @@ var _faction_label: Label
 var _controls_panel: PanelContainer
 var _ship_buttons: Dictionary = {}
 var _shot_timer := -1.0
+var _sfx: Sfx
 
 
 func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	theme = _make_theme()
+	_sfx = Sfx.new()
+	add_child(_sfx)
 	_build_preview()
 	_build_ui()
+	_connect_clicks(self)
 	var ids := ShipDefs.all_ids()
 	if not ids.has(Game.selected_class):
 		Game.selected_class = ids[0]
@@ -407,6 +411,13 @@ func _ship_button(def: Dictionary, group: ButtonGroup, fcol: Color) -> Button:
 	b.pressed.connect(_select.bind(def.id))
 	_ship_buttons[def.id] = b
 	return b
+
+
+func _connect_clicks(n: Node) -> void:
+	for c in n.get_children():
+		if c is BaseButton:
+			c.pressed.connect(func(): _sfx.play("ui_click"))
+		_connect_clicks(c)
 
 
 func _select(id: String) -> void:

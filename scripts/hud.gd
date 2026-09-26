@@ -208,6 +208,14 @@ func _txt(pos: Vector2, text: String, size := 14, color := TEXT, align := HORIZO
 	draw_string(font, pos, text, align, width, size, color)
 
 
+## Blends a color toward white for a moment after a hit at time `hit`.
+func _hit_flash(col: Color, hit: float) -> Color:
+	var since: float = battle.time - hit
+	if since >= 2.5:
+		return col
+	return col.lerp(Color.WHITE, (1.0 - since / 2.5) * (0.5 + 0.5 * sin(since * 18.0)))
+
+
 func _panel(r: Rect2) -> void:
 	draw_rect(r, PANEL_BG)
 	draw_rect(r, PANEL_BORDER, false, 1.0)
@@ -525,10 +533,10 @@ func _draw_crew_panel(pl: Ship) -> void:
 				col = STATE_COLORS[3]
 		var role_s: String = ShipDefs.ROLE_TITLE[c.base_role]
 		if c.role != c.base_role and Ship.STATIONS.has(c.role):
-			role_s += "→" + ShipDefs.ROLE_TITLE[c.role]
-		_txt(Vector2(x, y), c.title(), 13, col)
+			role_s = "→ " + ShipDefs.ROLE_TITLE[c.role]
+		_txt(Vector2(x, y), c.title(), 13, _hit_flash(col, c.last_hit))
 		_txt(Vector2(x + 128, y), role_s, 12, DIM)
-		_txt(Vector2(x + 226, y), st, 11, col)
+		_txt(Vector2(x + 200, y), st, 11, col, HORIZONTAL_ALIGNMENT_RIGHT, 80)
 		if not c.dead():
 			_bar(Rect2(x, y + 3, 280, 2), c.g_stress / CrewMember.BLACKOUT_STRESS, Color(0.6, 0.6, 1.0, 0.8))
 		y += row
@@ -538,7 +546,7 @@ func _draw_crew_panel(pl: Ship) -> void:
 	var col_w := 140.0
 	var i := 0
 	for m in shown_mods:
-		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), m.display_name.left(22), 11, STATE_COLORS[m.state()])
+		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), m.display_name.left(22), 11, _hit_flash(STATE_COLORS[m.state()], m.last_hit))
 		i += 1
 	var pf := float(pdc_ok) / maxf(pdc_n, 1)
 	var pc := STATE_COLORS[0] if pf > 0.99 else (STATE_COLORS[1] if pf > 0.6 else (STATE_COLORS[2] if pf > 0.0 else STATE_COLORS[3]))
@@ -717,6 +725,7 @@ func _draw_log() -> void:
 			break
 		var a := clampf(1.0 - (age - 12.0) / 4.0, 0.0, 1.0)
 		var c: Color = e[1]
+		_txt(Vector2(17, y + 1), e[0], 13, Color(0, 0, 0, a * 0.8))
 		_txt(Vector2(16, y), e[0], 13, Color(c, a))
 		y += 17
 		shown += 1
@@ -727,7 +736,13 @@ func _draw_top(pl: Ship) -> void:
 	var ord: String = pl.get_meta("fleet_order", "")
 	var cx := size.x * 0.5
 	var phase := "CLOSING" if fc.phase == "approach" else "ENGAGED"
-	_txt(Vector2(cx - 300, 22), "%s  •  T+%s  •  %s" % [phase, battle._fmt_time(battle.time), "FLEET ORDER: " + ord if ord != "" else ""], 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 600)
+	var line := "%s  •  T+%s" % [phase, battle._fmt_time(battle.time)]
+	if ord != "":
+		line += "  •  FLEET ORDER: " + ord
+	# Dark backing strip keeps the line readable against the bright limb of Earth.
+	var w := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	draw_rect(Rect2(cx - w * 0.5 - 12, 5, w + 24, 24), Color(0, 0, 0, 0.45))
+	_txt(Vector2(cx - 400, 22), line, 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 800)
 	var now := _now()
 	if now - _flash_time < 2.5:
 		_txt(Vector2(cx - 300, 70), _flash_text, 16, Color(0.6, 0.9, 1.0, clampf(2.5 - (now - _flash_time), 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600)

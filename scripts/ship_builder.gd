@@ -7,6 +7,7 @@ static var _geom_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
 static var _panel_tex: ImageTexture
 static var _glow_tex: Texture2D
+static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
 
 
@@ -199,10 +200,8 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 			_:
 				box_size = Vector3(box_size.y, box_size.x, box_size.z)
 				p = Vector3(cx + w + box_size.x * 0.4, cy + rng.randf_range(-h, h) * inset * 0.8, z)
-		var key := "hull2" if rng.randf() < 0.7 else "metal"
-		if rng.randf() < 0.06:
-			key = "window"
-			box_size *= Vector3(0.6, 0.3, 0.6) if face < 2 else Vector3(0.3, 0.6, 0.6)
+		var roll := rng.randf()
+		var key := "hull2" if roll < 0.55 else ("hull3" if roll < 0.75 else "metal")
 		_emit_box(surfaces, key, xf * Transform3D(Basis.IDENTITY, p), box_size)
 
 
@@ -242,6 +241,20 @@ static func panel_texture() -> ImageTexture:
 	return _panel_tex
 
 
+## 1-D pane pattern for window strips: lit panes separated by dark mullions.
+static func window_texture() -> ImageTexture:
+	if _window_tex:
+		return _window_tex
+	var img := Image.create(32, 4, false, Image.FORMAT_RGB8)
+	for x in 32:
+		var lit := x >= 8 and x < 20
+		for y in 4:
+			img.set_pixel(x, y, Color.WHITE if lit else Color(0.02, 0.02, 0.02))
+	img.generate_mipmaps()
+	_window_tex = ImageTexture.create_from_image(img)
+	return _window_tex
+
+
 static func glow_texture() -> Texture2D:
 	if _glow_tex:
 		return _glow_tex
@@ -267,27 +280,46 @@ static func material(faction: String, key: String) -> Material:
 	var info: Dictionary = ShipDefs.FACTION_INFO[faction]
 	var m := StandardMaterial3D.new()
 	match key:
-		"hull", "hull2", "accent":
-			m.albedo_color = info[key]
-			m.metallic = 0.45
-			m.roughness = 0.62
+		"hull", "hull2", "hull3", "accent":
+			# hull3 = lighter trim plating for tonal breakup at scale.
+			var mcrn := faction == ShipDefs.FACTION_MCRN
+			m.albedo_color = info.hull.lightened(0.18 if mcrn else 0.14) if key == "hull3" else info[key]
+			m.metallic = 0.55 if mcrn else 0.3
+			m.roughness = 0.78 if mcrn else 0.9
 			m.albedo_texture = panel_texture()
+			m.roughness_texture = panel_texture()
 			m.uv1_triplanar = true
 			m.uv1_scale = Vector3.ONE / 22.0
 			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		"metal":
-			m.albedo_color = Color(0.3, 0.3, 0.32)
-			m.metallic = 0.85
-			m.roughness = 0.35
+			m.albedo_color = Color(0.36, 0.36, 0.38)
+			m.metallic = 0.6
+			m.roughness = 0.42
 		"engine":
 			m.albedo_color = Color(0.1, 0.1, 0.11)
 			m.metallic = 0.9
 			m.roughness = 0.45
+		"dark":
+			m.albedo_color = Color(0.035, 0.035, 0.04)
+			m.metallic = 0.2
+			m.roughness = 0.85
 		"window":
 			m.albedo_color = Color(1.0, 0.85, 0.55)
 			m.emission_enabled = true
 			m.emission = Color(1.0, 0.8, 0.5)
-			m.emission_energy_multiplier = 3.0
+			m.emission_energy_multiplier = 4.0
+		"windows":
+			# Dashed strip: the texture varies along the hull (triplanar u = z on
+			# the flanks), so any strip reads as a row of separate panes.
+			m.albedo_color = Color(0.9, 0.8, 0.6)
+			m.albedo_texture = window_texture()
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.78, 0.48)
+			m.emission_texture = window_texture()
+			m.emission_energy_multiplier = 1.5
+			m.uv1_triplanar = true
+			m.uv1_scale = Vector3.ONE / 1.8
+			m.roughness = 0.3
 		"light_red", "light_green", "light_white":
 			var c := Color(1, 0.1, 0.05)
 			if key == "light_green":
