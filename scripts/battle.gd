@@ -450,7 +450,8 @@ func _autotest_tick() -> void:
 	if not player_autopilot:
 		_autotest_manual_inputs()
 	if not _shot_times.is_empty() and time >= _shot_times[0]:
-		_autotest_shots("battle_%04d" % int(_shot_times[0]))
+		var st: float = _shot_times[0]
+		_autotest_shots("battle_%04d" % int(st) if is_equal_approx(st, roundf(st)) else "battle_%06.1f" % st)
 		_shot_times.pop_front()
 	if time >= _next_report:
 		_next_report += 10.0

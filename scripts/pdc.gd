@@ -28,6 +28,9 @@ var _yaw: Node3D
 var _pitch: Node3D
 var _muzzle: Node3D
 var _mount_basis := Basis.IDENTITY
+var _flash: Sprite3D
+
+static var _flash_mat: Material
 
 
 func setup(p_ship: Ship, d: Dictionary) -> void:
@@ -45,9 +48,27 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	aim_local = -_mount_basis.z
 	ammo = int(3000 * clampf(ship.length / 100.0, 0.8, 2.0))
 	_retarget = randf() * 0.2
+	if _flash_mat == null:
+		_flash_mat = ShipBuilder.glow_sprite_material(Color(1.0, 0.75, 0.4), 4.0)
+	_flash = Sprite3D.new()
+	_flash.texture = ShipBuilder.glow_texture()
+	_flash.material_override = _flash_mat
+	_flash.pixel_size = scale * 2.5 / 128.0
+	_flash.position = Vector3(0, 0, -scale * 0.6)
+	_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_flash.visible = false
+	_muzzle.add_child(_flash)
 
 
 func update(dt: float) -> void:
+	_update_gun(dt)
+	# Flickering muzzle flash while the mount is firing.
+	_flash.visible = firing and randf() < 0.8
+	if _flash.visible:
+		_flash.scale = Vector3.ONE * randf_range(0.6, 1.25)
+
+
+func _update_gun(dt: float) -> void:
 	firing = false
 	if not module.functional() or ship.is_out():
 		return
