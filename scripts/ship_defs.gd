@@ -20,8 +20,8 @@ const FACTION_INFO := {
 		"name": "Martian Congressional Republic Navy",
 		"short": "MCRN",
 		"hud_color": Color(1.0, 0.42, 0.3),
-		"hull": Color(0.2, 0.2, 0.215),
-		"hull2": Color(0.13, 0.13, 0.14),
+		"hull": Color(0.27, 0.27, 0.285),
+		"hull2": Color(0.18, 0.18, 0.19),
 		"accent": Color(0.5, 0.07, 0.05),
 	},
 	"UNN": {

@@ -70,6 +70,16 @@ func _ready() -> void:
 	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(camera)
 	camera.current = true
+	# Faint key light riding with the camera so hulls on the night side of the
+	# sun still read as shapes instead of silhouettes. Kept well under the sun.
+	var fill := DirectionalLight3D.new()
+	fill.light_energy = 0.4
+	fill.light_color = Color(0.75, 0.82, 1.0)
+	fill.light_specular = 0.15
+	fill.shadow_enabled = false
+	fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+	fill.basis = Basis(Vector3.UP, deg_to_rad(-20.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0))
+	camera.add_child(fill)
 	controller = PlayerController.new()
 	controller.name = "PlayerController"
 	add_child(controller)
@@ -124,7 +134,7 @@ func _build_environment() -> void:
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.25
+	earthshine.light_energy = 0.4
 	earthshine.light_color = Color(0.45, 0.6, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY

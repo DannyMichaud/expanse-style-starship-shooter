@@ -801,6 +801,7 @@ func _draw_log() -> void:
 		var c: Color = e[1]
 		_txt(Vector2(17, y + 1), e[0], 13, Color(0, 0, 0, a * 0.8))
 		_txt(Vector2(16, y), e[0], 13, Color(c, a))
+		_frame_panels.append(_text_rect(Vector2(16, y), e[0], 13))
 		y += 17
 		shown += 1
 
@@ -883,6 +884,8 @@ func _draw_hits() -> void:
 			continue
 		var c: Color = h[1]
 		_txt(Vector2(size.x * 0.5 - 400, y), h[0], 14, Color(c, clampf(5.0 - age, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 800)
+		var hr := _text_rect(Vector2.ZERO, h[0], 14)
+		_frame_panels.append(Rect2(Vector2(size.x * 0.5 - minf(hr.size.x, 800.0) * 0.5, y - 14), Vector2(minf(hr.size.x, 800.0), 17)))
 		y += 18
 
 

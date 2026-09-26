@@ -300,8 +300,8 @@ static func material(faction: String, key: String) -> Material:
 			# hull3 = lighter trim plating for tonal breakup at scale.
 			var mcrn := faction == ShipDefs.FACTION_MCRN
 			m.albedo_color = info.hull.lightened(0.18 if mcrn else 0.14) if key == "hull3" else info[key]
-			m.metallic = 0.55 if mcrn else 0.3
-			m.roughness = 0.78 if mcrn else 0.9
+			m.metallic = 0.3
+			m.roughness = 0.75 if mcrn else 0.9
 			m.albedo_texture = panel_texture()
 			m.roughness_texture = panel_texture()
 			m.uv1_triplanar = true
