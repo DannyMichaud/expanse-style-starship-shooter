@@ -170,23 +170,35 @@ func lead_point(r: Railgun) -> Vector3:
 	return mp + Ballistics.aim_offset(rp, rv, t.accel, tt)
 
 
-func _launch_torpedo() -> void:
+## Shared launch preconditions for single shots and salvos; flashes why not.
+func _torpedo_ready() -> bool:
+	if ship.is_out():
+		return false
 	if ship.target == null or ship.target.is_out():
 		battle.hud.flash("No target locked (T / Y / middle mouse)")
+		return false
+	if ship.torpedoes_left <= 0:
+		battle.hud.flash("Torpedo magazine empty")
+		return false
+	if not ship.can_launch_torpedo():
+		battle.hud.flash("Torpedoes unavailable — magazines or weapons station out")
+		return false
+	return true
+
+
+func _launch_torpedo() -> void:
+	if not _torpedo_ready():
 		return
 	if ship.launch_torpedo(ship.target):
 		battle.hud.flash("Torpedo away — %d remaining" % ship.torpedoes_left)
-	elif ship.torpedoes_left <= 0:
-		battle.hud.flash("Torpedo magazine empty")
 	else:
-		battle.hud.flash("Tubes reloading / unavailable")
+		battle.hud.flash("Tubes reloading")
 
 
 ## One bird from every tube (at least two), ripple-fired as tubes come free,
 ## to saturate the target's PDCs the way the fleet's salvos do.
 func _launch_salvo() -> void:
-	if ship.target == null or ship.target.is_out():
-		battle.hud.flash("No target locked (T / Y / middle mouse)")
+	if not _torpedo_ready():
 		return
 	if not ship.torp_queue.is_empty():
 		battle.hud.flash("Salvo already in the tubes")
@@ -194,8 +206,6 @@ func _launch_salvo() -> void:
 	var n := ship.queue_torpedoes(ship.target, maxi(ship.tubes.size(), 2), battle.time)
 	if n > 0:
 		battle.hud.flash("Salvo: %d birds on %s — %d left after" % [n, ship.target.ship_name, ship.torpedoes_left - n])
-	elif ship.torpedoes_left <= 0:
-		battle.hud.flash("Torpedo magazine empty")
 
 
 func _enemies() -> Array:

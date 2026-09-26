@@ -28,7 +28,11 @@ func setup(p_hud: Hud) -> void:
 
 
 func _process(_dt: float) -> void:
-	_dim.visible = pause_panel.visible or settings_panel.visible or end_panel.visible
+	var menu_up := pause_panel.visible or settings_panel.visible or end_panel.visible
+	if get_tree().paused and not menu_up and not hud.show_help:
+		pause_panel.visible = true
+		menu_up = true
+	_dim.visible = menu_up
 
 
 func show_end(title: String, summary: String) -> void:
@@ -74,7 +78,11 @@ func _build_pause_panel() -> void:
 	var p := _make_panel("PAUSED")
 	pause_panel = p[0]
 	_button(p[1], "Resume", _resume)
-	_button(p[1], "Controls (F1)", func(): hud.show_help = not hud.show_help)
+	# The help overlay is HUD drawing, beneath these panels: swap the menu out
+	# while it's up; _process brings the menu back when help closes.
+	_button(p[1], "Controls (F1)", func():
+		pause_panel.visible = false
+		hud.show_help = true)
 	_button(p[1], "Settings", func():
 		pause_panel.visible = false
 		settings_panel.visible = true)
@@ -122,6 +130,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 		return
 	if end_panel.visible:
 		pass   # the end panel is already a menu; don't stack the pause menu on it
+	elif get_tree().paused and hud.show_help:
+		hud.show_help = false   # back to the pause menu
 	elif settings_panel.visible:
 		_close_settings()
 	elif get_tree().paused:

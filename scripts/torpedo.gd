@@ -30,6 +30,7 @@ var fuel := FUEL
 var alive := true
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
+var _spoofed := false
 var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the lock
 var trail := PackedVector3Array()
 var _trail_t := 0.0
@@ -170,7 +171,9 @@ func _seeker_locked(dt: float) -> bool:
 	var d := position.distance_to(target.position)
 	if d < ECM_RANGE and d > BURN_THROUGH and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
 		lost_lock = randf_range(1.5, 3.5)
-		battle.on_torpedo_spoofed(self)
+		if not _spoofed:   # stats count torpedoes, not individual lock breaks
+			_spoofed = true
+			battle.on_torpedo_spoofed(self)
 		return false
 	return true
 

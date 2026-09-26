@@ -424,7 +424,9 @@ func _update_weapons(dt: float) -> void:
 	while i < torp_queue.size():
 		var q: Dictionary = torp_queue[i]
 		var tgt: Ship = q.target
-		if tgt == null or tgt.is_out() or torpedoes_left <= 0:
+		# Drop birds that can't go (target gone, magazines out, nobody on the
+		# weapons) rather than holding them until conditions change.
+		if tgt == null or tgt.is_out() or not can_launch_torpedo():
 			torp_queue.remove_at(i)
 			continue
 		if t >= q.at and launch_torpedo(tgt):
@@ -457,16 +459,20 @@ func _compute_threats() -> void:
 	threats.sort_custom(func(a, b): return a[0] < b[0])
 
 
-func launch_torpedo(tgt: Ship) -> bool:
-	if is_out() or torpedoes_left <= 0 or tubes.is_empty() or tgt == null or tgt.is_out():
+## Whether this ship can launch at all right now (ignoring tube reload).
+func can_launch_torpedo() -> bool:
+	if is_out() or torpedoes_left <= 0 or tubes.is_empty():
 		return false
 	if station_factor("gunner") <= 0.0 and station_factor("captain") <= 0.0:
 		return false
-	var mag_ok := false
 	for m in magazines:
 		if m.functional():
-			mag_ok = true
-	if not mag_ok:
+			return true
+	return false
+
+
+func launch_torpedo(tgt: Ship) -> bool:
+	if tgt == null or tgt.is_out() or not can_launch_torpedo():
 		return false
 	for i in tubes.size():
 		if tube_cd[i] <= 0.0:

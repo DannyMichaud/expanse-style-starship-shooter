@@ -343,7 +343,8 @@ func on_torpedo_intercepted(t: Torpedo, by: Ship) -> void:
 			callout("splash", "gunner", SPLASH_LINES[randi() % SPLASH_LINES.size()], 9.0)
 
 
-## A torpedo's lock was broken by its target's ECM (counted for the defender).
+## A torpedo's lock was first broken by its target's ECM (counted once per
+## torpedo, for the defender; the bird may still reacquire).
 func on_torpedo_spoofed(t: Torpedo) -> void:
 	stats.torps_spoofed[1 - t.faction_id] += 1
 	if t.target.is_player:
@@ -410,7 +411,7 @@ func _check_end() -> void:
 	var pf := player.faction_id
 	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
-	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d, spoofed by ECM: %d." % [
+	var summary := "%s holds the field after %s. Your kills: %d. Railgun hits: %d. Your fleet's torpedoes: %d launched, %d hits. Enemy torpedoes shot down by %s PDCs: %d, lured off by ECM: %d." % [
 		fname, _fmt_time(time), stats.player_kills, stats.player_rail_hits,
 		stats.torps_launched[pf], stats.torps_hit[pf], player.faction, stats.torps_intercepted[pf], stats.torps_spoofed[pf]]
 	Game.last_result = {"title": title, "summary": summary}
