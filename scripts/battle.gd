@@ -65,6 +65,7 @@ func _ready() -> void:
 	camera.near = 0.5
 	camera.far = 400000.0
 	camera.fov = 70.0
+	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(camera)
 	camera.current = true
 	controller = PlayerController.new()
@@ -150,6 +151,7 @@ func _spawn_fleets() -> void:
 			s.global_basis = fb
 			s.velocity = vel
 			s.ctl_face = facing
+			s.reset_physics_interpolation()
 			ships.append(s)
 			if player == null and fac == sel_faction and def.id == sel:
 				player = s
@@ -187,7 +189,6 @@ func _physics_process(dt: float) -> void:
 		_dead_torps.pop_front()[0].queue_free()
 	projectiles.step(dt)
 	effects.step(dt)
-	controller.update_camera(dt)
 	_update_audio()
 	_check_end()
 	if Game.autotest:
@@ -224,6 +225,7 @@ func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> v
 	var t := Torpedo.new()
 	add_child(t)
 	t.setup(self, shooter, target, pos, vel)
+	t.reset_physics_interpolation()
 	torpedoes.append(t)
 	stats.torps_launched[shooter.faction_id] += 1
 

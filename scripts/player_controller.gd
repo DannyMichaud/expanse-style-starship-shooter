@@ -224,7 +224,13 @@ func _target_under_crosshair() -> void:
 		ship.target = best
 
 
-## Chase camera, updated after the ships step each tick.
+func _process(dt: float) -> void:
+	if camera != null and ship != null:
+		update_camera(dt)
+
+
+## Chase camera, updated every rendered frame from interpolated ship
+## transforms (the camera itself opts out of physics interpolation).
 func update_camera(dt: float) -> void:
 	var vs := view_ship()
 	if vs != ship:
@@ -232,7 +238,7 @@ func update_camera(dt: float) -> void:
 	var fov_target := FOV_ZOOM if zoom else FOV_NORMAL
 	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * 10.0)) if dt > 0.0 else fov_target
 	var cd := _cam_dist * _cam_zoom_mul
-	var pos := vs.global_position + aim_basis * Vector3(0, cd * 0.28, cd)
+	var pos := vs.get_global_transform_interpolated().origin + aim_basis * Vector3(0, cd * 0.28, cd)
 	var b := aim_basis
 	if _shake > 0.0:
 		var j := _shake * cd * 0.01

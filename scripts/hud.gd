@@ -244,6 +244,11 @@ func _draw() -> void:
 		_draw_help()
 
 
+## Render-interpolated position (matches what's on screen between physics ticks).
+func _ipos(n: Node3D) -> Vector3:
+	return n.get_global_transform_interpolated().origin
+
+
 func _proj(cam: Camera3D, p: Vector3) -> Variant:
 	if cam.is_position_behind(p):
 		return null
@@ -275,18 +280,18 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		var col := FRIEND if sh.faction_id == pl.faction_id else ENEMY
 		if sh.derelict:
 			col = NEUTRAL
-		var sp: Variant = _proj(cam, sh.global_position)
+		var sp: Variant = _proj(cam, _ipos(sh))
 		var is_t := sh == tgt
 		if sp == null:
 			if is_t:
-				_edge_arrow(cam, sh.global_position, col)
+				_edge_arrow(cam, _ipos(sh), col)
 			continue
 		var p: Vector2 = sp
 		if not Rect2(Vector2.ZERO, size).grow(40).has_point(p):
 			if is_t:
-				_edge_arrow(cam, sh.global_position, col)
+				_edge_arrow(cam, _ipos(sh), col)
 			continue
-		var r := maxf(_px_radius(cam, sh.global_position, sh.radius * 0.8), 10.0)
+		var r := maxf(_px_radius(cam, _ipos(sh), sh.radius * 0.8), 10.0)
 		var c := r * 0.4
 		var w := 2.0 if is_t else 1.2
 		for sx in [-1.0, 1.0]:
@@ -294,7 +299,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 				var corner := p + Vector2(sx * r, sy * r)
 				draw_line(corner, corner - Vector2(sx * c, 0), col, w)
 				draw_line(corner, corner - Vector2(0, sy * c), col, w)
-		var d := pl.global_position.distance_to(sh.global_position)
+		var d := _ipos(pl).distance_to(_ipos(sh))
 		var label := "%s  %.1f km" % [sh.ship_name, d / 1000.0]
 		if sh.derelict:
 			label += "  [DERELICT]"
@@ -331,7 +336,7 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 		var tp: Torpedo = t
 		if not tp.alive:
 			continue
-		var sp: Variant = _proj(cam, tp.global_position)
+		var sp: Variant = _proj(cam, _ipos(tp))
 		if sp == null:
 			continue
 		var p: Vector2 = sp
@@ -358,7 +363,7 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 			var cc := Color(0.5, 0.85, 1.0) if ch >= 1.0 else Color(0.9, 0.7, 0.3)
 			draw_arc(p, 21, -PI * 0.5, -PI * 0.5 + TAU * ch, 40, cc, 2.5)
 	# Nose (where a keel railgun points)
-	var np: Variant = _proj(cam, pl.global_position + pl.forward() * far)
+	var np: Variant = _proj(cam, _ipos(pl) + pl.forward() * far)
 	if np != null:
 		var p: Vector2 = np
 		var c := Color(0.6, 1.0, 0.7, 0.9)
@@ -394,7 +399,7 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 	var ref := pl.target.velocity if pl.target != null and not pl.target.is_out() else Vector3.ZERO
 	var vrel := pl.velocity - ref
 	if vrel.length() > 1.0:
-		var pro: Variant = _proj(cam, pl.global_position + vrel.normalized() * far)
+		var pro: Variant = _proj(cam, _ipos(pl) + vrel.normalized() * far)
 		if pro != null:
 			var p: Vector2 = pro
 			var c := Color(0.75, 1.0, 0.4, 0.85)
@@ -402,7 +407,7 @@ func _draw_crosshair(cam: Camera3D, pl: Ship) -> void:
 			draw_line(p + Vector2(0, -7), p + Vector2(0, -13), c, 1.5)
 			draw_line(p + Vector2(7, 0), p + Vector2(13, 0), c, 1.5)
 			draw_line(p + Vector2(-7, 0), p + Vector2(-13, 0), c, 1.5)
-		var retro: Variant = _proj(cam, pl.global_position - vrel.normalized() * far)
+		var retro: Variant = _proj(cam, _ipos(pl) - vrel.normalized() * far)
 		if retro != null:
 			var p: Vector2 = retro
 			var c := Color(0.75, 1.0, 0.4, 0.85)
