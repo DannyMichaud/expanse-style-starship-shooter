@@ -42,11 +42,8 @@ var winner := -1
 var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted": [0, 0], "player_kills": 0, "player_rail_hits": 0}
 
 var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
-var _next_report := 10.0
 var _separated_time := 0.0
-var _shot_times: Array = []
-var _autotest_done := false
-var _prof_acc: Dictionary = {}
+var autotest: AutotestDriver = null   # test harness, only with --autotest
 
 
 func _ready() -> void:
@@ -84,10 +81,10 @@ func _ready() -> void:
 	layer.add_child(hud)
 	hud.setup(self)
 	if Game.autotest:
-		player_autopilot = Game.autotest_player_ai
-		_shot_times = Game.autotest_shot_times.duplicate()
-		controller.test_mode = Game.autotest_fuzz
-		print("[autotest] battle started, player=%s (%s)" % [player.ship_name, player.class_id])
+		autotest = AutotestDriver.new()
+		autotest.name = "Autotest"
+		add_child(autotest)
+		autotest.setup(self)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	log_event("Battle stations. The MCRN fleet is burning for Earth; the UNN home fleet moves to intercept.", 4, null)
@@ -172,7 +169,7 @@ func _spawn_fleets() -> void:
 
 func _physics_process(dt: float) -> void:
 	time += dt
-	var pt := Time.get_ticks_usec() if Game.autotest else 0
+	var pt := Time.get_ticks_usec() if autotest else 0
 	for c in commanders:
 		c.update(dt)
 	controller.control(dt)
@@ -203,8 +200,8 @@ func _physics_process(dt: float) -> void:
 	pt = _prof("fx", pt)
 	_update_audio()
 	_check_end()
-	if Game.autotest:
-		_autotest_tick()
+	if autotest:
+		autotest.tick()
 
 
 ## Continuous sounds follow the player's ship state.
@@ -372,8 +369,6 @@ func _credit(s: Ship, source: Ship) -> void:
 
 func _check_end() -> void:
 	if ended:
-		if Game.autotest and time > end_time + 5.0:
-			_autotest_finish()
 		return
 	var alive := [0, 0]
 	var value := [0.0, 0.0]
@@ -408,155 +403,6 @@ func _fmt_time(t: float) -> String:
 	return "%d:%02d" % [int(t) / 60, int(t) % 60]
 
 
-func toggle_pause() -> void:
-	get_tree().paused = not get_tree().paused
-
-
-# --- Autotest -----------------------------------------------------------------
-
-## Scripted "human" inputs exercising the manual control path.
-func _autotest_manual_inputs() -> void:
-	var pl := player
-	if pl.is_out():
-		for a in ["thrust", "fire_railgun", "flip_burn"]:
-			Input.action_release(a)
-		return
-	controller.test_mode = true
-	# 25-45 s: flat-out burn to exercise g-stress, blackout and the g-LOC vignette.
-	controller.throttle_g = pl.def.max_g if time > 25.0 and time < 45.0 else minf(3.0, pl.def.max_g)
-	if int(time * 60.0) % 300 == 0:
-		controller._nearest_target()
-	var t := pl.target
-	if t == null:
-		return
-	var rg: Railgun = pl.railguns[0] if not pl.railguns.is_empty() else null
-	var dir := (t.position - pl.position).normalized()
-	if rg != null:
-		var lead := Ballistics.lead_dir(rg.muzzle_world(), pl.velocity, t.position, t.velocity, t.accel, rg.muzzle_speed)
-		if lead != Vector3.ZERO:
-			dir = lead
-	var d := pl.position.distance_to(t.position)
-	var closing := -(t.velocity - pl.velocity).dot((t.position - pl.position).normalized())
-	if controller.throttle_g > 3.0:
-		# High-g phase: burn straight at the target's lead.
-		Input.action_release("flip_burn")
-		Input.action_press("thrust")
-		controller.aim_basis = Basis.looking_at(dir, controller.aim_basis.y)
-	elif closing > 600.0 and d < 25000.0:
-		Input.action_press("flip_burn")
-		Input.action_release("thrust")
-	else:
-		Input.action_release("flip_burn")
-		controller.aim_basis = Basis.looking_at(dir, controller.aim_basis.y)
-		if d > 9000.0 and closing < 400.0 and time < 200.0:
-			Input.action_press("thrust")
-		else:
-			Input.action_release("thrust")
-	if rg != null and rg.ready_to_fire():
-		Input.action_press("fire_railgun")
-	else:
-		Input.action_release("fire_railgun")
-	if int(time * 60.0) % 900 == 450 and d < 40000.0:
-		controller._launch_torpedo()
-
-
-## Autotest-only per-stage physics timing: accumulates [sum_us, max_us, n].
+## Per-stage physics timing hook (autotest only); returns the next stage start.
 func _prof(stage: String, t0: int) -> int:
-	if not Game.autotest:
-		return 0
-	var now := Time.get_ticks_usec()
-	var a: Array = _prof_acc.get(stage, [0, 0, 0])
-	a[0] += now - t0
-	a[1] = maxi(a[1], now - t0)
-	a[2] += 1
-	_prof_acc[stage] = a
-	return now
-
-
-func _autotest_tick() -> void:
-	if not player_autopilot and not Game.autotest_fuzz:
-		_autotest_manual_inputs()
-	if not _shot_times.is_empty() and time >= _shot_times[0]:
-		var st: float = _shot_times[0]
-		_autotest_shots("battle_%04d" % int(st) if is_equal_approx(st, roundf(st)) else "battle_%06.1f" % st)
-		_shot_times.pop_front()
-	if time >= _next_report:
-		_next_report += 10.0
-		var parts: Array = []
-		for s in ships:
-			var st := "OUT" if s.is_out() else "%d%%" % int(100.0 * s.structure / s.structure_max)
-			parts.append("%s:%s c%d t%d" % [s.ship_name.substr(5, 8), st, s.crew_capable_count(), s.torpedoes_left])
-		var dist := commanders[0].own_center.distance_to(commanders[1].own_center)
-		var ords: Array = []
-		for s in ships:
-			if not s.is_out():
-				var rv: float = (s.velocity - commanders[s.faction_id].enemy_velocity).length()
-				ords.append("%s:%s v%d g%.1f" % [s.ship_name.substr(5, 6), s.ai.order.get("type", "?"), int(rv), s.g_load])
-		print("        orders: ", ", ".join(ords))
-		print("[%6.1f] dist=%.1fkm torps=%d rounds=%d fps=%d | %s" % [time, dist / 1000.0, torpedoes.size(), projectiles.pos.size(),
-			Engine.get_frames_per_second(), " | ".join(parts)])
-		print("        perf: process=%.1fms physics=%.1fms objs=%d nodes=%d orphans=%d draws=%d objects=%d prims=%dk" % [
-			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0,
-			Performance.get_monitor(Performance.OBJECT_COUNT), Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
-			Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT),
-			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
-			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
-		var stages: Array = []
-		for k in _prof_acc:
-			var a: Array = _prof_acc[k]
-			stages.append("%s=%.2f/%.1fms" % [k, a[0] / maxf(a[2], 1) / 1000.0, a[1] / 1000.0])
-		print("        tick avg/max: ", " ".join(stages))
-		_prof_acc.clear()
-	if time >= Game.autotest_seconds:
-		_autotest_finish()
-
-
-## Saves the current frame, then one frame per requested HUD overlay. The
-## overlay needs a couple of rendered frames before it shows in the capture.
-func _autotest_shots(name: String) -> void:
-	Game.save_screenshot(name)
-	for v in Game.autotest_shot_views:
-		# "side" orbits the camera to a three-quarter side view; others are HUD overlays.
-		if v == "side":
-			controller.view_offset = Basis(Vector3.UP, deg_to_rad(110.0)) * Basis(Vector3.RIGHT, deg_to_rad(-12.0))
-		elif v == "pause":
-			hud._pause_panel.visible = true
-		else:
-			hud.set(StringName("show_" + v), true)
-		await get_tree().process_frame
-		await get_tree().process_frame
-		await RenderingServer.frame_post_draw
-		Game.save_screenshot("%s_%s" % [name, v])
-		if v == "side":
-			controller.view_offset = Basis.IDENTITY
-		elif v == "pause":
-			hud._pause_panel.visible = false
-		else:
-			hud.set(StringName("show_" + v), false)
-
-
-func _autotest_finish() -> void:
-	if _autotest_done:
-		return
-	_autotest_done = true
-	if ended:
-		Game.save_screenshot("battle_end")
-	print("[autotest] finished at t=%.1f ended=%s winner=%d stats=%s proj=%s" % [time, ended, winner, stats, projectiles.stats])
-	for s in ships:
-		var mods: Array = []
-		for m in s.modules:
-			if m.state() > 0:
-				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
-			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
-			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), ",".join(mods)])
-		print("     ai-dbg: ", s.ai.dbg)
-	if Game.autotest_restarts > 0:
-		# Round-trip through the menu to exercise scene teardown and reload.
-		Game.autotest_restarts -= 1
-		Game.autotest_restart_pending = true
-		print("[autotest] restarting (%d left) objs=%d nodes=%d" % [Game.autotest_restarts,
-			Performance.get_monitor(Performance.OBJECT_COUNT), Performance.get_monitor(Performance.OBJECT_NODE_COUNT)])
-		Game.return_to_menu()
-		return
-	get_tree().quit()
+	return autotest.prof(stage, t0) if autotest else 0
