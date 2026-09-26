@@ -41,6 +41,10 @@ func _parse_args() -> void:
 			autotest_player_ai = false
 	if autotest:
 		call_deferred("start_battle")
+		# Watchdog: never leave a broken test run hanging.
+		get_tree().create_timer(900.0, true, false, true).timeout.connect(func():
+			printerr("[autotest] watchdog timeout")
+			get_tree().quit(1))
 
 
 func start_battle() -> void:

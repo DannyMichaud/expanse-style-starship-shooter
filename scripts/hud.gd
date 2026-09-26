@@ -27,6 +27,9 @@ var _pause_panel: PanelContainer
 var _end_panel: PanelContainer
 var _end_title: Label
 var _end_summary: Label
+var _vignette: ColorRect
+var _g_amount := 0.0
+var _damage_flash := 0.0
 
 
 func setup(p_battle: Node) -> void:
@@ -35,6 +38,13 @@ func setup(p_battle: Node) -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_vignette = ColorRect.new()
+	_vignette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://shaders/vignette.gdshader")
+	_vignette.material = sm
+	add_child(_vignette)
 	_build_pause_panel()
 	_build_end_panel()
 
@@ -165,8 +175,31 @@ func _unhandled_input(ev: InputEvent) -> void:
 		show_tactical = not show_tactical
 
 
-func _process(_dt: float) -> void:
+func damage_flash(amount: float) -> void:
+	_damage_flash = minf(1.0, _damage_flash + amount)
+
+
+func _process(dt: float) -> void:
 	queue_redraw()
+	if battle == null or battle.player == null:
+		return
+	# Grey-out tunnel vision tracks the pilot's g-stress (what "you" feel).
+	var pl: Ship = battle.player
+	var target_g := 0.0
+	if pl.alive and not pl.derelict and not battle.player_autopilot:
+		var c: CrewMember = pl.stations.get("pilot")
+		var stress := 0.0
+		if c != null and not c.dead():
+			stress = c.g_stress
+			if c.unconscious:
+				stress = CrewMember.BLACKOUT_STRESS * 1.2
+		target_g = clampf((stress - 2.0) / (CrewMember.BLACKOUT_STRESS - 2.0), 0.0, 1.0)
+	_g_amount = lerpf(_g_amount, target_g, minf(1.0, dt * 4.0))
+	_damage_flash = maxf(0.0, _damage_flash - dt * 1.5)
+	var sm: ShaderMaterial = _vignette.material
+	sm.set_shader_parameter("g_amount", _g_amount)
+	sm.set_shader_parameter("damage", _damage_flash)
+	_vignette.visible = _g_amount > 0.01 or _damage_flash > 0.01
 
 
 # --- Drawing ----------------------------------------------------------------------
@@ -432,7 +465,20 @@ func _draw_ship_panel(pl: Ship) -> void:
 
 func _draw_crew_panel(pl: Ship) -> void:
 	var n := pl.crew.size()
-	var r := Rect2(size.x - 316, size.y - 34 - n * 19 - 150, 300, n * 19 + 150 + 18)
+	var row := 19.0 if n <= 8 else 16.0
+	var shown_mods: Array[ShipModule] = []
+	var pdc_ok := 0
+	var pdc_n := 0
+	for m in pl.modules:
+		if m.type == "pdc":
+			pdc_n += 1
+			if m.functional():
+				pdc_ok += 1
+		else:
+			shown_mods.append(m)
+	var mod_rows := int(ceil((shown_mods.size() + 1) / 2.0))
+	var h := 38.0 + n * row + 30.0 + mod_rows * 14.0 + 10.0
+	var r := Rect2(size.x - 316, size.y - 16 - h, 300, h)
 	_panel(r)
 	var x := r.position.x + 10
 	var y := r.position.y + 20
@@ -458,19 +504,18 @@ func _draw_crew_panel(pl: Ship) -> void:
 		_txt(Vector2(x + 226, y), st, 11, col)
 		if not c.dead():
 			_bar(Rect2(x, y + 3, 280, 2), c.g_stress / CrewMember.BLACKOUT_STRESS, Color(0.6, 0.6, 1.0, 0.8))
-		y += 19
+		y += row
 	y += 8
 	_txt(Vector2(x, y), "MODULES", 14, DIM)
 	y += 6
 	var col_w := 140.0
 	var i := 0
-	for m in pl.modules:
-		var mx := x + (i % 2) * col_w
-		var my := y + 14 + (i / 2) * 14
-		if i / 2 >= 9:
-			break
-		_txt(Vector2(mx, my), m.display_name, 11, STATE_COLORS[m.state()])
+	for m in shown_mods:
+		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), m.display_name.left(22), 11, STATE_COLORS[m.state()])
 		i += 1
+	var pf := float(pdc_ok) / maxf(pdc_n, 1)
+	var pc := STATE_COLORS[0] if pf > 0.99 else (STATE_COLORS[1] if pf > 0.6 else (STATE_COLORS[2] if pf > 0.0 else STATE_COLORS[3]))
+	_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 11, pc)
 
 
 func _draw_target_panel(pl: Ship) -> void:
@@ -672,6 +717,10 @@ func _draw_top(pl: Ship) -> void:
 			max_stress = maxf(max_stress, c.g_stress)
 	if pl.alive and max_stress > 4.0 and blink:
 		_txt(Vector2(cx - 300, size.y * 0.5 + 90), "G-LOC WARNING — REDUCE THRUST" + ("" if pl.juice else " OR ENABLE JUICE (J)"), 18, Color(1.0, 0.4, 0.9), HORIZONTAL_ALIGNMENT_CENTER, 600)
+	var pc: CrewMember = pl.stations.get("pilot")
+	if pl.alive and not pl.derelict and (pc == null or not pc.capable()):
+		var why := "PILOT UNCONSCIOUS" if pc != null and pc.unconscious else "HELM UNMANNED"
+		_txt(Vector2(cx - 400, size.y * 0.5 - 70), why + " — NO MAIN DRIVE, RCS ON COMPUTER", 22, Color(1.0, 0.5, 0.4, 0.9 if blink else 0.6), HORIZONTAL_ALIGNMENT_CENTER, 800)
 	if _down_text != "":
 		_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 800)
 		_txt(Vector2(cx - 400, size.y * 0.3 + 30), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)

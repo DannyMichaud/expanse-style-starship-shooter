@@ -112,6 +112,9 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 	var mp := muzzle_world()
 	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg)
 	ship.battle.effects.muzzle_flash(mp, dir, ship.length * (0.08 if kind == "keel" else 0.05), Color(0.6, 0.8, 1.0))
+	ship.battle.play_sound("railgun", mp, ship.is_player)
+	if ship.is_player:
+		ship.battle.controller.add_shake(0.25)
 	charge = 0.0
 	shots += 1
 	return true

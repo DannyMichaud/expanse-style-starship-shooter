@@ -21,6 +21,7 @@ var pen := PackedFloat32Array()
 var dmg := PackedFloat32Array()
 var src: Array = []
 var aimed: Array = []
+var trail := PackedInt32Array()   # Effects rail-trail id, or -1
 
 var _pdc_mm: MultiMesh
 var _rail_mm: MultiMesh
@@ -57,6 +58,7 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
 	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
+	trail[trail.size() - 1] = battle.effects.rail_trail(p)
 	stats.rail_fired += 1
 
 
@@ -70,6 +72,7 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	dmg.append(p_dmg)
 	src.append(shooter)
 	aimed.append(torp)
+	trail.append(-1)
 
 
 func _remove(i: int) -> void:
@@ -84,6 +87,7 @@ func _remove(i: int) -> void:
 		dmg[i] = dmg[last]
 		src[i] = src[last]
 		aimed[i] = aimed[last]
+		trail[i] = trail[last]
 	pos.resize(last)
 	vel.resize(last)
 	life.resize(last)
@@ -93,6 +97,7 @@ func _remove(i: int) -> void:
 	dmg.resize(last)
 	src.resize(last)
 	aimed.resize(last)
+	trail.resize(last)
 
 
 func step(dt: float) -> void:
@@ -103,6 +108,7 @@ func step(dt: float) -> void:
 		var v := vel[i]
 		var p1 := p0 + v * dt
 		var hit := false
+		var hit_point := p1
 		var k := kind[i]
 		# PDC round vs the torpedo it was aimed at (relative-motion sweep).
 		if k == KIND_PDC:
@@ -131,9 +137,12 @@ func step(dt: float) -> void:
 				hit = true
 				var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
 				var wp: Vector3 = o.global_transform * h.point
+				hit_point = wp
 				if k == KIND_RAIL:
 					stats.rail_hits += 1
 					var rep := o.take_kinetic(h, pen[i], dmg[i], 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
+					if o.alive and not rep.has("Ricochet") and not rep.has("Non-penetration"):
+						battle.effects.vent(o, h.point, h.normal)
 					battle.effects.explosion(wp, maxf(6.0, o.length * 0.06), Color(0.8, 0.9, 1.0), true, 0.6)
 					battle.effects.debris(wp, o.velocity, 6, 0.8, o.faction)
 					battle.on_kinetic_hit(o, shooter, rep, true)
@@ -143,6 +152,8 @@ func step(dt: float) -> void:
 					battle.on_kinetic_hit(o, shooter, rep, false)
 				break
 		life[i] -= dt
+		if trail[i] >= 0:
+			battle.effects.update_rail_trail(trail[i], hit_point, hit or life[i] <= 0.0)
 		if hit or life[i] <= 0.0:
 			_remove(i)
 			continue

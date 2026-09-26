@@ -27,6 +27,7 @@ var ships: Array[Ship] = []
 var torpedoes: Array[Torpedo] = []
 var projectiles: ProjectileManager
 var effects: Effects
+var sfx: Sfx
 var commanders: Array[FleetCommander] = []
 var player: Ship = null
 var player_autopilot := false
@@ -48,11 +49,15 @@ func _ready() -> void:
 	_build_environment()
 	effects = Effects.new()
 	effects.name = "Effects"
+	effects.battle = self
 	add_child(effects)
 	projectiles = ProjectileManager.new()
 	projectiles.name = "Projectiles"
 	add_child(projectiles)
 	projectiles.setup(self)
+	sfx = Sfx.new()
+	sfx.name = "Sfx"
+	add_child(sfx)
 	commanders = [FleetCommander.new(self, "MCRN"), FleetCommander.new(self, "UNN")]
 	_spawn_fleets()
 	camera = Camera3D.new()
@@ -182,12 +187,39 @@ func _physics_process(dt: float) -> void:
 	projectiles.step(dt)
 	effects.step(dt)
 	controller.update_camera(dt)
+	_update_audio()
 	_check_end()
 	if Game.autotest:
 		_autotest_tick()
 
 
+## Continuous sounds follow the player's ship state.
+func _update_audio() -> void:
+	var pl := player
+	if not pl.alive:
+		sfx.set_pdc_firing(false)
+		sfx.set_alarm(false)
+		sfx.set_drive(0.0)
+		return
+	var firing := 0
+	for p in pl.pdcs:
+		if p.firing:
+			firing += 1
+	sfx.set_pdc_firing(firing > 0, clampf(firing / 3.0, 0.4, 1.0))
+	sfx.set_alarm(pl.incoming > 0 and not pl.derelict)
+	sfx.set_drive(pl.g_load / maxf(pl.def.max_g, 1.0))
+
+
+## Positional one-shot relative to the camera; the player's own ship plays at full volume.
+func play_sound(kind: String, pos: Vector3, own := false) -> void:
+	if own:
+		sfx.play(kind)
+	elif camera != null:
+		sfx.play_at(kind, pos, camera.global_position)
+
+
 func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> void:
+	play_sound("torpedo_launch", pos, shooter.is_player)
 	var t := Torpedo.new()
 	add_child(t)
 	t.setup(self, shooter, target, pos, vel)
@@ -209,9 +241,13 @@ func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
 func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
+		sfx.play("hit_confirm")
 		hud.hit_report("HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
 		controller.add_shake(0.6 if is_rail else 0.06)
+		hud.damage_flash(0.45 if is_rail else 0.02)
+		if is_rail:
+			sfx.play("hull_hit")
 		if is_rail:
 			hud.hit_report("RAILGUN HIT FROM %s: %s" % [shooter.ship_name if shooter else "?", ", ".join(report)], Color(1.0, 0.35, 0.3))
 
@@ -223,6 +259,8 @@ func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
 		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, ", ".join(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
 		controller.add_shake(1.2)
+		hud.damage_flash(0.9)
+		sfx.play("hull_hit", 2.0, 0.8)
 		hud.hit_report("TORPEDO IMPACT: %s" % ", ".join(report), Color(1.0, 0.35, 0.3))
 
 

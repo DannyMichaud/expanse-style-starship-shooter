@@ -5,9 +5,19 @@ extends Node3D
 
 const MAX_ACTIVE := 400
 
+const RAIL_TRAIL_LIFE := 1.6
+const TORP_TRAIL_POINTS := 28
+const MAX_VENTS := 48
+
+var battle: Node
 var _items: Array = []   # [node, age, duration, kind, data]
 var _sphere: SphereMesh
 var _debris_meshes: Dictionary = {}
+var _trail_mesh: ImmediateMesh
+var _rail_trails: Dictionary = {}  # id -> [from, to, age, finished]
+var _next_trail_id := 0
+var _vents: Array = []           # [CPUParticles3D, time_left]
+var _vent_mesh: QuadMesh
 
 
 func _ready() -> void:
@@ -16,9 +26,79 @@ func _ready() -> void:
 	_sphere.height = 2.0
 	_sphere.radial_segments = 16
 	_sphere.rings = 8
+	_trail_mesh = ImmediateMesh.new()
+	var mi := MeshInstance3D.new()
+	mi.mesh = _trail_mesh
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
+	add_child(mi)
+	_vent_mesh = QuadMesh.new()
+	_vent_mesh.size = Vector2.ONE
+	var vm := StandardMaterial3D.new()
+	vm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	vm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	vm.albedo_texture = ShipBuilder.glow_texture()
+	vm.vertex_color_use_as_albedo = true
+	vm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	vm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_vent_mesh.material = vm
+
+
+## Starts a railgun trail; returns its id for update_rail_trail().
+func rail_trail(from: Vector3) -> int:
+	_next_trail_id += 1
+	_rail_trails[_next_trail_id] = [from, from, 0.0, false]
+	return _next_trail_id
+
+
+func update_rail_trail(id: int, to: Vector3, finished: bool) -> void:
+	var tr: Array = _rail_trails.get(id, [])
+	if tr.is_empty() or tr[3]:
+		return
+	tr[1] = to
+	tr[3] = finished
+
+
+## Atmosphere venting from a hull breach at a ship-local point.
+func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> void:
+	if _vents.size() >= MAX_VENTS:
+		return
+	var p := CPUParticles3D.new()
+	p.mesh = _vent_mesh
+	p.amount = 24
+	p.lifetime = 1.4
+	p.local_coords = true
+	p.position = local_p + local_n * 0.5
+	p.direction = local_n
+	p.spread = 25.0
+	p.gravity = Vector3.ZERO
+	var s := clampf(ship.length * 0.02, 1.5, 8.0)
+	p.initial_velocity_min = s * 4.0
+	p.initial_velocity_max = s * 9.0
+	p.scale_amount_min = s * 0.6
+	p.scale_amount_max = s * 1.6
+	var g := Gradient.new()
+	g.set_color(0, Color(0.9, 0.95, 1.0, 0.55))
+	g.set_color(1, Color(0.8, 0.85, 0.9, 0.0))
+	p.color_ramp = g
+	p.damping_min = 2.0
+	p.damping_max = 4.0
+	ship.add_child(p)
+	p.emitting = true
+	_vents.append([p, duration])
 
 
 func explosion(pos: Vector3, size: float, color: Color, light := true, duration := 1.2) -> void:
+	if battle != null and size >= 6.0:
+		battle.play_sound("explosion_large" if size > 60.0 else "explosion_small", pos)
 	if _items.size() > MAX_ACTIVE:
 		return
 	var root := Node3D.new()
@@ -105,6 +185,93 @@ func wreck_chunks(ship: Ship, count: int) -> void:
 		_items.append([mi, 0.0, 600.0, "debris", {"vel": v, "w": w}])
 
 
+func _step_vents(dt: float) -> void:
+	var i := 0
+	while i < _vents.size():
+		var v: Array = _vents[i]
+		var p: CPUParticles3D = v[0]
+		v[1] -= dt
+		if not is_instance_valid(p):
+			_vents.remove_at(i)
+			continue
+		if v[1] <= 0.0 and p.emitting:
+			p.emitting = false
+		if v[1] < -2.0:
+			p.queue_free()
+			_vents.remove_at(i)
+			continue
+		i += 1
+
+
+## Camera-facing ribbons for railgun shots and torpedo drive trails.
+func _draw_trails(dt: float) -> void:
+	_trail_mesh.clear_surfaces()
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var cp := cam.global_position
+	var started := false
+	# Railgun trails: bright line from muzzle to the slug's end point, fading.
+	for id in _rail_trails.keys():
+		var tr: Array = _rail_trails[id]
+		if tr[3]:
+			tr[2] += dt
+		if tr[2] > RAIL_TRAIL_LIFE:
+			_rail_trails.erase(id)
+			continue
+		var a: float = 1.0 - tr[2] / RAIL_TRAIL_LIFE
+		if not started:
+			_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+			started = true
+		_ribbon(tr[0], tr[1], cp, 0.0012, 0.6, Color(0.55, 0.75, 1.0, 0.8 * a * a), Color(0.8, 0.9, 1.0, 0.9 * a))
+	# Torpedo trails.
+	if battle != null:
+		for t in battle.torpedoes:
+			var tp: Torpedo = t
+			var pts: PackedVector3Array = tp.trail
+			if pts.size() < 2:
+				continue
+			if not started:
+				_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+				started = true
+			var col := Color(1.0, 0.6, 0.35) if tp.faction_id == 0 else Color(0.45, 0.7, 1.0)
+			var n := pts.size()
+			for k in range(n - 1):
+				var a0 := float(k) / float(n)
+				var a1 := float(k + 1) / float(n)
+				_ribbon(pts[k], pts[k + 1], cp, 0.0008, 0.25, Color(col, a0 * 0.5), Color(col, a1 * 0.5))
+			_ribbon(pts[n - 1], tp.global_position, cp, 0.0008, 0.25, Color(col, 0.5), Color(col, 0.6))
+	if started:
+		_trail_mesh.surface_end()
+
+
+func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color) -> void:
+	var seg := b - a
+	if seg.length_squared() < 1e-6:
+		return
+	var mid := (a + b) * 0.5
+	var side := seg.cross(mid - cp)
+	if side.length_squared() < 1e-9:
+		return
+	side = side.normalized()
+	var wa := maxf(min_w, a.distance_to(cp) * width_per_m)
+	var wb := maxf(min_w, b.distance_to(cp) * width_per_m)
+	var a0 := a - side * wa
+	var a1 := a + side * wa
+	var b0 := b - side * wb
+	var b1 := b + side * wb
+	_trail_mesh.surface_set_color(ca)
+	_trail_mesh.surface_add_vertex(a0)
+	_trail_mesh.surface_add_vertex(a1)
+	_trail_mesh.surface_set_color(cb)
+	_trail_mesh.surface_add_vertex(b1)
+	_trail_mesh.surface_set_color(ca)
+	_trail_mesh.surface_add_vertex(a0)
+	_trail_mesh.surface_set_color(cb)
+	_trail_mesh.surface_add_vertex(b1)
+	_trail_mesh.surface_add_vertex(b0)
+
+
 func _debris_mesh(faction: String) -> Mesh:
 	if _debris_meshes.has(faction):
 		return _debris_meshes[faction]
@@ -116,6 +283,8 @@ func _debris_mesh(faction: String) -> Mesh:
 
 
 func step(dt: float) -> void:
+	_step_vents(dt)
+	_draw_trails(dt)
 	var i := 0
 	while i < _items.size():
 		var it: Array = _items[i]

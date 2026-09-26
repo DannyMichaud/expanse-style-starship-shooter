@@ -27,6 +27,8 @@ var fuel := FUEL
 var alive := true
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
+var trail := PackedVector3Array()
+var _trail_t := 0.0
 var _glow: Sprite3D
 var _plume: MeshInstance3D
 
@@ -106,6 +108,15 @@ func step(dt: float) -> void:
 		var up := Vector3.UP if absf(look.normalized().y) < 0.95 else Vector3.RIGHT
 		global_basis = Basis.looking_at(look.normalized(), up)
 	var burning := a != Vector3.ZERO
+	_trail_t -= dt
+	if _trail_t <= 0.0:
+		_trail_t = 0.12
+		if burning:
+			trail.append(position)
+		elif not trail.is_empty():
+			trail.remove_at(0)
+		if trail.size() > Effects.TORP_TRAIL_POINTS:
+			trail.remove_at(0)
 	_glow.visible = burning
 	_plume.visible = burning
 	if burning:
@@ -184,6 +195,9 @@ func _detonate(o: Ship, local_point: Vector3) -> void:
 	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter)
 	battle.effects.explosion(wp, 45.0, Color(1.0, 0.75, 0.45), true, 1.6)
 	battle.effects.debris(wp, o.velocity, 10, 1.2, o.faction)
+	if o.alive:
+		var n := Vector3(local_point.x, local_point.y, 0.0)
+		battle.effects.vent(o, local_point, n.normalized() if n.length() > 0.1 else Vector3.UP, 25.0)
 	battle.on_torpedo_hit(self, o, rep)
 	kill(true)
 
