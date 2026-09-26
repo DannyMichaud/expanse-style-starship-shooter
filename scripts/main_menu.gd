@@ -469,6 +469,8 @@ func _select(id: String) -> void:
 		rail_txt.append("%d keel" % keel)
 	if turret > 0:
 		rail_txt.append("%d turret" % turret)
+	if def.railguns.size() > 0:
+		rail_txt.append("%d km" % roundi(def.railguns[0].range / 1000.0))
 	var hc: String = (info.hud_color as Color).to_html(false)
 	var t := ""
 	t += "[color=#8c96a0]EXAMPLES[/color]\n%s\n\n" % ", ".join(PackedStringArray(def.names))

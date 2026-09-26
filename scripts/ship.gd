@@ -248,7 +248,7 @@ func station_factor(station: String) -> float:
 	var c: CrewMember = stations.get(station)
 	if c == null or not c.capable():
 		return 0.0
-	var f := 1.0 if c.base_role == station else 0.65
+	var f := 1.0 if c.base_role == station else float(def.tech.stand_in)
 	if c.hp < 75.0:
 		f *= 0.85
 	return f
@@ -653,7 +653,7 @@ func _update_repairs(dt: float) -> void:
 	damaged.sort_custom(func(a, b): return REPAIR_PRIORITY.get(a.type, 8) < REPAIR_PRIORITY.get(b.type, 8))
 	for i in crews.size():
 		var m: ShipModule = damaged[i % damaged.size()]
-		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5)
+		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5) * float(def.tech.repair)
 		var restored := m.repair(rate * step_t)
 		if m.type == "reactor" and reactor_scrammed and m.hp >= m.max_hp * 0.25:
 			reactor_scrammed = false

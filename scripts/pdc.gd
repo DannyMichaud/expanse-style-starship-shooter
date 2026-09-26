@@ -121,7 +121,7 @@ func _update_gun(dt: float) -> void:
 		return
 	firing = true
 	ship.reveal(Ship.REVEAL_PDC)
-	var spread := SPREAD * (2.0 - module.efficiency()) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
+	var spread := SPREAD * float(ship.def.tech.pdc_spread) * (2.0 - module.efficiency()) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
 	while _cd <= 0.0 and ammo > 0:
 		_cd += INTERVAL
 		ammo -= 1

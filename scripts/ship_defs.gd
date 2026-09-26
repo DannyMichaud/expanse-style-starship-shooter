@@ -15,6 +15,9 @@ const FACTION_UNN := "UNN"
 const RAIL_LIGHT := {"pen": 1600.0, "dmg": 320.0, "muzzle": 9000.0, "reload": 8.0, "range": 30000.0}
 const RAIL_KEEL := {"pen": 2200.0, "dmg": 380.0, "muzzle": 9500.0, "reload": 9.0, "range": 35000.0}
 const RAIL_HEAVY := {"pen": 3000.0, "dmg": 460.0, "muzzle": 10000.0, "reload": 10.0, "range": 45000.0}
+## Donnager's VX-12 "Foehammer" ultra-heavy turrets: the highest-spec ship
+## railguns in the system when the class was built.
+const RAIL_ULTRA := {"pen": 3600.0, "dmg": 560.0, "muzzle": 11000.0, "reload": 11.0, "range": 45000.0}
 const RAIL_MEDIUM := {"pen": 2600.0, "dmg": 420.0, "muzzle": 9500.0, "reload": 9.0, "range": 38000.0}
 ## Amun-Ra spine gun: the smallest railgun ever fitted, badly out-ranged.
 const RAIL_SPINE := {"pen": 1500.0, "dmg": 300.0, "muzzle": 8000.0, "reload": 7.0, "range": 16000.0}
@@ -22,6 +25,22 @@ const RAIL_SPINE := {"pen": 1500.0, "dmg": 300.0, "muzzle": 8000.0, "reload": 7.
 const FACTION_INFO := {
 	"MCRN": {"name": "Martian Congressional Republic Navy", "short": "MCRN", "hud_color": Color(1.0, 0.42, 0.3)},
 	"UNN": {"name": "United Nations Navy", "short": "UNN", "hud_color": Color(0.4, 0.7, 1.0)},
+}
+
+## Fleet-wide technology and training (the UNN is the baseline). Mars fields
+## the smaller but newer fleet: UNN guns are "often vastly outranged" by
+## Martian ones, Martian fire control and rangefinding are more advanced
+## (e.g. the K-19 "Banisher" point-defense computer), Martian PDCs retract
+## into the hull when idle, and Martian crews are better trained.
+##   rail_range   railgun effective range
+##   rail_spread  railgun aim error
+##   pdc_spread   PDC burst dispersion
+##   pdc_hp       PDC mount durability
+##   stand_in     how well crew fill a station outside their own role
+##   repair       damage-control rate
+const FACTION_TECH := {
+	"MCRN": {"rail_range": 1.25, "rail_spread": 0.6, "pdc_spread": 0.75, "pdc_hp": 1.5, "stand_in": 0.8, "repair": 1.3},
+	"UNN": {"rail_range": 1.0, "rail_spread": 1.0, "pdc_spread": 1.0, "pdc_hp": 1.0, "stand_in": 0.65, "repair": 1.0},
 }
 
 ## Paint schemes, picked by a class's `livery` (its faction's by default).
@@ -141,7 +160,8 @@ static func _ensure() -> void:
 
 static func _new_def(id: String, cls: String, faction: String, role: String, length: float) -> Dictionary:
 	return {
-		"id": id, "class_name": cls, "faction": faction, "livery": faction, "role": role, "length": length,
+		"id": id, "class_name": cls, "faction": faction, "livery": faction, "tech": FACTION_TECH[faction],
+		"role": role, "length": length,
 		"parts": [], "modules": [], "crew": [], "railguns": [], "pdcs": [], "tubes": [],
 		"drives": [], "lights": [], "description": "", "names": [],
 	}
@@ -238,7 +258,7 @@ static func _pdc(d: Dictionary, pos: Vector3, normal: Vector3) -> void:
 	var s: float = clampf(d.length * 0.012, 1.2, 4.0)
 	# "scale": size of the turret model built on this mount.
 	d.pdcs.append({"pos": pos, "normal": normal.normalized(), "module": id, "scale": s * 1.1})
-	_module(d, id, "pdc", "PDC %d" % (idx + 1), pos, Vector3(s, s, s) * 1.6, 40.0, true, 15.0)
+	_module(d, id, "pdc", "PDC %d" % (idx + 1), pos, Vector3(s, s, s) * 1.6, 40.0 * d.tech.pdc_hp, true, 15.0)
 
 
 static func _railgun(d: Dictionary, kind: String, pos: Vector3, normal: Vector3, tmpl: Dictionary,
@@ -246,6 +266,7 @@ static func _railgun(d: Dictionary, kind: String, pos: Vector3, normal: Vector3,
 	var idx: int = d.railguns.size()
 	var id := "rail_%d" % idx
 	var r := tmpl.duplicate()
+	r["range"] *= d.tech.rail_range
 	r["kind"] = kind
 	r["pos"] = pos
 	r["normal"] = normal.normalized()

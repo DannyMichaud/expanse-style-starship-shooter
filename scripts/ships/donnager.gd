@@ -4,7 +4,7 @@ extends ShipDefs
 
 static func build() -> Dictionary:
 	var d := _new_def("donnager", "Donnager-class Battleship", FACTION_MCRN, "capital", 475.0)
-	d.description = "Flagship of the Martian Navy. Nearly half a kilometer of armor, twin heavy railgun turrets, a vast torpedo magazine and a PDC screen that makes her close to untouchable."
+	d.description = "Flagship of the Martian Navy. Nearly half a kilometer of armor, twin Foehammer ultra-heavy railgun turrets, a vast torpedo magazine and a PDC screen that makes her close to untouchable."
 	d.names = ["MCRN Donnager", "MCRN Tharsis", "MCRN Olympus"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.05, "max_ang_vel": 0.12, "rcs_g": 0.15, "armor": 140.0,
 		"structure": 14000.0, "torpedoes": 48, "mass_t": 250000.0, "ecm": 0.7})
@@ -96,9 +96,9 @@ static func build() -> Dictionary:
 	_rcs_ring(d, head, [-222.0], 3.0, ["top", "bottom", "left", "right"], ch)
 	_rcs_ring(d, hub, [110.0], 3.5, ["top", "bottom", "left", "right"], 0.2)
 	_light(d, hull_point(head, -214.0, "top", 0.0, ch, 1.0), "white", 2.5)
-	# Weapons: dorsal and ventral heavy turrets on the spine
-	_railgun(d, "turret", Vector3(0, 41.0, -96.0), Vector3.UP, RAIL_HEAVY, Vector3(0, 45.0, -96.0), Vector3(24, 12, 40), 500.0)
-	_railgun(d, "turret", Vector3(0, -41.0, -70.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -45.0, -70.0), Vector3(24, 12, 40), 500.0)
+	# Weapons: dorsal and ventral Foehammer turrets on the spine
+	_railgun(d, "turret", Vector3(0, 41.0, -96.0), Vector3.UP, RAIL_ULTRA, Vector3(0, 45.0, -96.0), Vector3(24, 12, 40), 500.0)
+	_railgun(d, "turret", Vector3(0, -41.0, -70.0), Vector3.DOWN, RAIL_ULTRA, Vector3(0, -45.0, -70.0), Vector3(24, 12, 40), 500.0)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
 		# Starboard, the annex covers the head's flank: that mount sits on the annex.
