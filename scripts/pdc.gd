@@ -38,7 +38,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	mount_pos = d.pos
 	normal = d.normal
 	module = ship.mod[d.module]
-	var scale := clampf(ship.length * 0.012, 1.2, 4.0) * 1.1
+	var scale: float = d.scale
 	var nodes := ShipBuilder.build_turret("pdc", ship.faction, mount_pos, normal, scale)
 	ship.add_child(nodes[0])
 	_yaw = nodes[1]

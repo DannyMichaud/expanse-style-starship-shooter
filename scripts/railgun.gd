@@ -40,8 +40,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	max_range = d.range
 	charge = randf_range(0.6, 1.0)
 	if kind == "turret":
-		var scale: float = module.aabb.size.x / 1.1 * 0.85
-		var nodes := ShipBuilder.build_turret("rail", ship.faction, mount_pos, normal, scale)
+		var nodes := ShipBuilder.build_turret("rail", ship.faction, mount_pos, normal, d.scale)
 		ship.add_child(nodes[0])
 		_yaw = nodes[1]
 		_pitch = nodes[2]

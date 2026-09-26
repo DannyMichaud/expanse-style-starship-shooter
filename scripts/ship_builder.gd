@@ -22,7 +22,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	for part in def.parts:
 		_emit_loft(surfaces, part, boxes)
 		if part.greeble > 0:
-			_emit_greebles(surfaces, part, rng, def.length)
+			_emit_greebles(surfaces, part, rng, def.length, ShipDefs.FACTION_INFO[def.faction].greebles)
 	for l in def.lights:
 		var s: float = l.size
 		_emit_box(surfaces, "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
@@ -164,8 +164,9 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB
 			for p in r1:
 				bb = bb.expand(xf * Vector3(p.x, p.y, z1))
 			boxes.append(bb)
-	# Caps
-	for end in ([0] if hollow else [0, secs.size() - 1]):
+	# Caps (none for open rings)
+	var caps: Array = [] if part.get("open", false) else ([0] if hollow else [0, secs.size() - 1])
+	for end in caps:
 		var s: Array = secs[end]
 		var ring: PackedVector2Array = rings[end]
 		var zc: float = s[0]
@@ -187,7 +188,8 @@ static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: 
 	_emit_loft(surfaces, part, dummy)
 
 
-static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float) -> void:
+## `mats`: greeble materials for 55% / 20% / 25% of the boxes.
+static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float, mats: Array) -> void:
 	var secs: Array = part.sections
 	var z0: float = secs[0][0]
 	var z1: float = secs[secs.size() - 1][0]
@@ -217,7 +219,7 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 				box_size = Vector3(box_size.y, box_size.x, box_size.z)
 				p = Vector3(cx + w + box_size.x * 0.4, cy + rng.randf_range(-h, h) * inset * 0.8, z)
 		var roll := rng.randf()
-		var key := "hull2" if roll < 0.55 else ("hull3" if roll < 0.75 else "metal")
+		var key: String = mats[0] if roll < 0.55 else (mats[1] if roll < 0.75 else mats[2])
 		_emit_box(surfaces, key, xf * Transform3D(Basis.IDENTITY, p), box_size)
 
 
@@ -306,7 +308,14 @@ static func material(faction: String, key: String) -> Material:
 			m.roughness_texture = panel_texture()
 			m.uv1_triplanar = true
 			m.uv1_scale = Vector3.ONE / 22.0
+			# Keep tile seams off the hull's symmetry planes.
+			m.uv1_offset = Vector3(0.37, 0.61, 0.23)
 			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		"text", "stripe":
+			# Painted livery: lettering and hazard/trim banding.
+			m.albedo_color = info[key]
+			m.metallic = 0.1
+			m.roughness = 0.6
 		"metal":
 			m.albedo_color = Color(0.36, 0.36, 0.38)
 			m.metallic = 0.6
@@ -407,8 +416,10 @@ static func _turret_meshes(kind: String, faction: String) -> Array:
 		_emit_loft(barrel_s, {"sections": [[-0.3, 0.7, 0.45, 0.0, 0.0], [0.5, 0.8, 0.5, 0.0, 0.0]], "xf": Transform3D.IDENTITY,
 			"mat": "hull", "chamfer": 0.25, "round": 0, "collide": false}, [] as Array[AABB])
 		for sx in [-0.14, 0.14]:
-			_emit_box(barrel_s, "metal", Transform3D(Basis.IDENTITY, Vector3(sx, 0, -1.3)), Vector3(0.1, 0.22, 2.2))
-		_emit_box(barrel_s, "hull2", Transform3D(Basis.IDENTITY, Vector3(0, 0, -2.3)), Vector3(0.45, 0.3, 0.2))
+			_emit_box(barrel_s, "metal", Transform3D(Basis.IDENTITY, Vector3(sx, 0, -1.9)), Vector3(0.1, 0.22, 3.4))
+		for bz in [-1.4, -2.5]:
+			_emit_box(barrel_s, "hull2", Transform3D(Basis.IDENTITY, Vector3(0, 0, bz)), Vector3(0.42, 0.34, 0.16))
+		_emit_box(barrel_s, "hull2", Transform3D(Basis.IDENTITY, Vector3(0, 0, -3.5)), Vector3(0.45, 0.3, 0.2))
 	var out := []
 	for s in [base_s, barrel_s]:
 		var mesh := ArrayMesh.new()
@@ -442,6 +453,6 @@ static func build_turret(kind: String, faction: String, pos: Vector3, normal: Ve
 	barrel.mesh = meshes[1]
 	pitch.add_child(barrel)
 	var muzzle := Node3D.new()
-	muzzle.position = Vector3(0, 0, -1.6 if kind == "pdc" else -2.5)
+	muzzle.position = Vector3(0, 0, -1.6 if kind == "pdc" else -3.7)
 	pitch.add_child(muzzle)
 	return [mount, yaw, pitch, muzzle]
