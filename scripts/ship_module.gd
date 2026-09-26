@@ -14,6 +14,7 @@ var external: bool
 var density: float
 var explosive: bool
 var destroyed_once := false
+var last_hit := -100.0
 
 
 func _init(d: Dictionary) -> void:

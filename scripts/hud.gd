@@ -589,6 +589,10 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 		var col: Color = STATE_COLORS[m.state()]
 		draw_rect(rr, Color(col, 0.45))
 		draw_rect(rr, Color(col, 0.9), false, 1.0)
+		var since: float = battle.time - m.last_hit
+		if since < 2.5:
+			var pulse := (1.0 - since / 2.5) * (0.6 + 0.4 * sin(since * 18.0))
+			draw_rect(rr.grow(2.0), Color(1, 1, 1, pulse), false, 2.0)
 	for c in s.crew:
 		var p: Vector2 = f.call(c.pos)
 		var col := Color(0.9, 0.95, 1.0)
@@ -597,6 +601,8 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 		elif not c.capable():
 			col = Color(1.0, 0.55, 0.2)
 		draw_circle(p, 2.5, col)
+		if battle.time - c.last_hit < 2.5:
+			draw_arc(p, 5.0, 0, TAU, 12, Color(1, 1, 1, 1.0 - (battle.time - c.last_hit) / 2.5), 1.5)
 
 
 func _draw_xray(pl: Ship) -> void:

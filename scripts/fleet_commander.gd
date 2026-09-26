@@ -171,6 +171,9 @@ func _assign_orders(own: Array) -> void:
 		var crippled: bool = ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.thrust_factor() < 0.15
 		if crippled and ship != flagship:
 			o = {"type": "withdraw", "label": "Withdraw behind the fleet"}
+			if not ship.has_meta("withdrawn"):
+				ship.set_meta("withdrawn", true)
+				_announce("%s is crippled — falling back behind %s" % [ship.ship_name, _nm(flagship)])
 		elif ship.role == "capital" or ship == flagship:
 			if phase == "approach":
 				o = {"type": "advance", "range": 26000.0, "speed": 450.0, "label": "Advance on the enemy fleet"}

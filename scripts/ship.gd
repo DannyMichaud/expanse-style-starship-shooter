@@ -683,6 +683,7 @@ func damage_structure(amount: float, _source: Ship) -> void:
 
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
 	var was := m.state()
+	m.last_hit = battle.time
 	if m.take_damage(amount):
 		report.append("%s destroyed" % m.display_name)
 		_on_module_destroyed(m, source)
@@ -691,6 +692,8 @@ func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) ->
 
 
 func damage_crew(c: CrewMember, amount: float, source: Ship, report: Array) -> void:
+	if not c.dead():
+		c.last_hit = battle.time
 	var r := c.wound(amount)
 	if r == "killed":
 		report.append("%s KIA" % c.title())

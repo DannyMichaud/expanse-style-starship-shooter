@@ -18,6 +18,7 @@ var g_stress := 0.0
 var unconscious := false
 var toxicity := 0.0
 var g_tolerance := 4.0
+var last_hit := -100.0
 
 
 func _init(p_name: String, p_role: String, p_pos: Vector3) -> void:

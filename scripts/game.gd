@@ -47,6 +47,12 @@ func _parse_args() -> void:
 			get_tree().quit(1))
 
 
+func _unhandled_input(ev: InputEvent) -> void:
+	if ev.is_action_pressed("fullscreen"):
+		var fs := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if fs else DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
 func start_battle() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
@@ -101,6 +107,7 @@ func _setup_input() -> void:
 	_key("help", KEY_F1)
 	_key("tactical", KEY_M)
 	_key("fleet_autopilot", KEY_P)
+	_key("fullscreen", KEY_F11)
 
 
 func _key(action: String, keycode: Key) -> void:
