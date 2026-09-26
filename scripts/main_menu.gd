@@ -11,12 +11,6 @@ const COL_TEXT := Color(0.86, 0.9, 0.94)
 const COL_DIM := Color(0.55, 0.6, 0.66)
 const COL_ACCENT := Color(0.95, 0.72, 0.35)
 
-const ROLE_HINT := {
-	"strike": "Fast flanker — slip around the enemy line, point the ship and put a keel slug through the target.",
-	"escort": "Screen the flagship with PDCs, add birds to fleet salvos and snipe with the keel gun.",
-	"capital": "Anchor of the line — trade heavy turret fire at standoff range while escorts cover you.",
-}
-const ROLE_LABEL := {"strike": "STRIKE", "escort": "ESCORT", "capital": "CAPITAL"}
 
 var _ship_root: Node3D
 var _cam: Camera3D
@@ -386,7 +380,7 @@ func _ship_button(def: Dictionary, group: ButtonGroup, fcol: Color) -> Button:
 	var n := _label(String(def.class_name).to_upper(), 14)
 	n.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(n)
-	var r := _label("%s  ·  %d m  ·  %.0f g" % [ROLE_LABEL.get(def.role, def.role), int(def.length), def.max_g], 12, fcol)
+	var r := _label("%s  ·  %d m  ·  %.0f g" % [ShipDefs.ROLE_LABEL.get(def.role, def.role), int(def.length), def.max_g], 12, fcol)
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(r)
 	b.pressed.connect(_select.bind(def.id))
@@ -428,7 +422,7 @@ func _select(id: String) -> void:
 	var t := ""
 	t += "[color=#8c96a0]EXAMPLES[/color]\n%s\n\n" % ", ".join(PackedStringArray(def.names))
 	t += "%s\n\n" % def.description
-	t += "[color=#%s]%s[/color]\n\n" % [hc, ROLE_HINT.get(def.role, "")]
+	t += "[color=#%s]%s[/color]\n\n" % [hc, ShipDefs.ROLE_HINT.get(def.role, "")]
 	t += "[color=#8c96a0]SPECIFICATIONS[/color]\n"
 	t += "[table=2]"
 	for row in [

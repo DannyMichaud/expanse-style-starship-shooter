@@ -846,8 +846,28 @@ func _draw_top(pl: Ship) -> void:
 	if _down_text != "" and not _end_panel.visible:
 		_txt(Vector2(cx - 400, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3), HORIZONTAL_ALIGNMENT_CENTER, 800)
 		_txt(Vector2(cx - 400, size.y * 0.3 + 30), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800)
+	_draw_intro()
 	if battle.time < 14.0 and not Game.autotest:
 		_txt(Vector2(cx - 300, size.y - 30), "F1: controls   •   Mouse: aim   •   W: burn   •   LMB: railgun   •   Space: torpedo   •   P: fleet autopilot", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600)
+
+
+## Opening title card: who you are, what the fleet expects of you.
+func _draw_intro() -> void:
+	const HOLD := 6.0
+	const FADE := 1.5
+	var t: float = battle.time
+	if t > HOLD + FADE:
+		return
+	var a := clampf(minf(t / 0.6, (HOLD + FADE - t) / FADE), 0.0, 1.0)
+	var pl: Ship = battle.player
+	var cx := size.x * 0.5
+	var y := size.y * 0.2
+	var fcol: Color = ShipDefs.FACTION_INFO[pl.faction].hud_color
+	draw_rect(Rect2(cx - 380, y - 44, 760, 132), Color(0, 0, 0, 0.5 * a))
+	_txt(Vector2(cx - 380, y), "BATTLE ABOVE EARTH", 30, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+	_txt(Vector2(cx - 380, y + 28), "You command the %s  —  %s" % [pl.ship_name, pl.def.class_name], 16, Color(fcol, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+	_txt(Vector2(cx - 380, y + 52), ShipDefs.ROLE_HINT.get(pl.role, ""), 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+	_txt(Vector2(cx - 380, y + 76), "F1 controls   •   P fleet autopilot   •   M tactical map", 13, Color(DIM, a * 0.8), HORIZONTAL_ALIGNMENT_CENTER, 760)
 
 
 func _draw_hits() -> void:

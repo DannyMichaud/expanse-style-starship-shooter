@@ -42,6 +42,12 @@ const SURNAMES_UNN := ["Chen", "Nguyen", "Park", "Ito", "Ruiz", "Delacroix", "Mb
 	"Alvarez", "Lindgren", "Kimura", "Osei", "Varga", "Whitfield"]
 
 const ROLE_RANK := {"captain": "Capt.", "pilot": "Lt.", "gunner": "Lt.", "engineer": "CPO", "crew": "PO"}
+const ROLE_LABEL := {"strike": "STRIKE", "escort": "ESCORT", "capital": "CAPITAL"}
+const ROLE_HINT := {
+	"strike": "Fast flanker — slip around the enemy line, point the ship and put a keel slug through the target.",
+	"escort": "Screen the flagship with PDCs, add birds to fleet salvos and snipe with the keel gun.",
+	"capital": "Anchor of the line — trade heavy turret fire at standoff range while escorts cover you.",
+}
 const ROLE_TITLE := {"captain": "Captain", "pilot": "Pilot", "gunner": "Tactical", "engineer": "Engineer", "crew": "Damage Ctrl"}
 
 static var _defs: Dictionary = {}
