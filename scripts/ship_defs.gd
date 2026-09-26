@@ -835,7 +835,7 @@ static func _truman() -> Dictionary:
 	var be := hull_extent(hull, -80.0)
 	_railgun(d, "turret", Vector3(0, -be[1] * 0.5 - 1.0, -80.0), Vector3.DOWN, RAIL_HEAVY,
 		Vector3(0, -be[1] * 0.5 - 5.0, -80.0), Vector3(14, 10, 22), 480.0)
-	var zs := [-140.0, -40.0, 60.0, 140.0]
+	var zs := [-140.0, -40.0, 60.0, 100.0, 140.0]
 	for i in zs.size():
 		_pdc_ring(d, hull, zs[i], ["left", "right"], 8.0 if i % 2 == 0 else -8.0)
 	_pdc(d, Vector3(0, 19, -30), Vector3.UP)

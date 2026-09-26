@@ -23,7 +23,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
   - ECM: a ship's jamming can break an incoming torpedo's lock, leaving it coasting for a few seconds before it reacquires. Strength depends on the class, the sensor array, the tactical station and reactor power. Seekers burn through inside 1.5 km.
 - **Fleet AI** runs at two levels:
   - The fleet commander picks a focus-fire target and runs approach/engage phases. Escorts screen the flagship, strike craft make flanking runs and crippled ships withdraw.
-  - It plans time-on-target torpedo salvos sized to saturate the target's PDCs. Once the magazines run dry, it closes to knife-fight range.
+  - It plans time-on-target torpedo salvos sized to saturate the target's PDCs. Once its magazines run dry it closes to knife-fight range, and once both fleets are dry it closes inside PDC range so the point-defense guns rake the enemy hull as well.
   - Each ship flies its order with a flip-and-burn autopilot and runs its own gunnery.
 - **War Thunder-style readouts.** Hit reports, a damage schematic of the target, an x-ray view (Tab) and crew status.
 

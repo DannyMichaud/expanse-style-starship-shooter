@@ -25,6 +25,7 @@ var _salvo_timer := 12.0
 var _flank_timer := 0.0
 var _flank_flip := 1.0
 var _knife_announced := false
+var _brawl_announced := false
 var _priority_since := -100.0
 
 
@@ -112,7 +113,7 @@ func update(dt: float) -> void:
 	if _flank_timer <= 0.0:
 		_flank_timer = randf_range(35.0, 55.0)
 		_flank_flip = -_flank_flip
-	_assign_orders(own)
+	_assign_orders(own, enemies)
 	if phase == "engage" and _salvo_timer <= 0.0:
 		_salvo_timer = randf_range(20.0, 30.0)
 		_plan_salvo(own, enemies)
@@ -165,17 +166,25 @@ func _torps_left(own: Array) -> int:
 	return n
 
 
-func _assign_orders(own: Array) -> void:
+func _assign_orders(own: Array, enemies: Array) -> void:
 	var fr := frame()
 	# Once the magazines run dry the fight becomes a knife fight: close to
-	# railgun ranges where hits are near-certain.
+	# railgun ranges where hits are near-certain. When the enemy is dry too
+	# there are no torpedoes left to fear, so close inside PDC range and let
+	# the point-defense guns rake the enemy hull as well.
 	var knife := _torps_left(own) < 4
-	if knife and not _knife_announced and phase == "engage":
-		_knife_announced = true
-		_announce("torpedoes expended — closing to knife-fight range")
-	var cap_range := 8000.0 if knife else 20000.0
-	var esc_range := 5000.0 if knife else 11000.0
-	var strike_range := 3500.0 if knife else 6500.0
+	var brawl := knife and _torps_left(enemies) < 4
+	if phase == "engage":
+		if brawl and not _brawl_announced:
+			_brawl_announced = true
+			_knife_announced = true
+			_announce("both fleets out of torpedoes — closing to point-blank, PDCs on the enemy hull")
+		elif knife and not _knife_announced:
+			_knife_announced = true
+			_announce("torpedoes expended — closing to knife-fight range")
+	var cap_range := 2800.0 if brawl else (8000.0 if knife else 20000.0)
+	var esc_range := 2500.0 if brawl else (5000.0 if knife else 11000.0)
+	var strike_range := 2000.0 if brawl else (3500.0 if knife else 6500.0)
 	var escort_i := 0
 	var strike_i := 0
 	var screen_slots := [Vector3(-1800, 400, -2600), Vector3(1800, -400, -2600), Vector3(0, 1500, -3200), Vector3(0, -1500, -3200)]
