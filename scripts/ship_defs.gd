@@ -617,20 +617,20 @@ static func _morrigan() -> Dictionary:
 	_plate(d, fwd, -60.0, -52.6, "bottom", -0.85, 0.85, 0.3, "hull3", ch)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
-		# Name band along the flank, kinking down toward the bow
-		_plate(d, fwd, -36.0, -10.0, f, 0.18, 0.4, 0.3, "accent", ch)
-		_plate(d, fwd, -44.0, -36.0, f, 0.02, 0.4, 0.3, "accent", ch)
-		_plate(d, fwd, -52.4, -44.0, f, -0.2, 0.22, 0.3, "accent", ch)
-		_plate(d, fwd, -50.0, -30.0, f, -0.42, -0.3, 0.3, "accent", ch)
-		_plate(d, fwd, -34.0, -12.0, f, 0.02, 0.14, 0.3, "hull3", ch)
-		_plate(d, fwd, -52.0, -10.0, f, 0.5, 0.92, 0.26, "hull2", ch)
+		# Orange bow flanks broken by a grey band, black keel belt; orange
+		# panel blocks aft (Scipio Africanus livery)
+		_plate(d, fwd, -52.4, -16.0, f, -0.12, 0.92, 0.3, "accent", ch)
+		_plate(d, fwd, -16.0, -12.0, f, -0.92, 0.92, 0.3, "hull3", ch)
+		_plate(d, fwd, -50.0, -18.0, f, -0.3, -0.18, 0.3, "hull3", ch)
+		_plate(d, fwd, -46.0, -30.0, f, -0.9, -0.42, 0.34, "hull2", ch)
+		_plate(d, fwd, -52.0, -16.0, "bottom_" + f, -0.9, 0.9, 0.3, "accent", ch)
 		_plate(d, aft, -6.0, -3.0, f, -0.9, 0.9, 0.3, "accent", ch)
-		_plate(d, aft, -3.0, -1.0, f, -0.9, 0.9, 0.3, "hull3", ch)
 		_plate(d, aft, 30.0, 46.0, f, 0.45, 0.9, 0.3, "accent", ch)
 		_plate(d, aft, 6.0, 30.0, f, 0.2, 0.8, 0.4, "hull2", ch)
+		_plate(d, aft, 8.0, 28.0, f, -0.6, -0.1, 0.3, "accent", ch)
 		_plate(d, deck, 4.0, 14.0, f, -0.4, 0.4, 0.3, "accent", 0.25)
 		_plate(d, deck, 16.0, 38.0, f, -0.8, 0.6, 0.3, "hull3", 0.25)
-		_text(d, "MCRN", hull_point(fwd, -24.0, f, 0.29, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.4)
+		_text(d, "MCRN", hull_point(fwd, -30.0, f, 0.55, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 3.0)
 		_text(d, "512", hull_point(aft, 38.0, f, 0.67, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.4)
 		_text(d, "512", hull_point(fwd, -26.0, f, -0.62, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.0)
 		_windows(d, fwd, -50.0, -12.0, [0.1], 0.5, ch, 1)
@@ -642,8 +642,8 @@ static func _morrigan() -> Dictionary:
 		for ty in [-7.4, -10.6]:
 			_box(d, Vector3(13.2 * side, ty, -32.2), Vector3(2.6, 2.2, 0.4), "dark")
 			_tube(d, Vector3(13.2 * side, ty, -32.8))
-	for f in ["top", "bottom"]:
-		_plate(d, fwd, -50.0, -12.0, f, -0.9, 0.9, 0.3, "hull2", ch)
+	_plate(d, fwd, -58.0, -12.0, "top", -0.9, 0.9, 0.3, "hull3", ch)
+	_plate(d, fwd, -50.0, -12.0, "bottom", -0.9, 0.9, 0.3, "hull2", ch)
 	_band(d, aft, 46.0, 48.0, "accent", 0.3, ch)
 	_mast(d, hull_point(bridge, 12.0, "top", 0.0, 0.3), 5.0, 0.22)
 	_dish(d, hull_point(deck, 30.0, "top", 0.5, 0.25), Vector3(0, 1, 0.3), 1.8)
@@ -653,9 +653,10 @@ static func _morrigan() -> Dictionary:
 	_bell(d, Vector3(0, -1, 0), [[56.0, 5.5], [58.0, 6.5], [61.0, 8.0], [63.0, 8.6]], "engine", Basis.IDENTITY, 20)
 	d.drives.append({"pos": Vector3(0, -1, 63.0), "radius": 7.5})
 	# Keel railgun: barrel runs the keel and projects from the foot of the bow
-	_box(d, Vector3(0, -11.0, -58.0), Vector3(1.8, 1.8, 14.0), "metal")
+	_box(d, Vector3(0, -11.0, -62.0), Vector3(1.2, 1.2, 22.0), "metal")
+	_box(d, Vector3(0, -11.0, -72.6), Vector3(1.8, 1.8, 1.2), "metal")
 	_box(d, Vector3(0, -11.0, -53.0), Vector3(3.2, 3.2, 3.0), "hull2")
-	_railgun(d, "keel", Vector3(0, -11.0, -65.5), Vector3.FORWARD, RAIL_KEEL, Vector3(0, -10.0, -6.0), Vector3(3.4, 3.4, 96), 260.0)
+	_railgun(d, "keel", Vector3(0, -11.0, -73.5), Vector3.FORWARD, RAIL_KEEL, Vector3(0, -10.0, -6.0), Vector3(3.4, 3.4, 96), 260.0)
 	_rcs_ring(d, fwd, [-46.0], 0.9, ["top", "left", "right"], ch)
 	_rcs_ring(d, aft, [44.0], 1.0, ["top", "bottom", "left", "right"], ch)
 	_light(d, Vector3(-12.6, 4.0, 40.0), "red", 0.8)
