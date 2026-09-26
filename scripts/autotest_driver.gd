@@ -132,7 +132,10 @@ func _manual_inputs() -> void:
 		Input.action_press("fire_railgun")
 	else:
 		Input.action_release("fire_railgun")
-	if int(t_now * 60.0) % 900 == 450 and d < 40000.0:
+	var frame := int(t_now * 60.0) % 1800
+	if d < 40000.0 and frame == 450:
+		ctl._launch_salvo()
+	elif d < 40000.0 and frame == 1350:
 		ctl._launch_torpedo()
 
 
@@ -149,7 +152,7 @@ func _fuzz_step(dt: float) -> void:
 			_fuzz_held.erase(a)
 			_send_action(a, false)
 	var actions := ["thrust", "flip_burn", "strafe_left", "strafe_right", "strafe_up", "strafe_down", "roll_left",
-		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "zoom", "launch_torpedo",
+		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "zoom", "launch_torpedo", "torpedo_salvo",
 		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "juice", "toggle_xray", "free_look", "pause",
 		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out"]
 	var a: String = actions[randi() % actions.size()]

@@ -20,6 +20,7 @@ const SECTIONS := [
 		["LMB", "Fire railgun — aim at the yellow lead diamond"],
 		["RMB", "Zoom"],
 		["Space", "Launch torpedo at target"],
+		["G", "Torpedo salvo — a bird from every tube"],
 		["T / Y / MMB", "Cycle target / nearest enemy / under crosshair"],
 		["V", "PDC mode (defensive / also engage ships < 3.5 km)"],
 	]],

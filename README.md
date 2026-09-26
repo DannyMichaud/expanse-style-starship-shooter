@@ -38,6 +38,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 | Shift / Ctrl | Burn g-limit up / down |
 | LMB / RMB | Fire railgun / zoom |
 | Space | Launch torpedo at target |
+| G | Torpedo salvo: one bird from every tube |
 | T / Y / MMB | Cycle target / nearest enemy / target under crosshair |
 | V | PDC mode |
 | J | Juice |

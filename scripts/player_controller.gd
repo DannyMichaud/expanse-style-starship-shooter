@@ -86,6 +86,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
 	elif ev.is_action_pressed("launch_torpedo"):
 		_launch_torpedo()
+	elif ev.is_action_pressed("torpedo_salvo"):
+		_launch_salvo()
 	elif ev.is_action_pressed("fleet_autopilot"):
 		battle.player_autopilot = not battle.player_autopilot
 		battle.hud.flash("Fleet autopilot: %s" % ("ENGAGED — following fleet orders" if battle.player_autopilot else "OFF — manual control"))
@@ -178,6 +180,22 @@ func _launch_torpedo() -> void:
 		battle.hud.flash("Torpedo magazine empty")
 	else:
 		battle.hud.flash("Tubes reloading / unavailable")
+
+
+## One bird from every tube (at least two), ripple-fired as tubes come free,
+## to saturate the target's PDCs the way the fleet's salvos do.
+func _launch_salvo() -> void:
+	if ship.target == null or ship.target.is_out():
+		battle.hud.flash("No target locked (T / Y / middle mouse)")
+		return
+	if not ship.torp_queue.is_empty():
+		battle.hud.flash("Salvo already in the tubes")
+		return
+	var n := ship.queue_torpedoes(ship.target, maxi(ship.tubes.size(), 2), battle.time)
+	if n > 0:
+		battle.hud.flash("Salvo: %d birds on %s — %d left after" % [n, ship.target.ship_name, ship.torpedoes_left - n])
+	elif ship.torpedoes_left <= 0:
+		battle.hud.flash("Torpedo magazine empty")
 
 
 func _enemies() -> Array:

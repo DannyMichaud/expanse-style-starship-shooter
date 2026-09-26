@@ -118,6 +118,7 @@ func _setup_input() -> void:
 	_mouse("fire_railgun", MOUSE_BUTTON_LEFT)
 	_mouse("zoom", MOUSE_BUTTON_RIGHT)
 	_key("launch_torpedo", KEY_SPACE)
+	_key("torpedo_salvo", KEY_G)
 	_key("cycle_target", KEY_T)
 	_key("nearest_target", KEY_Y)
 	_mouse("aim_target", MOUSE_BUTTON_MIDDLE)
