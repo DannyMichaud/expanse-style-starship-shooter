@@ -490,6 +490,8 @@ static func _corvette() -> Dictionary:
 		_plate(d, fwd, -15.5, -12.5, f, 0.1, 0.8, 0.24, "hull2", ch)
 	for f in ["top", "bottom", "left", "right"]:
 		_plate(d, fwd, -20.5, -8.8, f, -0.8, 0.8, 0.2, "hull2", ch)
+	for f in ["left", "right"]:
+		_plate(d, fwd, -20.8, -8.6, f, -0.28, 0.28, 0.28, "accent", ch)
 	for f in ["top", "bottom"]:
 		_plate(d, fwd, -18.0, -12.8, f, -0.5, 0.5, 0.3, "hull3", ch)
 	_hatch(d, hull_point(fwd, -10.6, "top", 0.0, ch, 0.2), Vector3.UP, 2.4, 2.2, 0.3)
