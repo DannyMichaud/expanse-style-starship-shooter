@@ -126,11 +126,12 @@ static func _ring(d: Dictionary, center: Vector3, rings: Array, mat: String, bas
 	_loft(d, secs, mat, Transform3D(basis, center), {"round": sides, "collide": false, "hollow": true, "open": true})
 
 
-## Tapered square spike (fin, antenna) from `base` to `tip`, `r` wide at the root.
-static func _spike(d: Dictionary, base: Vector3, tip: Vector3, r: float, mat: String) -> void:
-	var b := axes(Vector3.UP if absf((tip - base).normalized().y) < 0.9 else Vector3.RIGHT, tip - base)
-	_loft(d, [_sec(0.0, r, r), _sec(base.distance_to(tip), r * 0.08, r * 0.08)], mat, Transform3D(b, base),
-		{"chamfer": 0.0, "collide": false})
+## Swept blade fin rooted at `base`, reaching `span` meters along `dir`: `chord`
+## long at the root (in the plane of `dir` and the ship axis), tapering to a point.
+static func _fin(d: Dictionary, base: Vector3, dir: Vector3, span: float, chord: float, thick: float, mat: String) -> void:
+	var fb := axes(Vector3.BACK, dir)
+	_loft(d, [_sec(0.0, chord, thick), _sec(span * 0.7, chord * 0.35, thick * 0.7, 0, chord * 0.2),
+		_sec(span, 0.6, thick * 0.4, 0, chord * 0.3)], mat, Transform3D(fb, base), {"chamfer": 0.0, "collide": false})
 
 
 ## Paint band hugging a hull loft between z0 and z1.
@@ -539,13 +540,13 @@ static func _corvette() -> Dictionary:
 	_band(d, skirt, 12.8, 13.3, "hull3", 0.14, ch)
 	_band(d, skirt, 18.9, 19.4, "hull3", 0.14, ch)
 	# Drive: banded Epstein bell hung from the skirt on struts
-	_bell(d, Vector3.ZERO, [[20.3, 4.4], [21.0, 4.1]], "hull2", Basis.IDENTITY, 16)
+	_bell(d, Vector3.ZERO, [[20.2, 4.4], [20.7, 3.4]], "hull2", Basis.IDENTITY, 16)
 	_bell(d, Vector3.ZERO, [[20.8, 2.7], [21.4, 3.0], [22.2, 3.5], [23.2, 4.2], [24.3, 4.8]], "engine", Basis.IDENTITY, 24)
 	for rz in [[21.6, 3.12], [22.6, 3.8], [23.6, 4.45]]:
 		_ring(d, Vector3.ZERO, [[rz[0] - 0.22, rz[1] + 0.06], [rz[0] + 0.22, rz[1] + 0.14]], "metal", Basis.IDENTITY, 24)
 	_ring(d, Vector3.ZERO, [[24.1, 4.78], [24.4, 4.92]], "metal", Basis.IDENTITY, 24)
-	for rr in [1.0, 1.7, 2.3]:
-		_ring(d, Vector3.ZERO, [[20.9, rr], [21.1, rr]], "metal", Basis.IDENTITY, 20)
+	for rr in [0.9, 1.6, 2.3]:
+		_ring(d, Vector3.ZERO, [[20.86, rr], [20.9, rr + 0.3]], "metal", Basis.IDENTITY, 20)
 	for i in 8:
 		var a := TAU * (i + 0.5) / 8.0
 		var dir := Vector3(cos(a), sin(a), 0)
@@ -766,14 +767,16 @@ static func _donnager() -> Dictionary:
 			_plate(d, pod, 100.0, 214.0, fy, -0.8, 0.8, 1.0, "hull2", 0.3)
 			_band(d, pod, 150.0, 154.0, "stripe", 1.2, 0.3)
 			var np := Vector3(sx * 56.0, sy * 56.0, 0)
-			_bell(d, np, [[224, 20], [229, 21], [230, 18]], "hull2", Basis.IDENTITY, 20)
+			_bell(d, np, [[220, 20], [224.5, 21], [225.6, 15]], "hull2", Basis.IDENTITY, 20)
 			_bell(d, np, [[226, 14], [232, 16], [240, 20], [246, 23]], "engine", Basis.IDENTITY, 20)
 			_ring(d, np, [[236.5, 18.6], [238, 19.6]], "metal", Basis.IDENTITY, 20)
 			d.drives.append({"pos": np + Vector3(0, 0, 246), "radius": 19.0})
-			var corner := Vector3(sx * 99.0, sy * 99.0, 208.0)
-			for dir in [Vector3(sx, sy, 0.9), Vector3(sx, 0.15 * sy, 0.7), Vector3(0.15 * sx, sy, 0.7)]:
-				_spike(d, corner, corner + dir.normalized() * 34.0, 2.6, "hull2")
-			_light(d, corner + Vector3(sx, sy, 0.9).normalized() * 34.0, "red" if sx < 0 else "green", 2.0)
+			# Swept blade fins off the pod's outer corner and flanks
+			var corner := Vector3(sx * 99.0, sy * 99.0, 196.0)
+			_fin(d, corner, Vector3(sx, sy, 0.7), 40.0, 26.0, 3.2, "hull2")
+			_fin(d, Vector3(sx * 101.0, sy * 60.0, 200.0), Vector3(sx, 0.1 * sy, 0.6), 26.0, 20.0, 2.6, "hull2")
+			_fin(d, Vector3(sx * 60.0, sy * 101.0, 200.0), Vector3(0.1 * sx, sy, 0.6), 26.0, 20.0, 2.6, "hull2")
+			_light(d, corner + Vector3(sx, sy, 0.7).normalized() * 40.0, "red" if sx < 0 else "green", 2.0)
 	_bell(d, Vector3.ZERO, [[226, 26], [232, 28], [234, 22]], "hull2", Basis.IDENTITY, 20)
 	for rr in [10.0, 18.0]:
 		_ring(d, Vector3.ZERO, [[234.0, rr], [235.0, rr]], "metal", Basis.IDENTITY, 20)
@@ -781,8 +784,8 @@ static func _donnager() -> Dictionary:
 	_rcs_ring(d, hub, [110.0], 3.5, ["top", "bottom", "left", "right"], 0.2)
 	_light(d, hull_point(head, -214.0, "top", 0.0, ch, 1.0), "white", 2.5)
 	# Weapons: dorsal and ventral heavy turrets on the spine
-	_railgun(d, "turret", Vector3(0, 41.0, -96.0), Vector3.UP, RAIL_HEAVY, Vector3(0, 45.0, -96.0), Vector3(18, 12, 30), 500.0)
-	_railgun(d, "turret", Vector3(0, -41.0, -70.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -45.0, -70.0), Vector3(18, 12, 30), 500.0)
+	_railgun(d, "turret", Vector3(0, 41.0, -96.0), Vector3.UP, RAIL_HEAVY, Vector3(0, 45.0, -96.0), Vector3(24, 12, 40), 500.0)
+	_railgun(d, "turret", Vector3(0, -41.0, -70.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -45.0, -70.0), Vector3(24, 12, 40), 500.0)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
 		_pdc(d, hull_point(head, -172.0, f, 0.3, ch, 0.4), Vector3(side, 0.3, 0))
@@ -886,7 +889,7 @@ static func _munroe() -> Dictionary:
 		_light(d, Vector3(22.4 * side, -4.0, 46.0), "red" if side < 0 else "green", 0.8)
 	_rcs_ring(d, prow, [-56.0], 1.0, ["top", "left", "right"], ch)
 	_rcs_ring(d, aft, [72.0], 1.2, ["top", "bottom", "left", "right"], ch)
-	_bell(d, Vector3.ZERO, [[94, 12], [98, 12.5], [99, 11]], "hull3", Basis.IDENTITY, 18)
+	_bell(d, Vector3.ZERO, [[92, 12], [95, 12.5], [95.8, 9.0]], "hull3", Basis.IDENTITY, 18)
 	_bell(d, Vector3.ZERO, [[96, 8], [100, 8.8], [104, 10.2], [108, 11.2]], "engine", Basis.IDENTITY, 20)
 	_ring(d, Vector3.ZERO, [[102.0, 9.7], [103.2, 10.1]], "metal", Basis.IDENTITY, 20)
 	d.drives.append({"pos": Vector3(0, 0, 108.0), "radius": 9.5})
@@ -992,7 +995,7 @@ static func _truman() -> Dictionary:
 	for k in 6:
 		var a := PI * 0.5 + k * PI / 3.0
 		var rb := Basis(Vector3.BACK, a - PI * 0.5)   # local +Y points radially out
-		var pod := [_sec(56, 28, 16, 36), _sec(70, 36, 36, 40), _sec(150, 38, 40, 44), _sec(158, 34, 34, 42)]
+		var pod := [_sec(56, 28, 16, 36), _sec(70, 36, 36, 40), _sec(148, 38, 40, 44), _sec(154, 34, 34, 42)]
 		_loft(d, pod, "hull", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.3, "greeble": 10})
 		var radial := Vector3(cos(a), sin(a), 0)
 		var tang := Vector3(-sin(a), cos(a), 0)
@@ -1002,20 +1005,24 @@ static func _truman() -> Dictionary:
 			_strip(d, radial * 44 + tang * sg * 19.4 + Vector3(0, 0, 76), radial * 44 + tang * sg * 19.4 + Vector3(0, 0, 146), tang * sg,
 				0.8, 30.0, "hull3")
 		var np := radial * 37.0
-		_bell(d, np, [[152, 15], [158, 15.5], [160, 14]], "hull2", Basis.IDENTITY, 18)
+		_bell(d, np, [[148, 15], [153, 15.5], [154.6, 12]], "hull2", Basis.IDENTITY, 18)
 		_bell(d, np, [[155, 11], [162, 12.5], [172, 14], [184, 15.5], [188, 16]], "engine", Basis.IDENTITY, 20)
 		for rz in [166.0, 176.0]:
 			_ring(d, np, [[rz, 14.4], [rz + 2.5, 14.9]], "metal", Basis.IDENTITY, 20)
 		d.drives.append({"pos": np + Vector3(0, 0, 188), "radius": 13.0})
-	_bell(d, Vector3.ZERO, [[158, 18], [164, 16]], "hull3", Basis.IDENTITY, 12)
+		# Petal fin between this pod and the next
+		var mid := Vector3(cos(a + PI / 6.0), sin(a + PI / 6.0), 0)
+		_fin(d, mid * 50.0 + Vector3(0, 0, 138), mid + Vector3(0, 0, 0.35), 18.0, 34.0, 2.4, "hull3")
+	_bell(d, Vector3.ZERO, [[156, 20], [160, 18]], "hull2", Basis.IDENTITY, 6)
+	_ring(d, Vector3.ZERO, [[159.8, 12.0], [160.4, 12.0]], "stripe", Basis.IDENTITY, 24)
 	_rcs_ring(d, head, [-162.0], 2.6, ["top", "bottom"], 0.3)
 	_rcs_ring(d, block, [44.0], 3.0, ["left", "right"], 0.3)
 	_light(d, Vector3(-58.0, 0, -160.0), "red", 2.0)
 	_light(d, Vector3(58.0, 0, -160.0), "green", 2.0)
 	_light(d, hull_point(tower, -30.0, "top", 0.0, ch, 1.0), "white", 2.0)
 	# Weapons: dorsal and ventral Farren-pattern turrets on the turret block
-	_railgun(d, "turret", Vector3(0, 45.0, 42.0), Vector3.UP, RAIL_HEAVY, Vector3(0, 49.0, 42.0), Vector3(20, 12, 30), 480.0)
-	_railgun(d, "turret", Vector3(0, -45.0, 42.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -49.0, 42.0), Vector3(20, 12, 30), 480.0)
+	_railgun(d, "turret", Vector3(0, 45.0, 42.0), Vector3.UP, RAIL_HEAVY, Vector3(0, 49.0, 42.0), Vector3(22, 12, 36), 480.0)
+	_railgun(d, "turret", Vector3(0, -45.0, 42.0), Vector3.DOWN, RAIL_HEAVY, Vector3(0, -49.0, 42.0), Vector3(22, 12, 36), 480.0)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
 		for z in [-120.0, -80.0, -40.0]:
