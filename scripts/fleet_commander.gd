@@ -201,7 +201,7 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 				o = {"type": "advance", "range": 26000.0, "speed": 450.0, "label": "Advance on the enemy fleet"}
 			else:
 				o = {"type": "standoff", "target": priority_target, "range": cap_range,
-					"label": "Hold %d km standoff from %s" % [int(cap_range / 1000.0), _nm(priority_target)]}
+					"label": "Hold %s km standoff from %s" % [_km(cap_range), _nm(priority_target)]}
 		elif ship.role == "escort":
 			if phase == "approach" or escort_i == 0:
 				var slot: Vector3 = screen_slots[escort_i % screen_slots.size()]
@@ -210,7 +210,7 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 			else:
 				var side := fr.x * (1.0 if escort_i % 2 == 0 else -1.0)
 				o = {"type": "flank", "target": priority_target, "side": (side * 0.7 - axis * 0.7).normalized(), "range": esc_range,
-					"label": "Engage %s at %d km" % [_nm(priority_target), int(esc_range / 1000.0)]}
+					"label": "Engage %s at %s km" % [_nm(priority_target), _km(esc_range)]}
 			escort_i += 1
 		else:
 			if phase == "approach":
@@ -232,6 +232,12 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 ## Too damaged to fight: pulls back behind the flagship.
 func _is_crippled(ship: Ship) -> bool:
 	return ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.drive_capability() < 0.15
+
+
+## Range in km for order labels: whole numbers, one decimal below 10 km.
+func _km(m: float) -> String:
+	var km := m / 1000.0
+	return "%d" % roundi(km) if km >= 10.0 or is_equal_approx(km, roundf(km)) else "%.1f" % km
 
 
 func _nm(s: Ship) -> String:
