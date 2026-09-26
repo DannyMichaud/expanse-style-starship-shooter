@@ -70,7 +70,8 @@ func wound(amount: float) -> String:
 func update_g(g: float, juiced: bool, dt: float) -> String:
 	if hp <= 0.0:
 		return ""
-	var tol := g_tolerance + (6.0 if juiced else 0.0)
+	# Juice raises tolerance, but prolonged use builds toxicity that erodes it.
+	var tol := g_tolerance + ((6.0 - toxicity * 3.0) if juiced else 0.0)
 	var ev := ""
 	if g > tol:
 		g_stress += (g - tol) * dt * (0.45 if juiced else 0.6)
@@ -87,9 +88,10 @@ func update_g(g: float, juiced: bool, dt: float) -> String:
 		if r == "killed" or r == "incapacitated":
 			ev = "g_" + r
 	if juiced:
-		toxicity = minf(1.0, toxicity + dt * 0.0025)
-		if toxicity > 0.8:
-			wound(dt * 0.4)
+		toxicity = minf(1.0, toxicity + dt * 0.0015)
+		# Long-term juice use hurts, but is not by itself lethal.
+		if toxicity > 0.7 and hp > 55.0:
+			hp -= dt * 0.25
 	else:
 		toxicity = maxf(0.0, toxicity - dt * 0.004)
 	return ev

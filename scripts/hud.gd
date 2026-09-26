@@ -32,7 +32,7 @@ var _end_summary: Label
 func setup(p_battle: Node) -> void:
 	battle = p_battle
 	font = ThemeDB.fallback_font
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build_pause_panel()
@@ -222,7 +222,16 @@ func _px_radius(cam: Camera3D, p: Vector3, r: float) -> float:
 
 func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var tgt := pl.target
-	for s in battle.ships:
+	var order: Array = battle.ships.duplicate()
+	var cp := cam.global_position
+	order.sort_custom(func(a, b):
+		if a == tgt:
+			return true
+		if b == tgt:
+			return false
+		return a.global_position.distance_to(cp) < b.global_position.distance_to(cp))
+	var label_rects: Array[Rect2] = []
+	for s in order:
 		var sh: Ship = s
 		if sh == pl and pl.alive:
 			continue
@@ -254,7 +263,19 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		var label := "%s  %.1f km" % [sh.ship_name, d / 1000.0]
 		if sh.derelict:
 			label += "  [DERELICT]"
-		_txt(p + Vector2(-r, r + 15), label, 13 if not is_t else 15, col)
+		var fs := 15 if is_t else 13
+		var lr := Rect2(p + Vector2(-r, r + 3), Vector2(label.length() * fs * 0.55, fs + 2))
+		if is_t:
+			lr = lr.merge(Rect2(p + Vector2(-r, -r - 20), Vector2(170, 16)))
+		var free := true
+		for o in label_rects:
+			if o.intersects(lr):
+				free = false
+				break
+		if not free:
+			continue
+		label_rects.append(lr)
+		_txt(p + Vector2(-r, r + 15), label, fs, col)
 		if is_t:
 			var rv := sh.velocity - pl.velocity
 			var closing := -rv.dot((sh.position - pl.position).normalized())
@@ -609,7 +630,7 @@ func _draw_tactical(pl: Ship) -> void:
 
 func _draw_log() -> void:
 	var now := _now()
-	var y := 24.0
+	var y := 300.0
 	var shown := 0
 	for i in range(_log.size() - 1, -1, -1):
 		var e: Array = _log[i]
@@ -675,7 +696,8 @@ func _draw_help() -> void:
 		"FLIGHT (Newtonian — you keep your velocity until you burn against it)",
 		"  Mouse ............ aim; RCS slews the nose toward your aim point",
 		"  W ................ main drive burn at the set g",
-		"  Shift/Ctrl, wheel  raise / lower burn g        X  reset to 0.5 g",
+		"  Shift/Ctrl, +/- .. raise / lower burn g        X  reset to 0.5 g",
+		"  Mouse wheel ...... camera distance",
 		"  S ................ flip-and-burn: kill velocity relative to target",
 		"  A/D  R/F ......... RCS translate left/right, up/down",
 		"  Q/E .............. roll         C (hold) .. free look",

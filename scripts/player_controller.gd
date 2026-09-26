@@ -21,6 +21,7 @@ var _cam_dist := 150.0
 var _cam_zoom_mul := 1.0
 var spectate: Ship = null
 var mouse_sens := 0.0022
+var test_mode := false   # autotest drives inputs without a captured mouse
 
 
 func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
@@ -58,7 +59,11 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
-	if ev.is_action_pressed("throttle_up"):
+	if ev.is_action_pressed("cam_in"):
+		_cam_zoom_mul = maxf(0.35, _cam_zoom_mul / 1.15)
+	elif ev.is_action_pressed("cam_out"):
+		_cam_zoom_mul = minf(12.0, _cam_zoom_mul * 1.15)
+	elif ev.is_action_pressed("throttle_up"):
 		throttle_g = minf(ship.def.max_g, throttle_g + 0.5)
 	elif ev.is_action_pressed("throttle_down"):
 		throttle_g = maxf(0.5, throttle_g - 0.5)
@@ -121,7 +126,7 @@ func control(dt: float) -> void:
 			Pilot.burn_toward(ship, dv, throttle_g * G)
 			ship.ctl_up = aim_basis.y
 	# Weapons: turrets track the aim point (or the lead pip when near it).
-	var firing := Input.is_action_pressed("fire_railgun") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	var firing := Input.is_action_pressed("fire_railgun") and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode)
 	for r in ship.railguns:
 		var want := aim_assist(r)
 		r.cmd_dir = want
@@ -226,10 +231,11 @@ func update_camera(dt: float) -> void:
 		_cam_dist = vs.radius * 2.4 + 40.0
 	var fov_target := FOV_ZOOM if zoom else FOV_NORMAL
 	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * 10.0)) if dt > 0.0 else fov_target
-	var pos := vs.global_position + aim_basis * Vector3(0, _cam_dist * 0.2, _cam_dist)
+	var cd := _cam_dist * _cam_zoom_mul
+	var pos := vs.global_position + aim_basis * Vector3(0, cd * 0.28, cd)
 	var b := aim_basis
 	if _shake > 0.0:
-		var j := _shake * _cam_dist * 0.01
+		var j := _shake * cd * 0.01
 		pos += aim_basis * Vector3(randf_range(-j, j), randf_range(-j, j), 0)
 		_shake = maxf(0.0, _shake - dt * 2.5)
 	camera.global_transform = Transform3D(b, pos)

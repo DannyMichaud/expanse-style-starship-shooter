@@ -44,7 +44,10 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			break
 		if it[1] == 0:
 			var m: ShipModule = it[2]
-			ship.damage_module(m, dmg * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
+			# A slug punches a hole: devastating to a small component, a
+			# wound to a huge one.
+			var hole := clampf(9.0 / m.aabb.size.length(), 0.2, 1.0)
+			ship.damage_module(m, dmg * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
 			remaining -= m.density * it[3]
 		else:
 			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)

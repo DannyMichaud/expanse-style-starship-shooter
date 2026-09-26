@@ -141,8 +141,11 @@ func _movement_goal() -> Dictionary:
 			var d := ship.position.distance_to(goal)
 			return {"pos": goal, "vel": t.velocity, "speed": 1600.0, "urgency": clampf(d / (rng * 1.2), 0.0, 1.0)}
 		"withdraw":
-			var anchor: Vector3 = fc.own_center - axis * 30000.0
-			return {"pos": anchor, "vel": fc.own_velocity, "speed": 800.0, "urgency": 1.0}
+			# Fall back behind the flagship (relative to the enemy) and stay there.
+			var fs: Ship = fc.flagship
+			if fs == null or fs == ship or fs.is_out():
+				return {"pos": ship.position - axis * 2000.0, "vel": fc.own_velocity, "speed": 150.0, "urgency": 1.0}
+			return {"pos": fs.position - axis * 12000.0, "vel": fs.velocity, "speed": 600.0, "urgency": 1.0}
 	return {"pos": ship.position, "vel": ship.velocity, "speed": 0.0, "urgency": 0.0}
 
 

@@ -109,7 +109,7 @@ func step(dt: float) -> void:
 	_glow.visible = burning
 	_plume.visible = burning
 	if burning:
-		_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5).scaled(Vector3(1, 14.0, 1)), Vector3(0, 0, 8.6))
+		_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, 14.0, 1)), Vector3(0, 0, 8.6))
 	if age > ARM:
 		_check_hits()
 	if alive and age > LIFETIME:

@@ -67,6 +67,6 @@ func take_damage(amount: float) -> bool:
 
 
 func repair_limit() -> float:
-	if type == "reactor" or type == "magazine":
+	if type == "magazine":
 		return max_hp if not destroyed_once else 0.0
 	return max_hp if not destroyed_once else max_hp * REPAIR_CAP

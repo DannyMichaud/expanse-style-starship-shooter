@@ -4,12 +4,14 @@ extends Node3D
 
 const SUN_DIR := Vector3(0.62, 0.32, -0.72)
 const MARS_START := Vector3(0, 3000, -72000)
+const TIME_LIMIT := 1200.0
 
 ## Fleet rosters: [class id, fleet slot offset (x right, y up, z toward own rear)]
 const ROSTER := {
 	"MCRN": [
 		["donnager", Vector3(0, 0, 0)],
 		["morrigan", Vector3(-1800, 400, -2600)],
+		["morrigan", Vector3(1800, -400, -2600)],
 		["corvette", Vector3(4500, 800, -1500)],
 		["corvette", Vector3(-4500, 1600, -1500)],
 	],
@@ -267,14 +269,20 @@ func _check_end() -> void:
 			_autotest_finish()
 		return
 	var alive := [0, 0]
+	var value := [0.0, 0.0]
 	for s in ships:
-		if not s.is_out():
+		if not s.is_out() and s.has_weapons():
 			alive[s.faction_id] += 1
-	if alive[0] > 0 and alive[1] > 0:
+			value[s.faction_id] += s.combat_value()
+	var timeout := time > TIME_LIMIT
+	if alive[0] > 0 and alive[1] > 0 and not timeout:
 		return
 	ended = true
 	end_time = time
 	winner = 0 if alive[0] > 0 else (1 if alive[1] > 0 else -1)
+	if timeout and alive[0] > 0 and alive[1] > 0:
+		winner = 0 if value[0] > value[1] else 1
+		log_event("Both fleets disengage — %s holds the stronger position" % ["MCRN", "UNN"][winner], 4, null)
 	var pf := player.faction_id
 	var title := "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")
 	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
@@ -296,7 +304,48 @@ func toggle_pause() -> void:
 
 # --- Autotest -----------------------------------------------------------------
 
+## Scripted "human" inputs exercising the manual control path.
+func _autotest_manual_inputs() -> void:
+	var pl := player
+	if pl.is_out():
+		for a in ["thrust", "fire_railgun", "flip_burn"]:
+			Input.action_release(a)
+		return
+	controller.test_mode = true
+	if int(time * 60.0) % 300 == 0:
+		controller._nearest_target()
+	var t := pl.target
+	if t == null:
+		return
+	var rg: Railgun = pl.railguns[0] if not pl.railguns.is_empty() else null
+	var dir := (t.position - pl.position).normalized()
+	if rg != null:
+		var lead := Ballistics.lead_dir(rg.muzzle_world(), pl.velocity, t.position, t.velocity, t.accel, rg.muzzle_speed)
+		if lead != Vector3.ZERO:
+			dir = lead
+	var d := pl.position.distance_to(t.position)
+	var closing := -(t.velocity - pl.velocity).dot((t.position - pl.position).normalized())
+	if closing > 600.0 and d < 25000.0:
+		Input.action_press("flip_burn")
+		Input.action_release("thrust")
+	else:
+		Input.action_release("flip_burn")
+		controller.aim_basis = Basis.looking_at(dir, controller.aim_basis.y)
+		if d > 9000.0 and closing < 400.0 and time < 200.0:
+			Input.action_press("thrust")
+		else:
+			Input.action_release("thrust")
+	if rg != null and rg.ready_to_fire():
+		Input.action_press("fire_railgun")
+	else:
+		Input.action_release("fire_railgun")
+	if int(time * 60.0) % 900 == 450 and d < 40000.0:
+		controller._launch_torpedo()
+
+
 func _autotest_tick() -> void:
+	if not player_autopilot:
+		_autotest_manual_inputs()
 	if not _shot_times.is_empty() and time >= _shot_times[0]:
 		Game.save_screenshot("battle_%04d" % int(_shot_times[0]))
 		_shot_times.pop_front()

@@ -105,7 +105,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	structure = structure_max
 	torpedoes_max = def.torpedoes
 	torpedoes_left = torpedoes_max
-	crew_radius = maxf(1.0, length * 0.012)
+	crew_radius = 1.0 + length * 0.004
 
 	var geo := ShipBuilder.get_geometry(def)
 	hull_boxes = geo.hull_boxes
@@ -125,11 +125,11 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	names.shuffle()
 	var i := 0
 	for cd in def.crew:
-		var c := CrewMember.new(names[i % names.size()], cd.role, cd.pos)
+		var c := CrewMember.new(names[i % names.size()], cd.role, _spread_crew_pos(cd.pos, i))
 		crew.append(c)
 		if stations.has(cd.role) and stations[cd.role] == null:
 			stations[cd.role] = c
-			station_pos[cd.role] = cd.pos
+			station_pos[cd.role] = c.pos
 		i += 1
 
 	for rd in def.railguns:
@@ -143,6 +143,18 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	tubes = def.tubes
 	tube_cd.resize(tubes.size())
 	_build_drive_visuals()
+
+
+## Stations are laid out along the keel in the class data; push crew off the
+## centerline (alternating sides) so one raking hit can't line them all up.
+func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
+	for b in hull_boxes:
+		if b.has_point(p):
+			var sx := 1.0 if i % 2 == 0 else -1.0
+			var sy := 1.0 if (i / 2) % 2 == 0 else -1.0
+			var q := p + Vector3(sx * b.size.x * 0.22, sy * b.size.y * 0.12, 0)
+			return q if b.has_point(q) else p
+	return p
 
 
 func _build_drive_visuals() -> void:
@@ -167,9 +179,9 @@ func _build_drive_visuals() -> void:
 		add_child(plume)
 		var glow := Sprite3D.new()
 		glow.texture = ShipBuilder.glow_texture()
-		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.75, 0.85, 1.0), 3.0)
+		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.75, 0.85, 1.0), 1.6)
 		glow.position = d.pos + Vector3(0, 0, r * 0.2)
-		glow.pixel_size = r * 5.0 / 128.0
+		glow.pixel_size = r * 2.4 / 128.0
 		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(glow)
 		_plumes.append([plume, glow, r, d.pos])
@@ -563,12 +575,25 @@ func _update_repairs(dt: float) -> void:
 		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5)
 		var was_dead := m.hp <= 0.0
 		m.hp = minf(m.repair_limit(), m.hp + rate * step_t)
+		if m.type == "reactor" and reactor_scrammed and m.hp >= m.max_hp * 0.25:
+			reactor_scrammed = false
+			_log("%s: reactor restarted — power restored" % ship_name, 1)
 		if was_dead and m.hp > 0.0 and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
 				and (is_player or m.type == "drive"):
 			_log("%s: %s back online (field repair)" % [ship_name, m.display_name], 0)
 
 
 func _update_breach(dt: float) -> void:
+	# A scrammed reactor with nobody left to restart it means a dead ship.
+	if reactor_scrammed and not derelict:
+		var fixers := 0
+		for c in crew:
+			if c.capable() and (c.base_role == "engineer" or c.base_role == "crew"):
+				fixers += 1
+		if fixers == 0:
+			derelict = true
+			_log("%s is dead in space — reactor down, no engineers left" % ship_name, 3)
+			battle.on_ship_out(self, null, "reactor")
 	if breach_timer < 0.0:
 		return
 	breach_timer -= dt
@@ -675,7 +700,7 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 					eng = true
 			if eng and randf() < 0.55:
 				reactor_scrammed = true
-				_log("%s: reactor SCRAM — emergency shutdown, drive offline" % ship_name, 2)
+				_log("%s: reactor SCRAM — emergency shutdown, drive and railguns offline" % ship_name, 2)
 			else:
 				breach_timer = randf_range(3.0, 7.0)
 				_log("%s: reactor containment failing!" % ship_name, 3)
@@ -733,9 +758,9 @@ func _update_visuals(_dt: float) -> void:
 		glow.visible = vis
 		if vis:
 			var plen := r * (6.0 + 22.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5).scaled(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
 			glow.modulate = Color(1, 1, 1, clampf(0.4 + t, 0.0, 1.0))
-	_plume_mat.set_shader_parameter("intensity", clampf(0.35 + t * 0.9, 0.0, 1.3))
+	_plume_mat.set_shader_parameter("intensity", clampf(0.25 + t * 0.6, 0.0, 0.9))
 	_drive_light.light_energy = t * 6.0
 
 
