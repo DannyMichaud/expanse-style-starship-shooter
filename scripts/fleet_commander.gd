@@ -34,6 +34,7 @@ func _init(p_battle: Node, p_faction: String) -> void:
 	faction = p_faction
 	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
 	_salvo_timer = randf_range(8.0, 14.0)
+	_timer = 0.5 * faction_id   # the two fleets replan on different ticks
 
 
 func up() -> Vector3:

@@ -7,6 +7,8 @@ extends Node3D
 const G := 9.81
 const STATIONS := ["pilot", "gunner", "captain"]
 const REPLACE_DELAY := 6.0
+const THREAT_PERIOD := 0.2   # s between torpedo threat scans
+const REPAIR_PERIOD := 0.5   # s between damage-control ticks
 const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
 
 var def: Dictionary
@@ -100,6 +102,11 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	role = def.role
 	length = def.length
 	battle = p_battle
+	# Spread the periodic scans over ticks by fleet slot, so a big battle
+	# doesn't run every ship's scan on the same physics tick.
+	var phase: float = fmod(battle.ships.size() * 0.618034, 1.0)
+	_threat_timer = THREAT_PERIOD * phase
+	_repair_timer = REPAIR_PERIOD * phase
 	max_accel = def.max_g * G
 	ang_accel = def.ang_accel
 	max_ang_vel = def.max_ang_vel
@@ -411,7 +418,7 @@ func _update_translation(dt: float) -> void:
 func _update_weapons(dt: float) -> void:
 	_threat_timer -= dt
 	if _threat_timer <= 0.0:
-		_threat_timer = 0.2
+		_threat_timer += THREAT_PERIOD
 		_compute_threats()
 	for r in railguns:
 		r.update(dt)
@@ -597,8 +604,8 @@ func _update_repairs(dt: float) -> void:
 	_repair_timer -= dt
 	if _repair_timer > 0.0:
 		return
-	var step_t := 0.5
-	_repair_timer = step_t
+	var step_t := REPAIR_PERIOD
+	_repair_timer += step_t
 	if g_load > 3.5:
 		return
 	var crews: Array[CrewMember] = []
