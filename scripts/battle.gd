@@ -436,6 +436,10 @@ func _autotest_tick() -> void:
 		print("        orders: ", ", ".join(ords))
 		print("[%6.1f] dist=%.1fkm torps=%d rounds=%d fps=%d | %s" % [time, dist / 1000.0, torpedoes.size(), projectiles.pos.size(),
 			Engine.get_frames_per_second(), " | ".join(parts)])
+		print("        perf: process=%.1fms physics=%.1fms draws=%d objects=%d prims=%dk" % [
+			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0,
+			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
 	if time >= Game.autotest_seconds:
 		_autotest_finish()
 
