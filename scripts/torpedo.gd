@@ -8,7 +8,8 @@ const FUEL := 60.0
 const IGNITION := 0.8            # s of cold coast out of the tube before the drive lights
 const PLUME_LENGTH := 16.0
 const BODY_LENGTH := 5.0
-const WARM := Color(1.0, 0.86, 0.6)   # the drive's colour, seen from afar
+const WAKE_STEP := 0.08          # s between wake samples (Effects.torpedo_wake)
+const WAKE_LIFE := 1.2           # s a stretch of wake glows
 const ARM := 2.5
 const PROX := 14.0
 const BLAST_R := 32.0
@@ -39,18 +40,16 @@ var _jink := Vector3.ZERO
 var _jink_t := 0.0
 var _spoofed := false
 var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the lock
-var _glow: Sprite3D
 var _plume: MeshInstance3D
-var _streak: MeshInstance3D
-var _exhaust: MeshInstance3D
+var _wake_head: MeshInstance3D
+var _wake_drift := Vector3.ZERO   # the launching ship's velocity: the frame the wake is laid in
+var _wake_at := Vector3.ZERO      # last wake sample and its battle time (< 0: no wake being laid)
+var _wake_t := -1.0
 
 static var _body_mesh: Mesh
 static var _plume_mesh: Mesh
 static var _plume_mat: Material
-static var _glow_mat: Material
-static var _streak_mat: Material
-static var _streak_mesh: Mesh
-static var _exhaust_mesh: Mesh
+static var _wake_head_mesh: Mesh
 
 
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
@@ -64,6 +63,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	position = pos
 	prev_position = pos
 	velocity = vel
+	_wake_drift = shooter.velocity
 	if _body_mesh == null:
 		var cm := CapsuleMesh.new()
 		cm.radius = 0.55
@@ -76,9 +76,8 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 		cm.material = m
 		_body_mesh = cm
 		# As on the show: a fat golden plume, white-hot at the nozzle and
-		# cooling to orange, and from afar a warm point of light with a thin
-		# horizontal lens streak. Both fleets' torpedoes look alike; the HUD
-		# tells them apart.
+		# cooling to orange, trailing a golden wake that reads as a missile
+		# from afar. Both fleets' torpedoes look alike; the HUD tells them apart.
 		var pm := CylinderMesh.new()
 		pm.top_radius = 0.45
 		pm.bottom_radius = 2.4
@@ -95,19 +94,13 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
 		sm.set_shader_parameter("tail_mix", 1.0)
 		_plume_mat = sm
-		_glow_mat = ShipBuilder.glow_sprite_material(WARM, 2.5, true)
-		var st := ShipBuilder.glow_sprite_material(WARM, 1.0, true)
-		st.billboard_keep_scale = true
-		_streak_mat = st
-		var qm := QuadMesh.new()
-		qm.size = Vector2.ONE
-		_streak_mesh = qm
-		var em := QuadMesh.new()
-		em.size = Vector2.ONE
-		var es := ShaderMaterial.new()
-		es.shader = preload("res://shaders/torp_exhaust.gdshader")
-		em.material = es
-		_exhaust_mesh = em
+		var wm := QuadMesh.new()
+		wm.size = Vector2.ONE
+		var ws := ShaderMaterial.new()
+		ws.shader = preload("res://shaders/torp_wake_head.gdshader")
+		ws.set_shader_parameter(&"life", WAKE_LIFE)
+		wm.material = ws
+		_wake_head_mesh = wm
 	var body := MeshInstance3D.new()
 	body.mesh = _body_mesh
 	body.rotation.x = PI * 0.5
@@ -120,31 +113,16 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, PLUME_LENGTH, 1)),
 		Vector3(0, 0, BODY_LENGTH * 0.5 + PLUME_LENGTH * 0.5))
 	add_child(_plume)
-	_glow = Sprite3D.new()
-	_glow.texture = ShipBuilder.glow_texture()
-	_glow.material_override = _glow_mat
-	_glow.pixel_size = 0.00007   # a hot point on screen at any range (fixed size)
-	_glow.position = Vector3(0, 0, BODY_LENGTH * 0.5 + 0.5)
-	_glow.visible = false
-	add_child(_glow)
-	# Fixed on-screen size like the glow: a flat quad kept wide by its scale.
-	_streak = MeshInstance3D.new()
-	_streak.mesh = _streak_mesh
-	_streak.material_override = _streak_mat
-	_streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_streak.position = _glow.position
-	_streak.scale = Vector3(0.05, 0.0015, 1.0)
-	_streak.visible = false
-	add_child(_streak)
-	# The tail that makes it read as a missile from afar (sized on the GPU).
-	_exhaust = MeshInstance3D.new()
-	_exhaust.mesh = _exhaust_mesh
-	_exhaust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_exhaust.extra_cull_margin = 16384.0
-	_exhaust.position = Vector3(0, 0, BODY_LENGTH * 0.5)
-	_exhaust.visible = false
-	add_child(_exhaust)
 	_plume.visible = false
+	# The wake from its last sample up to the torpedo (placed on the GPU; the
+	# older wake is in Effects).
+	_wake_head = MeshInstance3D.new()
+	_wake_head.mesh = _wake_head_mesh
+	_wake_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_wake_head.extra_cull_margin = 16384.0
+	_wake_head.visible = false
+	_wake_head.set_instance_shader_parameter(&"drift", _wake_drift)
+	add_child(_wake_head)
 
 
 func step(dt: float) -> void:
@@ -167,15 +145,32 @@ func step(dt: float) -> void:
 		var up := Vector3.UP if absf(look.normalized().y) < 0.95 else Vector3.RIGHT
 		global_basis = Basis.looking_at(look.normalized(), up)
 	var burning := a != Vector3.ZERO
-	if burning != _glow.visible:
-		_glow.visible = burning
-		_streak.visible = burning
-		_exhaust.visible = burning
+	if burning != _plume.visible:
 		_plume.visible = burning
+	_lay_wake(burning, dt)
 	if age > ARM:
 		_check_hits()
 	if alive and age > LIFETIME:
 		kill(false)
+
+
+## Samples the wake every WAKE_STEP while the drive burns, and closes it when
+## the drive cuts. Samples are taken at the tick's start (prev_position): the
+## rendered frame lies between the tick's start and end, so a sample never
+## shows ahead of the torpedo.
+func _lay_wake(burning: bool, dt: float) -> void:
+	var t: float = battle.time - dt
+	if burning and _wake_t >= 0.0 and t - _wake_t < WAKE_STEP:
+		return
+	if _wake_t >= 0.0:
+		battle.effects.torpedo_wake(_wake_at, _wake_t, prev_position, t, _wake_drift)
+	if burning:
+		_wake_at = prev_position
+		_wake_t = t
+		_wake_head.set_instance_shader_parameter(&"tail", Vector4(_wake_at.x, _wake_at.y, _wake_at.z, _wake_t))
+	else:
+		_wake_t = -1.0
+	_wake_head.visible = burning
 
 
 func _guidance() -> Vector3:
@@ -283,5 +278,8 @@ func kill(detonated: bool) -> void:
 		return
 	alive = false
 	visible = false
+	if _wake_t >= 0.0:   # the wake up to here outlives the torpedo
+		battle.effects.torpedo_wake(_wake_at, _wake_t, position, battle.time, _wake_drift)
+		_wake_t = -1.0
 	if not detonated:
 		battle.effects.torpedo_puff(position)

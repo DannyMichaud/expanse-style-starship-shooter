@@ -27,6 +27,7 @@ const RAIL_ARC_GLOW := Color(0.42, 0.3, 0.75)
 const RAIL_LINE := Color(0.72, 0.68, 0.79)
 const RAIL_HIT_GLOW := Color(0.55, 0.79, 0.87)
 const MAX_GLITTER := 256
+const MAX_WAKE := 8192         # torpedo wake segments (Torpedo.WAKE_LIFE / WAKE_STEP per burning torpedo)
 const WARHEAD_SIZE := 60.0
 const WARHEAD_COLOR := Color(0.45, 0.65, 1.0)
 const MAX_VENTS := 48
@@ -53,6 +54,7 @@ var _scar_mesh: QuadMesh
 var _scars: Dictionary = {}      # Ship -> {"mm": MultiMesh, "next": int}
 var _hot_scars: Array = []       # [MultiMesh, index, age, seed, hole]
 var _sparks: GpuPool
+var _wakes: GpuPool
 
 
 func _ready() -> void:
@@ -105,6 +107,13 @@ func _ready() -> void:
 	glitter_mesh.size = Vector2.ONE
 	glitter_mesh.material = glitter_mat
 	_glitter = GpuPool.new(self, glitter_mesh, MAX_GLITTER)
+	var wake_mat := ShaderMaterial.new()
+	wake_mat.shader = preload("res://shaders/torp_wake.gdshader")
+	wake_mat.set_shader_parameter(&"life", Torpedo.WAKE_LIFE)
+	var wake_mesh := QuadMesh.new()
+	wake_mesh.size = Vector2.ONE
+	wake_mesh.material = wake_mat
+	_wakes = GpuPool.new(self, wake_mesh, MAX_WAKE)
 	# Lens streaks: glow quads that face the camera but keep a wide, flat
 	# scale, so they read as horizontal flares on screen.
 	_streak_mesh = QuadMesh.new()
@@ -127,6 +136,12 @@ func update_rail_trail(id: int, to: Vector3, finished: bool) -> void:
 		return
 	tr[1] = to
 	tr[3] = finished
+
+
+## Lays a stretch of torpedo wake from `a` (at battle time `ta`) to `b` (at
+## `tb`), drifting at `drift`; it fades out on the GPU over Torpedo.WAKE_LIFE.
+func torpedo_wake(a: Vector3, ta: float, b: Vector3, tb: float, drift: Vector3) -> void:
+	_wakes.cycle(Transform3D(Basis(a + drift * (tb - ta) - b, drift, Vector3.ZERO), b), Color(tb, tb - ta, 1.0, 0.0))
 
 
 ## A railgun firing: barrel flash, muzzle glow, lens streaks, a light on the
