@@ -42,6 +42,7 @@ var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the 
 var _glow: Sprite3D
 var _plume: MeshInstance3D
 var _streak: MeshInstance3D
+var _exhaust: MeshInstance3D
 
 static var _body_mesh: Mesh
 static var _plume_mesh: Mesh
@@ -49,6 +50,7 @@ static var _plume_mat: Material
 static var _glow_mat: Material
 static var _streak_mat: Material
 static var _streak_mesh: Mesh
+static var _exhaust_mesh: Mesh
 
 
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
@@ -93,13 +95,19 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
 		sm.set_shader_parameter("tail_mix", 1.0)
 		_plume_mat = sm
-		_glow_mat = ShipBuilder.glow_sprite_material(WARM, 3.0, true)
-		var st := ShipBuilder.glow_sprite_material(WARM, 1.6, true)
+		_glow_mat = ShipBuilder.glow_sprite_material(WARM, 2.5, true)
+		var st := ShipBuilder.glow_sprite_material(WARM, 1.0, true)
 		st.billboard_keep_scale = true
 		_streak_mat = st
 		var qm := QuadMesh.new()
 		qm.size = Vector2.ONE
 		_streak_mesh = qm
+		var em := QuadMesh.new()
+		em.size = Vector2.ONE
+		var es := ShaderMaterial.new()
+		es.shader = preload("res://shaders/torp_exhaust.gdshader")
+		em.material = es
+		_exhaust_mesh = em
 	var body := MeshInstance3D.new()
 	body.mesh = _body_mesh
 	body.rotation.x = PI * 0.5
@@ -115,7 +123,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_glow = Sprite3D.new()
 	_glow.texture = ShipBuilder.glow_texture()
 	_glow.material_override = _glow_mat
-	_glow.pixel_size = 0.00012   # a hot point on screen at any range (fixed size)
+	_glow.pixel_size = 0.00007   # a hot point on screen at any range (fixed size)
 	_glow.position = Vector3(0, 0, BODY_LENGTH * 0.5 + 0.5)
 	_glow.visible = false
 	add_child(_glow)
@@ -125,9 +133,17 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_streak.material_override = _streak_mat
 	_streak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_streak.position = _glow.position
-	_streak.scale = Vector3(0.1, 0.0025, 1.0)
+	_streak.scale = Vector3(0.05, 0.0015, 1.0)
 	_streak.visible = false
 	add_child(_streak)
+	# The tail that makes it read as a missile from afar (sized on the GPU).
+	_exhaust = MeshInstance3D.new()
+	_exhaust.mesh = _exhaust_mesh
+	_exhaust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_exhaust.extra_cull_margin = 16384.0
+	_exhaust.position = Vector3(0, 0, BODY_LENGTH * 0.5)
+	_exhaust.visible = false
+	add_child(_exhaust)
 	_plume.visible = false
 
 
@@ -154,6 +170,7 @@ func step(dt: float) -> void:
 	if burning != _glow.visible:
 		_glow.visible = burning
 		_streak.visible = burning
+		_exhaust.visible = burning
 		_plume.visible = burning
 	if age > ARM:
 		_check_hits()
