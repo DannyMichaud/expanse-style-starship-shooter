@@ -8,8 +8,25 @@ const MAX_ACTIVE := 400
 const MAX_SPARKS := 512          # hull-impact sparks alive at once (GPU-faded ring)
 const SPARK_LIFE := 0.25
 
-const RAIL_WAKE_TIME := 0.2      # s of a slug's flight its glowing wake spans
-const RAIL_TRAIL_LIFE := 0.5     # s a wake takes to fade once its slug is gone
+## Railguns, as on the show: violet arcs crawl along the rails while a gun
+## charges, it fires with a white barrel flash fringed violet and horizontal
+## violet lens streaks (no fireball), the slug leaves a straight lavender line
+## from the muzzle that widens as it fades, and violet lightning plays over the
+## mount for a moment. A slug passing through a hull shows only glitter along
+## its path; a pale cyan glow blooms inside a moment later.
+const RAIL_LINE_LIFE := 0.45     # s the muzzle-to-slug line takes to fade
+const RAIL_FLASH_TIME := 0.4     # s of barrel flash: white-hot for 2/3 of it, then cooling violet
+const RAIL_ARC_AFTER := 0.6      # s of lightning over the mount after a shot
+const RAIL_ARC_CHARGE := 0.8     # charge from which arcs crawl along the rails
+const RAIL_ARC_HOLD := 1.0       # s they keep crawling once the gun is fully charged
+const RAIL_ARC_RANGE := 300.0    # arcs are drawn within this many barrel lengths of the camera
+const RAIL_HIT_DELAY := 0.2      # s before the glow inside a holed hull blooms
+const RAIL_VIOLET := Color(0.59, 0.45, 0.78)
+const RAIL_ARC_CORE := Color(0.91, 0.89, 1.0)
+const RAIL_ARC_GLOW := Color(0.42, 0.3, 0.75)
+const RAIL_LINE := Color(0.72, 0.68, 0.79)
+const RAIL_HIT_GLOW := Color(0.55, 0.79, 0.87)
+const MAX_GLITTER := 256
 const TORP_TRAIL_POINTS := 14    # torpedo exhaust wake samples (Torpedo.TRAIL_STEP apart)
 const MAX_VENTS := 48
 const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
@@ -22,7 +39,12 @@ var _items: Array = []   # [node, age, duration, kind, data]
 var _sphere: SphereMesh
 var _debris_meshes: Dictionary = {}
 var _trail_mesh: ImmediateMesh
-var _rail_trails: Dictionary = {}  # id -> [from, head, age since finished, finished, wake length]
+var _trail_open := false         # _trail_mesh has a surface begun this frame
+var _rail_trails: Dictionary = {}  # id -> [muzzle, head, age, finished]
+var _rail_flashes: Array = []      # [Railgun, age]: barrel flashes, drawn along the live barrel
+var _arc_guns: Dictionary = {}     # Railgun -> Vector2(battle time its charge arcs, after-shot lightning end)
+var _glitter: GpuPool
+var _streak_mesh: QuadMesh
 var _next_trail_id := 0
 var _vents: Array = []           # [CPUParticles3D, time_left]
 var _vent_mesh: QuadMesh
@@ -75,22 +97,118 @@ func _ready() -> void:
 	spark_mesh.size = Vector2.ONE
 	spark_mesh.material = spark_mat
 	_sparks = GpuPool.new(self, spark_mesh, MAX_SPARKS)
+	var glitter_mat := spark_mat.duplicate() as ShaderMaterial
+	glitter_mat.set_shader_parameter(&"color", Vector3(0.85, 0.95, 1.0))
+	glitter_mat.set_shader_parameter(&"peak", 6.0)
+	var glitter_mesh := QuadMesh.new()
+	glitter_mesh.size = Vector2.ONE
+	glitter_mesh.material = glitter_mat
+	_glitter = GpuPool.new(self, glitter_mesh, MAX_GLITTER)
+	# Lens streaks: glow quads that face the camera but keep a wide, flat
+	# scale, so they read as horizontal flares on screen.
+	_streak_mesh = QuadMesh.new()
+	_streak_mesh.size = Vector2.ONE
 
 
-## Starts the wake of a railgun slug fired from `from` at `speed` m/s;
-## returns its id for update_rail_trail().
-func rail_trail(from: Vector3, speed: float) -> int:
+## Starts the line of a railgun slug fired from `from`; returns its id for
+## update_rail_trail().
+func rail_trail(from: Vector3) -> int:
 	_next_trail_id += 1
-	_rail_trails[_next_trail_id] = [from, from, 0.0, false, speed * RAIL_WAKE_TIME]
+	_rail_trails[_next_trail_id] = [from, from, 0.0, false]
 	return _next_trail_id
 
 
+## Moves a slug line's head to `to`; a `finished` line keeps its head where
+## the slug stopped. Lines fade on their own, so later updates are ignored.
 func update_rail_trail(id: int, to: Vector3, finished: bool) -> void:
 	var tr: Array = _rail_trails.get(id, [])
 	if tr.is_empty() or tr[3]:
 		return
 	tr[1] = to
 	tr[3] = finished
+
+
+## A railgun firing: barrel flash, muzzle glow, lens streaks, a light on the
+## hull and lightning over the mount afterwards.
+func rail_fire(rg: Railgun) -> void:
+	_rail_flashes.append([rg, 0.0])
+	_arc_guns[rg] = Vector2(-1.0, battle.time + RAIL_ARC_AFTER)
+	if _items.size() > MAX_ACTIVE:
+		return
+	# Riding on the ship, so the flash stays on the muzzle while it flies on.
+	var mp := rg.ship.to_local(rg.muzzle_world())
+	var size := rg.barrel_length()
+	var glow := Sprite3D.new()
+	glow.texture = ShipBuilder.glow_texture()
+	glow.material_override = ShipBuilder.glow_sprite_material(RAIL_ARC_CORE, 3.0)
+	glow.pixel_size = size * 0.3 / 128.0
+	glow.position = mp
+	rg.ship.add_child(glow)
+	var l := OmniLight3D.new()
+	l.light_color = RAIL_ARC_CORE
+	l.omni_range = size * 12.0
+	l.light_energy = 6.0
+	glow.add_child(l)
+	_items.append([glow, 0.0, RAIL_FLASH_TIME, "fade", {"mat": glow.material_override, "color": RAIL_ARC_CORE, "light": l}])
+	_lens_streak(rg.ship, mp, size * 4.0, size * 0.03, RAIL_VIOLET, RAIL_FLASH_TIME * 0.4)
+	_lens_streak(rg.ship, mp, size * 2.5, size * 0.02, RAIL_ARC_CORE, RAIL_FLASH_TIME * 0.25)
+
+
+## Keeps arcs crawling along a railgun's rails (call while it tops up its
+## charge); they die down RAIL_ARC_HOLD after the last call.
+func rail_charging(rg: Railgun) -> void:
+	var v: Vector2 = _arc_guns.get(rg, Vector2(-1.0, -1.0))
+	v.x = battle.time + RAIL_ARC_HOLD
+	_arc_guns[rg] = v
+
+
+## A slug striking `ship` (`hit` from Ship.hit_test). One that punches
+## through leaves glitter along its line through the hull and, a moment
+## later, a pale cyan glow blooming through the holes; one stopped by the
+## armor just glitters where it struck.
+func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
+	var entry: Vector3 = hit.point
+	var xf := ship.global_transform
+	var speck := clampf(ship.length * 0.012, 1.5, 6.0)
+	if not penetrated:
+		for k in 3:
+			_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(1.0, 2.5)), xf * entry),
+				Color(battle.time, 0.3, 0.0, 0.0))
+		return
+	var dir: Vector3 = hit.dir
+	var far := entry + dir * ship.radius * 2.0
+	var ex: Dictionary = ship.hull_tri.intersect_segment(far, entry)
+	var exit: Vector3 = ex.position if not ex.is_empty() else entry + dir * minf(ship.length * 0.3, 20.0)
+	for k in 14:
+		var p := entry.lerp(exit, randf()) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * speck
+		_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(0.8, 2.0)), xf * p),
+			Color(battle.time, randf_range(0.15, 0.4), 0.0, 0.0))
+	# The glow shows through the entry and exit holes.
+	var size := clampf(ship.length * 0.2, 8.0, 50.0)
+	for p: Vector3 in [entry - dir * speck, exit + dir * speck]:
+		if _items.size() > MAX_ACTIVE:
+			return
+		var glow := Sprite3D.new()
+		glow.texture = ShipBuilder.glow_texture()
+		glow.material_override = ShipBuilder.glow_sprite_material(RAIL_HIT_GLOW, 0.0)
+		glow.position = p
+		ship.add_child(glow)
+		_items.append([glow, 0.0, RAIL_HIT_DELAY + 0.6, "rail_glow", {"mat": glow.material_override, "size": size}])
+
+
+## A flat glow across the screen through `pos`, local to `parent`
+## (anamorphic lens flare).
+func _lens_streak(parent: Node3D, pos: Vector3, w: float, h: float, color: Color, duration: float) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _streak_mesh
+	var m := ShipBuilder.glow_sprite_material(color, 2.0)
+	m.billboard_keep_scale = true
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = pos
+	mi.scale = Vector3(w, h, 1.0)
+	parent.add_child(mi)
+	_items.append([mi, 0.0, duration, "fade", {"mat": m, "color": color}])
 
 
 ## Atmosphere venting from a hull breach at a ship-local point.
@@ -343,42 +461,32 @@ func _step_vents(dt: float) -> void:
 ## Camera-facing ribbons for railgun shots and torpedo drive trails.
 func _draw_trails(dt: float) -> void:
 	_trail_mesh.clear_surfaces()
+	_trail_open = false
+	# Effects age whether or not there is a camera to draw them for.
 	var cam := get_viewport().get_camera_3d()
-	if cam == null:
-		return
-	var cp := cam.global_position
-	var started := false
-	# Railgun wakes: a short glowing streak behind the slug, bright at the
-	# slug and fading to nothing behind it; it fades out once the slug is gone.
+	var draw := cam != null
+	var cp := cam.global_position if draw else Vector3.ZERO
+	# Railgun lines: muzzle to slug, dimming evenly and widening as they fade.
 	for id in _rail_trails.keys():
 		var tr: Array = _rail_trails[id]
-		if tr[3]:
-			tr[2] += dt
-		if tr[2] > RAIL_TRAIL_LIFE:
+		tr[2] += dt
+		var t: float = tr[2] / RAIL_LINE_LIFE
+		if t >= 1.0:
 			_rail_trails.erase(id)
 			continue
-		var head: Vector3 = tr[1]
-		var path: Vector3 = head - tr[0]
-		var plen := path.length()
-		if plen < 1.0:
+		if not draw or tr[0].distance_squared_to(tr[1]) < 1.0:
 			continue
-		var a: float = 1.0 - tr[2] / RAIL_TRAIL_LIFE
-		if not started:
-			_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-			started = true
-		var tail := head - path * (minf(plen, tr[4]) / plen)
-		_ribbon(tail, head, cp, 0.0012, 0.6, Color(0.55, 0.75, 1.0, 0.0), Color(0.8, 0.9, 1.0, 0.9 * a * a))
+		var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
+		_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
+	_draw_rail_guns(dt, cp, draw)
 	# Torpedo exhaust wakes: a short, faint streak of the last moments of the
 	# drive's path (no smoke in vacuum; the plume itself is on the torpedo).
-	if battle != null:
+	if draw and battle != null:
 		for t in battle.torpedoes:
 			var tp: Torpedo = t
 			var pts: PackedVector3Array = tp.trail
 			if pts.size() < 2:
 				continue
-			if not started:
-				_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-				started = true
 			var col := Color(0.6, 0.75, 1.0)
 			var n := pts.size()
 			for k in range(n - 1):
@@ -386,14 +494,93 @@ func _draw_trails(dt: float) -> void:
 				var a1 := float(k + 1) / float(n)
 				_ribbon(pts[k], pts[k + 1], cp, 0.0006, 0.2, Color(col, a0 * a0 * 0.35), Color(col, a1 * a1 * 0.35))
 			_ribbon(pts[n - 1], tp.global_position, cp, 0.0006, 0.2, Color(col, 0.35), Color(col, 0.4))
-	if started:
+	if _trail_open:
 		_trail_mesh.surface_end()
+
+
+## Barrel flashes along the live barrel (a gun keeps moving with its ship),
+## arcs crawling along charged rails and lightning over just-fired mounts.
+func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
+	var i := 0
+	while i < _rail_flashes.size():
+		var fl: Array = _rail_flashes[i]
+		fl[1] += dt
+		var rg: Railgun = fl[0]
+		var t: float = fl[1] / RAIL_FLASH_TIME
+		if t >= 1.0 or not rg.ship.alive:
+			_rail_flashes.remove_at(i)
+			continue
+		i += 1
+		if not draw:
+			continue
+		var mp := rg.muzzle_world()
+		var back := mp - rg.world_dir() * rg.barrel_length()
+		# White-hot for the first 2/3, then cooling to violet.
+		var hot := clampf(1.5 - t * 1.5, 0.0, 1.0)
+		var fade := 1.0 - t
+		var core := RAIL_VIOLET.lerp(Color.WHITE, hot)
+		var len := rg.barrel_length()
+		var lift := (cp - mp).normalized() * len * 0.08   # in front of the barrel mesh
+		_ribbon(back + lift, mp + lift, cp, 0.001, len * 0.1, Color(RAIL_VIOLET, fade * 0.7), Color(RAIL_VIOLET, fade * 0.7))
+		_ribbon(back + lift, mp + lift, cp, 0.0004, len * 0.035, Color(core, fade), Color(core, fade))
+	var now: float = battle.time
+	for g in _arc_guns.keys():
+		var rg: Railgun = g
+		var until: Vector2 = _arc_guns[g]
+		var charged := now < until.x and rg.charge >= RAIL_ARC_CHARGE
+		if not charged and now >= until.y or not rg.operational():
+			_arc_guns.erase(g)
+			continue
+		if not draw:
+			continue
+		var mp := rg.muzzle_world()
+		var len := rg.barrel_length()
+		if mp.distance_squared_to(cp) > len * len * RAIL_ARC_RANGE * RAIL_ARC_RANGE:
+			continue
+		var dir := rg.world_dir()
+		var w := len * 0.012
+		# Arcs run along the rails, lifted toward the camera so the barrel
+		# mesh doesn't hide them.
+		var base := mp + (cp - mp).normalized() * len * 0.08
+		if charged:
+			# One to three arcs crawl along the channel between the rails,
+			# more of them as the charge tops up.
+			var n := 1 + int(randf() * 3.0 * (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE))
+			for k in n:
+				var s0 := randf_range(0.2, 1.0)
+				var s1 := maxf(0.0, s0 - randf_range(0.2, 0.5))
+				_arc(base - dir * len * s0, base - dir * len * s1, cp, len * 0.02, w)
+		if now < until.y:
+			# Lightning tendrils off the mount, reaching up to its size again.
+			for k in 3:
+				var out := (dir * randf_range(-0.2, 0.6) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()).normalized()
+				_arc(base - dir * len * randf() * 0.5, base + out * len * randf_range(0.3, 1.0), cp, len * 0.04, w)
+
+
+## One jagged electrical arc from `a` to `b`, re-drawn at random every frame
+## so it flickers: a thin near-white core (`w` wide up close) in a violet glow.
+func _arc(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float) -> void:
+	var seg := b - a
+	var side := seg.cross(a - cp).normalized()
+	var up := side.cross(seg).normalized()
+	var prev := a
+	for k in range(1, 11):
+		var f := k / 10.0
+		var p := a + seg * f
+		if k < 10:
+			p += (side * randfn(0, 1) + up * randfn(0, 0.5)) * jag
+		_ribbon(prev, p, cp, 0.0006, w * 3.0, Color(RAIL_ARC_GLOW, 0.7), Color(RAIL_ARC_GLOW, 0.7))
+		_ribbon(prev, p, cp, 0.0002, w * 0.7, Color(RAIL_ARC_CORE, 0.7), Color(RAIL_ARC_CORE, 0.7))
+		prev = p
 
 
 func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color, depth := 0) -> void:
 	var seg := b - a
 	if seg.length_squared() < 1e-6:
 		return
+	if not _trail_open:
+		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_trail_open = true
 	# Width is set per endpoint from camera distance, so a long segment passing
 	# near the camera would inherit the far end's width. Split until each piece
 	# is short relative to its distance from the camera.
@@ -471,6 +658,14 @@ func step(dt: float) -> void:
 				fm.albedo_color = Color(ff, ff * 0.9, ff * 0.8, 1.0)
 				if data.light:
 					data.light.light_energy = 8.0 * fade
+			"rail_glow":
+				# Dark while the slug's energy spreads, then a quick bloom that fades.
+				var at: float = it[1] - RAIL_HIT_DELAY
+				var m: StandardMaterial3D = data.mat
+				var g: float = 0.0 if at < 0.0 else minf(at / 0.08, 1.0) * (1.0 - at / (it[2] - RAIL_HIT_DELAY))
+				m.albedo_color = Color(RAIL_HIT_GLOW.r * g * 4.0, RAIL_HIT_GLOW.g * g * 4.0, RAIL_HIT_GLOW.b * g * 4.0, 1.0)
+				var sp := node as Sprite3D
+				sp.pixel_size = float(data.size) * (0.5 + 0.5 * clampf(at * 3.0, 0.0, 1.0)) / 128.0
 			"fade":
 				var m: StandardMaterial3D = data.mat
 				var c: Color = data.color

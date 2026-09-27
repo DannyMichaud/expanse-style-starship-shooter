@@ -44,6 +44,10 @@ func pose(aim_local: Vector3) -> void:
 	pitch.basis = Basis(Vector3.RIGHT, atan2(dm.y, Vector2(dm.x, dm.z).length()))
 
 
+func barrel_length() -> float:
+	return _barrel
+
+
 func muzzle_world() -> Vector3:
 	return pitch.global_transform * muzzle
 

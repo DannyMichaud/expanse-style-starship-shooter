@@ -67,12 +67,20 @@ func update(dt: float) -> void:
 	var gf := ship.station_factor("gunner")
 	if p > 0.0 and gf > 0.0 and charge < 1.0:
 		charge = minf(1.0, charge + dt / reload * p * module.efficiency() * (0.5 + 0.5 * gf))
+		if charge >= Effects.RAIL_ARC_CHARGE:
+			ship.battle.effects.rail_charging(self)
 	if kind == "turret" and not slew_locked():
 		var desired := -_mount_basis.z
 		if cmd_dir != Vector3.ZERO:
 			desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * cmd_dir, normal, TURRET_ARC_COS)
 		aim_local = Ballistics.rotate_toward(aim_local, desired, TURRET_TRAVERSE * module.efficiency() * dt)
 		_rig.pose(aim_local)
+
+
+## Length of the gun's rails: the turret barrel, or the run of the keel
+## behind a keel gun's muzzle.
+func barrel_length() -> float:
+	return _rig.barrel_length() if _rig else ship.length * 0.08
 
 
 func world_dir() -> Vector3:
@@ -118,7 +126,7 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 	dir = Ballistics.perturb(dir, sigma)
 	var mp := muzzle_world()
 	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg)
-	ship.battle.effects.muzzle_flash(mp, dir, ship.length * (0.08 if kind == "keel" else 0.05), Color(0.6, 0.8, 1.0))
+	ship.battle.effects.rail_fire(self)
 	ship.battle.play_sound("railgun", mp, ship.is_player)
 	if ship.is_player:
 		ship.battle.controller.add_shake(0.25)

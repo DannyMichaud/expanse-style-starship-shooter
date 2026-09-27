@@ -56,8 +56,14 @@ func setup(p_battle: Node) -> void:
 	# PDC tracers stay near the glow threshold: a burst reads as a dashed line
 	# (as on the show) and only dense crossfire blooms.
 	_tracers[KIND_PDC] = GpuPool.new(self, _tracer_mesh(Color(1.0, 0.78, 0.45), 1.2, 0.25, 0.0009, 12.0, 0.005), MAX_PDC_VIS)
-	# Slugs: a compact white-hot head; Effects draws the fading wake behind.
-	_tracers[KIND_RAIL] = GpuPool.new(self, _tracer_mesh(Color(0.75, 0.88, 1.0), 6.0, 0.8, 0.0015, 40.0, 0.015), MAX_RAIL_VIS)
+	# Slugs: a cyan-white teardrop in a violet halo; Effects draws the line
+	# from the muzzle.
+	var slug_mat := ShaderMaterial.new()
+	slug_mat.shader = preload("res://shaders/rail_slug.gdshader")
+	var slug_mesh := QuadMesh.new()
+	slug_mesh.size = Vector2.ONE
+	slug_mesh.material = slug_mat
+	_tracers[KIND_RAIL] = GpuPool.new(self, slug_mesh, MAX_RAIL_VIS)
 
 
 ## Unit box drawn as a tracer streak by shaders/tracer.gdshader.
@@ -82,7 +88,7 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
 	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
-	trail[trail.size() - 1] = battle.effects.rail_trail(p, v.length())
+	trail[trail.size() - 1] = battle.effects.rail_trail(p)
 	stats.rail_fired += 1
 
 
@@ -201,8 +207,9 @@ func step(dt: float) -> void:
 							battle.effects.vent(o, h.point, h.normal)
 						battle.effects.impact_scar(o, h.point, h.dir, h.normal, h.box,
 							clampf(o.length * 0.03, 2.0, 9.0) * (1.0 if penetrated else 0.7), 1.0 if penetrated else 0.0)
-						battle.effects.explosion(wp, maxf(6.0, o.length * 0.06), Color(0.8, 0.9, 1.0), true, 0.6)
-						battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
+						battle.effects.rail_hit(o, h, penetrated)
+						if penetrated:
+							battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
 						battle.on_kinetic_hit(o, shooter, rep, true)
 					else:
 						var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)
