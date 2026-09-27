@@ -10,6 +10,7 @@ const REPLACE_DELAY := 6.0
 const THREAT_PERIOD := 0.2   # s between torpedo threat scans
 const REVEAL_TIME := 10.0    # s a stealth ship stays tracked after firing or being hit
 const REVEAL_PDC := 3.0      # s after a PDC burst (short, low-signature fire)
+const PDC_AIM_HOLD := 1.5    # s the PDCs hold one aim point on a hull before re-picking
 const REPAIR_PERIOD := 0.5   # s between damage-control ticks
 const RAY_MISS := Vector2(-1, -1)
 ## Plating shot away per unit of hit damage, spread over the hit hull box's
@@ -95,6 +96,7 @@ var threats: Array = []          # [[priority, Torpedo], ...] sorted
 var pdc_assign: Dictionary = {}
 var incoming := 0
 var close_enemies: Array = []    # enemies near PDC range as of the last threat scan
+var _pdc_aims: Dictionary = {}   # target Ship -> [local point, what's there, whether it worked, re-pick time]
 var max_g_stress := 0.0          # worst g-stress among living crew, as of the last crew update
 var _threat_timer := 0.0
 var _repair_timer := 0.0
@@ -381,6 +383,28 @@ func functional_pdc_count() -> int:
 		if p.module.functional() and p.ammo > 0:
 			n += 1
 	return n
+
+
+## Where this ship's PDCs rake `target` (world): one weak point for every
+## mount, so their fire concentrates, re-picked every PDC_AIM_HOLD s or as
+## soon as what's there is knocked out.
+func pdc_aim(target: Ship) -> Vector3:
+	var e: Array = _pdc_aims.get(target, [])
+	if e.is_empty() or battle.time >= e[3] or _still_working(e[1]) != e[2]:
+		if _pdc_aims.size() >= 8:
+			_pdc_aims.clear()   # drop stale targets
+		var wp := DamageModel.weak_point(target, target.global_transform.affine_inverse() * position, PDC.PEN)
+		e = [wp[0], wp[1], _still_working(wp[1]), battle.time + PDC_AIM_HOLD]
+		_pdc_aims[target] = e
+	return target.global_transform * e[0]
+
+
+static func _still_working(what: Variant) -> bool:
+	if what is ShipModule:
+		return what.functional()
+	if what is CrewMember:
+		return what.capable()
+	return false
 
 
 func time() -> float:

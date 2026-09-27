@@ -19,7 +19,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 - **Out of the fight or blown apart.** A ship is put out of action when its crew is down, its reactor is lost with no way to restart it, or no weapon it has works or could be repaired. It is destroyed outright only when its reactor loses containment or a torpedo magazine cooks off with a big enough load.
 - **Weapons:**
   - Keel-mounted and turreted railguns.
-  - PDCs that engage torpedoes first and ships second.
+  - PDCs that engage torpedoes first and ships second. Against a hull, a ship's mounts rake one weak point together: the most valuable component or crew they can still punch through to (magazines first, then weapons, drive and CIC). They move on once it is knocked out.
   - Torpedoes with 40 g drives, terminal jinking and proximity fuses.
   - ECM: a ship's jamming can break an incoming torpedo's lock, leaving it coasting for a few seconds before it reacquires. Strength depends on the class, the sensor array, the tactical station and reactor power. Seekers burn through inside 1.5 km.
 - **Fleet AI** runs at two levels:

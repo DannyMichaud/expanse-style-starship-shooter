@@ -1,7 +1,8 @@
 class_name PDC
 extends RefCounted
 ## Point-defense cannon: automatic turret that engages incoming torpedoes by
-## threat priority, and enemy ships at close range when set offensive.
+## threat priority, and enemy ships at close range when set offensive, raking
+## the weak point its ship picks on the target's hull (Ship.pdc_aim).
 
 const ARC_COS := -0.2
 const TRAVERSE := 3.2            # rad/s
@@ -90,8 +91,9 @@ func _update_gun(dt: float) -> void:
 		dist = mp.distance_to(target_torp.position)
 		in_range = dist < RANGE_TORP
 	elif has_ship:
-		want = Ballistics.lead_dir(mp, ship.velocity, target_ship.position, target_ship.velocity, target_ship.accel, MUZZLE)
-		dist = mp.distance_to(target_ship.position)
+		var ap := ship.pdc_aim(target_ship)
+		want = Ballistics.lead_dir(mp, ship.velocity, ap, target_ship.velocity, target_ship.accel, MUZZLE)
+		dist = mp.distance_to(ap)
 		in_range = dist < RANGE_SHIP
 	var desired := -_mount_basis.z
 	if want != Vector3.ZERO:
