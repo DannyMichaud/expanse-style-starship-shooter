@@ -29,7 +29,8 @@ void fragment() {
 	ALPHA = clamp(scorch * 0.95 + hole, 0.0, 1.0);
 	// Fresh breaches glow at the torn rim and cool through orange to dark.
 	float heat = custom.x;
-	float rim = exp(-pow((r - hole_r - 0.08) / 0.18, 2.0)) * (0.35 + 0.65 * custom.z);
+	float rd = (r - hole_r - 0.08) / 0.18;   // not pow(): NaN for a negative base
+	float rim = exp(-rd * rd) * (0.35 + 0.65 * custom.z);
 	vec3 hot = mix(vec3(1.0, 0.25, 0.05), vec3(1.0, 0.75, 0.4), heat);
 	EMISSION = hot * rim * heat * heat * 6.0;
 }

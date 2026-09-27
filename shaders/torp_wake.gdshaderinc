@@ -34,8 +34,10 @@ vec3 wake_vertex(vec3 a, float age_a, vec3 b, float age_b, vec2 corner, vec3 cam
 }
 
 void fragment() {
-	float core = 1.0 - abs(across);
-	float fresh = 1.0 - wake_age;
+	// Clamped: interpolation can overshoot the vertex values by an ulp, and
+	// pow() of a negative is NaN, which the glow blooms into a white disc.
+	float core = clamp(1.0 - abs(across), 0.0, 1.0);
+	float fresh = clamp(1.0 - wake_age, 0.0, 1.0);
 	vec3 col = mix(cool, hot, fresh * fresh * fresh * core);
 	ALBEDO = col * (energy * pow(fresh, 1.6) * core * core);
 	ALPHA = 1.0;
