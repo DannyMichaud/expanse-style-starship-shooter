@@ -12,6 +12,10 @@ const REVEAL_TIME := 10.0    # s a stealth ship stays tracked after firing or be
 const REVEAL_PDC := 3.0      # s after a PDC burst (short, low-signature fire)
 const REPAIR_PERIOD := 0.5   # s between damage-control ticks
 const RAY_MISS := Vector2(-1, -1)
+## Plating shot away per unit of hit damage, spread over the hit hull box's
+## surface (m²): sustained PDC fire strips a small hull's armor off one side
+## in a few hundred hits, a battleship's broad plates hardly notice.
+const ARMOR_WEAR := 160.0
 const COOK_OFF_CHANCE := 0.25     # a destroyed magazine's torpedoes lighting off
 const MAGAZINE_DETONATION := 4   # torpedoes cooking off at once that destroy the ship
 ## How much each kind of component counts toward condition().
@@ -55,6 +59,8 @@ var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
 var hull_bounds := AABB()   # union of hull_boxes: rejects most hit tests in one slab test
+var armor_wear := PackedFloat32Array()   # per hull box: mm of plating shot away
+var _wear_per_dmg := PackedFloat32Array()  # per hull box: mm worn per unit hit damage
 var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire
 
 # --- Components
@@ -138,6 +144,12 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	var geo := ShipBuilder.get_geometry(def)
 	hull_boxes = geo.hull_boxes
 	hull_bounds = geo.hull_bounds
+	armor_wear.resize(hull_boxes.size())
+	armor_wear.fill(0.0)
+	_wear_per_dmg.resize(hull_boxes.size())
+	for i in hull_boxes.size():
+		var s := hull_boxes[i].size
+		_wear_per_dmg[i] = ARMOR_WEAR / maxf(2.0 * (s.x * s.y + s.y * s.z + s.z * s.x), 1.0)
 	radius = geo.radius
 	hull_mesh = MeshInstance3D.new()
 	hull_mesh.mesh = geo.mesh
@@ -318,6 +330,16 @@ func has_weapons() -> bool:
 		if p.module.functional() and p.ammo > 0:
 			return true
 	return false
+
+
+## Armor left on hull box `i` (mm).
+func plate(i: int) -> float:
+	return maxf(0.0, armor - armor_wear[i])
+
+
+## A hit on hull box `i` shoots away some of its plating.
+func wear_armor(i: int, dmg: float) -> void:
+	armor_wear[i] = minf(armor, armor_wear[i] + dmg * _wear_per_dmg[i])
 
 
 ## Fleet strength / threat estimate used by the AI.
@@ -757,16 +779,17 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	if u.x < 0.0 or u.x > seg_len:
 		return {}
 	var best_t := INF
-	var best_b := AABB()
-	for b in hull_boxes:
-		var r := ray_aabb(la, dir, b)
+	var best_i := -1
+	for i in hull_boxes.size():
+		var r := ray_aabb(la, dir, hull_boxes[i])
 		if r.x >= 0.0 and r.x <= seg_len and r.x < best_t:
 			best_t = r.x
-			best_b = b
-	if best_t == INF:
+			best_i = i
+	if best_i < 0:
 		return {}
+	var best_b := hull_boxes[best_i]
 	var point := la + dir * best_t
-	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t / seg_len, "box": best_b}
+	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t / seg_len, "box": best_b, "box_i": best_i}
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].

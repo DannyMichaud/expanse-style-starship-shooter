@@ -19,8 +19,12 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 	var dir: Vector3 = hit.dir
 	var n: Vector3 = hit.normal
 	var cos_i := absf(dir.dot(n))
-	var eff_armor := ship.armor / maxf(cos_i, 0.25)
-	if cos_i < 0.17 and pen < ship.armor * 6.0:
+	# Every hit chips the plating it strikes, so a hull raked long enough on
+	# one side lets everything through there.
+	var plate: float = ship.plate(hit.box_i)
+	ship.wear_armor(hit.box_i, dmg)
+	var eff_armor := plate / maxf(cos_i, 0.25)
+	if cos_i < 0.17 and pen < plate * 6.0:
 		report.append("Ricochet")
 		return report
 	if pen <= eff_armor:
@@ -47,11 +51,16 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			break
 		if it[1] == 0:
 			var m: ShipModule = it[2]
+			if remaining < m.shielding:
+				ship.damage_module(m, dmg * ShipModule.SHIELDED_DAMAGE, source, report)
+				break
+			remaining -= m.shielding
 			# A slug punches a hole: devastating to a small component, a
 			# wound to a huge one.
 			var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
 			ship.damage_module(m, dmg * PATH_DAMAGE * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
-			remaining -= m.density * it[3]
+			# Shot-up compartments stop less: sustained fire works its way in.
+			remaining -= m.density * it[3] * (0.25 + 0.75 * m.frac())
 		else:
 			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)
 			remaining -= 5.0

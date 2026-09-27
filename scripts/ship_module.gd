@@ -12,6 +12,12 @@ extends RefCounted
 
 const RESTORE_FRAC := 0.15  # a destroyed module stays offline until repaired this far
 const WRECK_OVERKILL := 1.0  # damage past zero, in max hp, that wrecks a module for good
+## type -> mm-equivalent of shielding inside the hull around the component
+## (reactor containment and radiation shielding, armored magazines, the
+## armored core around the CIC): a round with less penetration left when it
+## gets there only scars it. Railgun slugs go straight through.
+const SHIELDING := {"reactor": 150.0, "magazine": 60.0, "cic": 40.0}
+const SHIELDED_DAMAGE := 0.15  # fraction of a stopped round's damage that still lands
 ## type -> [repair speed, fraction of max hp repair can restore after a loss]
 const REPAIR := {
 	"reactor": [0.6, 0.5], "drive": [0.6, 0.5], "rcs": [1.5, 0.8], "cic": [0.8, 0.6],
@@ -27,6 +33,7 @@ var max_hp: float
 var hp: float
 var external: bool
 var density: float
+var shielding: float
 var explosive: bool
 var losses := 0          # times destroyed
 var overkill := 0.0      # damage taken past zero hp since the last loss
@@ -44,6 +51,7 @@ func _init(d: Dictionary) -> void:
 	hp = max_hp
 	external = d.external
 	density = d.density
+	shielding = SHIELDING.get(type, 0.0)
 	explosive = d.explosive
 
 
