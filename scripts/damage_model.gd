@@ -4,35 +4,31 @@ extends RefCounted
 ## penetration with incidence angle, a penetrator path through modules and
 ## crew, spall cones, and blast falloff. Returns short hit-report strings.
 ##
+## Ships have no hull hit points: damage lands only on components and crew.
 ## A slug that gets through the armor punches clean through the ship, as in
-## The Expanse: the hole itself costs the hull little; what kills is whatever
-## lies on its line (reactor, drive, magazines, crew). Warheads wreck hulls.
+## The Expanse, and what counts is whatever lies on its line (reactor, drive,
+## magazines, crew); a warhead wrecks everything around where it goes off.
 
-const HOLE_STRUCTURE := 0.2    # hull damage of a clean penetration, per unit slug damage
 const PATH_DAMAGE := 1.5       # damage to modules on the slug's line, per unit slug damage
 
 ## Kinetic penetrator. `hit` comes from Ship.hit_test (local point/dir/normal).
 static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n: int, spall_len: float,
 		spall_dmg: float, source: Ship) -> Array:
 	var report: Array = []
-	var sdmg := dmg * size_factor(ship, 50.0)
 	var p: Vector3 = hit.point
 	var dir: Vector3 = hit.dir
 	var n: Vector3 = hit.normal
 	var cos_i := absf(dir.dot(n))
 	var eff_armor := ship.armor / maxf(cos_i, 0.25)
 	if cos_i < 0.17 and pen < ship.armor * 6.0:
-		ship.damage_structure(sdmg * 0.05, source)
 		report.append("Ricochet")
 		return report
 	if pen <= eff_armor:
-		ship.damage_structure(sdmg * 0.12, source)
 		_surface(ship, p, maxf(2.0, ship.length * 0.02), dmg * 0.5, source, report)
 		if report.is_empty():
 			report.append("Non-penetration")
 		return report
 	var remaining := pen - eff_armor
-	ship.damage_structure(sdmg * HOLE_STRUCTURE, source)
 	_surface(ship, p, 1.5 + ship.length * 0.005, dmg * 0.4, source, report)
 	var items: Array = []
 	for m in ship.modules:
@@ -69,7 +65,6 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 ## Explosion centered at a ship-local point.
 static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship) -> Array:
 	var report: Array = []
-	ship.damage_structure(dmg * 0.7 * size_factor(ship, radius * 2.0), source)
 	var shield := clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
 	for m in ship.modules:
 		var d := Ship.aabb_distance(m.aabb, local_p)
@@ -84,12 +79,6 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 			var f := 1.0 - d / radius
 			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report)
 	return report
-
-
-## Structural damage scales down on hulls much larger than the damage zone:
-## a warhead that guts a frigate only holes a battleship.
-static func size_factor(ship: Ship, zone: float) -> float:
-	return clampf(sqrt(zone / ship.length), 0.3, 1.0)
 
 
 static func _surface(ship: Ship, p: Vector3, r: float, dmg: float, source: Ship, report: Array) -> void:

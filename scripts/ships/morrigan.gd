@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Mass-produced Martian patrol destroyer: part torpedo boat, part frigate. Keel railgun, heavy torpedo sponsons and a dense PDC screen."
 	d.names = ["MCRN Hyperion", "MCRN Kittur", "MCRN Scipio Africanus", "MCRN Barkeith", "MCRN Iapetus", "MCRN Deimos"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.3, "max_ang_vel": 0.5, "rcs_g": 0.4, "armor": 55.0,
-		"structure": 2800.0, "torpedoes": 20, "mass_t": 22000.0, "ecm": 0.7})
+		"torpedoes": 20, "mass_t": 22000.0, "ecm": 0.7})
 	# Long flat-sided hull with a raked chisel bow (the deck leads, the keel
 	# trails), a raised aft superstructure and a drum-shrouded drive.
 	var ch := 0.2

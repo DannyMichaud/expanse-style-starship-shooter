@@ -417,6 +417,12 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 		effects.wreck_chunks(s, 5)
 		s.visible = false
 		log_event("%s destroyed — reactor breach%s" % [s.ship_name, by], 3, s)
+	elif kind == "magazine":
+		effects.explosion(s.global_position, s.length * 1.0, Color(1.0, 0.7, 0.4), true, 2.6)
+		effects.wreck_chunks(s, 5)
+		effects.debris(s.global_position, s.velocity, 24, s.length * 0.03, s.def.livery)
+		s.visible = false
+		log_event("%s destroyed — magazine detonation%s" % [s.ship_name, by], 3, s)
 	else:
 		effects.explosion(s.global_position, s.length * 0.7, Color(1.0, 0.65, 0.35), true, 2.2)
 		effects.wreck_chunks(s, 3)
@@ -429,11 +435,12 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 		hud.player_down("YOUR SHIP HAS BEEN DESTROYED")
 
 
-func on_ship_out(s: Ship, source: Ship, _reason: String) -> void:
+func on_ship_out(s: Ship, source: Ship, reason: String) -> void:
 	_credit(s, source)
 	s.set_meta("fleet_order", "")
 	if s.is_player:
-		hud.player_down("YOUR CREW IS DOWN — SHIP DEAD IN SPACE")
+		hud.player_down({"crew": "YOUR CREW IS DOWN — SHIP DEAD IN SPACE", "power": "REACTOR LOST — SHIP DEAD IN SPACE"}.get(
+			reason, "WEAPONS WRECKED — SHIP OUT OF THE FIGHT"))
 
 
 func _credit(s: Ship, source: Ship) -> void:

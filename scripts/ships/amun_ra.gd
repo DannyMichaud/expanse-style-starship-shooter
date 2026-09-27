@@ -9,7 +9,7 @@ static func build() -> Dictionary:
 	d.hint = "Stay dark: enemies beyond 10 km can't see you until you fire or take a hit. Slip in close, point the ship and put a spine-gun slug through the target."
 	d.names = ["Amun-Ra", "Anubis", "Horus", "Amunet", "Apophis", "Nephthys", "Hathor", "Sobek", "Osiris"]
 	d.merge({"max_g": 10.0, "ang_accel": 0.7, "max_ang_vel": 0.9, "rcs_g": 0.7, "armor": 35.0,
-		"structure": 1100.0, "torpedoes": 12, "mass_t": 2500.0, "ecm": 1.0, "stealth_range": 10000.0})
+		"torpedoes": 12, "mass_t": 2500.0, "ecm": 1.0, "stealth_range": 10000.0})
 	# One armored black crystal in three layers: a flat-topped upper hull that
 	# knifes out to the prow, a knife-edged waist blade widest just aft of
 	# amidships that steps in to a narrower stern, and a faceted ventral keel

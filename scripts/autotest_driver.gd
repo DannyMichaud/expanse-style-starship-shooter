@@ -40,7 +40,7 @@ func tick() -> void:
 	if battle.player != null and not battle.player_autopilot and not Game.autotest_fuzz:
 		_manual_inputs()
 	if battle.player != null and Game.autotest_kill_player >= 0.0 and t >= Game.autotest_kill_player and battle.player.alive:
-		battle.player.destroy("structure", null)
+		battle.player.destroy("reactor", null)
 	if not _shot_times.is_empty() and t >= _shot_times[0]:
 		var st: float = _shot_times[0]
 		_shots("battle_%04d" % int(st) if is_equal_approx(st, roundf(st)) else "battle_%06.1f" % st)
@@ -80,7 +80,7 @@ func _on_post_draw() -> void:
 func _report() -> void:
 	var parts: Array = []
 	for s in battle.ships:
-		var st := "OUT" if s.is_out() else "%d%%" % int(100.0 * s.structure / s.structure_max)
+		var st := "OUT" if s.is_out() else "%d%%" % int(100.0 * s.condition())
 		parts.append("%s:%s c%d t%d" % [s.ship_name.substr(5, 8), st, s.crew_capable_count(), s.torpedoes_left])
 	var cmd: Array = battle.commanders
 	var dist: float = cmd[0].own_center.distance_to(cmd[1].own_center)
@@ -259,8 +259,8 @@ func finish() -> void:
 		for m in s.modules:
 			if m.state() > 0:
 				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s struct=%d/%d kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d scars=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
-			int(s.structure), int(s.structure_max), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
+		print("  %s alive=%s derelict=%s cond=%d%% kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d scars=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+			int(100.0 * s.condition()), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
 			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), battle.effects.scar_count(s), ",".join(mods)])
 		print("     ai-dbg: ", s.ai.dbg)
 	if Game.autotest_restarts > 0:

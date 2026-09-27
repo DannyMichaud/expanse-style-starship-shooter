@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Compact missile cruiser in the Donnager's image: four drive nacelles on diagonal arms, nine bow launchers and nine PDCs — the class Marco Inaros's Pella came from."
 	d.names = ["MCRN Pella", "MCRN Ceraunius", "MCRN Tyrrhena", "MCRN Hellas", "MCRN Elysium", "MCRN Utopia"]
 	d.merge({"max_g": 9.0, "ang_accel": 0.45, "max_ang_vel": 0.6, "rcs_g": 0.5, "armor": 50.0,
-		"structure": 2200.0, "torpedoes": 160, "mass_t": 9000.0, "ecm": 0.85})
+		"torpedoes": 160, "mass_t": 9000.0, "ecm": 0.85})
 	# A Donnager in miniature: a boxy launcher head over a ventral launcher
 	# block, an octagonal midbody, and a square engineering hub with four
 	# drive nacelles on the diagonals.

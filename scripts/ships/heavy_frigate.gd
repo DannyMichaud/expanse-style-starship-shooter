@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Bigger sister of the corvette built as a torpedo boat: a blade-prowed hull over one big Epstein drive, six launchers and a forty-bird magazine, no railgun."
 	d.names = ["MCRN Serrio Mal", "MCRN Panshin", "MCRN Arsia", "MCRN Pavonis", "MCRN Ascraeus", "MCRN Noctis"]
 	d.merge({"max_g": 10.0, "ang_accel": 0.5, "max_ang_vel": 0.7, "rcs_g": 0.6, "armor": 40.0,
-		"structure": 1600.0, "torpedoes": 40, "mass_t": 5000.0, "ecm": 0.75})
+		"torpedoes": 40, "mass_t": 5000.0, "ecm": 0.75})
 	# Long "house"-section hull: a ridged roof runs out along a blade prow that
 	# slopes down to a blunt nose, launcher boxes ride the upper flanks and the
 	# hull flares aft into an octagonal housing around one big drive bell.

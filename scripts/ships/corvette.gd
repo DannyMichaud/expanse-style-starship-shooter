@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Fast-attack light frigate with a keel-mounted railgun and PDC outriggers. Brutally agile — the same class as the Tachi, later known as the Rocinante."
 	d.names = ["MCRN Tachi", "MCRN Hecate", "MCRN Serrano", "MCRN Kestrel", "MCRN Sabre", "MCRN Raptor"]
 	d.merge({"max_g": 12.0, "ang_accel": 0.9, "max_ang_vel": 1.1, "rcs_g": 0.8, "armor": 32.0,
-		"structure": 900.0, "torpedoes": 12, "mass_t": 1500.0, "ecm": 0.8})
+		"torpedoes": 12, "mass_t": 1500.0, "ecm": 0.8})
 	# Octagonal hull in four stepped sections: a faceted prow, the armored
 	# shoulders carrying the PDC outriggers, a machinery waist and the boxy
 	# engineering skirt over a squat drive bell.

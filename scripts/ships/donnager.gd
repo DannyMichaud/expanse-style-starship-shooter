@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Flagship of the Martian Navy. Nearly half a kilometer of armor, twin Foehammer ultra-heavy railgun turrets, a vast torpedo magazine and a PDC screen that makes her close to untouchable."
 	d.names = ["MCRN Donnager", "MCRN Tharsis", "MCRN Olympus"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.05, "max_ang_vel": 0.12, "rcs_g": 0.15, "armor": 140.0,
-		"structure": 14000.0, "torpedoes": 48, "mass_t": 250000.0, "ecm": 0.7})
+		"torpedoes": 48, "mass_t": 250000.0, "ecm": 0.7})
 	# A tower laid on its side: the command head at the bow, a long square
 	# spine carrying the turrets, a flared midbody and four drive pods set on
 	# the diagonals around the engineering hub.

@@ -120,7 +120,9 @@ func _movement_goal() -> Dictionary:
 			var goal := t.position + (away + lateral * 0.35).normalized() * rng
 			var d := ship.position.distance_to(t.position)
 			var urg := clampf(absf(d - rng) / (rng * 0.5), 0.0, 1.0)
-			return {"pos": goal, "vel": t.velocity, "speed": 700.0, "urgency": urg}
+			# Pace the enemy fleet, not the target: a fast flanker or a cripple
+			# running for home would drag the whole line off after it.
+			return {"pos": goal, "vel": fc.enemy_velocity if fc else t.velocity, "speed": 700.0, "urgency": urg}
 		"screen":
 			var p: Ship = order.get("protect")
 			if p == null or p.is_out():

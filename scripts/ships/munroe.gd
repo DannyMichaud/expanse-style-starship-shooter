@@ -8,7 +8,7 @@ static func build() -> Dictionary:
 	d.names = ["UNN Arboghast", "UNN Seung Un", "UNN Ravi", "UNN Tempest", "UNN Magellan",
 		"UNN Bolivar", "UNN Kenyatta", "UNN Mandela", "UNN Dauntless", "UNN Ashanti", "UNN Okonkwo"]
 	d.merge({"max_g": 8.0, "ang_accel": 0.28, "max_ang_vel": 0.45, "rcs_g": 0.4, "armor": 55.0,
-		"structure": 3000.0, "torpedoes": 24, "mass_t": 26000.0, "ecm": 0.75})
+		"torpedoes": 24, "mass_t": 26000.0, "ecm": 0.75})
 	# Slender hull: a blade prow whose deck runs out to a point, stepped in
 	# plan, over a chin block carrying the keel gun; torpedo sponsons
 	# amidships and a flared engine block aft.

@@ -563,8 +563,8 @@ func _draw_ship_panel(pl: Ship) -> void:
 		ammo += p.ammo
 	_txt(Vector2(x, y), "TORPEDOES %d/%d   PDCs %d/%d  (%d rds)" % [pl.torpedoes_left, pl.torpedoes_max, pdc_ok, pl.pdcs.size(), ammo], 13, TEXT)
 	y += 20
-	_txt(Vector2(x, y), "HULL", 13, TEXT)
-	var hf := pl.structure / pl.structure_max
+	_txt(Vector2(x, y), "COND", 13, TEXT)
+	var hf := pl.condition()
 	_bar(Rect2(x + 50, y - 9, 260, 9), hf, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
 
 
@@ -634,7 +634,7 @@ func _draw_target_panel(pl: Ship) -> void:
 	_txt(r.position + Vector2(10, 36), t.def.class_name, 11, DIM)
 	var d := pl.position.distance_to(t.position)
 	_txt(r.position + Vector2(190, 20), "%.1f km" % (d / 1000.0), 14, TEXT)
-	var hf := t.structure / t.structure_max
+	var hf := t.condition()
 	_bar(Rect2(r.position + Vector2(10, 44), Vector2(280, 6)), hf, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
 	# Sensor-derived damage schematic (better sensors resolve more detail).
 	_schematic(t, Rect2(r.position + Vector2(10, 56), Vector2(280, 96)), "side", pl.sensor_quality() > 0.5)

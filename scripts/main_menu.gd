@@ -483,7 +483,6 @@ func _select(id: String) -> void:
 		["Mass", "%s t" % _thousands(int(def.get("mass_t", 0)))],
 		["Max acceleration", "%.0f g" % def.max_g],
 		["Armor", "%d mm" % int(def.armor)],
-		["Structure", _thousands(int(def.structure))],
 		["Key crew", "%d" % def.crew.size()],
 		["Railguns", "%d (%s)" % [def.railguns.size(), ", ".join(PackedStringArray(rail_txt))] if def.railguns.size() > 0 else "none"],
 		["PDCs", "%d" % def.pdcs.size()],

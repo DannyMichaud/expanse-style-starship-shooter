@@ -1,9 +1,23 @@
 class_name ShipModule
 extends RefCounted
-## An internal or external ship component with its own hit points.
+## An internal or external ship component with its own hit points. Ships have
+## no hull pool: they fight on as long as their components and crew do.
+##
+## Damage control can bring a destroyed component back, but only partly, and
+## some far more readily than others: RCS quads and PDCs are swapped or
+## patched in minutes, a holed reactor or drive is nursed back to a fraction of
+## its output, spent magazines are gone. Every further loss halves what repair
+## can recover, and a component shot to pieces well past destruction (overkill)
+## is wrecked beyond repair.
 
-const REPAIR_CAP := 0.4  # destroyed modules can be field-repaired up to this fraction
 const RESTORE_FRAC := 0.15  # a destroyed module stays offline until repaired this far
+const WRECK_OVERKILL := 1.0  # damage past zero, in max hp, that wrecks a module for good
+## type -> [repair speed, fraction of max hp repair can restore after a loss]
+const REPAIR := {
+	"reactor": [0.6, 0.5], "drive": [0.6, 0.5], "rcs": [1.5, 0.8], "cic": [0.8, 0.6],
+	"sensors": [1.0, 0.6], "railgun": [0.5, 0.4], "pdc": [1.4, 0.7], "magazine": [0.8, 0.0],
+	"compartment": [1.0, 1.0],
+}
 
 var id: String
 var type: String
@@ -14,8 +28,10 @@ var hp: float
 var external: bool
 var density: float
 var explosive: bool
-var destroyed_once := false
-var offline := false  # destroyed and not yet restored by repair crews
+var losses := 0          # times destroyed
+var overkill := 0.0      # damage taken past zero hp since the last loss
+var wrecked := false     # beyond repair
+var offline := false     # destroyed and not yet restored by repair crews
 var last_hit := -100.0
 
 
@@ -63,13 +79,18 @@ func take_damage(amount: float) -> bool:
 	if amount <= 0.0:
 		return false
 	if offline:
-		# Already out of action: damage just sets the repair back.
+		# Already out of action: damage sets the repair back, and enough of it
+		# leaves nothing to repair.
+		overkill += maxf(0.0, amount - hp)
 		hp = maxf(0.0, hp - amount)
+		wrecked = wrecked or overkill >= max_hp * WRECK_OVERKILL
 		return false
+	overkill = maxf(0.0, amount - hp)
 	hp = maxf(0.0, hp - amount)
 	if hp <= 0.0:
-		destroyed_once = true
+		losses += 1
 		offline = true
+		wrecked = overkill >= max_hp * WRECK_OVERKILL
 		return true
 	return false
 
@@ -84,6 +105,18 @@ func repair(amount: float) -> bool:
 
 
 func repair_limit() -> float:
-	if type == "magazine":
-		return max_hp if not destroyed_once else 0.0
-	return max_hp if not destroyed_once else max_hp * REPAIR_CAP
+	if losses == 0:
+		return max_hp
+	if wrecked:
+		return 0.0
+	return max_hp * float(REPAIR.get(type, REPAIR.compartment)[1]) / float(1 << (losses - 1))
+
+
+## Relative speed of field repairs on this kind of component.
+func repair_speed() -> float:
+	return float(REPAIR.get(type, REPAIR.compartment)[0])
+
+
+## Working, or repair crews can bring it back online.
+func recoverable() -> bool:
+	return functional() or repair_limit() >= max_hp * RESTORE_FRAC

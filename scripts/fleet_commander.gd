@@ -112,11 +112,12 @@ func update(dt: float) -> void:
 		axis = to_enemy.normalized()
 	var dist := to_enemy.length()
 
-	# Flagship: the biggest healthy hull.
+	# Flagship: the biggest healthy hull that can still maneuver (the fleet
+	# forms on it).
 	var prev_flag := flagship
 	var best_v := -1.0
 	for s in own:
-		var v: float = s.length * (0.3 + s.structure / s.structure_max)
+		var v: float = s.length * (0.3 + s.condition()) * (0.1 + s.drive_capability())
 		if v > best_v:
 			best_v = v
 			flagship = s
@@ -168,8 +169,7 @@ func _choose_targets(own: Array, enemies: Array) -> void:
 	for e in enemies:
 		var s: Ship = e
 		var d := s.position.distance_to(own_center)
-		var frac := s.structure / s.structure_max
-		var score := s.combat_value() * (1.6 - frac) / (1.0 + d / 25000.0)
+		var score := s.combat_value() * (1.6 - s.condition()) / (1.0 + d / 25000.0)
 		_scores[s] = score
 		ranked.append([score, s])
 		if score > best_score:
@@ -348,7 +348,7 @@ func _assign_orders(own: Array, enemies: Array) -> void:
 
 ## Too damaged to fight: pulls back behind the flagship.
 func _is_crippled(ship: Ship) -> bool:
-	return ship.structure / ship.structure_max < 0.25 or not ship.has_weapons() or ship.drive_capability() < 0.15
+	return ship.condition() < 0.3 or not ship.has_weapons() or ship.drive_capability() < 0.15
 
 
 ## Range in km for order labels: whole numbers, one decimal below 10 km.

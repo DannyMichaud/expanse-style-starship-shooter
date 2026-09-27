@@ -12,6 +12,10 @@ const REVEAL_TIME := 10.0    # s a stealth ship stays tracked after firing or be
 const REVEAL_PDC := 3.0      # s after a PDC burst (short, low-signature fire)
 const REPAIR_PERIOD := 0.5   # s between damage-control ticks
 const RAY_MISS := Vector2(-1, -1)
+const COOK_OFF_CHANCE := 0.25     # a destroyed magazine's torpedoes lighting off
+const MAGAZINE_DETONATION := 4   # torpedoes cooking off at once that destroy the ship
+## How much each kind of component counts toward condition().
+const CONDITION_WEIGHT := {"reactor": 3.0, "drive": 2.0, "cic": 1.0, "sensors": 1.0, "rcs": 0.5, "railgun": 1.5, "pdc": 0.3, "magazine": 0.5}
 const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
 
 var def: Dictionary
@@ -47,8 +51,6 @@ var ang_accel: float
 var max_ang_vel: float
 var rcs_accel: float
 var armor: float
-var structure_max: float
-var structure: float
 var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
@@ -75,9 +77,10 @@ var pdc_offensive := true
 
 # --- Status
 var alive := true
-var derelict := false
+var derelict := false             # out of the fight for good, but not blown apart
 var reactor_scrammed := false
-var breach_timer := -1.0
+var breach_timer := -1.0         # s until a runaway failure destroys the ship (-1 = none)
+var breach_kind := ""             # what goes: "reactor" (containment) or "magazine" (detonation)
 var kills := 0
 var torp_hits_taken := 0
 var pdc_kills := 0
@@ -90,6 +93,8 @@ var max_g_stress := 0.0          # worst g-stress among living crew, as of the l
 var _threat_timer := 0.0
 var _repair_timer := 0.0
 var last_damage_time := -100.0
+var last_attacker: Ship = null    # credited if the damage puts us out of the fight
+var _condition := 1.0
 var stealth_range := 0.0          # enemies farther than this can't see us (0 = always seen)
 var revealed_until := -100.0      # battle time until which firing or hits give us away
 var hidden := false               # set by ShipIndex each tick: no enemy can see us
@@ -125,8 +130,6 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	max_ang_vel = def.max_ang_vel
 	rcs_accel = def.rcs_g * G
 	armor = def.armor
-	structure_max = def.structure
-	structure = structure_max
 	torpedoes_max = def.torpedoes
 	stealth_range = def.get("stealth_range", 0.0)
 	torpedoes_left = torpedoes_max
@@ -321,7 +324,7 @@ func has_weapons() -> bool:
 func combat_value() -> float:
 	if is_out():
 		return 0.0
-	var v := structure / structure_max * 0.5 + 0.5
+	var v := condition() * 0.5 + 0.5
 	var w := 0.0
 	for r in railguns:
 		w += 2.0 * r.module.efficiency()
@@ -329,6 +332,25 @@ func combat_value() -> float:
 		w += 0.3 * p.module.efficiency()
 	w += minf(torpedoes_left, 12) * 0.25
 	return v * w * (length / 100.0 + 0.5)
+
+
+## Fighting condition 0..1: working power, drive, sensors and weapons (weighted
+## by CONDITION_WEIGHT) and the crew left to run them. Refreshed with
+## damage control.
+func condition() -> float:
+	return 0.0 if is_out() else _condition
+
+
+func _update_condition() -> void:
+	var sum := 0.0
+	var total := 0.0
+	for m in modules:
+		var w: float = CONDITION_WEIGHT.get(m.type, 0.0)
+		total += w
+		if m.functional():
+			sum += w * m.frac()
+	var cf := float(crew_capable_count()) / maxf(1.0, crew.size())
+	_condition = (sum / maxf(total, 1e-3)) * sqrt(cf)
 
 
 func functional_pdc_count() -> int:
@@ -559,9 +581,7 @@ func _update_crew(dt: float) -> void:
 		if c.hp > CrewMember.INCAP_HP:
 			any_capable = true
 	if not any_capable and not derelict:
-		derelict = true
-		_log("%s is dead in space — no crew left standing" % ship_name, 3)
-		battle.on_ship_out(self, null, "crew")
+		_put_out_of_action("crew", "%s is dead in space — no crew left standing" % ship_name)
 
 
 func _update_stations(dt: float) -> void:
@@ -636,7 +656,9 @@ func _update_repairs(dt: float) -> void:
 		return
 	var step_t := REPAIR_PERIOD
 	_repair_timer += step_t
-	if g_load > 3.5:
+	_update_condition()
+	_check_out_of_action()
+	if g_load > 3.5 or derelict:
 		return
 	var crews: Array[CrewMember] = []
 	for c in crew:
@@ -653,9 +675,9 @@ func _update_repairs(dt: float) -> void:
 	damaged.sort_custom(func(a, b): return REPAIR_PRIORITY.get(a.type, 8) < REPAIR_PRIORITY.get(b.type, 8))
 	for i in crews.size():
 		var m: ShipModule = damaged[i % damaged.size()]
-		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5) * float(def.tech.repair)
+		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5) * m.repair_speed() * float(def.tech.repair)
 		var restored := m.repair(rate * step_t)
-		if m.type == "reactor" and reactor_scrammed and m.hp >= m.max_hp * 0.25:
+		if m.type == "reactor" and reactor_scrammed and m.functional():
 			reactor_scrammed = false
 			_log("%s: reactor restarted — power restored" % ship_name, 1)
 		if restored and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
@@ -663,24 +685,56 @@ func _update_repairs(dt: float) -> void:
 			_log("%s: %s back online (field repair)" % [ship_name, m.display_name], 0)
 
 
+## A ship with crew aboard is out of the fight for good once it has no power
+## it can get back, or no weapon that works or could be repaired.
+func _check_out_of_action() -> void:
+	if derelict or not alive:
+		return
+	var fixers := false
+	for c in crew:
+		if c.capable() and (c.base_role == "engineer" or c.base_role == "crew"):
+			fixers = true
+			break
+	if power() <= 0.0 and (not fixers or not mod.has("reactor") or not mod.reactor.recoverable()):
+		_put_out_of_action("power", "%s is dead in space — reactor lost" % ship_name)
+	elif not _can_fight(fixers):
+		_put_out_of_action("disabled", "%s is out of the fight — weapons wrecked" % ship_name)
+
+
+func _can_fight(fixers: bool) -> bool:
+	if torpedoes_left > 0 and not tubes.is_empty():
+		return true
+	for r in railguns:
+		if r.module.functional() or fixers and r.module.recoverable():
+			return true
+	for p in pdcs:
+		if p.ammo > 0 and (p.module.functional() or fixers and p.module.recoverable()):
+			return true
+	return false
+
+
+func _put_out_of_action(reason: String, text: String) -> void:
+	derelict = true
+	_log(text, 3)
+	battle.on_ship_out(self, last_attacker if is_instance_valid(last_attacker) else null, reason)
+
+
+## The only ways a ship is blown apart: its reactor losing containment or its
+## torpedo magazine going up, a few seconds after the damage that starts it.
+func _start_breach(kind: String, secs: float) -> void:
+	if breach_timer < 0.0 or secs < breach_timer:
+		breach_timer = secs
+		breach_kind = kind
+
+
 func _update_breach(dt: float) -> void:
-	# A scrammed reactor with nobody left to restart it means a dead ship.
-	if reactor_scrammed and not derelict:
-		var fixers := 0
-		for c in crew:
-			if c.capable() and (c.base_role == "engineer" or c.base_role == "crew"):
-				fixers += 1
-		if fixers == 0:
-			derelict = true
-			_log("%s is dead in space — reactor down, no engineers left" % ship_name, 3)
-			battle.on_ship_out(self, null, "reactor")
 	if breach_timer < 0.0:
 		return
 	breach_timer -= dt
 	if breach_timer <= 0.0:
 		breach_timer = -1.0
-		_log("%s: REACTOR CONTAINMENT FAILURE" % ship_name, 3)
-		destroy("reactor", null)
+		_log("%s: %s" % [ship_name, "REACTOR CONTAINMENT FAILURE" if breach_kind == "reactor" else "MAGAZINE DETONATION"], 3)
+		destroy(breach_kind, last_attacker if is_instance_valid(last_attacker) else null)
 
 
 # --- Damage -----------------------------------------------------------------
@@ -747,24 +801,18 @@ func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len
 	if not alive:
 		return []
 	last_damage_time = battle.time
+	last_attacker = source
 	reveal()
-	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
-	_after_damage(source)
-	return rep
+	return DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
 
 
 func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship) -> Array:
 	if not alive:
 		return []
 	last_damage_time = battle.time
+	last_attacker = source
 	reveal()
-	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
-	_after_damage(source)
-	return rep
-
-
-func damage_structure(amount: float, _source: Ship) -> void:
-	structure = maxf(0.0, structure - amount)
+	return DamageModel.blast(self, local_point, blast_radius, dmg, source)
 
 
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
@@ -803,16 +851,21 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 				reactor_scrammed = true
 				_log("%s: reactor SCRAM — emergency shutdown, drive and railguns offline" % ship_name, 2)
 			else:
-				breach_timer = randf_range(3.0, 7.0)
+				_start_breach("reactor", randf_range(3.0, 7.0))
 				_log("%s: reactor containment failing!" % ship_name, 3)
 		"magazine":
 			var share := int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
 			var lost := mini(share, torpedoes_left)
 			torpedoes_left -= lost
-			if lost > 0 and randf() < 0.35:
+			if lost > 0 and randf() < COOK_OFF_CHANCE:
+				# Torpedo drives lighting off inside the hull: a big enough load
+				# takes the ship with it, a small one guts its surroundings.
 				_log("%s: torpedo magazine cook-off!" % ship_name, 3)
 				battle.effects.explosion(global_transform * m.aabb.get_center(), length * 0.25, Color(1.0, 0.6, 0.3))
-				DamageModel.blast(self, m.aabb.get_center(), maxf(m.aabb.size.length() * 1.2, 20.0), 700.0 + lost * 40.0, source)
+				if lost >= MAGAZINE_DETONATION:
+					_start_breach("magazine", randf_range(0.5, 2.0))
+				else:
+					DamageModel.blast(self, m.aabb.get_center(), maxf(m.aabb.size.length() * 1.2, 20.0), 700.0 + lost * 40.0, source)
 			else:
 				_log("%s: %s destroyed" % [ship_name, m.display_name], sev)
 		"drive":
@@ -820,12 +873,6 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 		_:
 			if is_player:
 				_log("%s: %s destroyed" % [ship_name, m.display_name], 1)
-
-
-func _after_damage(source: Ship) -> void:
-	if alive and structure <= 0.0:
-		_log("%s: hull breaking apart" % ship_name, 3)
-		destroy("structure", source)
 
 
 func destroy(kind: String, source: Ship) -> void:

@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "One of the longest-serving hulls in UN history. Broad, heavily armored and armed with two Farren-pattern heavy railgun turrets."
 	d.names = ["UNN Agatha King", "UNN Truman", "UNN Thomas Prince"]
 	d.merge({"max_g": 5.0, "ang_accel": 0.06, "max_ang_vel": 0.13, "rcs_g": 0.15, "armor": 130.0,
-		"structure": 17000.0, "torpedoes": 40, "mass_t": 200000.0, "ecm": 0.8})
+		"torpedoes": 40, "mass_t": 200000.0, "ecm": 0.8})
 	# Hammerhead missile nose on open trusses, a long square command tower,
 	# a collar ring, the turret block and six drive pods in a hexagonal ring.
 	var ch := 0.24

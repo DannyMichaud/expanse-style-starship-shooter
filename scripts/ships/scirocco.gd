@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Martian high-speed troop carrier and mainstay cruiser: ten missile launchers, a dorsal light railgun turret and a dozen PDCs around a boxy armored hull, pushed by four Epstein drives."
 	d.names = ["MCRN Scirocco", "MCRN Hammurabi", "MCRN Valkyrie", "MCRN Xuesen", "MCRN Aryabhata", "MCRN Atacama"]
 	d.merge({"max_g": 7.0, "ang_accel": 0.18, "max_ang_vel": 0.32, "rcs_g": 0.3, "armor": 75.0,
-		"structure": 5000.0, "torpedoes": 30, "mass_t": 60000.0, "ecm": 0.8})
+		"torpedoes": 30, "mass_t": 60000.0, "ecm": 0.8})
 	# Boxy troop-carrier hull: a raised dorsal spine running out to a chisel
 	# prow, the chamfered main body over a ventral dropship bay, a wider aft
 	# shoulder block and four drive pods set in a diamond.

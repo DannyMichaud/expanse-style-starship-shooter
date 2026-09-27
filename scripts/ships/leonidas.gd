@@ -8,7 +8,7 @@ static func build() -> Dictionary:
 	d.hint = "Anchor of the line — its turrets can't traverse under thrust, so coast to bring them to bear and let the missile grids do the rest."
 	d.names = ["UNN Leonidas", "UNN Thermopylae", "UNN Pericles", "UNN Themistocles", "UNN Aristides"]
 	d.merge({"max_g": 3.5, "ang_accel": 0.06, "max_ang_vel": 0.14, "rcs_g": 0.15, "armor": 110.0,
-		"structure": 11000.0, "torpedoes": 60, "mass_t": 140000.0, "ecm": 0.5, "turrets_coast_only": true})
+		"torpedoes": 60, "mass_t": 140000.0, "ecm": 0.5, "turrets_coast_only": true})
 	# A wide blue hammerhead plate at the bow under a tiered bridge, a fore
 	# body of open truss bays carrying the dorsal and ventral missile grids,
 	# the turret block, a big rounded Marine troop module, the ventral turret

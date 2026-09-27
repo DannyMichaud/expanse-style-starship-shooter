@@ -15,7 +15,8 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 - **Newtonian flight.** There is no drag or speed limit. Ships rotate with a limited angular rate and brake by flipping and burning. The Epstein drive plume scales with throttle.
 - **Crew and g-forces.** Crew sit at stations: captain, pilot, tactical, engineers and damage control. Sustained high g raises stress, which leads to blackout and then injury. Juice raises g tolerance but builds toxicity. When crew are wounded or killed, others take over their stations after a delay.
 - **Component damage.** Railgun slugs, PDC rounds and torpedo blasts go through armor, where incidence angle matters. They then pass through modules and crew, with spall.
-- **Module effects.** Damaged drives, reactors, thrusters, sensors, magazines and weapons degrade the ship. Engineers repair modules in the field. A reactor hit can SCRAM, or it can breach and destroy the ship.
+- **No hull hit points.** Ships fight on as long as their components and crew do. Damaged drives, reactors, thrusters, sensors, magazines and weapons degrade the ship. Engineers repair modules in the field, but only partly and some far better than others: PDCs and thrusters come back quickly, reactors and drives only to half output, and magazines not at all. Each further loss halves what can be recovered, and a module shot to pieces is wrecked for good.
+- **Out of the fight or blown apart.** A ship is put out of action when its crew is down, its reactor is lost with no way to restart it, or no weapon it has works or could be repaired. It is destroyed outright only when its reactor loses containment or a torpedo magazine cooks off with a big enough load.
 - **Weapons:**
   - Keel-mounted and turreted railguns.
   - PDCs that engage torpedoes first and ships second.

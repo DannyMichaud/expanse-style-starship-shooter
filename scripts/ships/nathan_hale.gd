@@ -7,7 +7,7 @@ static func build() -> Dictionary:
 	d.description = "Newest hull in the UN Navy, built to carry the fleet's command: carbon-silicate lace armor from protomolecule research, two Farren-pattern railguns, six bow launchers and sixteen PDCs."
 	d.names = ["UNN Zenobia", "UNN Boudica", "UNN Tomyris", "UNN Artemisia", "UNN Nzinga", "UNN Tamar"]
 	d.merge({"max_g": 6.0, "ang_accel": 0.08, "max_ang_vel": 0.16, "rcs_g": 0.2, "armor": 160.0,
-		"structure": 10000.0, "torpedoes": 30, "mass_t": 120000.0, "ecm": 0.9})
+		"torpedoes": 30, "mass_t": 120000.0, "ecm": 0.9})
 	# Long boxy fore hull sheathed in lace armor, a raised bow with the prow
 	# tower and launcher column, an open truss midsection over the big ventral
 	# skiff module, and the engine block with four drive pods on the diagonals.
