@@ -507,8 +507,7 @@ func _update_weapons(dt: float) -> void:
 		_compute_threats()
 	for r in railguns:
 		r.update(dt)
-	for p in pdcs:
-		p.update(dt)
+	PDC.update_all(pdcs, dt)
 	for i in tube_cd.size():
 		tube_cd[i] = maxf(0.0, tube_cd[i] - dt)
 	var t: float = battle.time

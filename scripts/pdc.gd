@@ -32,6 +32,8 @@ var _flash: Sprite3D
 var _flash_on := false
 var _masked_id := 0              # instance id of the target whose line of fire our hull blocked
 var _masked_until := 0.0
+var _stow := Vector3.FORWARD     # rest aim (ship space)
+var _parked := false             # no target, at rest, flash dark: update_all only runs its timers
 
 static var _flash_mat: Material
 
@@ -46,6 +48,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	ship.add_child(_rig.yaw)
 	_mount_basis = ShipBuilder.mount_basis(normal)
 	aim_local = -_mount_basis.z
+	_stow = aim_local
 	ammo = int(3000 * clampf(ship.length / 100.0, 0.8, 2.0))
 	_retarget = randf() * 0.2
 	if _flash_mat == null:
@@ -60,8 +63,34 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	_rig.pitch.add_child(_flash)
 
 
-func update(dt: float) -> void:
-	_update_gun(dt)
+## Steps a ship's mounts. A parked mount (most of them, most ticks) only
+## counts down its timers, exactly as update() would, until its next target
+## search.
+static func update_all(mounts: Array[PDC], dt: float) -> void:
+	if mounts.is_empty():
+		return
+	var sh := mounts[0].ship
+	var out := sh.is_out()
+	var xf := Transform3D.IDENTITY
+	var inv := Basis.IDENTITY
+	var have_xf := false
+	for p in mounts:
+		if p._parked and not out and p.module.functional():
+			var r := p._retarget - dt
+			if r > 0.0:
+				p._retarget = r
+				p._cd = maxf(p._cd - dt, 0.0)
+				continue
+		if not have_xf:   # the ship doesn't move while its guns update
+			xf = sh.global_transform
+			inv = xf.basis.inverse()
+			have_xf = true
+		p.update(dt, xf, inv)
+
+
+## `xf` is the ship's global transform and `inv` its basis' inverse.
+func update(dt: float, xf: Transform3D, inv: Basis) -> void:
+	_update_gun(dt, xf, inv)
 	# Flickering muzzle flash while the mount is firing (the node is only
 	# touched when that changes: most mounts sit idle most ticks).
 	var show := firing and randf() < 0.8
@@ -70,16 +99,17 @@ func update(dt: float) -> void:
 		_flash.visible = show
 	if show:
 		_flash.scale = Vector3.ONE * randf_range(0.6, 1.25)
+	_parked = target_torp == null and target_ship == null and aim_local == _stow and not _flash_on
 
 
-func _update_gun(dt: float) -> void:
+func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 	firing = false
 	if not module.functional() or ship.is_out():
 		return
 	_retarget -= dt
 	if _retarget <= 0.0:
 		_retarget = 0.15 + randf() * 0.1
-		_choose_target()
+		_choose_target(xf, inv)
 	var has_torp := target_torp != null and target_torp.alive
 	var has_ship := not has_torp and target_ship != null and not target_ship.is_out()
 	var mp := _rig.muzzle_world() if has_torp or has_ship else Vector3.ZERO
@@ -97,7 +127,7 @@ func _update_gun(dt: float) -> void:
 		in_range = dist < RANGE_SHIP
 	var desired := -_mount_basis.z
 	if want != Vector3.ZERO:
-		desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * want, normal, ARC_COS)
+		desired = Ballistics.clamp_to_cone(inv * want, normal, ARC_COS)
 	if aim_local != desired:   # idle mounts rest at their stow direction
 		aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * module.efficiency() * dt)
 		_rig.pose(aim_local)
@@ -105,7 +135,7 @@ func _update_gun(dt: float) -> void:
 	if want == Vector3.ZERO or not in_range or ammo <= 0:
 		_cd = maxf(_cd, 0.0)
 		return
-	var wd := ship.global_basis * aim_local
+	var wd := xf.basis * aim_local
 	if wd.angle_to(want) > 0.03:
 		_cd = maxf(_cd, 0.0)
 		return
@@ -131,11 +161,10 @@ func _update_gun(dt: float) -> void:
 		ship.battle.projectiles.spawn_pdc(mp + d * 2.0, ship.velocity + d * MUZZLE, ship, target_torp)
 
 
-func _choose_target() -> void:
+func _choose_target(xf: Transform3D, inv: Basis) -> void:
 	target_torp = null
 	target_ship = null
-	var mp := ship.global_transform * mount_pos
-	var inv := ship.global_basis.inverse()
+	var mp := xf * mount_pos
 	var skip: Array[int] = []
 	if ship.battle.time < _masked_until:
 		skip.append(_masked_id)
