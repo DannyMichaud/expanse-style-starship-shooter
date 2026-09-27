@@ -106,6 +106,12 @@ static func build() -> Dictionary:
 		var a: float = PI * 0.5 + k * PI / 3.0
 		var radial := Vector3(cos(a), sin(a), 0)
 		_pdc(d, radial * 65.2 + Vector3(0, 0, 118), radial)
+	# Stern cover: one mount at the aft end of each drive pod, canted aft so
+	# it sees past the bells (the tower mounts are masked by the drive section).
+	for k in 6:
+		var a: float = PI * 0.5 + k * PI / 3.0
+		var radial := Vector3(cos(a), sin(a), 0)
+		_pdc(d, radial * 65.2 + Vector3(0, 0, 144), radial + Vector3(0, 0, 0.9))
 	# Modules
 	_module(d, "cic", "cic", "Combat Information Center", Vector3(0, 0, -64), Vector3(24, 18, 30), 650.0, false, 25.0)
 	_module(d, "quarters", "compartment", "Fwd Crew Decks", Vector3(0, 0, -110), Vector3(44, 30, 40), 850.0, false, 15.0)
