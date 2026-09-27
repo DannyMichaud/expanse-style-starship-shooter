@@ -27,7 +27,8 @@ const RAIL_ARC_GLOW := Color(0.42, 0.3, 0.75)
 const RAIL_LINE := Color(0.72, 0.68, 0.79)
 const RAIL_HIT_GLOW := Color(0.55, 0.79, 0.87)
 const MAX_GLITTER := 256
-const TORP_TRAIL_POINTS := 14    # torpedo exhaust wake samples (Torpedo.TRAIL_STEP apart)
+const WARHEAD_SIZE := 60.0
+const WARHEAD_COLOR := Color(0.45, 0.65, 1.0)
 const MAX_VENTS := 48
 const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
@@ -387,6 +388,50 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	_items.append([root, 0.0, duration, "explosion", {"ball": ball, "mat": m, "fmat": fm, "size": size, "light": l, "color": color}])
 
 
+## A torpedo warhead going off, as on the show: a blue-white nuclear flash
+## that washes the hulls around it in blue light, with a horizontal lens streak.
+func warhead(pos: Vector3) -> void:
+	if battle != null:
+		battle.play_sound("explosion_small", pos)
+	if _items.size() > MAX_ACTIVE:
+		return
+	_flash(pos, WARHEAD_SIZE * 2.0, Color(0.8, 0.9, 1.0), 1.0, 1500.0)
+	_flash(pos, WARHEAD_SIZE * 12.0, Color(0.1, 0.22, 0.5), 1.4)
+	_lens_streak(self, pos, WARHEAD_SIZE * 16.0, WARHEAD_SIZE * 0.25, WARHEAD_COLOR, 0.7)
+
+
+## A torpedo shot down, as on the show: its drive and fuel go up in a small,
+## dull orange puff with no flash.
+func torpedo_puff(pos: Vector3) -> void:
+	if battle != null:
+		battle.play_sound("explosion_small", pos)
+	if _items.size() > MAX_ACTIVE:
+		return
+	_flash(pos, 26.0, Color(0.26, 0.15, 0.08), 0.9)
+	_flash(pos, 9.0, Color(0.25, 0.18, 0.12), 0.5)
+
+
+## A glow sprite `size` m across at `pos` that fades out over `duration`,
+## with a light of that colour out to `light_range` if given.
+func _flash(pos: Vector3, size: float, color: Color, duration: float, light_range := 0.0) -> void:
+	var s := Sprite3D.new()
+	s.texture = ShipBuilder.glow_texture()
+	s.material_override = ShipBuilder.glow_sprite_material(color, 4.0)
+	s.pixel_size = size / 128.0
+	s.position = pos
+	add_child(s)
+	var data := {"mat": s.material_override, "color": color}
+	if light_range > 0.0:
+		var l := OmniLight3D.new()
+		l.light_color = color
+		l.omni_range = light_range
+		l.light_energy = 10.0
+		s.add_child(l)
+		data["light"] = l
+		data["light_energy"] = 10.0
+	_items.append([s, 0.0, duration, "fade", data])
+
+
 ## Brief glow where a PDC round strikes a hull (3-6 m across, fading out on the GPU).
 func spark(pos: Vector3) -> void:
 	var size := randf_range(3.0, 6.0)
@@ -458,7 +503,7 @@ func _step_vents(dt: float) -> void:
 		i += 1
 
 
-## Camera-facing ribbons for railgun shots and torpedo drive trails.
+## Camera-facing ribbons for railgun shots and the arcs on railgun mounts.
 func _draw_trails(dt: float) -> void:
 	_trail_mesh.clear_surfaces()
 	_trail_open = false
@@ -479,21 +524,6 @@ func _draw_trails(dt: float) -> void:
 		var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
 		_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
 	_draw_rail_guns(dt, cp, draw)
-	# Torpedo exhaust wakes: a short, faint streak of the last moments of the
-	# drive's path (no smoke in vacuum; the plume itself is on the torpedo).
-	if draw and battle != null:
-		for t in battle.torpedoes:
-			var tp: Torpedo = t
-			var pts: PackedVector3Array = tp.trail
-			if pts.size() < 2:
-				continue
-			var col := Color(0.6, 0.75, 1.0)
-			var n := pts.size()
-			for k in range(n - 1):
-				var a0 := float(k) / float(n)
-				var a1 := float(k + 1) / float(n)
-				_ribbon(pts[k], pts[k + 1], cp, 0.0006, 0.2, Color(col, a0 * a0 * 0.35), Color(col, a1 * a1 * 0.35))
-			_ribbon(pts[n - 1], tp.global_position, cp, 0.0006, 0.2, Color(col, 0.35), Color(col, 0.4))
 	if _trail_open:
 		_trail_mesh.surface_end()
 
@@ -672,7 +702,7 @@ func step(dt: float) -> void:
 				var f := (1.0 - t) * 4.0
 				m.albedo_color = Color(c.r * f, c.g * f, c.b * f, 1.0)
 				if data.has("light"):
-					data.light.light_energy = 6.0 * (1.0 - t)
+					data.light.light_energy = float(data.get("light_energy", 6.0)) * (1.0 - t)
 			"debris":
 				node.position += data.vel * dt
 				var w: Vector3 = data.w
