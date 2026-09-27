@@ -22,7 +22,7 @@ window/stretch/aspect="expand"
 [physics]
 
 common/physics_ticks_per_second=60
-common/max_physics_steps_per_frame=4
+common/max_physics_steps_per_frame=2
 common/physics_interpolation=true
 
 [shader_globals]
