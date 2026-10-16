@@ -539,7 +539,7 @@ func _draw_ship_panel(pl: Ship) -> void:
 	if pl == battle.player and battle.player_autopilot:
 		_txt(Vector2(x + 250, y), "AUTO", 14, Color(0.4, 0.9, 1.0))
 	y += 22
-	var sys := [["DRV", pl.module_eff("drive") if pl.mod.drive.functional() else 0.0], ["PWR", pl.power()],
+	var sys := [["DRV", pl.module_eff("drive") * pl.thrust_left if pl.mod.drive.functional() else 0.0], ["PWR", pl.power()],
 		["RCS", (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) * 0.5], ["SNS", pl.module_eff("sensors")],
 		["ECM", pl.ecm_strength() / maxf(float(pl.def.get("ecm", 0.5)), 0.01)]]
 	for i in sys.size():
@@ -671,6 +671,18 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 		if since < 2.5:
 			var pulse := (1.0 - since / 2.5) * (0.6 + 0.4 * sin(since * 18.0))
 			_ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, pulse), false, 2.0)
+	# Weakened structural joints: where the hull is coming apart.
+	for j in s.structure.joints:
+		if j.hp >= j.max_hp:
+			continue
+		var a: Vector2 = f.call(j.region.position)
+		var c: Vector2 = f.call(j.region.end)
+		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
+		var fr := j.frac()
+		var col: Color = STATE_COLORS[0 if fr > 0.75 else (1 if fr > 0.35 else 2)]
+		_ci.draw_rect(rr, Color(col, 0.85), false, 1.5)
+		if battle.time - j.last_hit < 2.5:
+			_ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, 1.0 - (battle.time - j.last_hit) / 2.5), false, 1.5)
 	for c in s.crew:
 		var p: Vector2 = f.call(c.pos)
 		var col := Color(0.9, 0.95, 1.0)

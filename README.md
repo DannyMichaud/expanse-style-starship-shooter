@@ -16,6 +16,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 - **Crew and g-forces.** Crew sit at stations: captain, pilot, tactical, engineers and damage control. Sustained high g raises stress, which leads to blackout and then injury. Juice raises g tolerance but builds toxicity. When crew are wounded or killed, others take over their stations after a delay.
 - **Component damage.** Railgun slugs, PDC rounds and torpedo blasts go through armor, where incidence angle matters. They then pass through modules and crew, with spall.
 - **No hull hit points.** Ships fight on as long as their components and crew do. Damaged drives, reactors, thrusters, sensors, magazines and weapons degrade the ship. Engineers repair modules in the field, but only partly and some far better than others: PDCs and thrusters come back quickly, reactors and drives only to half output, and magazines not at all. Each further loss halves what can be recovered, and a module shot to pieces is wrecked for good.
+- **Structural integrity.** Hull structure is tracked apart from component function: a slug through a drive nacelle can wreck the drive without tearing the nacelle loose. Ships are built from sections (bow, midbody, engineering, drive pods, sponsons) held together at joints whose strength comes from how broad the contact between the two is and how heavily the class is built. Torpedo blasts wrench joints hardest; enough railgun or PDC fire through one also breaks it, though no single slug cuts a ship in two. When a joint fails, everything cut off from the reactor tears away as wreckage, along with its modules, crew, guns, tubes and drive nozzles. What is left fights on with what it still has: a Leonidas can lose a drive nacelle to a pair of torpedoes, while a Donnager's pods, built deep into its hub, take dozens. Damage control can brace a weakened joint, but only slowly and never back to full strength. A magazine detonation blows the ship apart into its sections.
 - **Out of the fight or blown apart.** A ship is put out of action when its crew is down, its reactor is lost with no way to restart it, or no weapon it has works or could be repaired. It is destroyed outright only when its reactor loses containment or a torpedo magazine cooks off with a big enough load.
 - **Weapons:**
   - Keel-mounted and turreted railguns.
@@ -26,7 +27,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
   - The fleet commander picks a focus-fire target and runs approach/engage phases. Escorts screen the flagship, strike craft make flanking runs and crippled ships withdraw.
   - It plans time-on-target torpedo salvos sized to saturate the target's PDCs. Once its magazines run dry it closes to knife-fight range, and once both fleets are dry it closes inside PDC range so the point-defense guns rake the enemy hull as well.
   - Each ship flies its order with a flip-and-burn autopilot and runs its own gunnery.
-- **War Thunder-style readouts.** Hit reports, a damage schematic of the target, an x-ray view (Tab) and crew status.
+- **War Thunder-style readouts.** Hit reports, a damage schematic of the target with its structural joints, an x-ray view (Tab) and crew status.
 
 ## Controls
 

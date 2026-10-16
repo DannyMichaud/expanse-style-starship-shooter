@@ -16,9 +16,11 @@ static func build() -> Dictionary:
 	var body := [_sec(-47, 6, 5, -1.0), _sec(-39, 11, 10, -0.5), _sec(-24, 15, 14, -0.5), _sec(16, 15, 14, -0.5)]
 	var roof := [_sec(-46, 5, 3, 0.4), _sec(-24, 15, 9, 6.5), _sec(16, 15, 9, 6.5)]
 	var hous := [_sec(14, 15, 17, 1.5), _sec(24, 23, 23, 1.0), _sec(40, 23, 23, 1.0), _sec(43, 20, 20, 1.0)]
-	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 18})
-	_loft(d, roof, "hull", Transform3D.IDENTITY, {"chamfer": 1.0})
-	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16})
+	_section(d, "fore", "Fore Hull")
+	_section(d, "aft", "Drive Housing", "fore")
+	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 18, "section": "fore"})
+	_loft(d, roof, "hull", Transform3D.IDENTITY, {"chamfer": 1.0, "section": "fore"})
+	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16, "section": "aft"})
 	# Livery: pale roof plates rimmed in orange, orange keel chamfers, black flanks
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
@@ -67,7 +69,7 @@ static func build() -> Dictionary:
 	_bell(d, Vector3(0, 1.0, 0), [[40.5, 10.8], [42.0, 11.0], [43.2, 8.6]], "hull2", Basis.IDENTITY, 16)
 	_bell(d, Vector3(0, 1.0, 0), [[42.5, 6.8], [44.0, 7.8], [46.0, 9.0], [48.0, 9.8]], "engine", Basis.IDENTITY, 20)
 	_ring(d, Vector3(0, 1.0, 0), [[45.0, 8.5], [45.8, 8.9]], "metal", Basis.IDENTITY, 20)
-	d.drives.append({"pos": Vector3(0, 1.0, 48.0), "radius": 8.5})
+	_drive(d, Vector3(0, 1.0, 48.0), 8.5)
 	_rcs_ring(d, body, [-34.0], 0.6, ["left", "right", "bottom"], ch)
 	_rcs_ring(d, hous, [33.0], 0.8, ["top", "bottom", "left", "right"], hc)
 	_light(d, Vector3(0, 12.7, 39.0), "white", 0.5)

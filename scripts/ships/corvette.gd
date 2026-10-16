@@ -94,7 +94,7 @@ static func build() -> Dictionary:
 		var a := TAU * (i + 0.5) / 8.0
 		var dir := Vector3(cos(a), sin(a), 0)
 		_strip(d, dir * 4.8 + Vector3(0, 0, 20.4), dir * 3.4 + Vector3(0, 0, 22.4), dir, 0.3, 0.35, "metal")
-	d.drives.append({"pos": Vector3(0, 0, 24.3), "radius": 4.0})
+	_drive(d, Vector3(0, 0, 24.3), 4.0)
 	# Keel railgun: runs the length of the keel and fires from under the nose
 	_bell(d, Vector3(0, -1.3, -22.0), [[-0.9, 0.55], [0.4, 0.62]], "metal", Basis.IDENTITY, 10)
 	_railgun(d, "keel", Vector3(0, -1.3, -23.0), Vector3.FORWARD, RAIL_LIGHT, Vector3(0, -2.4, -9.5), Vector3(1.8, 1.8, 26), 140.0)

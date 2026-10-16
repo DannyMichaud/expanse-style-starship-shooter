@@ -11,36 +11,44 @@ static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
 
 
-## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB, "radius": float}
+## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB,
+## "radius": float, "struct": structural layout (see _layout)}.
 static func get_geometry(def: Dictionary) -> Dictionary:
 	if _geom_cache.has(def.id):
 		return _geom_cache[def.id]
-	var surfaces: Dictionary = {}
-	var boxes: Array[AABB] = []
+	var lay := _layout(def)
+	var sec_surf: Array = []   # per section: material -> [vertices, normals]
+	for i in lay.sections.size():
+		sec_surf.append({})
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(def.id)
-	for part in def.parts:
-		_emit_loft(surfaces, part, boxes)
+	for pi in def.parts.size():
+		var part: Dictionary = def.parts[pi]
+		var sf: Dictionary = sec_surf[lay.part_section[pi]]
+		_emit_loft(sf, part)
 		if part.greeble > 0:
-			_emit_greebles(surfaces, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
+			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
 	for l in def.lights:
 		var s: float = l.size
-		_emit_box(surfaces, "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
-	var mesh := ArrayMesh.new()
-	for key in surfaces.keys():
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(surfaces[key][0])
-		arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(surfaces[key][1])
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(mesh.get_surface_count() - 1, material(def.livery, key))
+		_emit_box(sec_surf[_item_section(lay, l, "pos")], "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
+	# Kept per section: once a ship loses sections, what is left and what
+	# broke away are drawn from the same arrays (section_mesh).
+	var packed: Array = []
+	for sf: Dictionary in sec_surf:
+		var pk := {}
+		for key in sf:
+			pk[key] = [PackedVector3Array(sf[key][0]), PackedVector3Array(sf[key][1])]
+		packed.append(pk)
+	var boxes: Array[AABB] = lay.boxes
 	var radius := 0.0
 	var bounds := boxes[0]
 	for b in boxes:
 		bounds = bounds.merge(b)
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
-	var g := {"mesh": mesh, "hull_boxes": boxes, "hull_bounds": bounds, "radius": radius}
+	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
+		"sec_surf": packed, "masks": {}, "tris": {}}
+	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
 	_geom_cache[def.id] = g
 	return g
 
@@ -49,10 +57,223 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 ## first use. Used to seat surface decals on what is actually drawn.
 static func triangle_mesh(def: Dictionary) -> TriangleMesh:
 	var g := get_geometry(def)
-	if not g.has("tri"):
-		var mesh: ArrayMesh = g.mesh
-		g["tri"] = mesh.generate_triangle_mesh()
-	return g.tri
+	var full: int = (1 << g.struct.sections.size()) - 1
+	if not g.tris.has(full):
+		g.tris[full] = g.mesh.generate_triangle_mesh()
+	return g.tris[full]
+
+
+## The drawn hull of the sections in bitmask `mask` (cached per mask).
+static func section_mesh(def: Dictionary, mask: int) -> ArrayMesh:
+	return _mask_mesh(get_geometry(def), def.livery, mask)
+
+
+## Triangle BVH of section_mesh(def, mask). The first call starts building it
+## on a worker thread; until a call with `wait` (which blocks until it is
+## done) collects it, calls return null. Never "whenever the thread happens
+## to finish": that would make battles play out differently run to run.
+static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMesh:
+	var g := get_geometry(def)
+	var t: Variant = g.tris.get(mask)
+	if t is TriangleMesh:
+		return t
+	if t == null:
+		var job := {"tri": null}
+		var sec_surf: Array = g.sec_surf
+		job["task"] = WorkerThreadPool.add_task(func() -> void:
+			var faces := PackedVector3Array()
+			for si in sec_surf.size():
+				if mask & (1 << si) != 0:
+					for key in sec_surf[si]:
+						faces.append_array(sec_surf[si][key][0])
+			var tm := TriangleMesh.new()
+			tm.create_from_faces(faces)
+			job.tri = tm)
+		g.tris[mask] = job
+		t = job
+	if wait:
+		WorkerThreadPool.wait_for_task_completion(t.task)
+		g.tris[mask] = t.tri
+		return t.tri
+	return null
+
+
+static func _mask_mesh(g: Dictionary, livery: String, mask: int) -> ArrayMesh:
+	if g.masks.has(mask):
+		return g.masks[mask]
+	var merged := {}
+	for si in g.sec_surf.size():
+		if mask & (1 << si) == 0:
+			continue
+		var pk: Dictionary = g.sec_surf[si]
+		for key in pk:
+			if not merged.has(key):
+				merged[key] = [PackedVector3Array(), PackedVector3Array()]
+			merged[key][0].append_array(pk[key][0])
+			merged[key][1].append_array(pk[key][1])
+	var mesh := ArrayMesh.new()
+	for key in merged:
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = merged[key][0]
+		arrays[Mesh.ARRAY_NORMAL] = merged[key][1]
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, key))
+	g.masks[mask] = mesh
+	return mesh
+
+
+# --- Structure ----------------------------------------------------------------
+
+## A class's structural layout: its sections (ShipDefs._section; one "Hull"
+## if it declares none), the hull boxes and the section of each, the section
+## of every part and component, the joints between sections and the section
+## holding the reactor ("core": what stays the ship when it breaks up).
+## Untagged parts and components go to the section of the nearest tagged hull.
+static func _layout(def: Dictionary) -> Dictionary:
+	var sections: Array = []
+	var ids := {}
+	for sd in def.sections:
+		ids[sd.id] = sections.size()
+		sections.append({"id": sd.id, "name": sd.name, "parent": -1, "strength": sd.strength})
+	if sections.is_empty():
+		sections.append({"id": "", "name": "Hull", "parent": -1, "strength": 1.0})
+	for i in def.sections.size():
+		var par: String = def.sections[i].parent
+		if par != "":
+			sections[i].parent = ids[par]
+	var lay := {"sections": sections, "tagged": [], "boxes": [] as Array[AABB],
+		"box_section": PackedInt32Array(), "part_section": PackedInt32Array()}
+	for part in def.parts:
+		if part.collide and part.section != "":
+			if not ids.has(part.section):
+				push_error("%s: unknown section '%s'" % [def.id, part.section])
+				continue
+			for b in _loft_boxes(part):
+				lay.tagged.append([b, ids[part.section]])
+	lay["ids"] = ids
+	for part in def.parts:
+		var si := 0
+		if ids.has(part.section):
+			si = ids[part.section]
+		else:
+			var bb := AABB()
+			var first := true
+			for b in _loft_boxes(part):
+				bb = b if first else bb.merge(b)
+				first = false
+			si = nearest_section(lay, bb.get_center())
+		lay.part_section.append(si)
+		if part.collide:
+			for b in _loft_boxes(part):
+				lay.boxes.append(b)
+				lay.box_section.append(si)
+	var at := func(items: Array, key: String) -> PackedInt32Array:
+		var out := PackedInt32Array()
+		for it in items:
+			out.append(_item_section(lay, it, key))
+		return out
+	var mod_sec := {}
+	for md in def.modules:
+		mod_sec[md.id] = _item_section(lay, md, "center")
+	lay["module_section"] = mod_sec
+	lay["pdc_section"] = at.call(def.pdcs, "pos")
+	lay["rail_section"] = at.call(def.railguns, "pos")
+	lay["tube_section"] = at.call(def.tubes, "pos")
+	lay["crew_section"] = at.call(def.crew, "pos")
+	lay["drive_section"] = at.call(def.drives, "pos")
+	lay["core"] = mod_sec.get("reactor", 0)
+	var vol := PackedFloat32Array()
+	vol.resize(sections.size())
+	for i in lay.boxes.size():
+		vol[lay.box_section[i]] += lay.boxes[i].get_volume()
+	lay["volume"] = vol
+	lay["joints"] = []
+	for i in sections.size():
+		if sections[i].parent >= 0:
+			lay.joints.append(_joint(lay, i, sections[i].parent, clampf(def.length * 0.012, 1.0, 4.0)))
+	return lay
+
+
+## Where sections `a` and `b` meet: the overlap of their hull boxes, each
+## grown by `margin` (hull parts that merely touch, or nearly). Its contact
+## area (the two largest extents of each overlap, summed) sets how strong the
+## joint is. Sections that don't come that close are joined at the gap
+## between their nearest boxes, by a token area.
+static func _joint(lay: Dictionary, a: int, b: int, margin: float) -> Dictionary:
+	var area := 0.0
+	var cen := Vector3.ZERO
+	var region := AABB()
+	var near_d := INF
+	var near_p := Vector3.ZERO
+	for i in lay.boxes.size():
+		if lay.box_section[i] != a:
+			continue
+		var ba: AABB = lay.boxes[i]
+		for k in lay.boxes.size():
+			if lay.box_section[k] != b:
+				continue
+			var bb: AABB = lay.boxes[k]
+			var x := ba.grow(margin).intersection(bb.grow(margin))
+			if x.has_volume():
+				var s := x.size
+				var ar := s.x * s.y * s.z / maxf(minf(s.x, minf(s.y, s.z)), 1e-3)   # two largest extents
+				region = x if area == 0.0 else region.merge(x)
+				area += ar
+				cen += x.get_center() * ar
+			else:
+				var pa := bb.get_center().clamp(ba.position, ba.end)
+				var pb := pa.clamp(bb.position, bb.end)
+				if pa.distance_to(pb) < near_d:
+					near_d = pa.distance_to(pb)
+					near_p = (pa + pb) * 0.5
+	if area <= 0.0:
+		area = margin * margin * 4.0
+		region = AABB(near_p, Vector3.ZERO).grow(margin)
+		cen = near_p * area
+	return {"a": a, "b": b, "area": area, "center": cen / area, "region": region}
+
+
+## Section of a part or component `it` placed at it[key]: the one it was
+## added in, else the nearest.
+static func _item_section(lay: Dictionary, it: Dictionary, key: String) -> int:
+	return lay.ids.get(it.get("section", ""), nearest_section(lay, it[key]))
+
+
+## Section of the tagged hull nearest local point `p` (inside several: the one
+## whose box centre is nearest).
+static func nearest_section(lay: Dictionary, p: Vector3) -> int:
+	var best := INF
+	var best_c := INF
+	var si := 0
+	for t in lay.tagged:
+		var b: AABB = t[0]
+		var d := Ship.aabb_distance(b, p)
+		var c := b.get_center().distance_squared_to(p)
+		if d < best - 1e-4 or (d < best + 1e-4 and c < best_c):
+			best = d
+			best_c = c
+			si = t[1]
+	return si
+
+
+## Per-segment bounding boxes of a loft (ship space).
+static func _loft_boxes(part: Dictionary) -> Array[AABB]:
+	var secs: Array = part.sections
+	var xf: Transform3D = part.xf
+	var out: Array[AABB] = []
+	var prev := PackedVector2Array()
+	for i in secs.size():
+		var ring := _section_pts(secs[i], part.chamfer, part.round)
+		if i > 0:
+			var bb := AABB(xf * Vector3(ring[0].x, ring[0].y, secs[i][0]), Vector3.ZERO)
+			for p in prev:
+				bb = bb.expand(xf * Vector3(p.x, p.y, secs[i - 1][0]))
+			for p in ring:
+				bb = bb.expand(xf * Vector3(p.x, p.y, secs[i][0]))
+			out.append(bb)
+		prev = ring
+	return out
 
 
 # --- Loft emission ----------------------------------------------------------
@@ -115,7 +336,7 @@ static func _tri(sf: Array, xf: Transform3D, a: Vector3, b: Vector3, c: Vector3,
 		norms.append(wn)
 
 
-static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB]) -> void:
+static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
 	var secs: Array = part.sections
 	var xf: Transform3D = part.xf
 	var sf := _surf(surfaces, part.mat)
@@ -153,19 +374,6 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, boxes: Array[AABB
 			else:
 				_tri(sf, xf, a, b, c, out)
 				_tri(sf, xf, a, c, d, out)
-		if part.collide:
-			var bb := AABB()
-			var first := true
-			for p in r0:
-				var v: Vector3 = xf * Vector3(p.x, p.y, z0)
-				if first:
-					bb = AABB(v, Vector3.ZERO)
-					first = false
-				else:
-					bb = bb.expand(v)
-			for p in r1:
-				bb = bb.expand(xf * Vector3(p.x, p.y, z1))
-			boxes.append(bb)
 	# Caps (none for open rings)
 	var caps: Array = [] if part.get("open", false) else ([0] if hollow else [0, secs.size() - 1])
 	for end in caps:
@@ -186,8 +394,7 @@ static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: 
 		"sections": [[-size.z * 0.5, size.x, size.y, 0.0, 0.0], [size.z * 0.5, size.x, size.y, 0.0, 0.0]],
 		"xf": xf, "mat": key, "chamfer": 0.0, "round": 0, "collide": false,
 	}
-	var dummy: Array[AABB] = []
-	_emit_loft(surfaces, part, dummy)
+	_emit_loft(surfaces, part)
 
 
 ## `mats`: greeble materials for 55% / 20% / 25% of the boxes.
@@ -428,15 +635,15 @@ static func turret_meshes(kind: String, livery: String) -> Array:
 	var barrel_s: Dictionary = {}
 	if kind == "pdc":
 		_emit_loft(base_s, {"sections": [[0.0, 1.0, 1.0, 0.0, 0.0], [0.35, 0.9, 0.9, 0.0, 0.0]], "xf": Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3.ZERO),
-			"mat": "hull2", "chamfer": 0.0, "round": 10, "collide": false}, [] as Array[AABB])
+			"mat": "hull2", "chamfer": 0.0, "round": 10, "collide": false})
 		_emit_loft(barrel_s, {"sections": [[-0.4, 0.5, 0.5, 0.0, 0.0], [-0.1, 0.8, 0.8, 0.0, 0.0], [0.25, 0.7, 0.7, 0.0, 0.0]],
-			"xf": Transform3D.IDENTITY, "mat": "metal", "chamfer": 0.3, "round": 0, "collide": false}, [] as Array[AABB])
+			"xf": Transform3D.IDENTITY, "mat": "metal", "chamfer": 0.3, "round": 0, "collide": false})
 		_emit_box(barrel_s, "metal", Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.9)), Vector3(0.18, 0.18, 1.2))
 	else:
 		_emit_loft(base_s, {"sections": [[-0.7, 1.0, 0.5, 0.25, 0.0], [0.7, 1.1, 0.55, 0.27, 0.0]], "xf": Transform3D.IDENTITY,
-			"mat": "hull2", "chamfer": 0.3, "round": 0, "collide": false}, [] as Array[AABB])
+			"mat": "hull2", "chamfer": 0.3, "round": 0, "collide": false})
 		_emit_loft(barrel_s, {"sections": [[-0.3, 0.7, 0.45, 0.0, 0.0], [0.5, 0.8, 0.5, 0.0, 0.0]], "xf": Transform3D.IDENTITY,
-			"mat": "hull", "chamfer": 0.25, "round": 0, "collide": false}, [] as Array[AABB])
+			"mat": "hull", "chamfer": 0.25, "round": 0, "collide": false})
 		for sx in [-0.14, 0.14]:
 			_emit_box(barrel_s, "metal", Transform3D(Basis.IDENTITY, Vector3(sx, 0, -1.9)), Vector3(0.1, 0.22, 3.4))
 		for bz in [-1.4, -2.5]:

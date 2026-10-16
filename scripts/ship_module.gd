@@ -39,6 +39,7 @@ var losses := 0          # times destroyed
 var overkill := 0.0      # damage taken past zero hp since the last loss
 var wrecked := false     # beyond repair
 var offline := false     # destroyed and not yet restored by repair crews
+var detached := false    # on a section torn away from the ship: gone for good
 var last_hit := -100.0
 
 
@@ -60,7 +61,7 @@ func frac() -> float:
 
 
 func functional() -> bool:
-	return hp > 0.0 and not offline
+	return hp > 0.0 and not offline and not detached
 
 
 ## Output fraction: damaged modules still work, but worse.
@@ -115,7 +116,7 @@ func repair(amount: float) -> bool:
 func repair_limit() -> float:
 	if losses == 0:
 		return max_hp
-	if wrecked:
+	if wrecked or detached:
 		return 0.0
 	return max_hp * float(REPAIR.get(type, REPAIR.compartment)[1]) / float(1 << (losses - 1))
 

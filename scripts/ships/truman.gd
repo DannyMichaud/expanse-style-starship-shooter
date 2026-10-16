@@ -17,12 +17,15 @@ static func build() -> Dictionary:
 	var mach := [_sec(9, 62, 62), _sec(26, 62, 62)]
 	var block := [_sec(24, 80, 80), _sec(28, 88, 88), _sec(58, 88, 88), _sec(62, 82, 82)]
 	var core := [_sec(56, 72, 72), _sec(158, 62, 62)]
-	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 20})
-	_loft(d, tower, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 60})
-	_loft(d, collar, "hull3", Transform3D.IDENTITY, {"round": 24})
-	_loft(d, mach, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "greeble": 60})
-	_loft(d, block, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 30})
-	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
+	_section(d, "head", "Missile Head")
+	_section(d, "tower", "Command Tower", "head")
+	_section(d, "aft", "Engineering", "tower")
+	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 20, "section": "head"})
+	_loft(d, tower, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 60, "section": "tower"})
+	_loft(d, collar, "hull3", Transform3D.IDENTITY, {"round": 24, "section": "tower"})
+	_loft(d, mach, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "greeble": 60, "section": "aft"})
+	_loft(d, block, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 30, "section": "aft"})
+	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "section": "aft"})
 	# Hammerhead: UN-blue missile block, twin dorsal launchers and the two
 	# outboard missile slabs braced to the tower on lattice trusses
 	for f in ["left", "right", "top", "bottom"]:
@@ -30,7 +33,10 @@ static func build() -> Dictionary:
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
 		var launcher := [_sec(-182, 14, 10, 23, 11 * side), _sec(-160, 16, 12, 24, 11 * side), _sec(-152, 12, 8, 22, 11 * side)]
-		_loft(d, launcher, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3})
+		_loft(d, launcher, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3, "section": "head"})
+		# The outboard slabs hang off the head on nothing but lattice.
+		_section(d, "slab_" + f, ("Port" if side < 0 else "Starboard") + " Missile Slab", "head", 3.0)
+		_in_section(d, "slab_" + f)
 		var slab := [_sec(-176, 16, 60, 0, 50 * side), _sec(-171, 20, 70, 0, 50 * side), _sec(-150, 20, 70, 0, 50 * side),
 			_sec(-145, 14, 58, 0, 50 * side)]
 		_loft(d, slab, "hull", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 8})
@@ -43,6 +49,7 @@ static func build() -> Dictionary:
 		for ty in [18.0, 6.0]:
 			_box(d, Vector3(50.0 * side, ty, -176.4), Vector3(8.0, 8.0, 1.0), "dark")
 			_tube(d, Vector3(50.0 * side, ty, -177.0))
+		_in_section(d, "")
 		for tx in [-3.0, 3.0]:
 			_box(d, Vector3(11.0 * side + tx, 24.0, -182.4), Vector3(4.6, 4.6, 1.0), "dark")
 			_tube(d, Vector3(11.0 * side + tx, 24.0, -183.0))
@@ -67,6 +74,8 @@ static func build() -> Dictionary:
 	for k in 6:
 		var a := PI * 0.5 + k * PI / 3.0
 		var rb := Basis(Vector3.BACK, a - PI * 0.5)   # local +Y points radially out
+		_section(d, "pod%d" % k, "Drive Pod %d" % (k + 1), "aft")
+		_in_section(d, "pod%d" % k)
 		var pod := [_sec(56, 28, 16, 36), _sec(70, 36, 36, 40), _sec(148, 38, 40, 44), _sec(154, 34, 34, 42)]
 		_loft(d, pod, "hull", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.3, "greeble": 10})
 		var radial := Vector3(cos(a), sin(a), 0)
@@ -81,7 +90,8 @@ static func build() -> Dictionary:
 		_bell(d, np, [[155, 11], [162, 12.5], [172, 14], [184, 15.5], [188, 16]], "engine", Basis.IDENTITY, 20)
 		for rz in [166.0, 176.0]:
 			_ring(d, np, [[rz, 14.4], [rz + 2.5, 14.9]], "metal", Basis.IDENTITY, 20)
-		d.drives.append({"pos": np + Vector3(0, 0, 188), "radius": 13.0})
+		_drive(d, np + Vector3(0, 0, 188), 13.0)
+		_in_section(d, "")
 		# Petal fin between this pod and the next
 		var mid := Vector3(cos(a + PI / 6.0), sin(a + PI / 6.0), 0)
 		_fin(d, mid * 50.0 + Vector3(0, 0, 138), mid + Vector3(0, 0, 0.35), 18.0, 34.0, 2.4, "hull3")

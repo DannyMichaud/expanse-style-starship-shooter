@@ -21,11 +21,14 @@ static func build() -> Dictionary:
 	var body := [_sec(-30, 28, 30, 2), _sec(-26, 32, 34, 1), _sec(58, 32, 34, 1), _sec(62, 28, 30, 0)]
 	var chin := [_sec(-80, 10, 8, -8), _sec(-76, 14, 12, -9), _sec(-40, 18, 14, -10), _sec(-33, 18, 14, -10)]
 	var aft := [_sec(60, 28, 28), _sec(82, 28, 28), _sec(88, 36, 36), _sec(96, 34, 34)]
-	_loft(d, prow, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 20})
-	_loft(d, blade, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3})
-	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 50})
-	_loft(d, chin, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 8})
-	_loft(d, aft, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 20})
+	_section(d, "bow", "Prow")
+	_section(d, "body", "Main Body", "bow")
+	_section(d, "aft", "Engine Block", "body")
+	_loft(d, prow, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 20, "section": "bow"})
+	_loft(d, blade, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3, "section": "bow"})
+	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 50, "section": "body"})
+	_loft(d, chin, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 8, "section": "bow"})
+	_loft(d, aft, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 20, "section": "aft"})
 	# Livery: blue armor on the prow flanks, yellow bands between hull sections
 	for f in ["left", "right"]:
 		_plate(d, prow, -76.0, -40.0, f, -0.6, 0.8, 0.4, "accent", ch)
@@ -51,6 +54,8 @@ static func build() -> Dictionary:
 	# Torpedo sponsons, three tubes each
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
+		_section(d, "spon_" + f, ("Port" if side < 0 else "Starboard") + " Torpedo Sponson", "body")
+		_in_section(d, "spon_" + f)
 		var pod := [_sec(-10, 5, 9, -4, 17.5 * side), _sec(-6, 7, 12, -4, 18.5 * side), _sec(44, 7, 12, -4, 18.5 * side),
 			_sec(50, 5, 8, -4, 17.5 * side)]
 		_loft(d, pod, "hull2", Transform3D.IDENTITY, {"greeble": 8})
@@ -59,12 +64,13 @@ static func build() -> Dictionary:
 			_box(d, Vector3(18.5 * side, y, -6.4), Vector3(2.6, 2.0, 0.4), "dark")
 			_tube(d, Vector3(18.5 * side, y, -7.0))
 		_light(d, Vector3(22.4 * side, -4.0, 46.0), "red" if side < 0 else "green", 0.8)
+		_in_section(d, "")
 	_rcs_ring(d, prow, [-56.0], 1.0, ["top", "left", "right"], ch)
 	_rcs_ring(d, aft, [72.0], 1.2, ["top", "bottom", "left", "right"], ch)
 	_bell(d, Vector3.ZERO, [[92, 12], [95, 12.5], [95.8, 9.0]], "hull3", Basis.IDENTITY, 18)
 	_bell(d, Vector3.ZERO, [[96, 8], [100, 8.8], [104, 10.2], [108, 11.2]], "engine", Basis.IDENTITY, 20)
 	_ring(d, Vector3.ZERO, [[102.0, 9.7], [103.2, 10.1]], "metal", Basis.IDENTITY, 20)
-	d.drives.append({"pos": Vector3(0, 0, 108.0), "radius": 9.5})
+	_drive(d, Vector3(0, 0, 108.0), 9.5)
 	# Keel railgun: barrel projects well ahead of the chin block
 	_box(d, Vector3(0, -9.0, -89.0), Vector3(1.8, 1.8, 20.0), "metal")
 	_box(d, Vector3(0, -9.0, -81.5), Vector3(3.4, 3.4, 3.0), "hull2")

@@ -27,6 +27,10 @@ static func build() -> Dictionary:
 	var eng := [_sec(44, 40, 38), _sec(74, 40, 38)]
 	var pod := [_sec(30, 24, 14, -27), _sec(70, 24, 14, -27)]
 	var aft := [_sec(72, 30, 30), _sec(122, 26, 26)]
+	_section(d, "bow", "Fore Hull")
+	_section(d, "mid", "Troop Module", "bow")
+	_section(d, "eng", "Engineering", "mid")
+	_in_section(d, "bow")
 	_loft(d, plate, "accent", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 10})
 	_loft(d, bridge, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 8})
 	_loft(d, tier, "hull3", Transform3D.IDENTITY, {"chamfer": ch})
@@ -35,11 +39,14 @@ static func build() -> Dictionary:
 	_loft(d, keel, "hull", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_loft(d, vls, "accent", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_loft(d, vls2, "accent", Transform3D.IDENTITY, {"chamfer": 0.3})
+	_in_section(d, "mid")
 	_loft(d, block, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 14})
 	_loft(d, troop, "hull", Transform3D.IDENTITY, {"chamfer": 0.4})
+	_in_section(d, "eng")
 	_loft(d, eng, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 16})
 	_loft(d, pod, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
 	_loft(d, aft, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3})
+	_in_section(d, "")
 	# Hammerhead: pale deck strakes on the blue plate, antenna prongs ahead
 	for t in [-0.62, 0.62]:
 		_plate(d, plate, -124.0, -107.0, "top", t - 0.22, t + 0.22, 0.5, "hull3", 0.35)
@@ -121,6 +128,9 @@ static func build() -> Dictionary:
 	for k in 5:
 		var a := PI * 0.5 + k * TAU / 5.0
 		var rb := Basis(Vector3.BACK, a - PI * 0.5)   # local +Y points radially out
+		# Each hangs off engineering by a narrow root: torpedoes can tear one away.
+		_section(d, "nac%d" % k, "Drive Nacelle %d" % (k + 1), "eng")
+		_in_section(d, "nac%d" % k)
 		var nac := [_sec(70, 12, 10, 25), _sec(80, 18, 18, 25), _sec(124, 18, 18, 25)]
 		_loft(d, nac, "hull", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.3, "greeble": 5})
 		var radial := Vector3(cos(a), sin(a), 0)
@@ -133,7 +143,8 @@ static func build() -> Dictionary:
 		var np := radial * 25.0
 		_bell(d, np, [[122, 8.4], [126, 8.8], [127, 6.6]], "hull2", Basis.IDENTITY, 14)
 		_bell(d, np, [[127, 5.8], [130, 6.6], [135, 7.6]], "engine", Basis.IDENTITY, 16)
-		d.drives.append({"pos": np + Vector3(0, 0, 135), "radius": 7.0})
+		_drive(d, np + Vector3(0, 0, 135), 7.0)
+		_in_section(d, "")
 	_bell(d, Vector3.ZERO, [[122, 11], [126, 9]], "hull2", Basis.IDENTITY, 10)
 	_rcs_ring(d, bridge, [-108.0], 1.8, ["left", "right"], ch)
 	_rcs_ring(d, eng, [66.0], 2.2, ["top", "left", "right"], ch)

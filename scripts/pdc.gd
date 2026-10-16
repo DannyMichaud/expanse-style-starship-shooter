@@ -63,6 +63,15 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	_rig.pitch.add_child(_flash)
 
 
+## The mount goes with a section torn off its ship: it falls silent, and
+## its turret node (returned) rides on with the wreckage.
+func detach() -> Node3D:
+	firing = false
+	_flash.visible = false
+	_flash_on = false
+	return _rig.yaw
+
+
 ## Steps a ship's mounts. A parked mount (most of them, most ticks) only
 ## counts down its timers, exactly as update() would, until its next target
 ## search.

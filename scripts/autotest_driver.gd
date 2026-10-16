@@ -259,9 +259,14 @@ func finish() -> void:
 		for m in s.modules:
 			if m.state() > 0:
 				mods.append("%s:%d" % [m.id, int(m.frac() * 100)])
-		print("  %s alive=%s derelict=%s cond=%d%% kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d scars=%d mods=[%s]" % [s.ship_name, s.alive, s.derelict,
+		var joints: Array = []
+		for j in s.structure.joints:
+			if j.hp < j.max_hp:
+				joints.append("%d-%d:%d" % [j.a, j.b, int(j.frac() * 100)])
+		print("  %s alive=%s derelict=%s cond=%d%% kills=%d torps=%d crew=%d/%d th=%d pk=%d rail=%d/%d scars=%d lost=%d joints=[%s] mods=[%s]" % [s.ship_name, s.alive, s.derelict,
 			int(100.0 * s.condition()), s.kills, s.torpedoes_left, s.crew_capable_count(), s.crew.size(), s.torp_hits_taken, s.pdc_kills,
-			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), battle.effects.scar_count(s), ",".join(mods)])
+			s.rail_hits, s.railguns.reduce(func(acc, r): return acc + r.shots, 0), battle.effects.scar_count(s),
+			s.structure.layout.sections.size() - String.num_int64(s.structure.attached, 2).count("1"), ",".join(joints), ",".join(mods)])
 		print("     ai-dbg: ", s.ai.dbg)
 	if Game.autotest_restarts > 0:
 		# Round-trip through the menu to exercise scene teardown and reload.

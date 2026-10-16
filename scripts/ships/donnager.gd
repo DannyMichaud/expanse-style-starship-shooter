@@ -18,11 +18,18 @@ static func build() -> Dictionary:
 	var spine := [_sec(-142, 70, 66), _sec(-135, 80, 76), _sec(-24, 80, 76), _sec(-16, 86, 82)]
 	var flare := [_sec(-18, 86, 82), _sec(82, 128, 124)]
 	var hub := [_sec(80, 128, 124), _sec(224, 132, 128), _sec(230, 118, 114)]
+	_section(d, "head", "Command Head")
+	_section(d, "spine", "Spine", "head")
+	_section(d, "hub", "Engineering Hub", "spine")
+	_in_section(d, "head")
 	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 40})
 	_loft(d, annex, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 16})
+	_in_section(d, "spine")
 	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 90})
+	_in_section(d, "hub")
 	_loft(d, flare, "hull", Transform3D.IDENTITY, {"chamfer": 0.2})
 	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.2, "greeble": 40})
+	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Head: copper-edged crown, bridge glazing, six bow tubes
 	_band(d, head, -206.0, -201.0, "stripe", 0.8, ch)
@@ -69,6 +76,10 @@ static func build() -> Dictionary:
 	# Drive pods on the diagonals, each with a main drive and corner fins
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
+			# Each pod is built deep into the hub: hard to tear away.
+			var pk := "pod%d" % (int(sx + 1.0) + int(sy + 1.0) / 2)
+			_section(d, pk, "Drive Pod %d" % (int(sx + 1.0) + int(sy + 1.0) / 2 + 1), "hub")
+			_in_section(d, pk)
 			var pod := [_sec(74, 20, 20, sy * 48, sx * 48), _sec(92, 54, 54, sy * 55, sx * 55), _sec(140, 62, 62, sy * 60, sx * 60),
 				_sec(222, 70, 70, sy * 66, sx * 66), _sec(229, 62, 62, sy * 63, sx * 63)]
 			_loft(d, pod, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 18})
@@ -83,13 +94,14 @@ static func build() -> Dictionary:
 			_bell(d, np, [[220, 20], [224.5, 21], [225.6, 15]], "hull2", Basis.IDENTITY, 20)
 			_bell(d, np, [[226, 14], [232, 16], [240, 20], [246, 23]], "engine", Basis.IDENTITY, 20)
 			_ring(d, np, [[236.5, 18.6], [238, 19.6]], "metal", Basis.IDENTITY, 20)
-			d.drives.append({"pos": np + Vector3(0, 0, 246), "radius": 19.0})
+			_drive(d, np + Vector3(0, 0, 246), 19.0)
 			# Swept blade fins off the pod's outer corner and flanks
 			var corner := Vector3(sx * 99.0, sy * 99.0, 196.0)
 			_fin(d, corner, Vector3(sx, sy, 0.7), 40.0, 26.0, 3.2, "hull2")
 			_fin(d, Vector3(sx * 101.0, sy * 60.0, 200.0), Vector3(sx, 0.1 * sy, 0.6), 26.0, 20.0, 2.6, "hull2")
 			_fin(d, Vector3(sx * 60.0, sy * 101.0, 200.0), Vector3(0.1 * sx, sy, 0.6), 26.0, 20.0, 2.6, "hull2")
 			_light(d, corner + Vector3(sx, sy, 0.7).normalized() * 40.0, "red" if sx < 0 else "green", 2.0)
+			_in_section(d, "")
 	_bell(d, Vector3.ZERO, [[226, 26], [232, 28], [234, 22]], "hull2", Basis.IDENTITY, 20)
 	for rr in [10.0, 18.0]:
 		_ring(d, Vector3.ZERO, [[234.0, rr], [235.0, rr]], "metal", Basis.IDENTITY, 20)

@@ -18,10 +18,15 @@ static func build() -> Dictionary:
 		_sec(-19.0, 10.0, 2.0, -7.5)]
 	var mid := [_sec(-10.0, 13.0, 12.5, 0.5), _sec(-6.5, 16.0, 15.5, 0.5), _sec(11.0, 16.0, 15.5, 0.5)]
 	var hub := [_sec(9.0, 20.0, 20.0), _sec(34.5, 20.0, 20.0), _sec(37.0, 16.0, 16.0)]
+	_section(d, "head", "Launcher Head")
+	_section(d, "mid", "Midbody", "head")
+	_section(d, "hub", "Engineering Hub", "mid")
+	_in_section(d, "head")
 	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 14})
 	_loft(d, chin, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 4})
-	_loft(d, mid, "hull", Transform3D.IDENTITY, {"chamfer": 0.45, "greeble": 12})
-	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.22, "greeble": 12})
+	_loft(d, mid, "hull", Transform3D.IDENTITY, {"chamfer": 0.45, "greeble": 12, "section": "mid"})
+	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.22, "greeble": 12, "section": "hub"})
+	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Head: shoulder plates on the flanks, orange-edged crown, launcher face
 	for f in diag:
@@ -67,6 +72,10 @@ static func build() -> Dictionary:
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
 			var c := Vector3(sx * 15.0, sy * 15.0, 0)
+			# Out on its arm, a nacelle barely touches the hub: the arm holds it.
+			var nk := int(sx + 1.0) + int(sy + 1.0) / 2
+			_section(d, "nac%d" % nk, "Drive Nacelle %d" % (nk + 1), "hub", 4.0)
+			_in_section(d, "nac%d" % nk)
 			var nac := [_sec(10.0, 9.0, 9.0, c.y, c.x), _sec(37.0, 9.0, 9.0, c.y, c.x)]
 			_loft(d, [_sec(5.0, 5.0, 5.0, c.y, c.x), nac[0]], "hull", Transform3D.IDENTITY, {"chamfer": 0.2, "collide": false})
 			_loft(d, nac, "hull", Transform3D.IDENTITY, {"chamfer": 0.2, "greeble": 3})
@@ -82,10 +91,11 @@ static func build() -> Dictionary:
 			_ring(d, c, [[36.8, 5.9], [39.0, 5.9]], "hull2", Basis(Vector3.BACK, PI / 8.0), 8)
 			_bell(d, c, [[38.2, 2.8], [40.0, 3.4], [42.3, 4.1], [44.5, 4.5]], "engine", Basis.IDENTITY, 16)
 			_ring(d, c, [[41.3, 3.95], [42.1, 4.1]], "metal", Basis.IDENTITY, 16)
-			d.drives.append({"pos": c + Vector3(0, 0, 44.5), "radius": 4.2})
+			_drive(d, c + Vector3(0, 0, 44.5), 4.2)
 			var out := Vector3(sx, sy, 0).normalized()
 			_pdc(d, out * (r + 1.4) + Vector3(0, 0, 38.0), out + Vector3(0, 0, 0.5))
 			_light(d, out * (r + 1.3) + Vector3(0, 0, 20.0), "red" if sx < 0 else "green", 0.5)
+			_in_section(d, "")
 	# PDCs: two per flank and one dorsal
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"

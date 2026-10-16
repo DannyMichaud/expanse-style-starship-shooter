@@ -165,7 +165,7 @@ static func _new_def(id: String, cls: String, faction: String, role: String, len
 		"id": id, "class_name": cls, "faction": faction, "livery": faction, "tech": FACTION_TECH[faction],
 		"role": role, "length": length,
 		"parts": [], "modules": [], "crew": [], "railguns": [], "pdcs": [], "tubes": [],
-		"drives": [], "lights": [], "description": "", "names": [],
+		"drives": [], "lights": [], "sections": [], "description": "", "names": [],
 	}
 
 
@@ -180,6 +180,7 @@ static func _loft(d: Dictionary, sections: Array, mat: String, xf := Transform3D
 		"chamfer": opts.get("chamfer", 0.22), "round": opts.get("round", 0),
 		"collide": opts.get("collide", true), "greeble": opts.get("greeble", 0),
 		"hollow": opts.get("hollow", false), "open": opts.get("open", false),
+		"section": opts.get("section", d.get("cursor", "")),
 	})
 
 
@@ -244,14 +245,35 @@ static func axes(chord: Vector3, span: Vector3) -> Basis:
 	return Basis(x, y, z)
 
 
+## Structural section: a piece of hull that can be torn away from `parent`
+## once the joint between them fails. Its collide lofts make it up; parts and
+## components added while it is the current section (_in_section, or a loft's
+## "section" opt) belong to it, and untagged ones to the section whose hull
+## they are nearest. The joint's strength comes from the contact between the
+## two hulls (ShipBuilder) scaled by `strength`. A class with no sections is
+## one unbreakable piece.
+static func _section(d: Dictionary, id: String, name: String, parent := "", strength := 1.0) -> void:
+	d.sections.append({"id": id, "name": name, "parent": parent, "strength": strength})
+
+
+## Makes `id` the section what is added from here on belongs to ("" = the
+## nearest), until the next call.
+static func _in_section(d: Dictionary, id: String) -> void:
+	d["cursor"] = id
+
+
+static func _drive(d: Dictionary, pos: Vector3, radius: float) -> void:
+	d.drives.append({"pos": pos, "radius": radius, "section": d.get("cursor", "")})
+
+
 static func _module(d: Dictionary, id: String, type: String, name: String, center: Vector3, size: Vector3,
 		hp: float, external := false, density := 25.0, explosive := false) -> void:
 	d.modules.append({"id": id, "type": type, "name": name, "center": center, "size": size, "hp": hp,
-		"external": external, "density": density, "explosive": explosive})
+		"external": external, "density": density, "explosive": explosive, "section": d.get("cursor", "")})
 
 
 static func _crew(d: Dictionary, role: String, pos: Vector3) -> void:
-	d.crew.append({"role": role, "pos": pos})
+	d.crew.append({"role": role, "pos": pos, "section": d.get("cursor", "")})
 
 
 static func _pdc(d: Dictionary, pos: Vector3, normal: Vector3) -> void:
@@ -259,7 +281,7 @@ static func _pdc(d: Dictionary, pos: Vector3, normal: Vector3) -> void:
 	var id := "pdc_%d" % idx
 	var s: float = clampf(d.length * 0.012, 1.2, 4.0)
 	# "scale": size of the turret model built on this mount.
-	d.pdcs.append({"pos": pos, "normal": normal.normalized(), "module": id, "scale": s * 1.1})
+	d.pdcs.append({"pos": pos, "normal": normal.normalized(), "module": id, "scale": s * 1.1, "section": d.get("cursor", "")})
 	_module(d, id, "pdc", "PDC %d" % (idx + 1), pos, Vector3(s, s, s) * 1.6, 40.0 * d.tech.pdc_hp, true, 15.0)
 
 
@@ -273,6 +295,7 @@ static func _railgun(d: Dictionary, kind: String, pos: Vector3, normal: Vector3,
 	r["pos"] = pos
 	r["normal"] = normal.normalized()
 	r["module"] = id
+	r["section"] = d.get("cursor", "")
 	r["scale"] = module_size.x / 1.1 * 0.85   # turret model size (turret mounts only)
 	d.railguns.append(r)
 	var nm := "Keel Railgun" if kind == "keel" else "Railgun Turret %d" % (idx + 1)
@@ -280,11 +303,11 @@ static func _railgun(d: Dictionary, kind: String, pos: Vector3, normal: Vector3,
 
 
 static func _tube(d: Dictionary, pos: Vector3, dir := Vector3.FORWARD) -> void:
-	d.tubes.append({"pos": pos, "dir": dir.normalized()})
+	d.tubes.append({"pos": pos, "dir": dir.normalized(), "section": d.get("cursor", "")})
 
 
 static func _light(d: Dictionary, pos: Vector3, kind: String, size := 0.4) -> void:
-	d.lights.append({"pos": pos, "kind": kind, "size": size})
+	d.lights.append({"pos": pos, "kind": kind, "size": size, "section": d.get("cursor", "")})
 
 
 static func _pdc_ring(d: Dictionary, sections: Array, z: float, sides: Array, yoff := 0.0) -> void:

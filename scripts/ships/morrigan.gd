@@ -13,9 +13,12 @@ static func build() -> Dictionary:
 	var ch := 0.2
 	var fwd := [_sec(-60, 18, 2, 9), _sec(-52.5, 22, 24, -2), _sec(-8, 24, 24, -2)]
 	var aft := [_sec(-10, 24, 24, -2), _sec(48, 24, 26, -1), _sec(51, 20, 22, -1)]
-	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 24})
-	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30})
-	var deck := _tier(d, aft, [[-12, 14, 0.5], [-2, 20, 8.0], [40, 20, 8.0], [48, 16, 5.0]], 1.0, "hull2", {"greeble": 10, "chamfer": 0.25})
+	_section(d, "fore", "Fore Hull")
+	_section(d, "aft", "Aft Hull", "fore")
+	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 24, "section": "fore"})
+	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "aft"})
+	var deck := _tier(d, aft, [[-12, 14, 0.5], [-2, 20, 8.0], [40, 20, 8.0], [48, 16, 5.0]], 1.0, "hull2",
+		{"greeble": 10, "chamfer": 0.25, "section": "aft"})
 	var bridge := _tier(d, deck, [[0, 8, 0.5], [4, 12, 2.4], [16, 12, 2.4], [20, 8, 0.5]], 1.0, "hull3", {"collide": false, "chamfer": 0.3})
 	_strip(d, hull_point(bridge, 1.0, "top", 0.0, 0.3, 0.05), hull_point(bridge, 3.6, "top", 0.0, 0.3, 0.05),
 		Vector3(0, 1, -0.6), 0.15, 7.0, "window")
@@ -41,6 +44,9 @@ static func build() -> Dictionary:
 		_text(d, "512", hull_point(fwd, -26.0, f, -0.62, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 2.0)
 		_windows(d, fwd, -50.0, -12.0, [0.1], 0.5, ch, 1)
 		# Torpedo sponsons along the lower flanks
+		var spk := "spon_" + f
+		_section(d, spk, ("Port" if side < 0 else "Starboard") + " Sponson", "fore")
+		_in_section(d, spk)
 		var sp := [_sec(-35, 3, 5, -9, 12.4 * side), _sec(-32, 5, 8, -9, 13.2 * side), _sec(18, 5, 8, -9, 13.2 * side),
 			_sec(22, 3, 5, -9, 12.4 * side)]
 		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
@@ -48,6 +54,7 @@ static func build() -> Dictionary:
 		for ty in [-7.4, -10.6]:
 			_box(d, Vector3(13.2 * side, ty, -32.2), Vector3(2.6, 2.2, 0.4), "dark")
 			_tube(d, Vector3(13.2 * side, ty, -32.8))
+		_in_section(d, "")
 	_plate(d, fwd, -58.0, -12.0, "top", -0.9, 0.9, 0.3, "hull3", ch)
 	_plate(d, fwd, -50.0, -12.0, "bottom", -0.9, 0.9, 0.3, "hull2", ch)
 	_band(d, aft, 46.0, 48.0, "accent", 0.3, ch)
@@ -57,7 +64,7 @@ static func build() -> Dictionary:
 	_bell(d, Vector3(0, -1, 0), [[49.0, 10.4], [51.0, 11.0], [58.0, 11.0], [59.5, 10.2]], "hull2", Basis.IDENTITY, 20)
 	_ring(d, Vector3(0, -1, 0), [[52.5, 11.1], [54.0, 11.1]], "accent", Basis.IDENTITY, 20)
 	_bell(d, Vector3(0, -1, 0), [[56.0, 5.5], [58.0, 6.5], [61.0, 8.0], [63.0, 8.6]], "engine", Basis.IDENTITY, 20)
-	d.drives.append({"pos": Vector3(0, -1, 63.0), "radius": 7.5})
+	_drive(d, Vector3(0, -1, 63.0), 7.5)
 	# Keel railgun: barrel runs the keel and projects from the foot of the bow
 	_box(d, Vector3(0, -11.0, -62.0), Vector3(1.2, 1.2, 22.0), "metal")
 	_box(d, Vector3(0, -11.0, -72.6), Vector3(1.8, 1.8, 1.2), "metal")

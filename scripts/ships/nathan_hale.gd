@@ -19,13 +19,18 @@ static func build() -> Dictionary:
 	var frame := [_sec(8, 46, 46), _sec(14, 46, 46)]
 	var hexmod := [_sec(-36, 28, 16, -38), _sec(-28, 42, 32, -40), _sec(18, 42, 32, -40), _sec(26, 28, 16, -38)]
 	var core := [_sec(42, 34, 34), _sec(48, 40, 40), _sec(128, 40, 40)]
-	_loft(d, bow, "hull", Transform3D.IDENTITY, {"chamfer": ch})
-	_loft(d, fore, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 10})
-	_loft(d, tower, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3})
-	_loft(d, spine, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 10})
-	_loft(d, frame, "hull3", Transform3D.IDENTITY, {"chamfer": 0.2})
-	_loft(d, hexmod, "hull2", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 10})
-	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 16})
+	# The narrow spine is the weak point: the open lattice around it is all
+	# that braces the engine block to the rest.
+	_section(d, "fore", "Fore Hull")
+	_section(d, "mid", "Spine and Skiff Module", "fore")
+	_section(d, "aft", "Engine Block", "mid", 2.0)
+	_loft(d, bow, "hull", Transform3D.IDENTITY, {"chamfer": ch, "section": "fore"})
+	_loft(d, fore, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 10, "section": "fore"})
+	_loft(d, tower, "hull3", Transform3D.IDENTITY, {"chamfer": 0.3, "section": "fore"})
+	_loft(d, spine, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 10, "section": "mid"})
+	_loft(d, frame, "hull3", Transform3D.IDENTITY, {"chamfer": 0.2, "section": "mid"})
+	_loft(d, hexmod, "hull2", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 10, "section": "mid"})
+	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 16, "section": "aft"})
 	# Lace armor: the tall bow plate and three square plates down each flank,
 	# pale detailed keel strip below, dark plating on the upper chamfers
 	for side in [-1.0, 1.0]:
@@ -89,6 +94,9 @@ static func build() -> Dictionary:
 	_band(d, core, 48.0, 51.0, "stripe", 0.6, 0.3)
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
+			var pk := int(sx + 1.0) + int(sy + 1.0) / 2
+			_section(d, "pod%d" % pk, "Drive Pod %d" % (pk + 1), "aft")
+			_in_section(d, "pod%d" % pk)
 			var pod := [_sec(48, 18, 18, 21 * sy, 21 * sx), _sec(58, 26, 26, 21 * sy, 21 * sx), _sec(128, 26, 26, 21 * sy, 21 * sx)]
 			_loft(d, pod, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
 			_plate(d, pod, 60.0, 126.0, "top" if sy > 0 else "bottom", -0.95, 0.95, 0.6, "accent", 0.3)
@@ -98,12 +106,13 @@ static func build() -> Dictionary:
 			_bell(d, np, [[126, 11], [130, 11.5], [131, 9.0]], "hull2", Basis.IDENTITY, 18)
 			_bell(d, np, [[131, 8.2], [136, 9.0], [145, 10.6]], "engine", Basis.IDENTITY, 18)
 			_ring(d, np, [[139.0, 10.0], [140.5, 10.3]], "metal", Basis.IDENTITY, 18)
-			d.drives.append({"pos": np + Vector3(0, 0, 145), "radius": 9.5})
+			_drive(d, np + Vector3(0, 0, 145), 9.5)
 			_light(d, np + Vector3(sx * 13.6, 0, 70), "red" if sx < 0 else "green", 1.2)
+			_in_section(d, "")
 	for k in 4:
 		var a := k * PI * 0.5
 		var rb := Basis(Vector3.BACK, a - PI * 0.5)   # local +Y points radially out
-		_loft(d, [_sec(56, 10, 10, 23), _sec(126, 14, 14, 26)], "accent", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.5})
+		_loft(d, [_sec(56, 10, 10, 23), _sec(126, 14, 14, 26)], "accent", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.5, "section": "aft"})
 	_rcs_ring(d, bow, [-130.0], 2.2, ["top", "bottom"], ch)
 	_rcs_ring(d, core, [52.0], 2.4, ["top", "bottom", "left", "right"], 0.3)
 	# Weapons: dorsal and ventral Farren turrets on ring mounts near the bow

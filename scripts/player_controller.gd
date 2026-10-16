@@ -184,7 +184,7 @@ func aim_assist(r: Railgun) -> Vector3:
 	var t := ship.target
 	if t == null or t.is_out():
 		return aim
-	var lead := Ballistics.lead_dir(r.muzzle_world(), ship.velocity, t.position, t.velocity, t.accel, r.muzzle_speed)
+	var lead := Ballistics.lead_dir(r.muzzle_world(), ship.velocity, t.aim_point(), t.velocity, t.accel, r.muzzle_speed)
 	if lead == Vector3.ZERO:
 		return aim
 	var snap := 0.05 if r.kind == "turret" else Railgun.KEEL_GIMBAL
@@ -198,7 +198,7 @@ func lead_point(r: Railgun) -> Vector3:
 	if t == null or t.is_out():
 		return Vector3.INF
 	var mp := r.muzzle_world()
-	var rp := t.position - mp
+	var rp := t.aim_point() - mp
 	var rv := t.velocity - ship.velocity
 	var tt := Ballistics.intercept_time(rp, rv, t.accel, r.muzzle_speed)
 	if tt < 0.0:

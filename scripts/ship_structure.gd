@@ -1,0 +1,190 @@
+class_name ShipStructure
+extends RefCounted
+## A ship's structural integrity, apart from what its components still do:
+## the joints holding its hull sections (ShipDefs._section) together. A slug
+## through a drive wrecks the drive but leaves the hull in one piece; what
+## wrenches a joint apart is a warhead going off near it, or enough rounds
+## punched through it. A joint that fails tears its side of the ship away
+## from the reactor's section (Ship.break_away). Bracing a damaged joint is
+## slow work that never makes it whole again.
+
+## Joint integrity per m² of contact (ShipBuilder._joint), per 100 mm of the
+## class's armor: a thin pylon on a lightly built hull goes first.
+const HP_PER_M2 := 0.6
+const BLAST := 1.0           # warhead damage reaching a joint, per unit blast damage
+const BLAST_REACH := 2.0     # the shock carries this much farther through structure than the blast
+const KINETIC := 0.45        # a slug punching through a joint, per unit slug damage
+const KINETIC_REF := 200.0   # round damage below which the hole, and the harm, shrinks (PDC rounds)
+const KINETIC_CAP := 0.4     # of a joint's integrity one round can take: no single slug cuts a ship in two
+const SURFACE := 0.12        # a round stopped by the plating over one
+const SURFACE_REACH := 2.0   # m around a joint that plating hits count
+## Bracing a joint is far slower than patching a component back to working
+## (ShipModule: ~1% of its hp per s per crew), and never makes it whole.
+const REPAIR_RATE := 0.001   # of a joint's integrity braced per s, per repair crew
+const REPAIR_CAP := 0.5      # bracing restores a joint to at most this much of it
+
+
+class Joint:
+	var a: int               # the two sections it holds together
+	var b: int
+	var region: AABB         # ship space: where the two hulls meet
+	var area: float
+	var max_hp: float
+	var hp: float
+	var last_hit := -100.0
+
+	func frac() -> float:
+		return hp / max_hp
+
+	func needs_repair() -> bool:
+		return hp > 0.0 and hp < max_hp * REPAIR_CAP - 0.01
+
+	func brace(amount: float) -> void:
+		hp = minf(max_hp * REPAIR_CAP, hp + amount)
+
+
+var ship: Ship
+var layout: Dictionary          # the class's (ShipBuilder._layout)
+var joints: Array[Joint] = []   # holding attached sections together, intact or not yet torn
+var attached: int               # bitmask of sections still part of the ship
+var _failed: Array[Joint] = []  # torn since the last flush()
+
+
+func _init(p_ship: Ship, p_layout: Dictionary) -> void:
+	ship = p_ship
+	layout = p_layout
+	attached = (1 << layout.sections.size()) - 1
+	for jd in layout.joints:
+		var j := Joint.new()
+		j.a = jd.a
+		j.b = jd.b
+		j.region = jd.region
+		j.area = jd.area
+		j.max_hp = HP_PER_M2 * jd.area * ship.armor / 100.0 * float(layout.sections[jd.a].strength)
+		j.hp = j.max_hp
+		joints.append(j)
+
+
+func broken_up() -> bool:
+	return attached != (1 << layout.sections.size()) - 1
+
+
+func section_at(p: Vector3) -> int:
+	return ShipBuilder.nearest_section(layout, p)
+
+
+func has_section(si: int) -> bool:
+	return attached & (1 << si) != 0
+
+
+# --- Damage -------------------------------------------------------------------
+
+## A warhead going off at ship-local `p`.
+func blast(p: Vector3, radius: float, dmg: float, report: Array) -> void:
+	var reach := radius * BLAST_REACH
+	for j in joints:
+		var d := Ship.aabb_distance(j.region, p)
+		if d < reach:
+			damage(j, dmg * BLAST * (1.0 - d / reach), report)
+
+
+## A round stopped by the plating at ship-local `p`.
+func surface_hit(p: Vector3, dmg: float, report: Array) -> void:
+	for j in joints:
+		if Ship.aabb_distance(j.region, p) < SURFACE_REACH:
+			damage(j, _holed(dmg) * SURFACE, report)
+
+
+## A round of `dmg` punching through joint `j`.
+func pierce(j: Joint, dmg: float, report: Array) -> void:
+	damage(j, minf(_holed(dmg) * KINETIC, j.max_hp * KINETIC_CAP), report)
+
+
+## Round damage as it tells on structure: a 40 mm hole hardly weakens a
+## frame, a slug's tears a breach through it.
+static func _holed(dmg: float) -> float:
+	return dmg * minf(1.0, sqrt(dmg / KINETIC_REF))
+
+
+## Joints on the line from ship-local `p` along `dir`, as DamageModel path
+## items: [entry distance, 2, Joint, span inside].
+func path_items(p: Vector3, dir: Vector3, items: Array) -> void:
+	for j in joints:
+		var iv := Ship.ray_aabb(p, dir, j.region)
+		if iv.y > 0.0:
+			items.append([iv.x, 2, j, iv.y - iv.x])
+
+
+func damage(j: Joint, amount: float, report: Array) -> void:
+	if j.hp <= 0.0 or amount <= 0.0:
+		return
+	j.last_hit = ship.battle.time
+	j.hp = maxf(0.0, j.hp - amount)
+	if j.hp <= 0.0:
+		_failed.append(j)
+		report.append("Structural failure")
+
+
+## Tears away whatever the joints failed since the last call cut off from the
+## reactor's section. Damage is resolved first and separation after, so a hit
+## never lands on something that broke away earlier in the same hit.
+func flush(violent := false) -> void:
+	if _failed.is_empty():
+		return
+	var torn := _failed.duplicate()
+	_failed.clear()
+	var keep := _reach(layout.core)
+	var lost := attached & ~keep
+	if lost == 0:
+		return
+	# Each piece that came away together flies off on its own.
+	var groups: Array[int] = []
+	var rest := lost
+	while rest != 0:
+		var g := _reach(_lowest_bit(rest)) & lost
+		groups.append(g)
+		rest &= ~g
+	attached = keep
+	var left: Array[Joint] = []
+	for j in joints:
+		if has_section(j.a) and has_section(j.b):
+			left.append(j)
+	joints = left
+	ship.break_away(lost, groups, torn, violent)
+
+
+## Blows every joint (a magazine detonation): returns false if the ship is
+## one piece that can't break up.
+func shatter() -> bool:
+	if joints.is_empty():
+		return false
+	for j in joints:
+		j.hp = 0.0
+		_failed.append(j)
+	flush(true)
+	return true
+
+
+## Sections reachable from section `start` over intact joints (bitmask).
+func _reach(start: int) -> int:
+	var mask := 1 << start
+	var grew := true
+	while grew:
+		grew = false
+		for j in joints:
+			if j.hp <= 0.0:
+				continue
+			var ma := 1 << j.a
+			var mb := 1 << j.b
+			if (mask & ma != 0) != (mask & mb != 0):
+				mask |= ma | mb
+				grew = true
+	return mask & attached
+
+
+static func _lowest_bit(m: int) -> int:
+	var i := 0
+	while m & (1 << i) == 0:
+		i += 1
+	return i
+

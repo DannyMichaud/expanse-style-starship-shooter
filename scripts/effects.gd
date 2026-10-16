@@ -35,6 +35,7 @@ const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
 const SCAR_COOL_TIME := 12.0
 const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
+const MAX_FRAGMENTS := 48   # pieces torn off ships drifting at once (oldest go first)
 
 var battle: Node
 var _items: Array = []   # [node, age, duration, kind, data]
@@ -55,6 +56,7 @@ var _scars: Dictionary = {}      # Ship -> {"mm": MultiMesh, "next": int}
 var _hot_scars: Array = []       # [MultiMesh, index, age, seed, hole]
 var _sparks: GpuPool
 var _wakes: GpuPool
+var _fragments: Array[ShipFragment] = []
 
 
 func _ready() -> void:
@@ -193,7 +195,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		return
 	var dir: Vector3 = hit.dir
 	var far := entry + dir * ship.radius * 2.0
-	var ex: Dictionary = ship.hull_tri.intersect_segment(far, entry)
+	var ex: Dictionary = ship.hull_tri.intersect_segment(far, entry) if ship.hull_tri != null else {}
 	var exit: Vector3 = ex.position if not ex.is_empty() else entry + dir * minf(ship.length * 0.3, 20.0)
 	for k in 14:
 		var p := entry.lerp(exit, randf()) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * speck
@@ -229,8 +231,8 @@ func _lens_streak(parent: Node3D, pos: Vector3, w: float, h: float, color: Color
 
 ## Atmosphere venting from a hull breach at a ship-local point.
 func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> void:
-	if _vents.size() >= MAX_VENTS:
-		return
+	if _vents.size() >= MAX_VENTS or not ship.structure.has_section(ship.structure.section_at(local_p)):
+		return   # (nothing left there to vent from)
 	var p := CPUParticles3D.new()
 	p.mesh = _vent_mesh
 	p.amount = 24
@@ -296,7 +298,9 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 ## the surface normal turned to face back along the segment: [point, normal],
 ## or [] on a miss.
 func _mesh_hit(ship: Ship, from: Vector3, to: Vector3) -> Array:
-	var h := ShipBuilder.triangle_mesh(ship.def).intersect_segment(from, to)
+	if ship.hull_tri == null:
+		return []
+	var h := ship.hull_tri.intersect_segment(from, to)
 	if h.is_empty():
 		return []
 	var n: Vector3 = h.normal
@@ -346,6 +350,83 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 		var sh := _mesh_hit(ship, q + n * reach, q - n * reach)
 		if not sh.is_empty():   # else off the edge of the hull
 			hull_scar(ship, sh[0], sh[1], size * randf_range(0.3, 0.42), 0.0)
+
+
+## Sections `mask` of `ship` (centred at ship-local `com`) torn away as a
+## piece flying at `vel`, tumbling at `w`: their hull, the scene nodes in
+## `riders` (turrets) and the scars and vents on them go with it.
+func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: Vector3, w: Vector3) -> void:
+	var f := ShipFragment.new()
+	f.velocity = vel
+	f.ang_vel = w
+	add_child(f)
+	f.transform = ship.global_transform * Transform3D(Basis.IDENTITY, com)
+	f.body.position = -com
+	var mi := MeshInstance3D.new()
+	mi.mesh = ShipBuilder.section_mesh(ship.def, mask)
+	f.body.add_child(mi)
+	for n in riders:
+		n.reparent(f.body, false)
+	for v in _vents:
+		if not is_instance_valid(v[0]):
+			continue
+		var p: CPUParticles3D = v[0]
+		if p.get_parent() == ship and mask & (1 << ship.structure.section_at(p.position)) != 0:
+			p.reparent(f.body, false)
+	_move_scars(ship, mask, f.body)
+	f.reset_physics_interpolation()
+	_fragments.append(f)
+	if _fragments.size() > MAX_FRAGMENTS:
+		_fragments.pop_front().queue_free()
+
+
+## Moves the scars on sections `mask` of `ship` to `body` (a piece torn off).
+func _move_scars(ship: Ship, mask: int, body: Node3D) -> void:
+	var entry: Dictionary = _scars.get(ship, {})
+	if entry.is_empty():
+		return
+	var mm: MultiMesh = entry.mm
+	var moved := {}   # slot on the ship -> slot on the piece
+	var xfs: Array[Transform3D] = []
+	var data: Array[Color] = []
+	for i in mm.visible_instance_count:
+		var t := mm.get_instance_transform(i)
+		if t.basis.x == Vector3.ZERO or mask & (1 << ship.structure.section_at(t.origin)) == 0:
+			continue
+		moved[i] = xfs.size()
+		xfs.append(t)
+		data.append(mm.get_instance_custom_data(i))
+		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), t.origin))
+		mm.reset_instance_physics_interpolation(i)
+	if xfs.is_empty():
+		return
+	var fm := ShipBuilder.pooled_multimesh(_scar_mesh, xfs.size(), true)
+	for k in xfs.size():
+		fm.set_instance_transform(k, xfs[k])
+		fm.set_instance_custom_data(k, data[k])
+	fm.visible_instance_count = xfs.size()
+	fm.reset_instances_physics_interpolation()
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = fm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.add_child(mmi)
+	for h in _hot_scars:
+		if h[0] == mm and moved.has(h[1]):
+			h[0] = fm
+			h[1] = moved[h[1]]
+
+
+## Where a joint gave way: a burst of fire and debris, and the ship's side
+## of the break venting.
+func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
+	var c := j.region.get_center()
+	var size := clampf(sqrt(j.area) * 0.6, 8.0, 90.0)
+	var wp := ship.global_transform * c
+	explosion(wp, size, Color(1.0, 0.62, 0.32), true, 1.6)
+	debris(wp, ship.velocity, 16, clampf(size * 0.08, 0.8, 5.0), ship.def.livery)
+	if ship.alive:
+		var sp := ship.surface_point(c)
+		vent(ship, sp[0], sp[1], 30.0)
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
@@ -672,6 +753,8 @@ func _debris_mesh(livery: String) -> Mesh:
 
 func step(dt: float) -> void:
 	var pt := Prof.begin()
+	for f in _fragments:
+		f.step(dt)
 	_step_vents(dt)
 	_step_scars(dt)
 	pt = Prof.end(&"fx.scars", pt)

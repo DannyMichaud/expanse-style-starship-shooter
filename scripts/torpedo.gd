@@ -174,7 +174,7 @@ func _lay_wake(burning: bool, dt: float) -> void:
 
 
 func _guidance() -> Vector3:
-	var r := target.position - position
+	var r := target.aim_point() - position
 	var d := r.length()
 	if d < 1.0:
 		return Vector3.ZERO

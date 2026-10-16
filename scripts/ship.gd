@@ -22,6 +22,9 @@ const MAGAZINE_DETONATION := 4   # torpedoes cooking off at once that destroy th
 ## How much each kind of component counts toward condition().
 const CONDITION_WEIGHT := {"reactor": 3.0, "drive": 2.0, "cic": 1.0, "sensors": 1.0, "rcs": 0.5, "railgun": 1.5, "pdc": 0.3, "magazine": 0.5}
 const REPAIR_PRIORITY := {"reactor": 0, "drive": 1, "rcs": 2, "cic": 3, "railgun": 4, "sensors": 5, "pdc": 6, "magazine": 7, "compartment": 9}
+## Repair priority of a structural joint badly weakened (under a quarter of
+## its strength: bracing it comes before most repairs) and of one less so.
+const BRACE_PRIORITY := [2.5, 8.5]
 
 var def: Dictionary
 var class_id: String
@@ -62,7 +65,11 @@ var hull_boxes: Array[AABB] = []
 var hull_bounds := AABB()   # union of hull_boxes: rejects most hit tests in one slab test
 var armor_wear := PackedFloat32Array()   # per hull box: mm of plating shot away
 var _wear_per_dmg := PackedFloat32Array()  # per hull box: mm worn per unit hit damage
-var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire
+var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire (null for a tick after a breakup)
+var structure: ShipStructure  # hull sections and the joints holding them together
+var _box_sec := PackedInt32Array()   # per hull box: its structural section
+var thrust_left := 1.0     # drive thrust left for the mass left, once sections are lost
+var _aim_offset := Vector3.ZERO   # ship space: the centre of what is left of the hull, once broken up
 
 # --- Components
 var modules: Array[ShipModule] = []
@@ -76,6 +83,8 @@ var railguns: Array[Railgun] = []
 var pdcs: Array[PDC] = []
 var tubes: Array = []
 var tube_cd: PackedFloat32Array = PackedFloat32Array()
+var _tube_sec := PackedInt32Array()   # per tube: its structural section
+var _mag_share := 0                   # torpedoes each magazine holds
 var torpedoes_max := 0
 var torpedoes_left := 0
 var torp_queue: Array = []       # [{"target": Ship, "at": float}]
@@ -103,13 +112,15 @@ var _repair_timer := 0.0
 var last_damage_time := -100.0
 var last_attacker: Ship = null    # credited if the damage puts us out of the fight
 var _condition := 1.0
+var _cond_total := 0.0            # condition weight of every component the class has
+var _crew_total := 0              # crew the ship started with
 var stealth_range := 0.0          # enemies farther than this can't see us (0 = always seen)
 var revealed_until := -100.0      # battle time until which firing or hits give us away
 var hidden := false               # set by ShipIndex each tick: no enemy can see us
 
 # --- Visuals
 var hull_mesh: MeshInstance3D
-var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius]
+var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section]
 var _drive_light: OmniLight3D
 var _plume_mat: ShaderMaterial
 var _throttle_vis := 0.0
@@ -157,13 +168,17 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	hull_mesh.mesh = geo.mesh
 	hull_tri = ShipBuilder.triangle_mesh(def)
 	add_child(hull_mesh)
+	_box_sec = geo.struct.box_section
 
 	for md in def.modules:
 		var m := ShipModule.new(md)
 		modules.append(m)
 		mod[m.id] = m
+		_cond_total += CONDITION_WEIGHT.get(m.type, 0.0)
 		if m.type == "magazine":
 			magazines.append(m)
+	_mag_share = int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
+	structure = ShipStructure.new(self, geo.struct)
 
 	var names: Array = (ShipDefs.SURNAMES_MCRN if faction == ShipDefs.FACTION_MCRN else ShipDefs.SURNAMES_UNN).duplicate()
 	names.shuffle()
@@ -175,6 +190,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 			stations[cd.role] = c
 			station_pos[cd.role] = c.pos
 		i += 1
+	_crew_total = crew.size()
 
 	for rd in def.railguns:
 		var r := Railgun.new()
@@ -186,6 +202,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 		pdcs.append(p)
 	tubes = def.tubes
 	tube_cd.resize(tubes.size())
+	_tube_sec = geo.struct.tube_section
 	_build_drive_visuals()
 
 
@@ -205,7 +222,8 @@ func _build_drive_visuals() -> void:
 	_plume_mat = ShaderMaterial.new()
 	_plume_mat.shader = preload("res://shaders/plume.gdshader")
 	var total_r := 0.0
-	for d in def.drives:
+	for di in def.drives.size():
+		var d: Dictionary = def.drives[di]
 		var r: float = d.radius
 		total_r = maxf(total_r, r)
 		var cm := CylinderMesh.new()
@@ -228,7 +246,7 @@ func _build_drive_visuals() -> void:
 		glow.pixel_size = r * 2.4 / 128.0
 		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(glow)
-		_plumes.append([plume, glow, r, d.pos])
+		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di]])
 	_drive_light = OmniLight3D.new()
 	_drive_light.light_color = Color(0.7, 0.8, 1.0)
 	_drive_light.omni_range = length * 1.5
@@ -244,6 +262,12 @@ func _build_drive_visuals() -> void:
 
 func forward() -> Vector3:
 	return -global_basis.z
+
+
+## Where to aim at this ship (world): its origin, or once it has broken up,
+## the middle of what is left of it.
+func aim_point() -> Vector3:
+	return position if _aim_offset == Vector3.ZERO else position + global_basis * _aim_offset
 
 
 func is_out() -> bool:
@@ -286,7 +310,7 @@ func drive_capability() -> float:
 	var p := power()
 	if p <= 0.0:
 		return 0.0
-	return module_eff("drive") * minf(1.0, p * 1.2)
+	return module_eff("drive") * minf(1.0, p * 1.2) * thrust_left
 
 
 func max_accel_now() -> float:
@@ -366,15 +390,13 @@ func condition() -> float:
 
 
 func _update_condition() -> void:
+	# Against everything the class has: what broke away counts as lost.
 	var sum := 0.0
-	var total := 0.0
 	for m in modules:
-		var w: float = CONDITION_WEIGHT.get(m.type, 0.0)
-		total += w
 		if m.functional():
-			sum += w * m.frac()
-	var cf := float(crew_capable_count()) / maxf(1.0, crew.size())
-	_condition = (sum / maxf(total, 1e-3)) * sqrt(cf)
+			sum += CONDITION_WEIGHT.get(m.type, 0.0) * m.frac()
+	var cf := float(crew_capable_count()) / maxf(1.0, _crew_total)
+	_condition = (sum / maxf(_cond_total, 1e-3)) * sqrt(cf)
 
 
 func functional_pdc_count() -> int:
@@ -415,6 +437,8 @@ func time() -> float:
 
 func step(dt: float) -> void:
 	prev_position = position
+	if hull_tri == null:   # rebuilt on a worker since the breakup
+		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
 	if not alive:
 		_integrate_free(dt)
 		return
@@ -711,16 +735,26 @@ func _update_repairs(dt: float) -> void:
 			crews.append(c)
 	if crews.is_empty():
 		return
-	var damaged: Array[ShipModule] = []
+	# Damage-control jobs, most urgent first: components, and joints the hull
+	# is coming apart at (ShipStructure: slow work, and never made whole).
+	var jobs: Array = []   # [priority, ShipModule or ShipStructure.Joint]
 	for m in modules:
 		if m.hp < m.repair_limit() - 0.01:
-			damaged.append(m)
-	if damaged.is_empty():
+			jobs.append([REPAIR_PRIORITY.get(m.type, 8), m])
+	for j in structure.joints:
+		if j.needs_repair():
+			jobs.append([BRACE_PRIORITY[0 if j.frac() < 0.25 else 1], j])
+	if jobs.is_empty():
 		return
-	damaged.sort_custom(func(a, b): return REPAIR_PRIORITY.get(a.type, 8) < REPAIR_PRIORITY.get(b.type, 8))
+	jobs.sort_custom(func(a, b): return a[0] < b[0])
 	for i in crews.size():
-		var m: ShipModule = damaged[i % damaged.size()]
-		var rate := (1.0 if crews[i].base_role == "engineer" else 0.7) * (m.max_hp * 0.012 + 1.5) * m.repair_speed() * float(def.tech.repair)
+		var job: Variant = jobs[i % jobs.size()][1]
+		var skill := (1.0 if crews[i].base_role == "engineer" else 0.7) * float(def.tech.repair)
+		if job is ShipStructure.Joint:
+			job.brace(skill * job.max_hp * ShipStructure.REPAIR_RATE * step_t)
+			continue
+		var m: ShipModule = job
+		var rate := skill * (m.max_hp * 0.012 + 1.5) * m.repair_speed()
 		var restored := m.repair(rate * step_t)
 		if m.type == "reactor" and reactor_scrammed and m.functional():
 			reactor_scrammed = false
@@ -849,7 +883,9 @@ func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len
 	last_damage_time = battle.time
 	last_attacker = source
 	reveal()
-	return DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
+	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
+	structure.flush()
+	return rep
 
 
 func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship) -> Array:
@@ -858,7 +894,9 @@ func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: S
 	last_damage_time = battle.time
 	last_attacker = source
 	reveal()
-	return DamageModel.blast(self, local_point, blast_radius, dmg, source)
+	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
+	structure.flush()
+	return rep
 
 
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
@@ -900,9 +938,7 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 				_start_breach("reactor", randf_range(3.0, 7.0))
 				_log("%s: reactor containment failing!" % ship_name, 3)
 		"magazine":
-			var share := int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
-			var lost := mini(share, torpedoes_left)
-			torpedoes_left -= lost
+			var lost := _lose_magazine_load()
 			if lost > 0 and randf() < COOK_OFF_CHANCE:
 				# Torpedo drives lighting off inside the hull: a big enough load
 				# takes the ship with it, a small one guts its surroundings.
@@ -921,6 +957,13 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 				_log("%s: %s destroyed" % [ship_name, m.display_name], 1)
 
 
+## Torpedoes lost with a magazine (destroyed, or torn away with its section).
+func _lose_magazine_load() -> int:
+	var lost := mini(_mag_share, torpedoes_left)
+	torpedoes_left -= lost
+	return lost
+
+
 func destroy(kind: String, source: Ship) -> void:
 	if not alive:
 		return
@@ -935,6 +978,206 @@ func destroy(kind: String, source: Ship) -> void:
 	_throttle_vis = 0.0
 	_update_visuals(0.0)
 	battle.on_ship_destroyed(self, source, kind)
+
+
+# --- Structure --------------------------------------------------------------
+
+## The sections in bitmask `lost` have been torn away (ShipStructure.flush), as
+## the pieces in `groups` (bitmasks of sections that came off together), at
+## the joints in `torn`. Everything on them leaves the ship: components, crew,
+## guns, tubes, drive nozzles and hull. Each piece tumbles off as wreckage;
+## what stays fights on as well as it can without them. `violent`: blown
+## apart (magazine detonation) rather than torn off.
+func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> void:
+	var lay := structure.layout
+	var piece := PackedInt32Array()   # per section: index into groups, -1 = still attached
+	piece.resize(lay.sections.size())
+	piece.fill(-1)
+	for gi in groups.size():
+		for si in lay.sections.size():
+			if groups[gi] & (1 << si) != 0:
+				piece[si] = gi
+	var riders: Array = []            # per piece: nodes of ours that go with it
+	for g in groups:
+		riders.append([] as Array[Node3D])
+	var kept_mods: Array[ShipModule] = []
+	for m in modules:
+		if piece[lay.module_section[m.id]] < 0:
+			kept_mods.append(m)
+			continue
+		m.detached = true
+		if m.type == "magazine" and m.losses == 0:
+			_lose_magazine_load()
+	modules = kept_mods
+	var kept_mags: Array[ShipModule] = []
+	for m in magazines:
+		if not m.detached:
+			kept_mags.append(m)
+	magazines = kept_mags
+	var kept_crew: Array[CrewMember] = []
+	var crew_lost := PackedInt32Array()   # per piece
+	crew_lost.resize(groups.size())
+	for c in crew:
+		var gi := piece[structure.section_at(c.pos)]
+		if gi < 0:
+			kept_crew.append(c)
+		else:
+			crew_lost[gi] += 1
+	crew = kept_crew
+	for st in STATIONS:
+		if stations[st] != null and not crew.has(stations[st]):
+			stations[st] = null
+		if station_pos.has(st) and piece[structure.section_at(station_pos[st])] >= 0:
+			station_pos.erase(st)   # whoever takes over runs it from where they are
+	var kept_rails: Array[Railgun] = []
+	for r in railguns:
+		var gi := piece[lay.module_section[r.module.id]]
+		if gi < 0:
+			kept_rails.append(r)
+		elif r.rig() != null:
+			riders[gi].append(r.rig().yaw)
+	railguns = kept_rails
+	var kept_pdcs: Array[PDC] = []
+	for p in pdcs:
+		var gi := piece[lay.module_section[p.module.id]]
+		if gi < 0:
+			kept_pdcs.append(p)
+		else:
+			riders[gi].append(p.detach())
+	pdcs = kept_pdcs
+	var kept_tubes: Array = []
+	var kept_cd := PackedFloat32Array()
+	var kept_tsec := PackedInt32Array()
+	for i in tubes.size():
+		if piece[_tube_sec[i]] < 0:
+			kept_tubes.append(tubes[i])
+			kept_cd.append(tube_cd[i])
+			kept_tsec.append(_tube_sec[i])
+	tubes = kept_tubes
+	tube_cd = kept_cd
+	_tube_sec = kept_tsec
+	var kept_plumes: Array = []
+	for pl in _plumes:
+		if piece[pl[4]] < 0:
+			kept_plumes.append(pl)
+		else:
+			pl[0].queue_free()
+			pl[1].queue_free()
+	_plumes = kept_plumes
+	if not _plumes.is_empty():
+		_drive_light.position.x = _plumes[0][3].x
+		_drive_light.position.y = _plumes[0][3].y
+	_vis_throttle = -1.0
+	var hb: Array[AABB] = []
+	var aw := PackedFloat32Array()
+	var wpd := PackedFloat32Array()
+	var bs := PackedInt32Array()
+	for i in hull_boxes.size():
+		if piece[_box_sec[i]] < 0:
+			hb.append(hull_boxes[i])
+			aw.append(armor_wear[i])
+			wpd.append(_wear_per_dmg[i])
+			bs.append(_box_sec[i])
+	hull_boxes = hb
+	armor_wear = aw
+	_wear_per_dmg = wpd
+	_box_sec = bs
+	hull_bounds = hull_boxes[0]
+	radius = 0.0
+	for b in hull_boxes:
+		hull_bounds = hull_bounds.merge(b)
+		for i in 8:
+			radius = maxf(radius, b.get_endpoint(i).length())
+	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
+	hull_tri = ShipBuilder.section_tri(def, structure.attached)   # null until the next step()
+	# Thrust: the nozzles left push the mass left, never harder than the drive could.
+	var noz := [0.0, 0.0]
+	for i in def.drives.size():
+		var a: float = def.drives[i].radius * def.drives[i].radius
+		noz[1] += a
+		if structure.has_section(lay.drive_section[i]):
+			noz[0] += a
+	var vol_all := 0.0
+	var vol_kept := 0.0
+	for si in lay.sections.size():
+		vol_all += lay.volume[si]
+		if structure.has_section(si):
+			vol_kept += lay.volume[si]
+	var mass_frac := vol_kept / maxf(vol_all, 1e-3)
+	thrust_left = minf(1.0, noz[0] / maxf(noz[1], 1e-3) / maxf(mass_frac, 1e-3)) if noz[1] > 0.0 else 1.0
+	# The pieces fly apart at a few m/s (blown apart: much faster), the ship
+	# recoiling from each in proportion to its mass.
+	var com_kept := _section_centre(structure.attached)
+	_aim_offset = com_kept
+	for gi in groups.size():
+		var g := groups[gi]
+		var com := _section_centre(g)
+		var vol_g := 0.0
+		for si in lay.sections.size():
+			if g & (1 << si) != 0:
+				vol_g += lay.volume[si]
+		var away := (com - com_kept).normalized()
+		if away == Vector3.ZERO:
+			away = Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
+		var speed := randf_range(6.0, 18.0) if violent else randf_range(1.0, 3.0)
+		var push := global_basis * away * speed
+		var size := _section_extent(g)
+		var v := velocity + ang_vel.cross(global_basis * com) + push
+		var w := ang_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * speed / maxf(size, 10.0) * 0.6
+		battle.effects.break_off(self, g, com, riders[gi], v, w)
+		velocity -= push * minf(vol_g / maxf(vol_kept, 1e-3), 1.0)
+		if not violent:
+			var what := _piece_name(g)
+			if vol_g > vol_all * 0.2 or crew_lost[gi] > 0:
+				_log("%s breaks apart — %s torn away%s" % [ship_name, what,
+					" with %d crew" % crew_lost[gi] if crew_lost[gi] > 0 else ""], 3)
+			else:
+				_log("%s: %s torn away" % [ship_name, what], 2 if is_player else 1)
+	for j in torn:
+		battle.effects.structural_failure(self, j)
+	if alive:
+		_update_condition()
+		_check_out_of_action()
+
+
+## What to call the sections in `mask` torn away together: the biggest,
+## and how many more came with it.
+func _piece_name(mask: int) -> String:
+	var lay := structure.layout
+	var best := -1
+	var n := 0
+	for si in lay.sections.size():
+		if mask & (1 << si) != 0:
+			n += 1
+			if best < 0 or lay.volume[si] > lay.volume[best]:
+				best = si
+	var nm: String = lay.sections[best].name
+	return nm if n == 1 else "%s and %d more section%s" % [nm, n - 1, "s" if n > 2 else ""]
+
+
+## Volume-weighted centre of the hull boxes of the sections in `mask` (ship space).
+func _section_centre(mask: int) -> Vector3:
+	var lay := structure.layout
+	var c := Vector3.ZERO
+	var v := 0.0
+	for i in lay.boxes.size():
+		if mask & (1 << lay.box_section[i]) != 0:
+			var b: AABB = lay.boxes[i]
+			c += b.get_center() * b.get_volume()
+			v += b.get_volume()
+	return c / v if v > 0.0 else Vector3.ZERO
+
+
+## Longest extent of the hull of the sections in `mask`.
+func _section_extent(mask: int) -> float:
+	var lay := structure.layout
+	var bb := AABB()
+	var first := true
+	for i in lay.boxes.size():
+		if mask & (1 << lay.box_section[i]) != 0:
+			bb = lay.boxes[i] if first else bb.merge(lay.boxes[i])
+			first = false
+	return bb.get_longest_axis_size()
 
 
 # --- Visuals ----------------------------------------------------------------
@@ -1040,7 +1283,8 @@ static func aabb_distance(b: AABB, p: Vector3) -> float:
 ## before reaching a target `reach` away (hull beyond the target doesn't
 ## matter: a torpedo closing on a flank has more hull behind it).
 func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
-	return hull_tri.intersect_segment(from, from + dir * minf(reach, radius * 2.0)).is_empty()
+	var tm := hull_tri if hull_tri != null else ShipBuilder.triangle_mesh(def)   # (the hull before it broke up)
+	return tm.intersect_segment(from, from + dir * minf(reach, radius * 2.0)).is_empty()
 
 
 ## Nearest hull-box surface point to a ship-local point: [point, outward normal, box].
@@ -1076,7 +1320,9 @@ func surface_point(p: Vector3) -> Array:
 ## so the drawn mesh is sampled at the centre and around the rim and the mark
 ## is lifted to the highest sample. Returns [point, normal].
 func visual_surface(p: Vector3, n: Vector3, size: float) -> Array:
-	var tm := ShipBuilder.triangle_mesh(def)
+	var tm := hull_tri
+	if tm == null:
+		return [p, n]
 	var reach := maxf(4.0, length * 0.03)
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
 	var u := ref.cross(n).normalized()

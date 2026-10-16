@@ -47,6 +47,11 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 		aim_local = -_mount_basis.z
 
 
+## Scene nodes of a turret mount (null for a keel gun).
+func rig() -> TurretRig:
+	return _rig
+
+
 func operational() -> bool:
 	return module.functional() and ship.alive and not ship.derelict
 

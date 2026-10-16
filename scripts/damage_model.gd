@@ -4,10 +4,12 @@ extends RefCounted
 ## penetration with incidence angle, a penetrator path through modules and
 ## crew, spall cones, and blast falloff. Returns short hit-report strings.
 ##
-## Ships have no hull hit points: damage lands only on components and crew.
-## A slug that gets through the armor punches clean through the ship, as in
-## The Expanse, and what counts is whatever lies on its line (reactor, drive,
-## magazines, crew); a warhead wrecks everything around where it goes off.
+## Ships have no hull hit points: damage lands on components and crew, and
+## on the joints holding the hull's sections together (ShipStructure). A slug
+## that gets through the armor punches clean through the ship, as in The
+## Expanse, and what counts is whatever lies on its line (reactor, drive,
+## magazines, crew, joints); a warhead wrecks everything around where it goes
+## off, and wrenches nearby joints hardest of all.
 
 const PATH_DAMAGE := 1.5       # damage to modules on the slug's line, per unit slug damage
 const CREW_STOP := 5.0         # penetration a crew member's body soaks up
@@ -34,6 +36,7 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 		return report
 	if pen <= eff_armor:
 		_surface(ship, p, maxf(2.0, ship.length * 0.02), dmg * 0.5, source, report)
+		ship.structure.surface_hit(p, dmg, report)
 		if report.is_empty():
 			report.append("Non-penetration")
 		return report
@@ -53,6 +56,9 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
 			ship.damage_module(m, dmg * PATH_DAMAGE * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
 			remaining -= _pass_cost(m, it[3])
+		elif it[1] == 2:
+			# Hull structure: the round tears through it on its way.
+			ship.structure.pierce(it[2], dmg, report)
 		else:
 			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)
 			remaining -= CREW_STOP
@@ -63,8 +69,9 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 	return report
 
 
-## Modules and living crew on the line from local point `p` along `dir`,
-## nearest first: [entry distance, 0 = module / 1 = crew, it, span inside].
+## Modules, living crew and structural joints on the line from local point
+## `p` along `dir`, nearest first: [entry distance, 0 = module / 1 = crew /
+## 2 = joint, it, span inside].
 static func _path_items(ship: Ship, p: Vector3, dir: Vector3) -> Array:
 	var items: Array = []
 	for m in ship.modules:
@@ -77,6 +84,7 @@ static func _path_items(ship: Ship, p: Vector3, dir: Vector3) -> Array:
 		var t := Ship.ray_sphere(p, dir, c.pos, ship.crew_radius)
 		if t >= 0.0:
 			items.append([t, 1, c, 0.0])
+	ship.structure.path_items(p, dir, items)
 	items.sort_custom(func(a, b): return a[0] < b[0])
 	return items
 
@@ -189,6 +197,7 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 		if d < radius:
 			var f := 1.0 - d / radius
 			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report)
+	ship.structure.blast(local_p, radius, dmg, report)
 	return report
 
 

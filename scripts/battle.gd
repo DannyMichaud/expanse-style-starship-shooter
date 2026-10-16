@@ -421,7 +421,9 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 		effects.explosion(s.global_position, s.length * 1.0, Color(1.0, 0.7, 0.4), true, 2.6)
 		effects.wreck_chunks(s, 5)
 		effects.debris(s.global_position, s.velocity, 24, s.length * 0.03, s.def.livery)
-		s.visible = false
+		# Blown apart into its sections; a ship built in one piece is gone.
+		if not s.structure.shatter():
+			s.visible = false
 		log_event("%s destroyed — magazine detonation%s" % [s.ship_name, by], 3, s)
 	else:
 		effects.explosion(s.global_position, s.length * 0.7, Color(1.0, 0.65, 0.35), true, 2.2)

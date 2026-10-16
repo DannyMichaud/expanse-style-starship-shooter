@@ -40,9 +40,9 @@ func update(dt: float) -> void:
 	var keel := _keel_gun()
 	if tgt != null and keel != null and keel.charge > 0.8 and keel.operational():
 		var mp := keel.muzzle_world()
-		var dist := mp.distance_to(tgt.position)
+		var dist := mp.distance_to(tgt.aim_point())
 		if dist < keel.max_range:
-			var lead := Ballistics.lead_dir(mp, ship.velocity, tgt.position, tgt.velocity, tgt.accel, keel.muzzle_speed)
+			var lead := Ballistics.lead_dir(mp, ship.velocity, tgt.aim_point(), tgt.velocity, tgt.accel, keel.muzzle_speed)
 			if lead != Vector3.ZERO:
 				gun_face = lead
 	# Take the shot when it doesn't cost much maneuvering: either we're
@@ -171,8 +171,9 @@ func _gunnery(keel_face: Vector3) -> void:
 			r.cmd_dir = Vector3.ZERO
 			continue
 		var mp := r.muzzle_world()
-		var dist := mp.distance_to(t.position)
-		var lead := Ballistics.lead_dir(mp, ship.velocity, t.position, t.velocity, t.accel, r.muzzle_speed)
+		var ap := t.aim_point()
+		var dist := mp.distance_to(ap)
+		var lead := Ballistics.lead_dir(mp, ship.velocity, ap, t.velocity, t.accel, r.muzzle_speed)
 		if lead == Vector3.ZERO:
 			continue
 		r.cmd_dir = lead
@@ -223,7 +224,7 @@ func _turret_target(r: Railgun) -> Ship:
 
 ## Don't shoot through friendlies.
 func _line_clear(from: Vector3, t: Ship) -> bool:
-	var to := t.position
+	var to := t.aim_point()
 	for s in ship.battle.index.alive[ship.faction_id]:
 		var o: Ship = s
 		if o == ship:

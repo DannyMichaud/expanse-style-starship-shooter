@@ -51,7 +51,7 @@ static func build() -> Dictionary:
 	# Hypercooled drive in a recessed stern housing
 	_bell(d, Vector3(0, 0.6, 0), [[28.0, 5.0], [29.4, 4.8], [29.8, 3.4]], "hull2", Basis.IDENTITY, 12)
 	_bell(d, Vector3(0, 0.6, 0), [[29.8, 2.2], [30.4, 2.7], [31.4, 3.2]], "engine", Basis.IDENTITY, 16)
-	d.drives.append({"pos": Vector3(0, 0.6, 31.4), "radius": 3.0})
+	_drive(d, Vector3(0, 0.6, 31.4), 3.0)
 	# PDCs: dorsal turret aft on a raised block, a ventral mount aft, and a
 	# blister on each forward keel facet
 	_box(d, Vector3(0, 5.6, 19.0), Vector3(4.0, 1.0, 6.0), "hull2", false)

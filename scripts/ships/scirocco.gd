@@ -17,10 +17,12 @@ static func build() -> Dictionary:
 	var bay := [_sec(-52, 16, 10, -21), _sec(-48, 22, 15, -24), _sec(14, 22, 15, -24)]
 	var sh := [_sec(12, 58, 44, -3), _sec(18, 68, 56, -3), _sec(48, 68, 56, -3), _sec(56, 60, 48, -2)]
 	var shc := 0.5
-	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30})
-	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": 0.6, "greeble": 14})
-	_loft(d, bay, "hull2", Transform3D.IDENTITY, {"chamfer": 0.5})
-	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": shc, "greeble": 24})
+	_section(d, "fore", "Main Body")
+	_section(d, "aft", "Shoulder Block", "fore")
+	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "fore"})
+	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": 0.6, "greeble": 14, "section": "fore"})
+	_loft(d, bay, "hull2", Transform3D.IDENTITY, {"chamfer": 0.5, "section": "fore"})
+	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": shc, "greeble": 24, "section": "aft"})
 	# Livery: orange rails along the flank creases and the prow, grey spine deck
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
@@ -86,7 +88,7 @@ static func build() -> Dictionary:
 	_plate(d, bay, -47.0, -34.0, "right", -0.9, 0.9, 0.3, "hull3", 0.5)
 	# Drive cluster: four pods in a diamond around a hub, each with a big bell
 	var hub_c := Vector3(0, 4.0, 0)
-	_loft(d, [_sec(54, 22, 22, 4), _sec(90, 22, 22, 4)], "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
+	_loft(d, [_sec(54, 22, 22, 4), _sec(90, 22, 22, 4)], "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "section": "aft"})
 	_ring(d, hub_c, [[90.2, 5.0], [90.4, 5.4]], "accent", Basis.IDENTITY, 12)
 	for i in 3:
 		var a0 := PI * 0.5 + i * TAU / 3.0
@@ -94,15 +96,18 @@ static func build() -> Dictionary:
 		_strip(d, hub_c + Vector3(cos(a0) * 3.6, sin(a0) * 3.6, 90.3), hub_c + Vector3(cos(a1) * 3.6, sin(a1) * 3.6, 90.3),
 			Vector3.BACK, 0.2, 0.5, "accent")
 	var pod_off := [Vector3(0, 20.5, 0), Vector3(0, -20.5, 0), Vector3(-21.0, 0, 0), Vector3(21.0, 0, 0)]
-	for o in pod_off:
-		var c: Vector3 = hub_c + o
+	for pi in pod_off.size():
+		var c: Vector3 = hub_c + pod_off[pi]
+		_section(d, "pod%d" % pi, "Drive Pod %d" % (pi + 1), "aft")
+		_in_section(d, "pod%d" % pi)
 		var pod := [_sec(56, 16, 16, c.y, c.x), _sec(60, 20, 20, c.y, c.x), _sec(90, 20, 20, c.y, c.x), _sec(93, 18, 18, c.y, c.x)]
 		_loft(d, pod, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
 		_band(d, pod, 74.0, 76.0, "accent", 0.4, 0.3)
 		_bell(d, c, [[92.5, 8.4], [94.0, 8.6], [94.8, 6.0]], "hull2", Basis.IDENTITY, 16)
 		_bell(d, c, [[94.0, 4.6], [96.0, 5.4], [98.0, 6.4], [100.0, 7.2]], "engine", Basis.IDENTITY, 18)
 		_ring(d, c, [[97.0, 6.0], [97.8, 6.3]], "metal", Basis.IDENTITY, 18)
-		d.drives.append({"pos": c + Vector3(0, 0, 100.0), "radius": 6.5})
+		_drive(d, c + Vector3(0, 0, 100.0), 6.5)
+		_in_section(d, "")
 	# Rail turret on a sponson off the shoulder's dorsal-starboard corner
 	var rn := Vector3(0.7071, 0.7071, 0)
 	var rp := hull_corner(sh, 34.0, 1.0, 1.0, shc, 0.0)
