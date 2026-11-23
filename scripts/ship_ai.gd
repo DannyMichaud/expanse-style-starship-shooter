@@ -821,6 +821,19 @@ func _compute_defensive_up(dt: float, pos: Vector3, fwd: Vector3, cur_up: Vector
 
 # --- Movement Archetypes (Classic + Extended Fleet Orders) ------------------
 
+## Public/HUD helper (used by Hud._draw_order_marker when player flies manually).
+func _movement_goal() -> Dictionary:
+	if not is_same(order, _cached_order):
+		_unpack_order()
+	var tgt := _ord_target
+	if tgt == null or tgt.gone():
+		tgt = ship.target
+	if tgt != null and tgt.gone():
+		tgt = null
+	_movement_goal_into(0.0, ship.position, ship.velocity, ship.global_basis, _ord_type, tgt)
+	return {"pos": _move_pos, "vel": _move_vel, "speed": _move_speed, "urgency": _move_urgency}
+
+
 func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, otype: String, tgt: Ship) -> void:
 	var fc := commander
 	var axis := fc.axis if fc else -basis.z
