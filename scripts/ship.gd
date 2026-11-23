@@ -666,25 +666,46 @@ func release_pdc_claims() -> void:
 		p.release_network_claim()
 
 
-## Where this ship's PDCs rake `target` (world): one weak point for every
-## mount, so their fire concentrates, re-picked every PDC_AIM_HOLD s or as
-## soon as what's there is knocked out.
-func pdc_aim(target: Ship) -> Vector3:
+## Where PDC mount `mount_idx` rakes `target` (world).
+## When the player explicitly pins a subsystem/area/spot (`target_subsystem != "auto"`),
+## mounts focus-stitch tightly around that point. Otherwise (all AI ships + player
+## AUTO), mounts spread across a spatially diverse rake plan (pressurized compartments
+## to vent, living crew, unprotected/external systems) and continuously stitch lines
+## across the hull like the Rocinante shredding the Amun-Ra.
+func pdc_aim(target: Ship, mount_idx: int = 0) -> Vector3:
+	var btime: float = float(battle.time)
 	if target_subsystem != "auto":
 		var optical := target_subsystem == "bow" or target_subsystem == "midship" or target_subsystem == "aft" or target_subsystem == "custom"
 		var sq := sensor_quality()
 		if (optical and sq > 0.05) or (not optical and sq > 0.35):
 			var lp := target.area_aim_local(target_subsystem, target_aim_local, target_has_custom_aim)
 			if lp != Vector3.INF:
-				return target.position + target.global_basis * lp
+				var micro := sin(btime * 2.6 + float(mount_idx) * 1.9) * minf(target.length * 0.04, 3.5)
+				var st_lp := (lp + Vector3(0.0, 0.0, micro)).clamp(target.hull_bounds.position, target.hull_bounds.end)
+				return target.position + target.global_basis * st_lp
 	var e: Array = _pdc_aims.get(target, [])
-	if e.is_empty() or battle.time >= e[3] or _still_working(e[1]) != e[2]:
+	var need_refresh: bool = e.is_empty() or btime >= float(e[1])
+	if not need_refresh:
+		var pts: Array = e[0]
+		if pts.is_empty():
+			need_refresh = true
+		else:
+			var slot: Array = pts[(mount_idx + int(e[2])) % pts.size()]
+			if slot[2] != null and not _still_working(slot[2]):
+				need_refresh = true
+	if need_refresh:
 		if _pdc_aims.size() >= 8:
 			_pdc_aims.clear()   # drop stale targets
-		var wp := DamageModel.weak_point(target, target.global_transform.affine_inverse() * position, PDC.PEN)
-		e = [wp[0], wp[1], _still_working(wp[1]), battle.time + PDC_AIM_HOLD]
+		var prev_shift: int = int(e[2]) if not e.is_empty() else -1
+		var rpts := DamageModel.rake_points(target, target.global_transform.affine_inverse() * position, PDC.PEN, maxi(pdcs.size(), 6))
+		e = [rpts, btime + PDC_AIM_HOLD, prev_shift + 1]
 		_pdc_aims[target] = e
-	return target.global_transform * e[0]
+	var slots: Array = e[0]
+	var slot: Array = slots[(mount_idx + int(e[2])) % slots.size()]
+	var pa: Vector3 = slot[0]
+	var pb: Vector3 = slot[1]
+	var sweep_t := 0.5 + 0.5 * sin(btime * 2.4 + float(mount_idx) * 1.7)
+	return target.position + target.global_basis * pa.lerp(pb, sweep_t)
 
 
 static func _still_working(what: Variant) -> bool:

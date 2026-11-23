@@ -13,10 +13,12 @@ extends RefCounted
 
 const PATH_DAMAGE := 1.5       # damage to modules on the slug's line, per unit slug damage
 const CREW_STOP := 5.0         # penetration a crew member's body soaks up
-# What a gunner raking a hull goes for (weak_point): the magazine to set it
-# off, then what keeps the ship fighting and moving, then its crew.
-const AIM_VALUE := {"magazine": 3.0, "railgun": 2.0, "drive": 1.5, "cic": 1.5, "pdc": 1.2, "reactor": 1.0, "sensors": 0.8, "rcs": 0.5}
+# What a gunner raking a hull goes for (weak_point / rake_points): unprotected
+# systems, crew compartments to vent, living crew, and exposed weapons.
+const AIM_VALUE := {"magazine": 2.4, "railgun": 1.9, "drive": 1.6, "cic": 1.7, "pdc": 1.5, "reactor": 1.1, "sensors": 1.35, "rcs": 1.05}
 const AIM_CREW := 0.6
+const AIM_CREW_RAKE := 1.55
+const AIM_VENT_SECTION := 1.40
 
 ## Kinetic penetrator. `hit` comes from Ship.hit_test (local point/dir/normal).
 static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n: int, spall_len: float,
@@ -140,10 +142,167 @@ static func weak_point(ship: Ship, from: Vector3, pen: float) -> Array:
 	return best
 
 
+## Builds up to `max_points` spatially distributed PDC hull-raking strokes
+## `[point_a: Vector3, point_b: Vector3, what: Variant, section_i: int]` in
+## `ship`-local space from firing point `from`.
+##
+## Models Expanse close-range PDC shredding (like the Rocinante vs the Amun-Ra):
+## spreads mounts across the entire hull to vent still-pressurized compartments,
+## shred living crew, and strip unprotected/external systems instead of piling
+## every turret onto a single point.
+static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) -> Array:
+	var cands: Array = []   # [base_val, center, half_span_vec, what, section_i]
+	var cs: CrewSystem = ship.crew_sys
+	var st: ShipStructure = ship.structure
+	var has_cs := cs != null and st != null
+	var hb := ship.hull_bounds
+
+	# 1. Unprotected / external and lightly-shielded functional systems.
+	for m in ship.modules:
+		var v: float = AIM_VALUE.get(m.type, 0.0)
+		if m.type == "magazine" and ship.torpedoes_left <= 0:
+			v = AIM_VALUE.rcs
+		if v <= 0.0:
+			continue
+		if m.functional():
+			v *= 1.45 - 0.55 * m.frac()
+		elif m.recoverable():
+			v *= 0.25
+		else:
+			continue
+		# Strongly prefer unprotected / external systems that 40mm PDCs chew apart.
+		if m.external:
+			v *= 1.35
+		elif m.shielding <= 25.0:
+			v *= 1.25
+		var ctr := m.aabb.get_center()
+		var si := st.section_at(ctr) if st != null else -1
+		var span_z := clampf(m.aabb.size.z * 0.45 + 3.0, 2.5, 11.0)
+		var span_y := clampf(m.aabb.size.y * 0.30, 0.5, 3.5)
+		cands.append([v, ctr, Vector3(0.0, span_y, span_z), m, si])
+	for g in ship.pdcs:
+		if g.ammo <= 0:
+			for cd in cands:
+				if cd[3] == g.module:
+					cd[0] *= 0.25
+
+	# 2. Living crew (high priority — raking crew stations & decks kills the ship).
+	var sec_crew := {}   # section_i -> living crew count
+	for cm in ship.crew:
+		if cm.dead():
+			continue
+		var si := st.section_at(cm.pos) if st != null else -1
+		if si >= 0:
+			sec_crew[si] = int(sec_crew.get(si, 0)) + 1
+		if not cm.capable():
+			continue
+		var cv := AIM_CREW_RAKE
+		if has_cs and si >= 0 and si < cs.section_pressure.size() and cs.section_pressure[si] > 0.35:
+			cv += 0.35
+		if not cm.buckled:
+			cv += 0.25
+		cands.append([cv, cm.pos, Vector3(0.0, 1.5, 4.5), cm, si])
+
+	# 3. Still-pressurized structural sections (swiss-cheese & vent the whole hull!).
+	if has_cs:
+		var lay := st.layout
+		var n_sec := mini(lay.sections.size(), cs.section_pressure.size())
+		for si in n_sec:
+			if not st.has_section(si):
+				continue
+			var pres: float = cs.section_pressure[si]
+			var br: int = cs.section_breaches[si] if si < cs.section_breaches.size() else 0
+			if pres <= 0.30 or br >= 2:
+				continue
+			var sec_box := AABB()
+			var got := false
+			for bi in lay.boxes.size():
+				if lay.box_section[bi] == si:
+					sec_box = lay.boxes[bi] if not got else sec_box.merge(lay.boxes[bi])
+					got = true
+			if not got:
+				continue
+			var sv := AIM_VENT_SECTION * pres + (0.45 if int(sec_crew.get(si, 0)) > 0 else 0.0)
+			if br == 0:
+				sv *= 1.18   # untouched pressurized section: punch the first holes here!
+			var s_ctr := sec_box.get_center()
+			var span_z := clampf(sec_box.size.z * 0.42, 4.0, 16.0)
+			var span_y := clampf(sec_box.size.y * 0.25, 0.8, 4.0)
+			cands.append([sv, s_ctr, Vector3(0.0, span_y, span_z), null, si])
+
+	# Score by actual penetration / surface reach from `from`.
+	var scored: Array = []   # [score, center, span_vec, what, section_i]
+	for cd in cands:
+		var r := _reach(ship, from, cd[1], cd[3], pen)
+		if r > 0.0:
+			scored.append([float(cd[0]) * r, cd[1], cd[2], cd[3], int(cd[4])])
+
+	# Fallback when thick untouched armor blocks everything: rake facing hull boxes to wear plating.
+	if scored.is_empty():
+		var boxes := ship.hull_boxes
+		var stride := maxi(1, boxes.size() / maxi(max_points, 1))
+		for bi in range(0, boxes.size(), stride):
+			var b: AABB = boxes[bi]
+			var ctr := b.get_center()
+			var span := Vector3(0.0, clampf(b.size.y * 0.25, 0.5, 4.0), clampf(b.size.z * 0.40, 3.0, 14.0))
+			var si := st.section_at(ctr) if st != null else -1
+			scored.append([1.0, ctr, span, null, si])
+			if scored.size() >= max_points:
+				break
+		if scored.is_empty():
+			return [[Vector3.ZERO, Vector3.ZERO, null, -1]]
+
+	# Greedy spatially-diverse selection so multiple mounts fan out across every section.
+	var picked: Array = []
+	var picked_pts: Array[Vector3] = []
+	var used_sec := {}
+	var min_sep := maxf(ship.length * 0.14, 8.0)
+	var min_sep_sq := min_sep * min_sep
+	var want_n := mini(max_points, scored.size())
+	var taken := PackedByteArray()
+	taken.resize(scored.size())
+	for _k in want_n:
+		var best_i := -1
+		var best_s := -1.0
+		for i in scored.size():
+			if taken[i] != 0:
+				continue
+			var sc: Array = scored[i]
+			var s: float = float(sc[0])
+			var sec_i: int = int(sc[4])
+			if sec_i >= 0 and used_sec.has(sec_i):
+				s *= 0.52 / float(int(used_sec[sec_i]) + 1)
+			var p: Vector3 = sc[1]
+			for prev_p in picked_pts:
+				if p.distance_squared_to(prev_p) < min_sep_sq:
+					s *= 0.42
+					break
+			if s > best_s:
+				best_s = s
+				best_i = i
+		if best_i < 0:
+			break
+		taken[best_i] = 1
+		var win: Array = scored[best_i]
+		var ctr: Vector3 = win[1]
+		var span: Vector3 = win[2]
+		var pa := (ctr - span).clamp(hb.position, hb.end)
+		var pb := (ctr + span).clamp(hb.position, hb.end)
+		var sec_i: int = int(win[4])
+		if sec_i >= 0:
+			used_sec[sec_i] = int(used_sec.get(sec_i, 0)) + 1
+		picked_pts.append(ctr)
+		picked.append([pa, pb, win[3], sec_i])
+	return picked
+
+
 ## 0 if rounds of `pen` from `from` can't get through to `target` at local
 ## point `to`, else 0.4..1 with how much penetration they arrive with.
 static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen: float) -> float:
-	var dir := (to - from).normalized()
+	var rel := to - from
+	if rel.length_squared() < 1e-6:
+		return 1.0
+	var dir := rel.normalized()
 	var entry := INF
 	var box_i := -1
 	for i in ship.hull_boxes.size():
@@ -160,7 +319,15 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		return 0.0
 	var remaining := pen - plate / maxf(cos_i, 0.25)
 	if remaining <= 0.0:
+		# External modules (PDC mounts, sensors, drive bells, turrets) still take
+		# surface damage from non-penetrating hits on the facing side of the hull.
+		if target is ShipModule and (target as ShipModule).external:
+			var dist_surf := Ship.aabb_distance((target as ShipModule).aabb, p)
+			if dist_surf <= maxf(6.0, ship.length * 0.06):
+				return 0.55
 		return 0.0
+	if target == null:
+		return 0.4 + 0.6 * minf(remaining / pen, 1.0)
 	# What stands in front of it, in any order: a round is spent once the
 	# total runs out, wherever along the line that happens (as in kinetic()).
 	var t_to: float

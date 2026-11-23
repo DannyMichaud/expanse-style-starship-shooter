@@ -11,7 +11,8 @@ const MUZZLE := 1500.0
 const RANGE_TORP := 6000.0
 const RANGE_TORP_ACQ_SQ := (6000.0 * 1.3) * (6000.0 * 1.3)
 const RANGE_SHIP := 3500.0
-const ALIGN_COS := 0.99955       # cos(0.03 rad)
+const ALIGN_COS := 0.99955       # cos(0.03 rad) — tight lock on small torpedoes
+const ALIGN_COS_HULL := 0.9985   # ~3.1 deg — smooth continuous stitching across enemy hulls
 const ALIGN_COS_MANUAL := 0.996  # ~5 deg tolerance for responsive manual fire
 const PEN := 120.0              # 40 mm tungsten AP: through escort and frigate armor
 const DMG := 9.0
@@ -19,6 +20,7 @@ const SPREAD := 0.0022
 const MASK_MEMORY := 0.5         # s a target found behind our own hull is passed over
 
 var ship: Ship
+var mount_idx := 0
 var mount_pos: Vector3
 var normal: Vector3
 var module: ShipModule
@@ -48,6 +50,7 @@ static var _flash_mat: Material
 
 func setup(p_ship: Ship, d: Dictionary) -> void:
 	ship = p_ship
+	mount_idx = ship.pdcs.size()
 	mount_pos = d.pos
 	normal = d.normal
 	module = ship.mod[d.module]
@@ -279,7 +282,7 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 			dist = sqrt(d2)
 	elif has_ship:
 		mp = xf * _rig.muzzle_local(aim_local)
-		var ap := ship.pdc_aim(target_ship)
+		var ap := ship.pdc_aim(target_ship, mount_idx)
 		want = Ballistics.lead_dir(mp, sh_vel, ap, target_ship.velocity, target_ship.accel, MUZZLE)
 		var d2 := mp.distance_squared_to(ap)
 		in_range = d2 < RANGE_SHIP * RANGE_SHIP
@@ -299,7 +302,7 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 		_cd = maxf(_cd, 0.0)
 		return
 	var wd := xf.basis * aim_local
-	if wd.dot(want) < ALIGN_COS:
+	if wd.dot(want) < (ALIGN_COS_HULL if has_ship else ALIGN_COS):
 		_cd = maxf(_cd, 0.0)
 		return
 	if _cd <= 0.0 and not _rig.line_clear(ship, aim_local, dist):
