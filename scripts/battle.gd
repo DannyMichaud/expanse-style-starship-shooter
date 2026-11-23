@@ -52,7 +52,10 @@ var end_time := -1.0
 var winner := -1
 var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted": [0, 0], "torps_spoofed": [0, 0], "player_kills": 0, "player_rail_hits": 0}
 
-var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
+var _dead_torp_nodes: Array[Torpedo] = []   # freed late so stale refs stay valid
+var _dead_torp_times := PackedFloat32Array()
+var _dead_torp_head := 0
+var _render_lod: Script = null
 var _separated_time := 0.0
 var autotest: AutotestDriver = null   # test harness, only with --autotest
 # Hull-conducted audio state (RCS bursts, bulkhead groans, CIC pings, breach vents).
@@ -112,6 +115,8 @@ func _ready() -> void:
 	layer.add_child(hud)
 	hud.setup(self)
 	crew_comms = CrewComms.new()
+	if ResourceLoader.exists("res://scripts/render_lod.gd"):
+		_render_lod = load("res://scripts/render_lod.gd")
 	if Game.autotest:
 		autotest = AutotestDriver.new()
 		autotest.name = "Autotest"
@@ -224,6 +229,8 @@ static func squadron_offset(k: int) -> Vector3:
 func _process(_dt: float) -> void:
 	var dt := 1.0 / Engine.physics_ticks_per_second
 	RenderingServer.global_shader_parameter_set(&"battle_now", time - dt * (1.0 - Engine.get_physics_interpolation_fraction()))
+	if _render_lod != null:
+		_render_lod.update(self, _dt)
 
 
 func _physics_process(dt: float) -> void:
@@ -245,17 +252,34 @@ func _physics_process(dt: float) -> void:
 		s.step(dt)
 	crew_comms.step(self, dt)
 	pt = Prof.end(&"ships", pt)
-	var i := 0
-	while i < torpedoes.size():
+	var w := 0
+	var tn := torpedoes.size()
+	for i in tn:
 		var t := torpedoes[i]
 		if not t.alive:
-			torpedoes.remove_at(i)
-			_dead_torps.append([t, time + 2.0])
+			_dead_torp_nodes.append(t)
+			_dead_torp_times.append(time + 2.0)
 			continue
+		if w != i:
+			torpedoes[w] = t
+		w += 1
 		t.step(dt)
-		i += 1
-	while not _dead_torps.is_empty() and _dead_torps[0][1] < time:
-		_dead_torps.pop_front()[0].queue_free()
+	if w != tn:
+		torpedoes.resize(w)
+	var dn := _dead_torp_nodes.size()
+	while _dead_torp_head < dn and _dead_torp_times[_dead_torp_head] < time:
+		_dead_torp_nodes[_dead_torp_head].queue_free()
+		_dead_torp_nodes[_dead_torp_head] = null
+		_dead_torp_head += 1
+	if _dead_torp_head >= dn:
+		if dn > 0:
+			_dead_torp_nodes.clear()
+			_dead_torp_times.clear()
+			_dead_torp_head = 0
+	elif _dead_torp_head >= 64:
+		_dead_torp_nodes = _dead_torp_nodes.slice(_dead_torp_head)
+		_dead_torp_times = _dead_torp_times.slice(_dead_torp_head)
+		_dead_torp_head = 0
 	pt = Prof.end(&"torps", pt)
 	projectiles.step(dt)
 	pt = Prof.end(&"proj", pt)
@@ -334,16 +358,17 @@ func _update_audio(dt: float) -> void:
 
 	# Metallic hull groans / bulkhead creaks under high-g burns or weakened joints.
 	_audio_groan_cd = maxf(0.0, _audio_groan_cd - dt)
-	var min_j := 1.0
-	for j in pl.structure.joints:
-		min_j = minf(min_j, j.frac())
-	var struct_stress := (1.0 - min_j) + (0.35 if pl.structure.broken_up() else 0.0)
-	var g_stress_hull := clampf((pl.g_load - 4.2) / 5.5, 0.0, 1.0)
-	var maneuver_load := clampf(pl.g_load * 0.3 + pl.ang_vel.length() * 1.4, 0.0, 1.0)
-	var groan_drive := maxf(g_stress_hull, struct_stress * maneuver_load)
-	if groan_drive > 0.12 and _audio_groan_cd <= 0.0:
-		sfx.play("hull_groan", lerpf(-7.0, 0.0, clampf(groan_drive, 0.0, 1.0)) + (-4.0 if observer else 0.0), randf_range(0.84, 1.14))
-		_audio_groan_cd = lerpf(4.8, 1.7, clampf(groan_drive, 0.0, 1.0)) * randf_range(0.8, 1.25)
+	if _audio_groan_cd <= 0.0:
+		var min_j := 1.0
+		for j in pl.structure.joints:
+			min_j = minf(min_j, j.frac())
+		var struct_stress := (1.0 - min_j) + (0.35 if pl.structure.broken_up() else 0.0)
+		var g_stress_hull := clampf((pl.g_load - 4.2) / 5.5, 0.0, 1.0)
+		var maneuver_load := clampf(pl.g_load * 0.3 + pl.ang_vel.length() * 1.4, 0.0, 1.0)
+		var groan_drive := maxf(g_stress_hull, struct_stress * maneuver_load)
+		if groan_drive > 0.12:
+			sfx.play("hull_groan", lerpf(-7.0, 0.0, clampf(groan_drive, 0.0, 1.0)) + (-4.0 if observer else 0.0), randf_range(0.84, 1.14))
+			_audio_groan_cd = lerpf(4.8, 1.7, clampf(groan_drive, 0.0, 1.0)) * randf_range(0.8, 1.25)
 
 	# Pressurized air-venting hiss when ship has active hull breaches.
 	var vent_lvl := 0.0
@@ -351,14 +376,13 @@ func _update_audio(dt: float) -> void:
 	if until > time:
 		var cnt: int = _ship_breach_count.get(pl, 1)
 		vent_lvl = clampf((until - time) / 3.0, 0.0, 1.0) * clampf(0.45 + 0.18 * cnt, 0.0, 1.0)
-	if "crew_sys" in pl and pl.crew_sys != null:
-		var cs: Variant = pl.crew_sys
-		if "section_breaches" in cs:
-			var bsum := 0
-			for b in cs.section_breaches:
-				bsum += int(b)
-			if bsum > 0:
-				vent_lvl = maxf(vent_lvl, clampf(0.45 + 0.18 * bsum, 0.0, 1.0))
+	var cs: CrewSystem = pl.crew_sys
+	if cs != null:
+		var bsum := 0
+		for b in cs.section_breaches:
+			bsum += b
+		if bsum > 0:
+			vent_lvl = maxf(vent_lvl, clampf(0.45 + 0.18 * bsum, 0.0, 1.0))
 	sfx.set_vent(vent_lvl * (0.45 if observer else 1.0))
 
 	# Subtle CIC torpedo-threat warning ping accelerating as ETA shrinks.
@@ -536,6 +560,8 @@ func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
 		effects.debris(s.global_position, s.velocity, 20, s.length * 0.03, s.def.livery)
 		s.hull_mesh.transparency = 0.0
 		log_event("%s destroyed%s" % [s.ship_name, by], 3, s)
+	_ship_breach_until.erase(s)
+	_ship_breach_count.erase(s)
 	_credit(s, source)
 	director.on_ship_lost(s)
 	if s.is_player:
@@ -564,16 +590,29 @@ func _credit(s: Ship, source: Ship) -> void:
 func _check_end() -> void:
 	if ended:
 		return
+	# Fleets that drift out of range have effectively broken contact.
+	var sep_sq := commanders[0].own_center.distance_squared_to(commanders[1].own_center)
+	_separated_time = _separated_time + get_physics_process_delta_time() if sep_sq > 90000.0 * 90000.0 and time > 120.0 else 0.0
+	var timeout := time > TIME_LIMIT or _separated_time > 20.0
+	if not timeout:
+		# Fast-path: exit as soon as both sides have at least one armed ship.
+		var has0 := false
+		for s: Ship in index.live[0]:
+			if s.has_weapons():
+				has0 = true
+				break
+		if has0:
+			for s: Ship in index.live[1]:
+				if s.has_weapons():
+					return
 	var alive := [0, 0]
 	var value := [0.0, 0.0]
-	for s in ships:
-		if not s.is_out() and s.has_weapons():
-			alive[s.faction_id] += 1
-			value[s.faction_id] += s.combat_value()
-	# Fleets that drift out of range have effectively broken contact.
-	var sep := commanders[0].own_center.distance_to(commanders[1].own_center)
-	_separated_time = _separated_time + get_physics_process_delta_time() if sep > 90000.0 and time > 120.0 else 0.0
-	var timeout := time > TIME_LIMIT or _separated_time > 20.0
+	for f in 2:
+		for s: Ship in index.live[f]:
+			if s.has_weapons():
+				alive[f] += 1
+				if timeout:
+					value[f] += s.combat_value()
 	if alive[0] > 0 and alive[1] > 0 and not timeout:
 		return
 	ended = true

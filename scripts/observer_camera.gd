@@ -14,8 +14,11 @@ const HOLD_MIN := 20.0        # s a scene is held before the director may move o
 const TAKEOVER := 1.8         # a rival scene must be this much hotter to take the shot
 const LOSS_HOLD := 6.0        # s the camera stays on a followed ship that was just destroyed
 const HEAT_DECAY := 5.0       # s e-folding time of the activity score
+const HEAT_PERIOD := 0.10     # s between ship activity/heat sampling passes (10 Hz)
 const LOSS_HEAT := 4.0        # activity a ship lost adds to the ships around it
 const SCENE_RADIUS := 10000.0 # m: active ships this close together make one scene
+const SCENE_RADIUS_SQ := SCENE_RADIUS * SCENE_RADIUS
+const INV_SCENE_RADIUS := 1.0 / SCENE_RADIUS
 const SCENE_PERIOD := 1.0     # s between scene re-evaluations
 const SCENE_MAX_DIST := 22000.0  # m: farthest the camera pulls back to fit a scene
 const SCENE_YAW := 1.1        # rad: near side-on to the line between the sides
@@ -37,6 +40,8 @@ var battle: Node
 var subject: Ship = null
 var manual := false           # viewer picked the subject; the director stays off until Y
 var _heat: Dictionary = {}    # Ship -> activity score
+var _heat_accum := HEAT_PERIOD # forces immediate sample on first frame
+var _cached_push := 0.0       # 10 Hz cached combat-intensity telephoto push target
 var _held := 0.0              # s since the director last moved to a new scene
 var _scene: Array = []        # ships in the current scene
 var _scene_t := 0.0           # s until the scene is re-evaluated
@@ -63,6 +68,10 @@ var _linger_vel := Vector3.ZERO
 var _linger_dist := 450.0
 var _linger_subject: Ship = null
 
+# Reusable scratch buffers for single-pass scene framing & spatial scene picking.
+var _scene_pos := PackedVector3Array()
+var _scene_w := PackedFloat32Array()
+
 
 func _init(p_battle: Node) -> void:
 	battle = p_battle
@@ -74,6 +83,8 @@ func reset(s: Ship) -> void:
 	manual = false
 	_held = 0.0
 	_scene_t = 0.0
+	_heat_accum = HEAT_PERIOD
+	_cached_push = 0.0
 	_snap = true
 	_fov = FOV
 	_tele_push = 0.0
@@ -115,9 +126,11 @@ func auto() -> void:
 ## A ship blew up: the fight around it heats up (no cut: a scene elsewhere
 ## stays on screen). A ship lost in the current shot gets a dramatic linger.
 func on_ship_lost(s: Ship) -> void:
-	for o in battle.ships:
-		if o != s and not o.is_out() and o.position.distance_squared_to(s.position) < SCENE_RADIUS * SCENE_RADIUS:
-			_heat[o] = _heat.get(o, 0.0) + LOSS_HEAT
+	var sp := s.position
+	for f in 2:
+		for o: Ship in battle.index.live[f]:
+			if o != s and o.position.distance_squared_to(sp) < SCENE_RADIUS_SQ:
+				_heat[o] = _heat.get(o, 0.0) + LOSS_HEAT
 	if s == subject or _scene.has(s):
 		_start_linger(s, 1.0)
 	if s == subject and manual:
@@ -152,7 +165,7 @@ func _pos(s: Ship) -> Vector3:
 
 
 ## How much is happening around `s` right now.
-func _activity(s: Ship) -> float:
+func _activity(s: Ship, btime: float) -> float:
 	var a := 2.0 * s.incoming
 	for p in s.pdcs:
 		if p.firing:
@@ -160,39 +173,73 @@ func _activity(s: Ship) -> float:
 	for r in s.railguns:
 		if r.charge < 0.25:
 			a += 3.0
-	var since: float = battle.time - s.last_damage_time
+	var since := btime - s.last_damage_time
 	if since < 3.0:
 		a += 6.0 * (1.0 - since / 3.0)
 	return a
 
 
 func _update_director(dt: float) -> void:
-	var decay := exp(-dt / HEAT_DECAY)
-	for s in battle.ships:
-		if s.is_out():
-			_heat.erase(s)
-			_attached_mask.erase(s)
-			continue
-		var att: int = s.structure.attached
-		if _attached_mask.has(s) and int(_attached_mask[s]) != att:
-			# Structural breakup: boost heat and linger if it's in our current shot.
-			_heat[s] = _heat.get(s, 0.0) + LOSS_HEAT * 0.85
-			if s == subject or _scene.has(s):
-				_start_linger(s, 0.7)
-		_attached_mask[s] = att
-		_heat[s] = _heat.get(s, 0.0) * decay + _activity(s) * dt
+	var btime: float = battle.time
+	_heat_accum += dt
+	if _heat_accum >= HEAT_PERIOD or _heat.is_empty():
+		var hdt := _heat_accum
+		_heat_accum = 0.0
+		var decay := exp(-hdt / HEAT_DECAY)
+		for s in battle.ships:
+			if s.is_out():
+				_heat.erase(s)
+				_attached_mask.erase(s)
+				continue
+			var att: int = s.structure.attached
+			if _attached_mask.has(s) and int(_attached_mask[s]) != att:
+				# Structural breakup: boost heat and linger if it's in our current shot.
+				_heat[s] = _heat.get(s, 0.0) + LOSS_HEAT * 0.85
+				if s == subject or _scene.has(s):
+					_start_linger(s, 0.7)
+			_attached_mask[s] = att
+			_heat[s] = _heat.get(s, 0.0) * decay + _activity(s, btime) * hdt
+		# Update telephoto combat-intensity push at the same 10 Hz cadence.
+		var pdc_wall := 0
+		var torp_in := 0
+		var rail_duel := 0
+		if not _scene.is_empty() and not manual:
+			for s in _scene:
+				if not is_instance_valid(s) or s.is_out():
+					continue
+				torp_in += s.incoming
+				for p in s.pdcs:
+					if p.firing:
+						pdc_wall += 1
+				for r in s.railguns:
+					if r.charge < 0.35:
+						rail_duel += 1
+				if btime - s.last_damage_time < 2.2:
+					rail_duel += 1
+		elif subject != null and is_instance_valid(subject) and not subject.is_out():
+			torp_in = subject.incoming
+			for p in subject.pdcs:
+				if p.firing:
+					pdc_wall += 1
+			for r in subject.railguns:
+				if r.charge < 0.35:
+					rail_duel += 1
+			if btime - subject.last_damage_time < 2.2:
+				rail_duel += 1
+		_cached_push = clampf(pdc_wall * 0.14 + torp_in * 0.18 + rail_duel * 0.34, 0.0, 1.0)
+
 	_held += dt
 	if subject != null and not is_instance_valid(subject):
 		subject = null
 	if _linger_subject != null and not is_instance_valid(_linger_subject):
 		_linger_subject = null
 	if manual:
-		if subject != null and subject.is_out() and battle.time >= _loss_until:
+		if subject != null and subject.is_out() and btime >= _loss_until:
 			auto()
 		else:
 			return
 	# Hold the shot while lingering on a dramatic breakup or detonation.
-	if battle.time < _linger_until and subject != null:
+	if btime < _linger_until and subject != null:
 		return
 	_scene_t -= dt
 	if _scene_t > 0.0 and subject != null and not subject.is_out():
@@ -201,12 +248,23 @@ func _update_director(dt: float) -> void:
 	_pick_scene()
 
 
-## Heat of the active ships within SCENE_RADIUS of `p`.
-func _heat_near(p: Vector3) -> float:
+static func _cell_of(p: Vector3) -> Vector3i:
+	return Vector3i(floori(p.x * INV_SCENE_RADIUS), floori(p.y * INV_SCENE_RADIUS), floori(p.z * INV_SCENE_RADIUS))
+
+
+## Heat of active ships within SCENE_RADIUS of `p`, using a prebuilt 10 km spatial hash.
+func _heat_near_cells(p: Vector3, cells: Dictionary) -> float:
+	var c := _cell_of(p)
 	var h := 0.0
-	for s in _heat:
-		if (s as Ship).position.distance_squared_to(p) < SCENE_RADIUS * SCENE_RADIUS:
-			h += _heat[s]
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			for dz in range(-1, 2):
+				var bucket: Variant = cells.get(Vector3i(c.x + dx, c.y + dy, c.z + dz))
+				if bucket == null:
+					continue
+				for s: Ship in bucket:
+					if s.position.distance_squared_to(p) < SCENE_RADIUS_SQ:
+						h += float(_heat[s])
 	return h
 
 
@@ -215,13 +273,28 @@ func _heat_near(p: Vector3) -> float:
 func _pick_scene() -> void:
 	if _heat.is_empty():
 		return
+	# Build a 10 km spatial hash of hot ships in O(N) and track hottest ship per cell.
+	var cells: Dictionary = {}      # Vector3i -> Array[Ship]
+	var cell_top: Dictionary = {}   # Vector3i -> Ship
+	for s in _heat:
+		var hs: float = _heat[s]
+		var sh: Ship = s
+		var key := _cell_of(sh.position)
+		if cells.has(key):
+			(cells[key] as Array).append(sh)
+		else:
+			cells[key] = [sh]
+		if hs >= 0.05:
+			var prev: Variant = cell_top.get(key)
+			if prev == null or hs > float(_heat[prev]):
+				cell_top[key] = sh
+
 	var best_p := Vector3.ZERO
 	var best_h := -1.0
-	for s in _heat:
-		if _heat[s] < 0.05:
-			continue
-		var p: Vector3 = (s as Ship).position
-		var h := _heat_near(p)
+	for key in cell_top:
+		var sh: Ship = cell_top[key]
+		var p := sh.position
+		var h := _heat_near_cells(p, cells)
 		if h > best_h:
 			best_h = h
 			best_p = p
@@ -239,24 +312,34 @@ func _pick_scene() -> void:
 	# The current scene lives on while its ships are fighting, whoever of
 	# them the camera rode.
 	var here := _scene_center()
-	var cur_h := _heat_near(here) if here != Vector3.INF else 0.0
+	var cur_h := _heat_near_cells(here, cells) if here != Vector3.INF else 0.0
 	var live := cur_h > SCENE_LIVE
-	var far := not live or here.distance_to(best_p) > SCENE_RADIUS
-	if not live or far and _held > HOLD_MIN and best_h > cur_h * TAKEOVER + 1.0:
+	var far := not live or here.distance_squared_to(best_p) > SCENE_RADIUS_SQ
+	if not live or (far and _held > HOLD_MIN and best_h > cur_h * TAKEOVER + 1.0):
 		if far:
 			_held = 0.0
 		here = best_p
 	_scene.clear()
 	var top: Ship = null
-	for s in _heat:
-		if (s as Ship).position.distance_squared_to(here) < SCENE_RADIUS * SCENE_RADIUS:
-			_scene.append(s)
-			if top == null or _heat[s] > _heat[top]:
-				top = s
+	var top_h := -1.0
+	var hc := _cell_of(here)
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			for dz in range(-1, 2):
+				var bucket: Variant = cells.get(Vector3i(hc.x + dx, hc.y + dy, hc.z + dz))
+				if bucket == null:
+					continue
+				for sh: Ship in bucket:
+					if sh.position.distance_squared_to(here) < SCENE_RADIUS_SQ:
+						_scene.append(sh)
+						var sh_h: float = _heat[sh]
+						if top == null or sh_h > top_h:
+							top = sh
+							top_h = sh_h
 	if top == null:
 		return
 	# Ride the hottest ship, but don't hop between ships of similar heat.
-	if subject == null or subject.is_out() or not _scene.has(subject) or _heat[top] > _heat.get(subject, 0.0) * 2.0:
+	if subject == null or subject.is_out() or not _scene.has(subject) or top_h > float(_heat.get(subject, 0.0)) * 2.0:
 		_set_subject(top)
 
 
@@ -267,7 +350,7 @@ func _scene_center() -> Vector3:
 	for s in _scene:
 		if not is_instance_valid(s) or s.is_out():
 			continue
-		var h: float = _heat.get(s, 0.0) + 0.01
+		var h: float = float(_heat.get(s, 0.0)) + 0.01
 		c += _pos(s) * h
 		w += h
 	return c / w if w > 0.0 else Vector3.INF
@@ -279,13 +362,13 @@ func _opponent(s: Ship) -> Ship:
 		return s.target
 	var best: Ship = null
 	var best_d := INF
-	for e in battle.ships:
+	var sp := s.position
+	for e in battle.index.live[1 - s.faction_id]:
 		var o: Ship = e
-		if o.faction_id != s.faction_id and not o.is_out():
-			var d := o.position.distance_squared_to(s.position)
-			if d < best_d:
-				best_d = d
-				best = o
+		var d := o.position.distance_squared_to(sp)
+		if d < best_d:
+			best_d = d
+			best = o
 	return best
 
 
@@ -303,28 +386,10 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var opp := _opponent(subject)
 	var lingering: bool = float(battle.time) < _linger_until and _idle > 1.5
 
-	# Evaluate combat intensity for gentle telephoto push-in (PDC walls & railgun duels).
-	var pdc_wall := 0
-	var torp_in := 0
-	var rail_duel := 0
-	var check_list: Array = _scene if not _scene.is_empty() and not manual else [subject]
-	for s in check_list:
-		if not is_instance_valid(s) or s.is_out():
-			continue
-		torp_in += s.incoming
-		for p in s.pdcs:
-			if p.firing:
-				pdc_wall += 1
-		for r in s.railguns:
-			if r.charge < 0.35:
-				rail_duel += 1
-		if battle.time - s.last_damage_time < 2.2:
-			rail_duel += 1
-
 	# Detect high-rate flip-and-burn passes for dramatic three-quarter framing.
 	var flipping := subject.alive and not subject.derelict and (
-		subject.ang_vel.length() > 0.25 or
-		(subject.g_load > 4.0 and subject.velocity.length() > 80.0 and subject.forward().dot(subject.velocity.normalized()) < 0.25))
+		subject.ang_vel.length_squared() > 0.0625 or
+		(subject.g_load > 4.0 and subject.velocity.length_squared() > 6400.0 and subject.forward().dot(subject.velocity.normalized()) < 0.25))
 	_flip_bias = lerpf(_flip_bias, 1.0 if flipping else 0.0, minf(1.0, dt * 1.4)) if dt > 0.0 else 0.0
 
 	if lingering:
@@ -337,29 +402,47 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		want_dist = _linger_dist
 		if opp != null:
 			var sep_v := _pos(opp) - _linger_pos
-			if sep_v.length() > 1.0:
+			if sep_v.length_squared() > 1.0:
 				want_dir = sep_v.normalized()
 		base_yaw = 0.65
 	else:
-		var c := _scene_center() if not manual else Vector3.INF
-		if c != Vector3.INF:
-			# The whole scene in frame, side-on to the line between the sides.
-			var sides := [Vector3.ZERO, Vector3.ZERO]
-			var sw := [0.0, 0.0]
-			var spread := 0.0
-			var w := 0.0
+		# Single-pass scene center, side vectors, and spread (avoids calling _pos twice per ship).
+		var w := 0.0
+		var c_sum := Vector3.ZERO
+		var side0 := Vector3.ZERO
+		var side1 := Vector3.ZERO
+		var sw0 := 0.0
+		var sw1 := 0.0
+		var cnt := 0
+		if not manual and not _scene.is_empty():
+			if _scene_pos.size() < _scene.size():
+				_scene_pos.resize(_scene.size())
+				_scene_w.resize(_scene.size())
 			for s in _scene:
 				if not is_instance_valid(s) or s.is_out():
 					continue
-				var h: float = _heat.get(s, 0.0) + 0.01
-				var p := _pos(s)
-				sides[s.faction_id] += p * h
-				sw[s.faction_id] += h
-				spread += p.distance_squared_to(c) * h
+				var sh: Ship = s
+				var h: float = float(_heat.get(sh, 0.0)) + 0.01
+				var p := _pos(sh)
+				_scene_pos[cnt] = p
+				_scene_w[cnt] = h
+				cnt += 1
+				c_sum += p * h
 				w += h
-			if sw[0] > 0.0 and sw[1] > 0.0:
-				var line: Vector3 = sides[1 - subject.faction_id] / sw[1 - subject.faction_id] - sides[subject.faction_id] / sw[subject.faction_id]
-				if line.length() > 1.0:
+				if sh.faction_id == 0:
+					side0 += p * h
+					sw0 += h
+				else:
+					side1 += p * h
+					sw1 += h
+		if w > 0.0:
+			var c := c_sum / w
+			var spread := 0.0
+			for i in cnt:
+				spread += _scene_pos[i].distance_squared_to(c) * _scene_w[i]
+			if sw0 > 0.0 and sw1 > 0.0:
+				var line := (side1 / sw1 - side0 / sw0) if subject.faction_id == 0 else (side0 / sw0 - side1 / sw1)
+				if line.length_squared() > 1.0:
 					want_dir = line.normalized()
 			elif opp != null:
 				want_dir = (_pos(opp) - sp).normalized()
@@ -388,7 +471,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		want_dir = -want_dir
 	_dir = want_dir if _snap else _dir.slerp(want_dir, k).normalized()
 
-	var push_target := clampf(pdc_wall * 0.14 + torp_in * 0.18 + rail_duel * 0.34, 0.0, 1.0)
+	var push_target := _cached_push
 	if lingering:
 		push_target = maxf(push_target, 0.72)
 	elif _flip_bias > 0.2:
@@ -404,7 +487,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	_float_t += dt
 
 	# Subtle Expanse documentary long-lens floating micro-drift.
-	var float_amp := clampf(_idle / 2.0, 0.0, 1.0)
+	var float_amp := clampf(_idle * 0.5, 0.0, 1.0)
 	var micro_yaw := (sin(_float_t * 0.41) * 0.009 + sin(_float_t * 0.93 + 1.4) * 0.004) * float_amp
 	var micro_pitch := (sin(_float_t * 0.33 + 0.8) * 0.007 + sin(_float_t * 0.79 + 2.6) * 0.003) * float_amp
 	var micro_roll := (sin(_float_t * 0.27 + 2.1) * 0.015 + sin(_float_t * 0.61) * 0.005) * float_amp
@@ -416,7 +499,8 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	# Spherical framing keeps the horizon mostly level with organic micro-drift.
 	var heading := atan2(_dir.x, _dir.z) + base_yaw + _yaw + sin(_drift) * DRIFT_YAW + micro_yaw
 	var elev := clampf(asin(clampf(_dir.y, -1.0, 1.0)) + BASE_PITCH + _pitch + micro_pitch, -1.3, 1.3)
-	var look := Vector3(sin(heading) * cos(elev), sin(elev), cos(heading) * cos(elev))
+	var cos_e := cos(elev)
+	var look := Vector3(sin(heading) * cos_e, sin(elev), cos(heading) * cos_e)
 	var focus := sp + _focus_off
 	cam.fov = _fov
 	var cam_b := (Basis.looking_at(look, Vector3.UP) * Basis(Vector3.FORWARD, micro_roll)).orthonormalized()

@@ -7,24 +7,73 @@ extends RefCounted
 
 const G := 9.81
 const FAR_PROJ := 60000.0
+const MAX_THREAT_DIST_SQ := 55000.0 * 55000.0
+const THREAT_BUCKETS := 32
+const INV_BUCKET_RAD := float(THREAT_BUCKETS) / TAU
+
+const PALETTE_MCRN := {
+	"accent": Color(1.0, 0.56, 0.24),
+	"border": Color(0.95, 0.52, 0.22, 0.44),
+	"corner": Color(1.0, 0.64, 0.30, 0.88),
+	"bg": Color(0.036, 0.025, 0.020, 0.64),
+	"reticle": Color(1.0, 0.82, 0.62, 0.70),
+}
+const PALETTE_UNN := {
+	"accent": Color(0.38, 0.76, 1.0),
+	"border": Color(0.38, 0.72, 0.98, 0.44),
+	"corner": Color(0.52, 0.85, 1.0, 0.88),
+	"bg": Color(0.020, 0.036, 0.064, 0.64),
+	"reticle": Color(0.76, 0.92, 1.0, 0.70),
+}
+
+# Reusable scratch buffers (zero per-frame allocations).
+var _chrome_lines := PackedVector2Array()
+var _ticks_pts := PackedVector2Array()
+var _zoom_corners := PackedVector2Array()
+var _chev_pts := PackedVector2Array()
+var _tri_pts := PackedVector2Array()
+var _pip_pts := PackedVector2Array()
+var _pip_poly := PackedVector2Array()
+var _retro_chev := PackedVector2Array()
+var _dash_pts := PackedVector2Array()
+var _b_cnt := PackedInt32Array()
+var _b_eta := PackedFloat32Array()
+var _b_dir := PackedVector2Array()
+var _b_off := PackedByteArray()
+var _b_order: Array[Vector2] = []
+var _flip_info: Dictionary = {
+	"has_tgt": false,
+	"vrel": Vector3.ZERO,
+	"vspeed": 0.0,
+	"dist": 0.0,
+	"closing": 0.0,
+	"brake_dist": 0.0,
+	"brake_time": 0.0,
+	"flip_warn": false,
+	"flip_active": false,
+}
+
+
+func _init() -> void:
+	_chrome_lines.resize(16)
+	_ticks_pts.resize(8)
+	_zoom_corners.resize(16)
+	_chev_pts.resize(3)
+	_tri_pts.resize(3)
+	_pip_pts.resize(4)
+	_pip_poly.resize(5)
+	_retro_chev.resize(3)
+	_b_cnt.resize(THREAT_BUCKETS)
+	_b_eta.resize(THREAT_BUCKETS)
+	_b_dir.resize(THREAT_BUCKETS)
+	_b_off.resize(THREAT_BUCKETS)
+
 
 ## Faction CIC accent palettes: MCRN warm amber-orange vs UNN cool steel-blue.
 static func palette(pl: Ship) -> Dictionary:
 	if pl != null and pl.faction == ShipDefs.FACTION_MCRN:
-		return {
-			"accent": Color(1.0, 0.56, 0.24),
-			"border": Color(0.95, 0.52, 0.22, 0.44),
-			"corner": Color(1.0, 0.64, 0.30, 0.88),
-			"bg": Color(0.036, 0.025, 0.020, 0.64),
-			"reticle": Color(1.0, 0.82, 0.62, 0.70),
-		}
-	return {
-		"accent": Color(0.38, 0.76, 1.0),
-		"border": Color(0.38, 0.72, 0.98, 0.44),
-		"corner": Color(0.52, 0.85, 1.0, 0.88),
-		"bg": Color(0.020, 0.036, 0.064, 0.64),
-		"reticle": Color(0.76, 0.92, 1.0, 0.70),
-	}
+		return PALETTE_MCRN
+	return PALETTE_UNN
 
 
 ## Draws Expanse CIC panel background, faction-tinted border, top accent hairline
@@ -34,19 +83,21 @@ func draw_panel_chrome(ci: CanvasItem, r: Rect2, pl: Ship) -> void:
 	ci.draw_rect(r, pal.bg)
 	ci.draw_rect(r, pal.border, false, 1.0)
 	# Subtle top CIC accent bar.
-	ci.draw_line(r.position + Vector2(1.0, 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0), Color(pal.accent, 0.55), 1.5)
-	# Crisp corner L-ticks.
-	var tk := minf(7.0, minf(r.size.x, r.size.y) * 0.15)
-	var col: Color = pal.corner
 	var p0 := r.position
 	var p1 := r.end
-	var lines := PackedVector2Array([
-		p0, p0 + Vector2(tk, 0), p0, p0 + Vector2(0, tk),
-		Vector2(p1.x, p0.y), Vector2(p1.x - tk, p0.y), Vector2(p1.x, p0.y), Vector2(p1.x, p0.y + tk),
-		Vector2(p0.x, p1.y), Vector2(p0.x + tk, p1.y), Vector2(p0.x, p1.y), Vector2(p0.x, p1.y - tk),
-		p1, p1 - Vector2(tk, 0), p1, p1 - Vector2(0, tk),
-	])
-	ci.draw_multiline(lines, col, 1.4)
+	ci.draw_line(Vector2(p0.x + 1.0, p0.y + 1.0), Vector2(p1.x - 1.0, p0.y + 1.0), Color(pal.accent, 0.55), 1.5)
+	# Crisp corner L-ticks.
+	var tk := minf(7.0, minf(r.size.x, r.size.y) * 0.15)
+	var l := _chrome_lines
+	l[0] = p0; l[1] = Vector2(p0.x + tk, p0.y)
+	l[2] = p0; l[3] = Vector2(p0.x, p0.y + tk)
+	l[4] = Vector2(p1.x, p0.y); l[5] = Vector2(p1.x - tk, p0.y)
+	l[6] = Vector2(p1.x, p0.y); l[7] = Vector2(p1.x, p0.y + tk)
+	l[8] = Vector2(p0.x, p1.y); l[9] = Vector2(p0.x + tk, p1.y)
+	l[10] = Vector2(p0.x, p1.y); l[11] = Vector2(p0.x, p1.y - tk)
+	l[12] = p1; l[13] = Vector2(p1.x - tk, p1.y)
+	l[14] = p1; l[15] = Vector2(p1.x, p1.y - tk)
+	ci.draw_multiline(l, pal.corner, 1.4)
 
 
 ## Draws the Expanse CIC reticle, integrated railgun charge arcs, lead pip,
@@ -81,10 +132,12 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 		nose_p = np
 		var p: Vector2 = np
 		var c := Color(0.55, 1.0, 0.72, 0.88)
-		ci.draw_line(p + Vector2(-11, 0), p + Vector2(-4, 0), c, 1.5)
-		ci.draw_line(p + Vector2(11, 0), p + Vector2(4, 0), c, 1.5)
-		ci.draw_line(p + Vector2(0, -11), p + Vector2(0, -4), c, 1.5)
-		ci.draw_line(p + Vector2(0, 11), p + Vector2(0, 4), c, 1.5)
+		var nt := _ticks_pts
+		nt[0] = p + Vector2(-11, 0); nt[1] = p + Vector2(-4, 0)
+		nt[2] = p + Vector2(11, 0); nt[3] = p + Vector2(4, 0)
+		nt[4] = p + Vector2(0, -11); nt[5] = p + Vector2(0, -4)
+		nt[6] = p + Vector2(0, 11); nt[7] = p + Vector2(0, 4)
+		ci.draw_multiline(nt, c, 1.5)
 		ci.draw_circle(p, 1.6, c)
 	for r in pl.railguns:
 		if r.kind != "turret":
@@ -104,11 +157,16 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 				var c := Color(1.0, 0.9, 0.3)
 				var snapped := rg.ready_to_fire() and aim.angle_to((lp - rg.muzzle_world()).normalized()) < (0.05 if rg.kind == "turret" else Railgun.KEEL_GIMBAL)
 				var rad := 9.5 if snapped else 8.0
-				var pts := PackedVector2Array([p + Vector2(0, -rad), p + Vector2(rad, 0), p + Vector2(0, rad), p + Vector2(-rad, 0)])
+				var pts := _pip_pts
+				pts[0] = Vector2(p.x, p.y - rad)
+				pts[1] = Vector2(p.x + rad, p.y)
+				pts[2] = Vector2(p.x, p.y + rad)
+				pts[3] = Vector2(p.x - rad, p.y)
 				if rg.ready_to_fire():
 					ci.draw_colored_polygon(pts, Color(c, 0.42 if snapped else 0.28))
-				pts.append(pts[0])
-				ci.draw_polyline(pts, Color(1.0, 0.98, 0.65) if snapped else c, 1.8 if snapped else 1.5)
+				var poly := _pip_poly
+				poly[0] = pts[0]; poly[1] = pts[1]; poly[2] = pts[2]; poly[3] = pts[3]; poly[4] = pts[0]
+				ci.draw_polyline(poly, Color(1.0, 0.98, 0.65) if snapped else c, 1.8 if snapped else 1.5)
 				if snapped:
 					ci.draw_arc(p, 13.5, 0.0, TAU, 20, Color(0.55, 0.95, 1.0, 0.65), 1.2)
 				var tp: Variant = hud._proj(cam, hud._ipos(pl.target))
@@ -128,74 +186,101 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 ## edge, plus urgency ETA ticks on the closest incoming torpedoes.
 func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> void:
 	var battle: Node = hud.battle
-	if battle.observer or pl == null or not pl.alive or pl.derelict:
+	if battle.observer or pl == null or not pl.alive or pl.derelict or pl.incoming <= 0:
 		return
 	var sz: Vector2 = hud.size
-	var scr := Rect2(Vector2.ZERO, sz)
+	var sx := sz.x
+	var sy := sz.y
 	var ctr := sz * 0.5
 	var now: float = hud._now()
 	var ctl: PlayerController = battle.controller
 	var ring_r := 80.0 if ctl.zoom else 64.0
 	var cam_inv := cam.global_transform.affine_inverse()
+	var cam_pos := cam.global_position
+	var cam_fwd := -cam.global_basis.z
 	var pl_pos: Vector3 = hud._ipos(pl)
+	var pl_vel := pl.velocity
+	var pl_fac := pl.faction_id
 
-	# Collect active enemy torpedoes targeting `pl` and cluster by 2D bearing.
-	# Cluster item: [dir2d, min_eta, count, any_offscreen, world_sample]
-	var clusters: Array = []
+	# O(N) angular bucketing (32 sectors = 11.25 deg each) with zero allocations.
+	_b_cnt.fill(0)
+	_b_off.fill(0)
+	var any_threat := false
 	var on_screen_etad := 0
 	for t in battle.torpedoes:
 		var tp: Torpedo = t
-		if not tp.alive or tp.faction_id == pl.faction_id or tp.target != pl:
+		if not tp.alive or tp.faction_id == pl_fac or tp.target != pl:
+			continue
+		var rel_raw := tp.position - pl_pos
+		var d2_raw := rel_raw.length_squared()
+		if d2_raw > MAX_THREAT_DIST_SQ or d2_raw < 1.0:
 			continue
 		var tp_pos: Vector3 = hud._ipos(tp)
 		var rel := tp_pos - pl_pos
-		var d := rel.length()
-		if d > 55000.0 or d < 1.0:
+		var d2 := rel.length_squared()
+		if d2 > MAX_THREAT_DIST_SQ or d2 < 1.0:
 			continue
-		var rv := tp.velocity - pl.velocity
-		var closing := -rv.dot(rel / d)
+		var d := sqrt(d2)
+		var rv := tp.velocity - pl_vel
+		var closing := -rv.dot(rel) / d
 		var eta := d / maxf(closing, 20.0)
 		var local := cam_inv * tp_pos
 		var dir2 := Vector2(local.x, -local.y)
-		if dir2.length_squared() < 1e-6:
+		var dl2 := dir2.length_squared()
+		if dl2 < 1e-6:
 			dir2 = Vector2.UP
 		else:
-			dir2 = dir2.normalized()
-		var sp: Variant = hud._proj(cam, tp_pos)
-		var offscreen := sp == null or not scr.grow(-18.0).has_point(sp)
-		# On-screen closest incoming birds get an urgency pulse ring + ETA tag.
-		if not offscreen and tp.lost_lock <= 0.0:
-			var p: Vector2 = sp
-			var urg := clampf(1.0 - (eta - 2.0) / 14.0, 0.0, 1.0)
-			if eta < 12.0:
-				var pulse := 0.5 + 0.5 * sin(now * (14.0 if eta < 5.0 else 7.0))
-				var rc := Color(1.0, lerpf(0.55, 0.15, urg), 0.15, 0.35 + 0.5 * pulse)
-				ci.draw_arc(p, 11.0 + 3.0 * pulse, 0.0, TAU, 16, rc, 1.3)
-			if on_screen_etad < 3 and eta < 18.0:
-				hud._txt_sh(p + Vector2(10.0, 4.0), "%.1fs" % eta, 11, Color(1.0, 0.45, 0.25, 0.92))
-				on_screen_etad += 1
-		# Merge into an angular cluster (within ~11 degrees) so dense salvos stay clean.
-		var merged := false
-		for cl in clusters:
-			if (cl[0] as Vector2).dot(dir2) > 0.98:
-				cl[1] = minf(float(cl[1]), eta)
-				cl[2] = int(cl[2]) + 1
-				cl[3] = bool(cl[3]) or offscreen
-				merged = true
-				break
-		if not merged:
-			clusters.append([dir2, eta, 1, offscreen, tp_pos])
+			dir2 /= sqrt(dl2)
+		var offscreen := true
+		if cam_fwd.dot(tp_pos - cam_pos) > 0.0:
+			var p := cam.unproject_position(tp_pos)
+			if p.x >= 18.0 and p.x <= sx - 18.0 and p.y >= 18.0 and p.y <= sy - 18.0:
+				offscreen = false
+				if tp.lost_lock <= 0.0:
+					var urg := clampf(1.0 - (eta - 2.0) / 14.0, 0.0, 1.0)
+					if eta < 12.0:
+						var pulse := 0.5 + 0.5 * sin(now * (14.0 if eta < 5.0 else 7.0))
+						var rc := Color(1.0, lerpf(0.55, 0.15, urg), 0.15, 0.35 + 0.5 * pulse)
+						ci.draw_arc(p, 11.0 + 3.0 * pulse, 0.0, TAU, 16, rc, 1.3)
+					if on_screen_etad < 3 and eta < 18.0:
+						hud._txt_sh(Vector2(p.x + 10.0, p.y + 4.0), "%.1fs" % eta, 11, Color(1.0, 0.45, 0.25, 0.92))
+						on_screen_etad += 1
+		var bi := int(floor((atan2(dir2.y, dir2.x) + PI) * INV_BUCKET_RAD)) & (THREAT_BUCKETS - 1)
+		var c_prev := _b_cnt[bi]
+		if c_prev == 0:
+			_b_cnt[bi] = 1
+			_b_eta[bi] = eta
+			_b_dir[bi] = dir2
+			_b_off[bi] = 1 if offscreen else 0
+			any_threat = true
+		else:
+			_b_cnt[bi] = c_prev + 1
+			if eta < _b_eta[bi]:
+				_b_eta[bi] = eta
+				_b_dir[bi] = dir2
+			if offscreen:
+				_b_off[bi] = 1
 
-	if clusters.is_empty():
+	if not any_threat:
 		return
-	clusters.sort_custom(func(a, b): return a[1] < b[1])
+	_b_order.clear()
+	for bi in THREAT_BUCKETS:
+		if _b_cnt[bi] > 0:
+			_b_order.append(Vector2(_b_eta[bi], bi))
+	_b_order.sort()
 
-	for i in mini(clusters.size(), 8):
-		var cl: Array = clusters[i]
-		var dir2: Vector2 = cl[0]
-		var eta: float = cl[1]
-		var cnt: int = cl[2]
-		var offscreen: bool = cl[3]
+	var edge_r := minf(sx, sy) * 0.44
+	var edge_rx := minf(sx * 0.45, edge_r * 1.45)
+	var edge_ry := minf(sy * 0.44, edge_r)
+	var chev := _chev_pts
+	var tri := _tri_pts
+	var n_show := mini(_b_order.size(), 8)
+	for i in n_show:
+		var bi := int(_b_order[i].y)
+		var dir2 := _b_dir[bi]
+		var eta := _b_eta[bi]
+		var cnt := _b_cnt[bi]
+		var offscreen := _b_off[bi] != 0
 		var urg := clampf(1.0 - (eta - 2.0) / 16.0, 0.0, 1.0)
 		var blink := 0.65 + 0.35 * sin(now * (16.0 if eta < 5.0 else 8.0))
 		var col := Color(1.0, lerpf(0.72, 0.18, urg), lerpf(0.24, 0.12, urg), (0.85 if eta < 12.0 else 0.62) * (blink if eta < 7.0 else 1.0))
@@ -204,7 +289,9 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 		var perp := Vector2(-dir2.y, dir2.x)
 		var base := ctr + dir2 * ring_r
 		var tip := base + dir2 * (10.5 + 3.5 * urg)
-		var chev := PackedVector2Array([base - perp * 6.0, tip, base + perp * 6.0])
+		chev[0] = base - perp * 6.0
+		chev[1] = tip
+		chev[2] = base + perp * 6.0
 		ci.draw_polyline(chev, Color(0, 0, 0, col.a * 0.55), 3.6)
 		ci.draw_polyline(chev, col, 2.2 if eta < 8.0 else 1.8)
 		# Countdown fill arc behind chevron: fuller = closer to impact.
@@ -219,18 +306,19 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 
 		# 2. Screen-edge chevron for off-screen incoming salvos.
 		if offscreen:
-			var edge_r := minf(sz.x, sz.y) * 0.44
-			var ep := ctr + Vector2(dir2.x * minf(sz.x * 0.45, edge_r * 1.45), dir2.y * minf(sz.y * 0.44, edge_r))
-			ep.x = clampf(ep.x, 38.0, sz.x - 38.0)
-			ep.y = clampf(ep.y, 44.0, sz.y - 44.0)
-			var tri := PackedVector2Array([ep + dir2 * 11.0, ep - dir2 * 3.0 + perp * 6.5, ep - dir2 * 3.0 - perp * 6.5])
+			var ep := Vector2(
+				clampf(ctr.x + dir2.x * edge_rx, 38.0, sx - 38.0),
+				clampf(ctr.y + dir2.y * edge_ry, 44.0, sy - 44.0))
+			tri[0] = ep + dir2 * 11.0
+			tri[1] = ep - dir2 * 3.0 + perp * 6.5
+			tri[2] = ep - dir2 * 3.0 - perp * 6.5
 			ci.draw_colored_polygon(tri, Color(col, col.a * 0.85))
 			if i < 3 and eta < 25.0:
 				var etag := ("TRP x%d %.0fs" % [cnt, eta]) if cnt > 1 else ("TRP %.0fs" % eta)
-				var tp_pos := ep - dir2 * 24.0 + Vector2(-24.0, 4.0)
-				tp_pos.x = clampf(tp_pos.x, 20.0, sz.x - 95.0)
-				tp_pos.y = clampf(tp_pos.y, 26.0, sz.y - 18.0)
-				hud._txt_sh(tp_pos, etag, 10, col)
+				var ep_lbl := Vector2(
+					clampf(ep.x - dir2.x * 24.0 - 24.0, 20.0, sx - 95.0),
+					clampf(ep.y - dir2.y * 24.0 + 4.0, 26.0, sy - 18.0))
+				hud._txt_sh(ep_lbl, etag, 10, col)
 
 
 # --- Internals -----------------------------------------------------------------
@@ -247,26 +335,26 @@ func _primary_railgun(pl: Ship) -> Railgun:
 	return best
 
 
-func _draw_reticle(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railgun, pal: Dictionary, ctl: PlayerController, now: float) -> void:
+func _draw_reticle(_hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railgun, pal: Dictionary, ctl: PlayerController, now: float) -> void:
 	# Subtle dynamic reticle breathing with g-load; tightens on RMB zoom.
 	var g_exp := clampf(pl.g_load / maxf(pl.def.max_g, 1.0), 0.0, 1.0) * (1.2 if ctl.zoom else 4.0)
 	var r_in := (12.0 if ctl.zoom else 15.5) + g_exp
 	var rc: Color = pal.reticle
 
 	# Segmented CIC reticle ring (4 crisp arcs leaving clean cardinal sightlines).
+	var arc_col := Color(rc, 0.52)
 	for k in 4:
 		var a0 := k * PI * 0.5 + 0.24
 		var a1 := (k + 1) * PI * 0.5 - 0.24
-		ci.draw_arc(p, r_in, a0, a1, 10, Color(rc, 0.52), 1.2)
+		ci.draw_arc(p, r_in, a0, a1, 10, arc_col, 1.2)
 	# Crisp cardinal hairlines.
 	var g0 := 5.0 if ctl.zoom else 6.5
 	var g1 := r_in + (5.5 if ctl.zoom else 3.5)
-	var ticks := PackedVector2Array([
-		p + Vector2(-g1, 0), p + Vector2(-g0, 0),
-		p + Vector2(g0, 0), p + Vector2(g1, 0),
-		p + Vector2(0, -g1), p + Vector2(0, -g0),
-		p + Vector2(0, g0), p + Vector2(0, g1),
-	])
+	var ticks := _ticks_pts
+	ticks[0] = Vector2(p.x - g1, p.y); ticks[1] = Vector2(p.x - g0, p.y)
+	ticks[2] = Vector2(p.x + g0, p.y); ticks[3] = Vector2(p.x + g1, p.y)
+	ticks[4] = Vector2(p.x, p.y - g1); ticks[5] = Vector2(p.x, p.y - g0)
+	ticks[6] = Vector2(p.x, p.y + g0); ticks[7] = Vector2(p.x, p.y + g1)
 	ci.draw_multiline(ticks, rc, 1.3)
 
 	# Integrated Railgun Charge Arc around reticle.
@@ -274,10 +362,14 @@ func _draw_reticle(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railg
 		var arc_r := r_in + 6.5
 		# Dark backing track + quadrant ticks.
 		ci.draw_arc(p, arc_r, 0.0, TAU, 40, Color(0.04, 0.06, 0.09, 0.55), 3.6)
-		for q in 4:
-			var qa := -PI * 0.5 + q * PI * 0.5
-			var qd := Vector2(cos(qa), sin(qa))
-			ci.draw_line(p + qd * (arc_r - 2.5), p + qd * (arc_r + 2.5), Color(pal.accent, 0.45), 1.0)
+		var q_col := Color(pal.accent, 0.45)
+		var q0 := arc_r - 2.5
+		var q1 := arc_r + 2.5
+		ticks[0] = Vector2(p.x, p.y - q0); ticks[1] = Vector2(p.x, p.y - q1)
+		ticks[2] = Vector2(p.x + q0, p.y); ticks[3] = Vector2(p.x + q1, p.y)
+		ticks[4] = Vector2(p.x, p.y + q0); ticks[5] = Vector2(p.x, p.y + q1)
+		ticks[6] = Vector2(p.x - q0, p.y); ticks[7] = Vector2(p.x - q1, p.y)
+		ci.draw_multiline(ticks, q_col, 1.0)
 		var ch := clampf(rg.charge, 0.0, 1.0)
 		var cc := Color(0.55, 0.92, 1.0, 0.95)
 		if not rg.module.functional():
@@ -319,13 +411,16 @@ func _draw_zoom_optics(hud: Control, ci: CanvasItem, ctr: Vector2, sz: Vector2, 
 	var col := Color(pal.accent, 0.52)
 	var dim := Color(pal.accent, 0.24)
 	var tk := 22.0
-	var corners := PackedVector2Array([
-		ctr + Vector2(-hw, -hh), ctr + Vector2(-hw + tk, -hh), ctr + Vector2(-hw, -hh), ctr + Vector2(-hw, -hh + tk),
-		ctr + Vector2(hw, -hh), ctr + Vector2(hw - tk, -hh), ctr + Vector2(hw, -hh), ctr + Vector2(hw, -hh + tk),
-		ctr + Vector2(-hw, hh), ctr + Vector2(-hw + tk, hh), ctr + Vector2(-hw, hh), ctr + Vector2(-hw, hh - tk),
-		ctr + Vector2(hw, hh), ctr + Vector2(hw - tk, hh), ctr + Vector2(hw, hh), ctr + Vector2(hw, hh - tk),
-	])
-	ci.draw_multiline(corners, col, 1.4)
+	var c := _zoom_corners
+	c[0] = ctr + Vector2(-hw, -hh); c[1] = ctr + Vector2(-hw + tk, -hh)
+	c[2] = ctr + Vector2(-hw, -hh); c[3] = ctr + Vector2(-hw, -hh + tk)
+	c[4] = ctr + Vector2(hw, -hh); c[5] = ctr + Vector2(hw - tk, -hh)
+	c[6] = ctr + Vector2(hw, -hh); c[7] = ctr + Vector2(hw, -hh + tk)
+	c[8] = ctr + Vector2(-hw, hh); c[9] = ctr + Vector2(-hw + tk, hh)
+	c[10] = ctr + Vector2(-hw, hh); c[11] = ctr + Vector2(-hw, hh - tk)
+	c[12] = ctr + Vector2(hw, hh); c[13] = ctr + Vector2(hw - tk, hh)
+	c[14] = ctr + Vector2(hw, hh); c[15] = ctr + Vector2(hw, hh - tk)
+	ci.draw_multiline(c, col, 1.4)
 	# Subtle stadia mil-ticks left/right of optics frame.
 	for sx: float in [-1.0, 1.0]:
 		ci.draw_line(ctr + Vector2(sx * 44.0, 0.0), ctr + Vector2(sx * (hw - 12.0), 0.0), dim, 1.0)
@@ -351,31 +446,30 @@ func _compute_flip_info(pl: Ship, ctl: PlayerController) -> Dictionary:
 		var rel := tgt.position - pl.position
 		dist = rel.length()
 		if dist > 1.0:
-			closing = -((tgt.velocity - pl.velocity).dot(rel / dist))
+			closing = -((tgt.velocity - pl.velocity).dot(rel) / dist)
 		var a_brake := minf(ctl.throttle_g * G, pl.max_accel_now())
 		if a_brake < 0.5:
 			a_brake = pl.max_accel_now()
 		if closing > 25.0 and a_brake > 0.5:
-			var angle_to_retro := pl.forward().angle_to(-vrel.normalized()) if vspeed > 1.0 else PI
+			var angle_to_retro := pl.forward().angle_to(-vrel / vspeed) if vspeed > 1.0 else PI
 			var t_flip := Pilot.flip_time(pl, maxf(angle_to_retro, 0.35))
 			brake_dist = closing * t_flip + (closing * closing) / (2.0 * a_brake)
 			brake_time = t_flip + closing / a_brake
 			flip_warn = closing > 120.0 and dist > 600.0 and brake_dist >= dist * 0.68
-	return {
-		"has_tgt": has_tgt,
-		"vrel": vrel,
-		"vspeed": vspeed,
-		"dist": dist,
-		"closing": closing,
-		"brake_dist": brake_dist,
-		"brake_time": brake_time,
-		"flip_warn": flip_warn,
-		"flip_active": flip_active,
-	}
+	_flip_info["has_tgt"] = has_tgt
+	_flip_info["vrel"] = vrel
+	_flip_info["vspeed"] = vspeed
+	_flip_info["dist"] = dist
+	_flip_info["closing"] = closing
+	_flip_info["brake_dist"] = brake_dist
+	_flip_info["brake_time"] = brake_time
+	_flip_info["flip_warn"] = flip_warn
+	_flip_info["flip_active"] = flip_active
+	return _flip_info
 
 
-func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship, ship_pos: Vector3,
-		nose_p: Variant, info: Dictionary, pal: Dictionary, now: float) -> void:
+func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Ship, ship_pos: Vector3,
+		nose_p: Variant, info: Dictionary, _pal: Dictionary, now: float) -> void:
 	var vspeed: float = info.vspeed
 	if vspeed < 2.0:
 		return
@@ -400,8 +494,7 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Shi
 		ci.draw_line(p + Vector2(0, -7.5), p + Vector2(0, -14.0), pro_col, 1.5)
 		ci.draw_line(p + Vector2(7.5, 0), p + Vector2(14.5, 0), pro_col, 1.5)
 		ci.draw_line(p + Vector2(-7.5, 0), p + Vector2(-14.5, 0), pro_col, 1.5)
-		var tag := "PRO %d" % int(vspeed) if info.has_tgt else "PRO %d" % int(vspeed)
-		hud._txt_sh(p + Vector2(-18.0, 20.0), tag, 10, Color(pro_col, 0.85))
+		hud._txt_sh_raw(p + Vector2(-18.0, 20.0), "PRO %d" % int(vspeed), 10, Color(pro_col, 0.85))
 
 	# Retrograde marker (-vrel) — critical for Expanse flip-and-burn.
 	var retro_w := ship_pos - vdir * FAR_PROJ
@@ -428,7 +521,10 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Shi
 			var ctr := sz * 0.5
 			var ep := ctr + Vector2(dir2.x * minf(sz.x * 0.41, 460.0), dir2.y * minf(sz.y * 0.39, 320.0))
 			var perp := Vector2(-dir2.y, dir2.x)
-			ci.draw_polyline(PackedVector2Array([ep - perp * 5.0, ep + dir2 * 10.0, ep + perp * 5.0]), retro_col, 1.8)
+			_retro_chev[0] = ep - perp * 5.0
+			_retro_chev[1] = ep + dir2 * 10.0
+			_retro_chev[2] = ep + perp * 5.0
+			ci.draw_polyline(_retro_chev, retro_col, 1.8)
 			hud._txt_sh(ep - dir2 * 20.0 + Vector2(-18.0, 4.0), "RETRO", 10, retro_col)
 
 
@@ -479,23 +575,23 @@ func _draw_reticle_wings(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg:
 			l2_col = Color(0.58, 0.68, 0.78, 0.76)
 		var rw := maxf(88.0, float(maxi(line1.length(), line2.length())) * 6.8 + 8.0)
 		ci.draw_rect(Rect2(rx - 2.0, ty - 11.0, rw, 27.0), Color(0.01, 0.02, 0.03, 0.45))
-		hud._txt_sh(Vector2(rx + 2.0, ty), line1, 11, cls_col)
+		hud._txt_sh_raw(Vector2(rx + 2.0, ty), line1, 11, cls_col)
 		if line2 != "":
-			hud._txt_sh(Vector2(rx + 2.0, ty + 13.0), line2, 10, l2_col)
+			hud._txt_sh_raw(Vector2(rx + 2.0, ty + 13.0), line2, 10, l2_col)
 
 
-static func _draw_dashed_line(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, width: float, dash: float, gap: float) -> void:
+func _draw_dashed_line(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, width: float, dash: float, gap: float) -> void:
 	var d := b - a
 	var total := d.length()
 	if total < 2.0:
 		return
 	var u := d / total
 	var s := 0.0
-	var pts := PackedVector2Array()
+	_dash_pts.clear()
 	while s < total:
 		var e := minf(s + dash, total)
-		pts.append(a + u * s)
-		pts.append(a + u * e)
+		_dash_pts.append(a + u * s)
+		_dash_pts.append(a + u * e)
 		s += dash + gap
-	if pts.size() >= 2:
-		ci.draw_multiline(pts, col, width)
+	if _dash_pts.size() >= 2:
+		ci.draw_multiline(_dash_pts, col, width)
