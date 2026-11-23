@@ -878,11 +878,11 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 	var i := 0
 	while i < _vents.size():
 		var v: Array = _vents[i]
-		var p: CPUParticles3D = v[0]
-		v[1] -= dt
-		if not is_instance_valid(p):
+		if not is_instance_valid(v[0]):
 			_vents.remove_at(i)
 			continue
+		var p: CPUParticles3D = v[0]
+		v[1] -= dt
 		if v[1] < -2.0:
 			p.queue_free()
 			_vents.remove_at(i)

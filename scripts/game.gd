@@ -4,11 +4,12 @@ extends Node
 const MENU_SCENE := "res://scenes/main_menu.tscn"
 const BATTLE_SCENE := "res://scenes/battle.tscn"
 
-const MAX_SQUADRONS := 12
+const MAX_SQUADRONS := 24
 
 var selected_class: String = "corvette"
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own
 var tutorial := false    # interactive CIC tutorial with live Demo AI walkthrough
+var brawl := false       # close-quarters frigate/corvette/destroyer knife-fight mode
 var squadrons := 1       # battle size: each squadron adds five ships to either fleet
 var squadron_start := [-1, -1]   # per faction (MCRN, UNN): first squadron template, -1 = pick
 var last_result: Dictionary = {}
@@ -66,6 +67,8 @@ func _parse_args() -> void:
 			autotest_player_ai = false
 		elif a == "--observer":
 			observer = true
+		elif a == "--brawl":
+			brawl = true
 		elif a == "--tutorial":
 			tutorial = true
 			observer = false
@@ -99,6 +102,7 @@ func start_battle() -> void:
 
 func return_to_menu() -> void:
 	tutorial = false
+	brawl = false
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE

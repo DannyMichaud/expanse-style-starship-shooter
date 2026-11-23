@@ -26,6 +26,16 @@ const SQUADRONS := {
 		["nathan_hale", "munroe", "munroe", "munroe", "amun_ra"],
 	],
 }
+const BRAWL_SQUADRONS := {
+	"MCRN": [
+		["corvette", "corvette", "morrigan", "morrigan", "heavy_frigate"],
+		["corvette", "morrigan", "heavy_frigate", "heavy_frigate", "light_cruiser"],
+	],
+	"UNN": [
+		["munroe", "munroe", "munroe", "amun_ra", "amun_ra"],
+		["munroe", "munroe", "amun_ra", "amun_ra", "amun_ra"],
+	],
+}
 ## Squadron k's offset from the fleet origin (same axes as the roster slots).
 const SQUADRON_OFFSETS := [Vector3(0, 0, 0), Vector3(-9000, 1500, 2500), Vector3(9000, -1500, 2500),
 	Vector3(0, 6000, 5000), Vector3(0, -6000, 5000), Vector3(-9000, -4500, 7500)]
@@ -179,13 +189,14 @@ func _spawn_fleets() -> void:
 		return
 	var sel: String = Game.selected_class
 	var sel_faction: String = ShipDefs.get_def(sel).faction
+	var is_brawl: bool = Game.brawl
 	for fac in ["MCRN", "UNN"]:
-		var origin := MARS_START if fac == "MCRN" else Vector3.ZERO
+		var origin := (Vector3(0, 2000, -12500) if fac == "MCRN" else Vector3(0, 2000, 0)) if is_brawl else (MARS_START if fac == "MCRN" else Vector3.ZERO)
 		var facing := Vector3.BACK if fac == "MCRN" else Vector3.FORWARD
 		var fb := Basis.looking_at(facing, Vector3.UP)
-		var vel := facing * (650.0 if fac == "MCRN" else 150.0)
+		var vel := facing * ((380.0 if fac == "MCRN" else 220.0) if is_brawl else (650.0 if fac == "MCRN" else 150.0))
 		var used_names := {}
-		var templates: Array = SQUADRONS[fac]
+		var templates: Array = BRAWL_SQUADRONS[fac] if is_brawl else SQUADRONS[fac]
 		var slots: Array = MCRN_SLOTS if fac == "MCRN" else UNN_SLOTS
 		var start := randi() % templates.size()
 		var forced: int = Game.squadron_start[0 if fac == "MCRN" else 1]
@@ -206,7 +217,7 @@ func _spawn_fleets() -> void:
 				var s := Ship.new()
 				s.setup(def, ShipDefs.ship_name(def, k), self)
 				add_child(s)
-				var off: Vector3 = slots[slot_i] + squadron_offset(sq)
+				var off: Vector3 = (slots[slot_i] * 0.42 + brawl_squadron_offset(sq)) if is_brawl else (slots[slot_i] + squadron_offset(sq))
 				s.position = origin + fb * Vector3(off.x, off.y, -off.z)
 				s.prev_position = s.position
 				s.global_basis = fb
@@ -295,6 +306,18 @@ static func squadron_offset(k: int) -> Vector3:
 	var j := k - SQUADRON_OFFSETS.size()
 	var a := TAU * (j % 8 + 0.5) / 8.0
 	return Vector3(cos(a) * 18000.0, sin(a) * 10000.0, 9000.0 + 3000.0 * (j / 8))
+
+
+## Compact 3D ring formation for close-quarters frigate/corvette brawls.
+static func brawl_squadron_offset(k: int) -> Vector3:
+	if k == 0:
+		return Vector3.ZERO
+	var ring := (k - 1) / 8
+	var idx := (k - 1) % 8
+	var a := TAU * (float(idx) + (0.5 if ring % 2 == 1 else 0.0)) / 8.0
+	var rx := 3400.0 + float(ring) * 2400.0
+	var ry := 2100.0 + float(ring) * 1300.0
+	return Vector3(cos(a) * rx, sin(a) * ry, -1400.0 - float(ring) * 1800.0)
 
 
 ## GPU-animated effects (GpuPool) are drawn at the battle time of the rendered
