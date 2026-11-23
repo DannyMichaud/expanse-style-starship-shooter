@@ -11,23 +11,9 @@ const MAX_THREAT_DIST_SQ := 55000.0 * 55000.0
 const THREAT_BUCKETS := 32
 const INV_BUCKET_RAD := float(THREAT_BUCKETS) / TAU
 
-const PALETTE_MCRN := {
-	"accent": Color(1.0, 0.56, 0.24),
-	"border": Color(0.95, 0.52, 0.22, 0.44),
-	"corner": Color(1.0, 0.64, 0.30, 0.88),
-	"bg": Color(0.036, 0.025, 0.020, 0.64),
-	"reticle": Color(1.0, 0.82, 0.62, 0.70),
-}
-const PALETTE_UNN := {
-	"accent": Color(0.38, 0.76, 1.0),
-	"border": Color(0.38, 0.72, 0.98, 0.44),
-	"corner": Color(0.52, 0.85, 1.0, 0.88),
-	"bg": Color(0.020, 0.036, 0.064, 0.64),
-	"reticle": Color(0.76, 0.92, 1.0, 0.70),
-}
-
 # Reusable scratch buffers (zero per-frame allocations).
-var _chrome_lines := PackedVector2Array()
+var _oct_pts := PackedVector2Array()
+var _sub_pts := PackedVector2Array()
 var _ticks_pts := PackedVector2Array()
 var _zoom_corners := PackedVector2Array()
 var _chev_pts := PackedVector2Array()
@@ -55,7 +41,8 @@ var _flip_info: Dictionary = {
 
 
 func _init() -> void:
-	_chrome_lines.resize(16)
+	_oct_pts.resize(16)
+	_sub_pts.resize(5)
 	_ticks_pts.resize(8)
 	_zoom_corners.resize(16)
 	_chev_pts.resize(3)
@@ -69,35 +56,15 @@ func _init() -> void:
 	_b_off.resize(THREAT_BUCKETS)
 
 
-## Faction CIC accent palettes: MCRN warm amber-orange vs UNN cool steel-blue.
+## Faction CIC accent palettes unified via CicTheme (MCRN K-19 vs UNN SolCom).
 static func palette(pl: Ship) -> Dictionary:
-	if pl != null and pl.faction == ShipDefs.FACTION_MCRN:
-		return PALETTE_MCRN
-	return PALETTE_UNN
+	return CicTheme.palette_for(pl.faction if pl != null else "MCRN")
 
 
-## Draws Expanse CIC panel background, faction-tinted border, top accent hairline
-## and crisp corner ticks. Called by Hud._panel().
-func draw_panel_chrome(ci: CanvasItem, r: Rect2, pl: Ship) -> void:
-	var pal := palette(pl)
-	ci.draw_rect(r, pal.bg)
-	ci.draw_rect(r, pal.border, false, 1.0)
-	# Subtle top CIC accent bar.
-	var p0 := r.position
-	var p1 := r.end
-	ci.draw_line(Vector2(p0.x + 1.0, p0.y + 1.0), Vector2(p1.x - 1.0, p0.y + 1.0), Color(pal.accent, 0.55), 1.5)
-	# Crisp corner L-ticks.
-	var tk := minf(7.0, minf(r.size.x, r.size.y) * 0.15)
-	var l := _chrome_lines
-	l[0] = p0; l[1] = Vector2(p0.x + tk, p0.y)
-	l[2] = p0; l[3] = Vector2(p0.x, p0.y + tk)
-	l[4] = Vector2(p1.x, p0.y); l[5] = Vector2(p1.x - tk, p0.y)
-	l[6] = Vector2(p1.x, p0.y); l[7] = Vector2(p1.x, p0.y + tk)
-	l[8] = Vector2(p0.x, p1.y); l[9] = Vector2(p0.x + tk, p1.y)
-	l[10] = Vector2(p0.x, p1.y); l[11] = Vector2(p0.x, p1.y - tk)
-	l[12] = p1; l[13] = Vector2(p1.x - tk, p1.y)
-	l[14] = p1; l[15] = Vector2(p1.x, p1.y - tk)
-	ci.draw_multiline(l, pal.corner, 1.4)
+## Draws unified Expanse CicTheme panel (45° Martian K-19 chamfers vs UNN
+## double-bezel naval framing, specular wash, corner brackets, optional header).
+func draw_panel_chrome(ci: CanvasItem, r: Rect2, pl: Ship, header := "", status_col := Color.TRANSPARENT) -> void:
+	CicTheme.draw_cic_panel(ci, r, palette(pl), header, status_col)
 
 
 ## Draws the Expanse CIC reticle, integrated railgun charge arcs, lead pip,
@@ -157,6 +124,10 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 	var rail_dist := 0.0
 	var rail_in_range := true
 	var rail_tof := -1.0
+	var tgt_sp: Variant = null
+	if tgt != null and not tgt.is_out():
+		tgt_sp = hud._proj(cam, hud._ipos(tgt))
+		rail_dist = pl.position.distance_to(tgt.position)
 	if rg != null and tgt != null and not tgt.is_out():
 		var mp := rg.muzzle_world()
 		var rp := tgt.aim_point() - mp
@@ -186,10 +157,9 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 				ci.draw_polyline(poly, Color(1.0, 0.98, 0.65) if snapped else c, 1.8 if snapped else 1.5)
 				if snapped:
 					ci.draw_arc(p, 13.5, 0.0, TAU, 20, Color(0.55, 0.95, 1.0, 0.72), 1.3)
-				var tp: Variant = hud._proj(cam, hud._ipos(tgt))
-				if tp != null:
-					ci.draw_line(p, tp, Color(c, 0.34 if rail_in_range else 0.22), 1.0)
-				# Compact dark-backed TOF & range badge beside lead diamond (avoids reticle wings when centered).
+				if tgt_sp != null:
+					ci.draw_line(p, tgt_sp, Color(c, 0.34 if rail_in_range else 0.22), 1.0)
+				# Compact dark-backed TOF & range badge beside lead diamond (cleanly at aim_p.y - 38 when near reticle).
 				var tag := ""
 				var tag_col := Color(0.75, 0.98, 1.0, 0.96) if snapped else Color(1.0, 0.92, 0.50, 0.95)
 				if not rail_in_range:
@@ -199,11 +169,43 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 					tag = "TOF %.1fs" % rail_tof
 				if not tag.is_empty():
 					var tw := float(tag.length()) * 6.0 + 10.0
-					var near_reticle := absf(p.x - aim_p.x) < 135.0 and absf(p.y - aim_p.y) < 38.0
-					var tr := Rect2(p.x - tw * 0.5, aim_p.y - 44.0, tw, 15.0) if near_reticle else Rect2(p.x + rad + 5.0, p.y - 7.5, tw, 15.0)
-					ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.74))
-					ci.draw_rect(tr, Color(tag_col, 0.55), false, 1.0)
+					var near_reticle := absf(p.x - aim_p.x) < 135.0 and absf(p.y - aim_p.y) < 42.0
+					var tr := Rect2(aim_p.x - tw * 0.5, aim_p.y - 45.0, tw, 15.0) if near_reticle else Rect2(p.x + rad + 5.0, p.y - 7.5, tw, 15.0)
+					ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.78))
+					ci.draw_rect(tr, Color(tag_col, 0.58), false, 1.0)
 					hud._txt_sh_raw(Vector2(tr.position.x + 5.0, tr.position.y + 11.0), tag, 10, tag_col)
+
+	# 4a. Subtle 3D world subsystem targeting pip when zoomed (RMB) or within 18 km.
+	if tgt != null and not tgt.is_out() and (ctl.zoom or rail_dist < 18000.0):
+		var sub_id := HudDock.get_target_subsystem(pl)
+		if sub_id != "auto":
+			var swp := Vector3.INF
+			if fc != null and fc.has_method(&"target_intel"):
+				var intel: Variant = fc.call(&"target_intel", pl, tgt)
+				if intel is Dictionary:
+					var wpv: Variant = (intel as Dictionary).get("subsys_world_pos", Vector3.INF)
+					if wpv is Vector3:
+						swp = wpv as Vector3
+			if swp == Vector3.INF and pl.sensor_quality() > 0.35:
+				var smod: ShipModule = tgt.subsystem_module(sub_id)
+				if smod != null:
+					swp = tgt.get_global_transform_interpolated() * smod.aabb.get_center()
+			if swp != Vector3.INF:
+				var sp_sub: Variant = hud._proj(cam, swp)
+				if sp_sub != null and scr.grow(40.0).has_point(sp_sub):
+					var sp: Vector2 = sp_sub
+					var pulse := 0.72 + 0.28 * sin(now * 9.0)
+					var scol := Color(pal.accent_hi, 0.92 * pulse)
+					var sr := 5.5 + 1.0 * pulse
+					_sub_pts[0] = Vector2(sp.x, sp.y - sr)
+					_sub_pts[1] = Vector2(sp.x + sr, sp.y)
+					_sub_pts[2] = Vector2(sp.x, sp.y + sr)
+					_sub_pts[3] = Vector2(sp.x - sr, sp.y)
+					_sub_pts[4] = _sub_pts[0]
+					ci.draw_polyline(_sub_pts, scol, 1.4, true)
+					ci.draw_circle(sp, 1.6, scol)
+					var sshort: String = str(HudDock.SUBSYS_SHORT.get(sub_id, sub_id.to_upper()))
+					hud._txt_sh(Vector2(sp.x + sr + 4.0, sp.y + 3.5), sshort, 9, scol)
 
 	# 4b. Manual PDC lead diamond.
 	if pl.pdc_mode == Ship.PdcMode.MANUAL and pl == battle.player and not battle.player_autopilot:
@@ -232,12 +234,12 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 
 	# 5. Prograde / retrograde velocity vectors + flip-and-burn guidance.
 	var flip_info := _compute_flip_info(pl, ctl)
-	_draw_velocity_vectors(hud, ci, cam, pl, ship_pos, nose_p, flip_info, pal, now)
+	_draw_velocity_vectors(hud, ci, cam, pl, ship_pos, nose_p, aim_p, tgt_sp, flip_info, pal, now)
 
 	# 6. High-contrast reticle wings + stacked action cues beneath reticle.
 	if ap != null and scr.grow(-40.0).has_point(aim_p):
 		_draw_reticle_wings(hud, ci, aim_p, pl, rg, ctl, flip_info, pal, now, rail_in_range)
-		_draw_reticle_sub_pills(hud, ci, aim_p, pl, rg, ctl, fa, fc_st, flip_info, rail_in_range, rail_dist)
+		_draw_reticle_sub_pills(hud, ci, aim_p, pl, rg, ctl, fa, fc_st, flip_info, pal, rail_in_range, rail_dist)
 
 
 ## Draws incoming torpedo threat chevrons around the crosshair ring and screen
@@ -398,22 +400,51 @@ func _draw_reticle(_hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Rail
 	var g_exp := clampf(pl.g_load / maxf(pl.def.max_g, 1.0), 0.0, 1.0) * (1.2 if ctl.zoom else 4.0)
 	var r_in := (12.0 if ctl.zoom else 15.5) + g_exp
 	var rc: Color = pal.reticle
+	var is_unn: bool = bool(pal.get("bezel_double", false))
 
-	# Segmented CIC reticle ring (4 crisp arcs leaving clean cardinal sightlines).
-	var arc_col := Color(rc, 0.52)
-	for k in 4:
-		var a0 := k * PI * 0.5 + 0.24
-		var a1 := (k + 1) * PI * 0.5 - 0.24
-		ci.draw_arc(p, r_in, a0, a1, 10, arc_col, 1.2)
+	if is_unn:
+		# UNN SolCom: precision circular glacial steel-blue double mil-ring reticle.
+		var arc_col := Color(rc, 0.62)
+		for k in 4:
+			var a0 := k * PI * 0.5 + 0.22
+			var a1 := (k + 1) * PI * 0.5 - 0.22
+			ci.draw_arc(p, r_in, a0, a1, 10, arc_col, 1.3)
+		# Outer fine naval bearing ring + 45° mil-ticks.
+		var r_mil := r_in + 3.2
+		ci.draw_arc(p, r_mil, 0.0, TAU, 36, Color(pal.accent, 0.26), 1.0)
+		var d0 := (r_mil - 1.5) * 0.70710678
+		var d1 := (r_mil + 2.5) * 0.70710678
+		var mt := _ticks_pts
+		mt[0] = Vector2(p.x - d0, p.y - d0); mt[1] = Vector2(p.x - d1, p.y - d1)
+		mt[2] = Vector2(p.x + d0, p.y - d0); mt[3] = Vector2(p.x + d1, p.y - d1)
+		mt[4] = Vector2(p.x - d0, p.y + d0); mt[5] = Vector2(p.x - d1, p.y + d1)
+		mt[6] = Vector2(p.x + d0, p.y + d0); mt[7] = Vector2(p.x + d1, p.y + d1)
+		ci.draw_multiline(mt, Color(pal.accent_hi, 0.55), 1.1)
+	else:
+		# MCRN K-19: angular octagonal ochre-amber segmented tactical brackets.
+		var o := r_in
+		var c := r_in * 0.44
+		var oct := _oct_pts
+		# 4 crisp chamfered 45° quadrant brackets leaving open cardinal sightlines.
+		oct[0] = Vector2(p.x - o, p.y - c); oct[1] = Vector2(p.x - c, p.y - o)
+		oct[2] = Vector2(p.x - c, p.y - o); oct[3] = Vector2(p.x - c * 0.45, p.y - o)
+		oct[4] = Vector2(p.x + c * 0.45, p.y - o); oct[5] = Vector2(p.x + c, p.y - o)
+		oct[6] = Vector2(p.x + c, p.y - o); oct[7] = Vector2(p.x + o, p.y - c)
+		oct[8] = Vector2(p.x + o, p.y + c); oct[9] = Vector2(p.x + c, p.y + o)
+		oct[10] = Vector2(p.x + c, p.y + o); oct[11] = Vector2(p.x + c * 0.45, p.y + o)
+		oct[12] = Vector2(p.x - c * 0.45, p.y + o); oct[13] = Vector2(p.x - c, p.y + o)
+		oct[14] = Vector2(p.x - c, p.y + o); oct[15] = Vector2(p.x - o, p.y + c)
+		ci.draw_multiline(oct, Color(rc, 0.76), 1.5, true)
+
 	# Crisp cardinal hairlines.
-	var g0 := 5.0 if ctl.zoom else 6.5
+	var g0 := 4.5 if ctl.zoom else 6.0
 	var g1 := r_in + (5.5 if ctl.zoom else 3.5)
 	var ticks := _ticks_pts
 	ticks[0] = Vector2(p.x - g1, p.y); ticks[1] = Vector2(p.x - g0, p.y)
 	ticks[2] = Vector2(p.x + g0, p.y); ticks[3] = Vector2(p.x + g1, p.y)
 	ticks[4] = Vector2(p.x, p.y - g1); ticks[5] = Vector2(p.x, p.y - g0)
 	ticks[6] = Vector2(p.x, p.y + g0); ticks[7] = Vector2(p.x, p.y + g1)
-	ci.draw_multiline(ticks, rc, 1.3)
+	ci.draw_multiline(ticks, rc, 1.35)
 
 	# Integrated Railgun Charge Arc around reticle.
 	if rg != null:
@@ -527,7 +558,7 @@ func _compute_flip_info(pl: Ship, ctl: PlayerController) -> Dictionary:
 
 
 func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Ship, ship_pos: Vector3,
-		nose_p: Variant, info: Dictionary, _pal: Dictionary, now: float) -> void:
+		nose_p: Variant, aim_p: Vector2, tgt_sp: Variant, info: Dictionary, _pal: Dictionary, now: float) -> void:
 	var vspeed: float = info.vspeed
 	if vspeed < 2.0:
 		return
@@ -542,17 +573,30 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Sh
 		var pulse := 0.7 + 0.3 * sin(now * 10.0)
 		retro_col = Color(1.0, 0.68, 0.22, 0.95 * pulse)
 
-	# Prograde marker (+vrel).
+	# Prograde marker (+vrel); dodge label away from reticle and locked TARGET header.
 	var pro_w := ship_pos + vdir * FAR_PROJ
 	var pro: Variant = hud._proj(cam, pro_w)
 	if pro != null and scr.has_point(pro):
 		var p: Vector2 = pro
-		ci.draw_arc(p, 7.5, 0.0, TAU, 18, pro_col, 1.5)
-		ci.draw_circle(p, 1.6, pro_col)
-		ci.draw_line(p + Vector2(0, -7.5), p + Vector2(0, -14.0), pro_col, 1.5)
-		ci.draw_line(p + Vector2(7.5, 0), p + Vector2(14.5, 0), pro_col, 1.5)
-		ci.draw_line(p + Vector2(-7.5, 0), p + Vector2(-14.5, 0), pro_col, 1.5)
-		hud._txt_sh_raw(p + Vector2(-18.0, 20.0), "PRO %d" % int(vspeed), 10, Color(pro_col, 0.85))
+		var near_ret := absf(p.x - aim_p.x) < 75.0 and absf(p.y - aim_p.y) < 55.0
+		var near_tgt_hdr := false
+		if tgt_sp != null:
+			var tp: Vector2 = tgt_sp
+			var hdr_y := minf(tp.y - 24.0, sz.y * 0.5 - 62.0) if (absf(tp.x - sz.x * 0.5) < 160.0 and absf(tp.y - sz.y * 0.5) < 90.0) else (tp.y - 24.0)
+			near_tgt_hdr = absf(p.x - tp.x) < 115.0 and absf(p.y - hdr_y) < 42.0
+		var p_alpha := 0.52 if (near_ret or near_tgt_hdr) else 0.90
+		var pc := Color(pro_col.r, pro_col.g, pro_col.b, p_alpha)
+		ci.draw_arc(p, 7.5, 0.0, TAU, 18, pc, 1.5)
+		ci.draw_circle(p, 1.6, pc)
+		ci.draw_line(p + Vector2(0, -7.5), p + Vector2(0, -14.0), pc, 1.5)
+		ci.draw_line(p + Vector2(7.5, 0), p + Vector2(14.5, 0), pc, 1.5)
+		ci.draw_line(p + Vector2(-7.5, 0), p + Vector2(-14.5, 0), pc, 1.5)
+		var lbl_off := Vector2(-18.0, 20.0)
+		if near_tgt_hdr:
+			lbl_off = Vector2(16.0, 4.0) if p.x >= aim_p.x else Vector2(-62.0, 4.0)
+		elif near_ret:
+			lbl_off = Vector2(-18.0, -18.0)
+		hud._txt_sh_raw(p + lbl_off, "PRO %d" % int(vspeed), 10, Color(pro_col.r, pro_col.g, pro_col.b, p_alpha * 0.92))
 
 	# Retrograde marker (-vrel) — critical for Expanse flip-and-burn.
 	var retro_w := ship_pos - vdir * FAR_PROJ
@@ -673,15 +717,20 @@ func _draw_reticle_wings(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg:
 			hud._txt_sh_raw(Vector2(rrect.position.x + 7.0, ty + 13.0), line2, 10, l2_col)
 
 
-## Stacked high-contrast action pills beneath reticle: Match-V status, Railgun
-## Fire-Block / Arming cue, and Manual PDC clear-arc cue.
+## Stacked high-contrast action pills beneath reticle: Free Look, Match-V status,
+## Railgun Fire-Block / Arming cue, and Manual PDC clear-arc cue.
 func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railgun,
 		ctl: PlayerController, fa: Object, fc_st: Dictionary, info: Dictionary,
-		rail_in_range: bool, rail_dist: float) -> void:
+		pal: Dictionary, rail_in_range: bool, rail_dist: float) -> void:
 	var battle: Node = hud.battle
 	if pl != battle.player or battle.player_autopilot:
 		return
 	var sub_y := p.y + 34.0
+
+	# 0. Free-Look active pill when holding C.
+	if ctl.free_look:
+		_draw_sub_pill(hud, ci, p.x, sub_y, "FREE LOOK · [C]", pal.accent_hi, false)
+		sub_y += 19.0
 
 	# 1. Match-Velocity Status Pill when holding S or FlightAssist match active.
 	var match_st: String = str(fa.get(&"match_state")) if fa != null else "IDLE"
