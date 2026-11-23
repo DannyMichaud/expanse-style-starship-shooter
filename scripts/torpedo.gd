@@ -4,6 +4,7 @@ extends Node3D
 ## proximity fuse and a blast warhead. Stepped by Battle.
 
 const ACCEL := 40.0 * 9.81
+const ACCEL_SQ := ACCEL * ACCEL
 const FUEL := 60.0
 const IGNITION := 0.8            # s of cold coast out of the tube before the drive lights
 const PLUME_LENGTH := 16.0
@@ -19,9 +20,12 @@ const MAX_CLOSING := 4500.0      # guidance stops accelerating along the LOS pas
 const JINK_RANGE := 9000.0       # terminal evasive maneuvering against PDC fire
 const JINK_FRAC := 0.35
 const ECM_RANGE := 16000.0       # the target's jamming works on the seeker inside this range
+const ECM_RANGE_SQ := ECM_RANGE * ECM_RANGE
 const BURN_THROUGH := 1500.0     # closer than this the seeker burns through the jamming
+const BURN_THROUGH_SQ := BURN_THROUGH * BURN_THROUGH
 const ECM_BREAK_RATE := 0.06     # chance per second of a broken lock at ECM strength 1
 const STEALTH_SEEK := 5000.0     # the seeker only finds a hidden (stealth) target inside this range
+const STEALTH_SEEK_SQ := STEALTH_SEEK * STEALTH_SEEK
 
 var battle: Node
 var shooter: Ship
@@ -36,11 +40,13 @@ var alive := true
 var uid := 0   # unique per torpedo; PDC rounds fired at it refer to it by this
 
 static var _next_uid := 0
+static var _hit_cands: Array = []   # shared single-thread broadphase scratch
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
 var _spoofed := false
 var _ignited := false
 var _coast_puff_done := false
+var _last_look := Vector3.ZERO
 var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the lock
 var _plume: MeshInstance3D
 var _wake_head: MeshInstance3D
@@ -136,33 +142,40 @@ func step(dt: float) -> void:
 	if not alive:
 		return
 	age += dt
-	prev_position = position
+	var pos := position
+	prev_position = pos
 	var a := Vector3.ZERO
 	if age > IGNITION and fuel > 0.0:
 		if target == null or target.is_out():
-			target = _reacquire()
-		if target != null and _seeker_locked(dt):
-			a = _guidance()
+			target = _reacquire(pos)
+		if target != null and _seeker_locked(pos, dt):
+			a = _guidance(pos, dt)
 			fuel -= dt
 	accel_vec = a
 	velocity += a * dt
-	position += velocity * dt
-	var look := a if a.length_squared() > 1.0 else velocity
-	if look.length_squared() > 1e-4:
-		var up := Vector3.UP if absf(look.normalized().y) < 0.95 else Vector3.RIGHT
-		global_basis = Basis.looking_at(look.normalized(), up)
-	var burning := a != Vector3.ZERO
+	pos += velocity * dt
+	position = pos
+	var a2 := a.length_squared()
+	var look := a if a2 > 1.0 else velocity
+	var look2 := a2 if a2 > 1.0 else look.length_squared()
+	if look2 > 1e-4:
+		var look_dir := look / sqrt(look2)
+		if look_dir.dot(_last_look) < 0.9998:
+			_last_look = look_dir
+			var up := Vector3.UP if absf(look_dir.y) < 0.95 else Vector3.RIGHT
+			global_basis = Basis.looking_at(look_dir, up)
+	var burning := a2 > 0.0
 	if not _ignited and not burning and not _coast_puff_done and age >= IGNITION * 0.5:
 		_coast_puff_done = true
-		battle.effects.torpedo_coast_puff(position, velocity, global_basis.y)
+		battle.effects.torpedo_coast_puff(pos, velocity, global_basis.y)
 	if burning != _plume.visible:
 		_plume.visible = burning
 		if burning and not _ignited:
 			_ignited = true
-			battle.effects.torpedo_ignition(position, velocity, global_basis.z)
+			battle.effects.torpedo_ignition(pos, velocity, global_basis.z)
 	_lay_wake(burning, dt)
 	if age > ARM:
-		_check_hits()
+		_check_hits(pos, dt)
 	if alive and age > LIFETIME:
 		kill(false)
 
@@ -186,32 +199,33 @@ func _lay_wake(burning: bool, dt: float) -> void:
 	_wake_head.visible = burning
 
 
-func _guidance() -> Vector3:
-	var r := target.aim_point() - position
-	var d := r.length()
-	if d < 1.0:
+func _guidance(pos: Vector3, dt: float) -> Vector3:
+	var r := target.aim_point() - pos
+	var d2 := r.length_squared()
+	if d2 < 1.0:
 		return Vector3.ZERO
+	var d := sqrt(d2)
 	var los := r / d
 	var vr := target.velocity - velocity
 	var closing := -vr.dot(los)
 	var tgo := (-closing + sqrt(maxf(closing * closing + 2.0 * ACCEL * d, 0.0))) / ACCEL
-	tgo = maxf(tgo, 0.05)
+	if tgo < 0.05:
+		tgo = 0.05
 	var zem := r + vr * tgo + target.accel * (0.5 * tgo * tgo)
 	var a_cmd := zem * (3.0 / (tgo * tgo))
 	var lateral := a_cmd - los * a_cmd.dot(los)
-	if lateral.length() >= ACCEL:
-		return lateral.normalized() * ACCEL
-	var fwd := sqrt(ACCEL * ACCEL - lateral.length_squared())
-	if closing > MAX_CLOSING:
-		fwd = 0.0
+	var lat2 := lateral.length_squared()
+	if lat2 >= ACCEL_SQ:
+		return lateral * (ACCEL / sqrt(lat2))
+	var fwd := 0.0 if closing > MAX_CLOSING else sqrt(ACCEL_SQ - lat2)
 	var a := lateral + los * fwd
 	# Terminal evasion: random lateral jinks spoil PDC firing solutions.
 	if d < JINK_RANGE and d > 600.0:
-		_jink_t -= get_physics_process_delta_time()
+		_jink_t -= dt
 		if _jink_t <= 0.0:
 			_jink_t = randf_range(0.2, 0.45)
 			var perp := los.cross(Vector3.UP if absf(los.y) < 0.9 else Vector3.RIGHT).normalized()
-			_jink = perp.rotated(los, randf() * TAU) * ACCEL * JINK_FRAC
+			_jink = perp.rotated(los, randf() * TAU) * (ACCEL * JINK_FRAC)
 		a = (a + _jink).limit_length(ACCEL * 1.1)
 	return a
 
@@ -219,14 +233,14 @@ func _guidance() -> Vector3:
 ## Seeker vs. the target's jamming and stealth. A broken lock leaves the
 ## torpedo coasting (drive cut, no jinking) until it reacquires a couple of
 ## seconds later; a hidden target is only found close in.
-func _seeker_locked(dt: float) -> bool:
+func _seeker_locked(pos: Vector3, dt: float) -> bool:
 	if lost_lock > 0.0:
 		lost_lock -= dt
 		return false
-	var d := position.distance_to(target.position)
-	if target.hidden and d > STEALTH_SEEK:
+	var d2 := pos.distance_squared_to(target.position)
+	if target.hidden and d2 > STEALTH_SEEK_SQ:
 		return false
-	if d < ECM_RANGE and d > BURN_THROUGH and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
+	if d2 < ECM_RANGE_SQ and d2 > BURN_THROUGH_SQ and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
 		lost_lock = randf_range(1.5, 3.5)
 		if not _spoofed:   # stats count torpedoes, not individual lock breaks
 			_spoofed = true
@@ -235,41 +249,60 @@ func _seeker_locked(dt: float) -> bool:
 	return true
 
 
-func _reacquire() -> Ship:
+func _reacquire(pos: Vector3) -> Ship:
 	var best: Ship = null
-	var best_d := 40000.0
-	for s in battle.index.enemies_of(faction_id):
-		var o: Ship = s
-		var d := o.position.distance_to(position)
-		if d < best_d:
-			best_d = d
-			best = o
+	var best_d2 := 40000.0 * 40000.0
+	var index: ShipIndex = battle.index
+	var efac := 1 - faction_id
+	var epos: PackedVector3Array = index.seen_pos[efac]
+	var eships: Array = index.seen[efac]
+	var best_i := -1
+	for i in epos.size():
+		var d2 := epos[i].distance_squared_to(pos)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_i = i
+	if best_i >= 0:
+		best = eships[best_i]
 	return best
 
 
-func _check_hits() -> void:
+func _check_hits(pos: Vector3, dt: float) -> void:
 	# Candidates from the tick-start index: widen its radius by how far ships
 	# (and this torpedo) can have moved since, and by the largest reach below.
 	var index: ShipIndex = battle.index
-	var dt := get_physics_process_delta_time()
-	var seg := (position - prev_position).length() + index.max_speed * dt
-	var r := index.max_radius + PROX + (velocity.length() + index.max_speed) * 0.02 + seg + index.max_speed * dt
-	for s in index.near(position, r):
+	var v_len := velocity.length()
+	var ship_step := index.max_speed * dt
+	var seg_len := (pos - prev_position).length()
+	var seg := seg_len + ship_step
+	var r := index.max_radius + PROX + (v_len + index.max_speed) * 0.02 + seg + ship_step
+	if not index.query_near(pos, r, _hit_cands):
+		return
+	var base_pad := PROX + seg_len + ship_step
+	for s in _hit_cands:
 		var o: Ship = s
 		if o.faction_id == faction_id or not o.alive:
 			continue
-		var reach := o.radius + PROX + velocity.distance_to(o.velocity) * 0.02
-		if Ballistics.point_segment_distance(o.position, prev_position + (o.position - o.prev_position), position) > reach:
+		var op := o.position
+		# Cheap squared-distance reject before computing relative velocity sqrt or segment distance.
+		var broad := o.radius + base_pad + (v_len + index.max_speed) * 0.02
+		if op.distance_squared_to(pos) > broad * broad:
 			continue
-		var h := o.hit_test(prev_position, position)
+		var reach := o.radius + PROX + velocity.distance_to(o.velocity) * 0.02
+		if Ballistics.point_segment_distance(op, prev_position + (op - o.prev_position), pos) > reach:
+			continue
+		var h := o.hit_test(prev_position, pos)
 		if not h.is_empty():
+			_hit_cands.clear()
 			_detonate(o, h.point)
 			return
 		if o == target:
-			var pr := o.proximity(prev_position, position)
+			var pr := o.proximity(prev_position, pos)
 			if pr[0] < PROX:
+				_hit_cands.clear()
 				_detonate(o, pr[1])
 				return
+	_hit_cands.clear()
 
 
 func _detonate(o: Ship, local_point: Vector3) -> void:
