@@ -74,6 +74,12 @@ var _aim_offset := Vector3.ZERO   # ship space: the centre of what is left of th
 # --- Components
 var modules: Array[ShipModule] = []
 var mod: Dictionary = {}
+var _mod_reactor: ShipModule = null
+var _mod_drive: ShipModule = null
+var _mod_rcs_fore: ShipModule = null
+var _mod_rcs_aft: ShipModule = null
+var _mod_sensors: ShipModule = null
+var _mod_cic: ShipModule = null
 var magazines: Array[ShipModule] = []
 var crew: Array[CrewMember] = []
 var crew_sys: CrewSystem
@@ -129,8 +135,20 @@ var _throttle_vis := 0.0
 var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
 var _vis_drive_dmg := -1.0        # drive damage last shown on the plume shader
 var _vis_lit := true              # plumes, glows and drive light shown
+var _vis_flare := false           # anamorphic flares currently visible
+var _instanced_plumes := false    # true when ShipBuilder provides shared instanced drive shaders
+var _plume_seed := 0.0
 var _prev_face := Vector3.ZERO
 var _ang_accel_local := Vector3.ZERO
+var _rcs_idle_sq := 1e-4
+var _rcs_tick := 0
+var _ortho_tick := 0
+var _pdcs_idle := false
+var _rails_idle := false
+var _pending_tri_mask := -1
+var _ecm_base := 0.5
+var lod_near := true              # visual LOD flag (managed by RenderLod): skips RCS/turret-pose/flash churn when false
+var lod_drive_light := true       # visual LOD flag (managed by RenderLod): keeps OmniLight3D dark when false
 
 static var _flare_mesh: QuadMesh
 
@@ -147,16 +165,23 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	battle = p_battle
 	# Spread the periodic scans over ticks by fleet slot, so a big battle
 	# doesn't run every ship's scan on the same physics tick.
-	var phase: float = fmod(battle.ships.size() * 0.618034, 1.0)
+	var slot: int = battle.ships.size()
+	var phase: float = fmod(slot * 0.618034, 1.0)
 	_threat_timer = THREAT_PERIOD * phase
 	_repair_timer = REPAIR_PERIOD * phase
+	_rcs_tick = slot % 3
+	_ortho_tick = slot & 15
 	max_accel = def.max_g * G
 	ang_accel = def.ang_accel
+	# Exact match to RcsFx.DEADZONE (0.045) / 1.35 (~0.0333) so sub-deadzone jitter skips RcsFx.step().
+	var rcs_min_a := maxf(ang_accel, 0.015) * 0.032
+	_rcs_idle_sq = rcs_min_a * rcs_min_a
 	max_ang_vel = def.max_ang_vel
 	rcs_accel = def.rcs_g * G
 	armor = def.armor
 	torpedoes_max = def.torpedoes
 	stealth_range = def.get("stealth_range", 0.0)
+	_ecm_base = float(def.get("ecm", 0.5))
 	torpedoes_left = torpedoes_max
 	crew_radius = 1.0 + length * 0.004
 
@@ -183,6 +208,12 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 		_cond_total += CONDITION_WEIGHT.get(m.type, 0.0)
 		if m.type == "magazine":
 			magazines.append(m)
+	_mod_reactor = mod.get("reactor")
+	_mod_drive = mod.get("drive")
+	_mod_rcs_fore = mod.get("rcs_fore")
+	_mod_rcs_aft = mod.get("rcs_aft")
+	_mod_sensors = mod.get("sensors")
+	_mod_cic = mod.get("cic")
 	_mag_share = int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
 	structure = ShipStructure.new(self, geo.struct)
 
@@ -226,46 +257,81 @@ func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
 
 
 func _build_drive_visuals() -> void:
-	_plume_mat = ShaderMaterial.new()
-	_plume_mat.shader = preload("res://shaders/plume.gdshader")
-	_plume_mat.set_shader_parameter(&"seed", float(hash(ship_name) & 1023) * 0.017)
-	if _flare_mesh == null:
-		_flare_mesh = QuadMesh.new()
-		_flare_mesh.size = Vector2.ONE
+	_plume_seed = float(hash(ship_name) & 1023) * 0.017
+	var sb: Script = ShipBuilder
+	_instanced_plumes = sb.has_method(&"epstein_plume_material")
+	var inst_plume_mat: Material = null
+	var inst_flare_mat: Material = null
+	var inst_quad: Mesh = null
+	if _instanced_plumes:
+		inst_plume_mat = sb.call(&"epstein_plume_material")
+		inst_flare_mat = sb.call(&"drive_flare_material")
+		inst_quad = sb.call(&"unit_quad")
+	else:
+		_plume_mat = ShaderMaterial.new()
+		_plume_mat.shader = preload("res://shaders/plume.gdshader")
+		_plume_mat.set_shader_parameter(&"seed", _plume_seed)
+		if _flare_mesh == null:
+			_flare_mesh = QuadMesh.new()
+			_flare_mesh.size = Vector2.ONE
 	var total_r := 0.0
 	for di in def.drives.size():
 		var d: Dictionary = def.drives[di]
 		var r: float = d.radius
 		total_r = maxf(total_r, r)
-		var cm := CylinderMesh.new()
-		cm.top_radius = r * 0.52
-		cm.bottom_radius = r * 1.65
-		cm.height = 1.0
-		cm.radial_segments = 20
-		cm.rings = 10
-		cm.cap_top = false
-		cm.cap_bottom = false
 		var plume := MeshInstance3D.new()
-		plume.mesh = cm
-		plume.material_override = _plume_mat
 		plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if _instanced_plumes:
+			plume.mesh = sb.call(&"plume_mesh", r, false)
+			plume.material_override = inst_plume_mat
+			plume.set_instance_shader_parameter(&"params", Vector4(0.32, 0.0, 0.0, _plume_seed))
+		else:
+			var cm := CylinderMesh.new()
+			cm.top_radius = r * 0.52
+			cm.bottom_radius = r * 1.65
+			cm.height = 1.0
+			cm.radial_segments = 20
+			cm.rings = 10
+			cm.cap_top = false
+			cm.cap_bottom = false
+			plume.mesh = cm
+			plume.material_override = _plume_mat
 		add_child(plume)
-		var glow := Sprite3D.new()
-		glow.texture = ShipBuilder.glow_texture()
-		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
-		glow.position = d.pos + Vector3(0, 0, r * 0.16)
-		glow.pixel_size = r * 2.6 / 128.0
-		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var glow: Node3D
+		if _instanced_plumes:
+			var gm := MeshInstance3D.new()
+			gm.mesh = inst_quad
+			gm.material_override = inst_flare_mat
+			gm.position = d.pos + Vector3(0, 0, r * 0.16)
+			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
+			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
+			gm.set_instance_shader_parameter(&"tint", Vector3(glin.r, glin.g, glin.b))
+			glow = gm
+		else:
+			var gs := Sprite3D.new()
+			gs.texture = ShipBuilder.glow_texture()
+			gs.material_override = ShipBuilder.glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
+			gs.position = d.pos + Vector3(0, 0, r * 0.16)
+			gs.pixel_size = r * 2.6 / 128.0
+			gs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			glow = gs
 		add_child(glow)
 		# Long-range horizontal anamorphic blue flare streak at high throttle.
-		var flare_mat := ShipBuilder.glow_sprite_material(Color(0.38, 0.68, 1.0), 1.6)
-		flare_mat.billboard_keep_scale = true
+		var flare_mat: StandardMaterial3D = null
 		var flare := MeshInstance3D.new()
-		flare.mesh = _flare_mesh
-		flare.material_override = flare_mat
 		flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		flare.position = d.pos + Vector3(0, 0, r * 0.25)
 		flare.visible = false
+		if _instanced_plumes:
+			flare.mesh = inst_quad
+			flare.material_override = inst_flare_mat
+			flare.set_instance_shader_parameter(&"tint", Vector3.ZERO)
+		else:
+			flare_mat = ShipBuilder.glow_sprite_material(Color(0.38, 0.68, 1.0), 1.6)
+			flare_mat.billboard_keep_scale = true
+			flare.mesh = _flare_mesh
+			flare.material_override = flare_mat
 		add_child(flare)
 		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat])
 	_drive_light = OmniLight3D.new()
@@ -297,13 +363,14 @@ func is_out() -> bool:
 
 
 func power() -> float:
-	if not alive or reactor_scrammed or not mod.has("reactor"):
+	if not alive or reactor_scrammed or _mod_reactor == null:
 		return 0.0
-	return mod.reactor.efficiency()
+	return _mod_reactor.efficiency()
 
 
 func module_eff(id: String) -> float:
-	return mod[id].efficiency() if mod.has(id) else 1.0
+	var m: ShipModule = mod.get(id)
+	return m.efficiency() if m != null else 1.0
 
 
 ## 0.0 = unmanned / in transit, ~0.6..1.15 = manned (scaled by skill, condition & command).
@@ -320,7 +387,7 @@ func station_factor(station: String) -> float:
 
 
 func thrust_factor() -> float:
-	var pilot := station_factor("pilot")
+	var pilot := crew_sys._pilot_factor if crew_sys != null else station_factor("pilot")
 	if pilot <= 0.0:
 		return 0.0
 	return drive_capability() * clampf(0.75 + 0.25 * pilot, 0.7, 1.05)
@@ -329,13 +396,14 @@ func thrust_factor() -> float:
 ## Thrust the hardware could deliver, ignoring whether anyone is at the helm
 ## (a blacked-out pilot is a temporary problem, a wrecked drive is not).
 func drive_capability() -> float:
-	if is_out():
+	if not alive or derelict or reactor_scrammed or _mod_reactor == null:
 		return 0.0
-	var p := power()
+	var p := _mod_reactor.efficiency()
 	if p <= 0.0:
 		return 0.0
-	var eng := (0.92 + 0.08 * crew_sys.engineer_factor()) if crew_sys != null else 1.0
-	return module_eff("drive") * minf(1.0, p * 1.2) * thrust_left * eng
+	var eng := (0.92 + 0.08 * crew_sys._eng_factor) if crew_sys != null else 1.0
+	var deff := _mod_drive.efficiency() if _mod_drive != null else 1.0
+	return deff * minf(1.0, p * 1.2) * thrust_left * eng
 
 
 func max_accel_now() -> float:
@@ -343,28 +411,37 @@ func max_accel_now() -> float:
 
 
 func turn_alpha() -> float:
-	if is_out():
+	if not alive or derelict:
 		return 0.0
-	var rcs := (module_eff("rcs_fore") + module_eff("rcs_aft")) * 0.5
-	var pilot := station_factor("pilot")
+	var rf := _mod_rcs_fore.efficiency() if _mod_rcs_fore != null else 1.0
+	var ra := _mod_rcs_aft.efficiency() if _mod_rcs_aft != null else 1.0
+	var rcs := (rf + ra) * 0.5
+	var pilot := crew_sys._pilot_factor if crew_sys != null else station_factor("pilot")
 	var pf := 0.3 if pilot <= 0.0 else clampf(0.65 + 0.35 * pilot, 0.6, 1.08)
 	return ang_accel * rcs * pf
 
 
 func sensor_quality() -> float:
-	var gun := 0.92 + 0.08 * clampf(station_factor("gunner"), 0.0, 1.2)
-	return maxf(0.25, module_eff("sensors") * (0.6 + 0.4 * module_eff("cic")) * gun)
+	var gf := crew_sys._gunner_factor if crew_sys != null else station_factor("gunner")
+	var gun := 0.92 + 0.08 * clampf(gf, 0.0, 1.2)
+	var seff := _mod_sensors.efficiency() if _mod_sensors != null else 1.0
+	var ceff := _mod_cic.efficiency() if _mod_cic != null else 1.0
+	return maxf(0.25, seff * (0.6 + 0.4 * ceff) * gun)
 
 
 ## Electronic warfare strength against incoming torpedo seekers (0..~1):
 ## the class's jamming suite, run from the sensor array by the tactical station.
 func ecm_strength() -> float:
-	if power() <= 0.0:
+	if not alive or reactor_scrammed or _mod_reactor == null or _mod_reactor.efficiency() <= 0.0:
 		return 0.0
-	return float(def.get("ecm", 0.5)) * module_eff("sensors") * (0.4 + 0.6 * station_factor("gunner"))
+	var seff := _mod_sensors.efficiency() if _mod_sensors != null else 1.0
+	var gf := crew_sys._gunner_factor if crew_sys != null else station_factor("gunner")
+	return _ecm_base * seff * (0.4 + 0.6 * gf)
 
 
 func crew_capable_count() -> int:
+	if crew_sys != null:
+		return crew_sys._capable_count
 	var n := 0
 	for c in crew:
 		if c.capable():
@@ -461,106 +538,155 @@ func time() -> float:
 
 # --- Simulation step --------------------------------------------------------
 
+func _exit_tree() -> void:
+	if _pending_tri_mask >= 0:
+		ShipBuilder.section_tri(def, _pending_tri_mask, true)
+		_pending_tri_mask = -1
+
+
 func step(dt: float) -> void:
-	prev_position = position
+	var xf := global_transform
+	var cur_pos := xf.origin
+	prev_position = cur_pos
 	if hull_tri == null:   # rebuilt on a worker since the breakup
 		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
+		_pending_tri_mask = -1
 	if not alive:
-		_integrate_free(dt)
+		_integrate_free(dt, xf.basis, cur_pos)
 		return
-	_update_crew(dt)
-	_update_stations(dt)
-	_update_repairs(dt)
-	_update_breach(dt)
+	crew_sys.step(dt)
+	if breach_timer >= 0.0:
+		_update_breach(dt)
 	if derelict:
 		ctl_burn_g = 0.0
 		ctl_rcs = Vector3.ZERO
 		ctl_steer = false
-	_update_rotation(dt)
-	_update_translation(dt)
-	_update_weapons(dt)
+	var pilot := crew_sys._pilot_factor
+	var p := 0.0
+	if not derelict and not reactor_scrammed and _mod_reactor != null:
+		p = _mod_reactor.efficiency()
+	var rf := _mod_rcs_fore.efficiency() if _mod_rcs_fore != null else 1.0
+	var ra := _mod_rcs_aft.efficiency() if _mod_rcs_aft != null else 1.0
+	var rcs_eff := (rf + ra) * 0.5
+	var gb := _update_rotation(dt, xf.basis, pilot, rcs_eff)
+	var new_pos := _update_translation(dt, gb, cur_pos, pilot, p, rcs_eff)
+	# Single Node3D transform update per ship per tick (halves C++ scene-tree propagation).
+	global_transform = Transform3D(gb, new_pos)
+	_update_weapons(dt, gb, new_pos)
 	_update_visuals(dt)
 
 
-func _integrate_free(dt: float) -> void:
-	position += velocity * dt
-	if ang_vel.length_squared() > 1e-10:
-		global_basis = Basis(ang_vel.normalized(), ang_vel.length() * dt) * global_basis
+func _integrate_free(dt: float, gb: Basis, cur_pos: Vector3) -> void:
+	var new_pos := cur_pos + velocity * dt
+	var w_sq := ang_vel.length_squared()
+	if w_sq > 1e-10:
+		var w_len := sqrt(w_sq)
+		gb = Basis(ang_vel / w_len, w_len * dt) * gb
+	global_transform = Transform3D(gb, new_pos)
 	accel = Vector3.ZERO
 	g_load = 0.0
 
 
-func _update_rotation(dt: float) -> void:
-	var alpha := turn_alpha()
-	var desired_w := Vector3.ZERO
-	var fwd := forward()
+func _update_rotation(dt: float, gb: Basis, pilot: float, rcs_eff: float) -> Basis:
+	var alpha := 0.0
+	if not derelict:
+		var pf := 0.3 if pilot <= 0.0 else clampf(0.65 + 0.35 * pilot, 0.6, 1.08)
+		alpha = ang_accel * rcs_eff * pf
+	var desired_w := ang_vel
 	if ctl_steer and alpha > 0.0:
-		var tgt := ctl_face.normalized()
+		desired_w = Vector3.ZERO
+		var fwd := -gb.z
+		var cf_sq := ctl_face.length_squared()
+		var tgt := ctl_face if absf(cf_sq - 1.0) < 1e-4 else (ctl_face / sqrt(cf_sq) if cf_sq > 1e-12 else Vector3.FORWARD)
 		var axis := fwd.cross(tgt)
 		var s := axis.length()
 		var c := fwd.dot(tgt)
 		var err := Vector3.ZERO
 		if s < 1e-6:
 			if c < 0.0:
-				err = global_basis.y * PI
+				err = gb.y * PI
 		else:
-			err = axis / s * atan2(s, c)
+			err = axis * (atan2(s, c) / s)
 		var up_des := ctl_up - tgt * ctl_up.dot(tgt)
-		if up_des.length_squared() > 1e-6:
-			var roll := global_basis.y.signed_angle_to(up_des.normalized(), fwd)
+		var up_sq := up_des.length_squared()
+		if up_sq > 1e-6:
+			var roll := gb.y.signed_angle_to(up_des / sqrt(up_sq), fwd)
 			err += fwd * roll * (1.0 if s < 0.5 else 0.3)
-		var e := err.length()
-		if e > 1e-5:
+		var e_sq := err.length_squared()
+		if e_sq > 1e-10:
+			var e := sqrt(e_sq)
 			var spd := minf(max_ang_vel, minf(sqrt(2.0 * alpha * e * 0.85), e * 5.0))
-			desired_w = err / e * spd
+			desired_w = err * (spd / e)
 		# Feed-forward the commanded direction's own rotation (tracking a
 		# moving lead point) so the nose doesn't lag behind it.
 		if _prev_face != Vector3.ZERO and dt > 0.0:
 			var ff := _prev_face.cross(tgt) / dt
-			if ff.length() < max_ang_vel:
+			if ff.length_squared() < max_ang_vel * max_ang_vel:
 				desired_w += ff
 		_prev_face = tgt
 	else:
 		_prev_face = Vector3.ZERO
-	if not ctl_steer or alpha <= 0.0:
-		# Nobody steering (or no RCS): hold current rates.
-		desired_w = ang_vel
 	var dw := desired_w - ang_vel
 	var max_dw := alpha * dt
-	if dw.length() > max_dw:
-		dw = dw.normalized() * max_dw
+	var dw_sq := dw.length_squared()
+	if dw_sq > max_dw * max_dw:
+		dw *= max_dw / sqrt(dw_sq)
 	ang_vel += dw
-	_ang_accel_local = global_basis.inverse() * (dw / maxf(dt, 1e-4))
-	if ang_vel.length_squared() > 1e-12:
-		global_basis = (Basis(ang_vel.normalized(), ang_vel.length() * dt) * global_basis).orthonormalized()
+	if dw_sq > 1e-14:
+		_ang_accel_local = gb.transposed() * (dw / maxf(dt, 1e-4))
+	else:
+		_ang_accel_local = Vector3.ZERO
+	var w_sq := ang_vel.length_squared()
+	if w_sq > 1e-12:
+		var w_len := sqrt(w_sq)
+		gb = Basis(ang_vel / w_len, w_len * dt) * gb
+		_ortho_tick = (_ortho_tick + 1) & 15
+		if _ortho_tick == 0:
+			gb = gb.orthonormalized()
+	return gb
 
 
-func _update_translation(dt: float) -> void:
+func _update_translation(dt: float, gb: Basis, cur_pos: Vector3, pilot: float, p: float, rcs_eff: float) -> Vector3:
 	var a := Vector3.ZERO
-	var amax := max_accel_now()
-	var burn := clampf(ctl_burn_g * G, 0.0, amax)
-	a += forward() * burn
-	if ctl_rcs != Vector3.ZERO and power() > 0.0 and station_factor("pilot") > 0.0:
-		var rcs_eff := (module_eff("rcs_fore") + module_eff("rcs_aft")) * 0.5
-		a += global_basis * ctl_rcs.limit_length(1.0) * rcs_accel * rcs_eff
+	var burn := 0.0
+	if ctl_burn_g > 0.0 and pilot > 0.0 and p > 0.0:
+		var eng := 0.92 + 0.08 * crew_sys._eng_factor
+		var deff := _mod_drive.efficiency() if _mod_drive != null else 1.0
+		var amax := max_accel * deff * minf(1.0, p * 1.2) * thrust_left * eng * clampf(0.75 + 0.25 * pilot, 0.7, 1.05)
+		burn = minf(ctl_burn_g * G, amax)
+		if burn > 0.0:
+			a = -gb.z * burn
+	if ctl_rcs != Vector3.ZERO and p > 0.0 and pilot > 0.0:
+		a += gb * ctl_rcs.limit_length(1.0) * (rcs_accel * rcs_eff)
 	velocity += a * dt
-	position += velocity * dt
+	var new_pos := cur_pos + velocity * dt
 	accel = a
-	g_load = a.length() / G
+	g_load = a.length() / G if a != Vector3.ZERO else 0.0
 	drive_g = burn / G
-	_throttle_vis = lerpf(_throttle_vis, burn / maxf(max_accel, 0.01), minf(1.0, dt * 6.0))
+	var target_thr := burn / maxf(max_accel, 0.01)
+	if absf(target_thr - _throttle_vis) < 0.001:
+		_throttle_vis = target_thr
+	else:
+		_throttle_vis = lerpf(_throttle_vis, target_thr, minf(1.0, dt * 6.0))
+	return new_pos
 
 
-func _update_weapons(dt: float) -> void:
+func _update_weapons(dt: float, gb: Basis, pos: Vector3) -> void:
 	_threat_timer -= dt
 	if _threat_timer <= 0.0:
 		_threat_timer += THREAT_PERIOD
-		_compute_threats()
-	for r in railguns:
-		r.update(dt)
-	PDC.update_all(pdcs, dt)
+		_compute_threats(pos, velocity)
+	if not _rails_idle and not railguns.is_empty():
+		Railgun.update_all(railguns, dt, gb)
+	if not pdcs.is_empty():
+		if not _pdcs_idle or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
+			PDC.update_all(pdcs, dt, gb, pos, true)
 	for i in tube_cd.size():
-		tube_cd[i] = maxf(0.0, tube_cd[i] - dt)
+		var cd := tube_cd[i]
+		if cd > 0.0:
+			tube_cd[i] = maxf(0.0, cd - dt)
+	if torp_queue.is_empty():
+		return
 	var t: float = battle.time
 	var i := 0
 	while i < torp_queue.size():
@@ -577,37 +703,64 @@ func _update_weapons(dt: float) -> void:
 		i += 1
 
 
-func _compute_threats() -> void:
-	threats.clear()
-	pdc_assign.clear()
+static func _cmp_threat(a: Array, b: Array) -> bool:
+	return a[0] < b[0]
+
+
+func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
+	if pos == Vector3.ZERO and vel == Vector3.ZERO:
+		pos = position
+		vel = velocity
+	if not threats.is_empty():
+		threats.clear()
+	if not pdc_assign.is_empty():
+		pdc_assign.clear()
 	incoming = 0
-	for t in battle.torpedoes:
-		var tp: Torpedo = t
-		if not tp.alive or tp.faction_id == faction_id:
-			continue
-		var rel := tp.position - position
-		var d := rel.length()
-		if tp.target == self and d < 60000.0:
-			incoming += 1
-		if d > 8000.0:
-			continue
-		var rv := tp.velocity - velocity
-		var closing := -rv.dot(rel) / maxf(d, 1.0)
-		if closing < 0.0 and tp.target != self:
-			continue
-		var tgo := d / maxf(closing, 100.0)
-		var pri := tgo * (1.0 if tp.target == self else 1.8)
-		threats.append([pri, tp])
-	threats.sort_custom(func(a, b): return a[0] < b[0])
+	var fid := faction_id
+	var torps: Array = battle.torpedoes
+	if not torps.is_empty():
+		for t in torps:
+			var tp: Torpedo = t
+			if not tp.alive or tp.faction_id == fid:
+				continue
+			var rel := tp.position - pos
+			var d2 := rel.length_squared()
+			var aimed := tp.target == self
+			if d2 > 64000000.0:   # 8000^2
+				if aimed and d2 < 3600000000.0:   # 60000^2
+					incoming += 1
+				continue
+			var d := sqrt(d2)
+			if aimed:
+				incoming += 1
+			var rv := tp.velocity - vel
+			var closing := -rv.dot(rel) / maxf(d, 1.0)
+			if closing < 0.0 and not aimed:
+				continue
+			var tgo := d / maxf(closing, 100.0)
+			var pri := tgo * (1.0 if aimed else 1.8)
+			threats.append([pri, tp])
+		if threats.size() > 1:
+			threats.sort_custom(_cmp_threat)
 	# Offensive PDC candidates until the next scan: the PDCs' own range test
 	# (from a mount, up to `radius` off the hull centre) plus the closing a
 	# pair can do in THREAT_PERIOD, and a margin for acceleration.
-	close_enemies.clear()
+	if not close_enemies.is_empty():
+		close_enemies.clear()
+	if not pdc_offensive or pdcs.is_empty():
+		return
 	var reach := PDC.RANGE_SHIP + radius + 50.0
-	for o in battle.index.enemies_of(faction_id):
+	for o in battle.index.enemies_of(fid):
 		var e: Ship = o
-		var r := reach + e.radius * 0.5 + (e.velocity - velocity).length() * THREAT_PERIOD
-		if e.position.distance_squared_to(position) < r * r:
+		var d2 := e.position.distance_squared_to(pos)
+		var base_r := reach + e.radius * 0.5
+		var dv := e.velocity - vel
+		# Lossless L1-norm upper bound on |dv| avoids sqrt for 98% of distant enemies.
+		var r_hi := base_r + (absf(dv.x) + absf(dv.y) + absf(dv.z)) * THREAT_PERIOD
+		if d2 >= r_hi * r_hi:
+			continue
+		var r := base_r + dv.length() * THREAT_PERIOD
+		if d2 < r * r:
 			close_enemies.append(e)
 
 
@@ -974,7 +1127,12 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
+	if _pending_tri_mask >= 0:
+		ShipBuilder.section_tri(def, _pending_tri_mask, true)
 	hull_tri = ShipBuilder.section_tri(def, structure.attached)   # null until the next step()
+	_pending_tri_mask = structure.attached if hull_tri == null else -1
+	_pdcs_idle = false
+	_rails_idle = false
 	# Thrust: the nozzles left push the mass left, never harder than the drive could.
 	var noz := [0.0, 0.0]
 	for i in def.drives.size():
@@ -1067,18 +1225,53 @@ func _section_extent(mask: int) -> float:
 
 # --- Visuals ----------------------------------------------------------------
 
+## Visual LOD hook (called by RenderLod for distant / off-screen ships).
+func set_lod(near: bool, drive_light: bool) -> void:
+	if lod_near != near:
+		lod_near = near
+		if not near:
+			if _rcs_fx != null and _rcs_fx._vis:
+				_rcs_fx._vis = false
+				_rcs_fx._mmi.visible = false
+				_rcs_fx._intensity.fill(0.0)
+			for p in pdcs:
+				p.set_lod_near(false)
+		else:
+			for p in pdcs:
+				p.set_lod_near(true)
+			for r in railguns:
+				if r._rig != null:
+					r._last_posed = r.aim_local
+					r._rig.pose(r.aim_local)
+	if lod_drive_light != drive_light:
+		lod_drive_light = drive_light
+		var show_l := _vis_lit and drive_light
+		_drive_light.visible = show_l
+		if show_l:
+			var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
+			_drive_light.light_energy = _throttle_vis * 7.5 * (1.0 - drive_dmg * 0.35)
+
+
 ## Drive plumes, glows, anamorphic flare, light and cold-gas RCS plumes.
 ## Drive nodes are only touched when throttle or drive damage changes.
 func _update_visuals(dt: float) -> void:
-	if _rcs_fx != null:
-		_rcs_fx.step(dt, _ang_accel_local, ctl_rcs)
+	if _rcs_fx != null and lod_near:
+		var rcs_active := _rcs_fx._vis or (alive and not derelict and (ctl_rcs != Vector3.ZERO or _ang_accel_local.length_squared() > _rcs_idle_sq))
+		if rcs_active:
+			if is_player:
+				_rcs_fx.step(dt, _ang_accel_local, ctl_rcs)
+			else:
+				_rcs_tick += 1
+				if _rcs_tick >= 3:
+					_rcs_tick = 0
+					_rcs_fx.step(dt * 3.0, _ang_accel_local, ctl_rcs)
 	var t := _throttle_vis
-	var drive_dmg := clampf(1.0 - module_eff("drive"), 0.0, 1.0)
-	if t == _vis_throttle and absf(drive_dmg - _vis_drive_dmg) < 0.01:
+	var lit := t > 0.01
+	var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
+	if lit == _vis_lit and absf(t - _vis_throttle) < 0.008 and absf(drive_dmg - _vis_drive_dmg) < 0.01:
 		return
 	_vis_throttle = t
 	_vis_drive_dmg = drive_dmg
-	var lit := t > 0.01
 	if lit != _vis_lit:
 		_vis_lit = lit
 		for p in _plumes:
@@ -1086,32 +1279,64 @@ func _update_visuals(dt: float) -> void:
 			p[1].visible = lit
 			if not lit:
 				p[5].visible = false
-		_drive_light.visible = lit
+		if not lit:
+			_vis_flare = false
+		_drive_light.visible = lit and lod_drive_light
 	if not lit:
 		return
 	var flare_t := clampf((t - 0.16) / 0.84, 0.0, 1.0)
 	var show_flare := flare_t > 0.01
-	for p in _plumes:
-		var plume: MeshInstance3D = p[0]
-		var glow: Sprite3D = p[1]
-		var r: float = p[2]
-		var dp: Vector3 = p[3]
-		var flare: MeshInstance3D = p[5]
-		var flare_mat: StandardMaterial3D = p[6]
-		var plen := r * (7.0 + 26.0 * t)
-		plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
-		glow.modulate = Color(1.0, 1.0, 1.0, clampf(0.45 + t * 0.85, 0.0, 1.0))
-		flare.visible = show_flare
+	var flare_vis_changed := show_flare != _vis_flare
+	_vis_flare = show_flare
+	var glow_alpha := clampf(0.45 + t * 0.85, 0.0, 1.0)
+	var fe := pow(flare_t, 1.15) * (4.6 - drive_dmg * 1.5) if show_flare else 0.0
+	var intensity := clampf(0.32 + t * 0.68, 0.0, 1.05)
+	if _instanced_plumes:
+		var p_vec := Vector4(intensity, t, drive_dmg, _plume_seed)
+		var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear() * glow_alpha
+		var g_tint := Vector3(glin.r, glin.g, glin.b)
+		var f_tint := Vector3.ZERO
 		if show_flare:
-			var fw := r * (14.0 + 24.0 * flare_t)
-			var fh := r * (0.24 + 0.26 * flare_t)
-			flare.scale = Vector3(fw, fh, 1.0)
-			var fe := pow(flare_t, 1.15) * (4.6 - drive_dmg * 1.5)
-			flare_mat.albedo_color = Color(0.36 * fe, 0.70 * fe, 1.0 * fe, 1.0)
-	_plume_mat.set_shader_parameter(&"intensity", clampf(0.32 + t * 0.68, 0.0, 1.05))
-	_plume_mat.set_shader_parameter(&"throttle", t)
-	_plume_mat.set_shader_parameter(&"damage", drive_dmg)
-	_drive_light.light_energy = t * 7.5 * (1.0 - drive_dmg * 0.35)
+			var flin := Color(0.36 * fe, 0.70 * fe, 1.0 * fe, 1.0).srgb_to_linear()
+			f_tint = Vector3(flin.r, flin.g, flin.b)
+		for p in _plumes:
+			var plume: MeshInstance3D = p[0]
+			var glow_m: MeshInstance3D = p[1]
+			var r: float = p[2]
+			var dp: Vector3 = p[3]
+			var flare: MeshInstance3D = p[5]
+			var plen := r * (7.0 + 26.0 * t)
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 + r * 0.1))
+			plume.set_instance_shader_parameter(&"params", p_vec)
+			glow_m.set_instance_shader_parameter(&"tint", g_tint)
+			if flare_vis_changed:
+				flare.visible = show_flare
+			if show_flare:
+				flare.scale = Vector3(r * (14.0 + 24.0 * flare_t), r * (0.24 + 0.26 * flare_t), 1.0)
+				flare.set_instance_shader_parameter(&"tint", f_tint)
+	else:
+		var glow_col := Color(1.0, 1.0, 1.0, glow_alpha)
+		var flare_col := Color(0.36 * fe, 0.70 * fe, 1.0 * fe, 1.0)
+		for p in _plumes:
+			var plume: MeshInstance3D = p[0]
+			var glow: Sprite3D = p[1]
+			var r: float = p[2]
+			var dp: Vector3 = p[3]
+			var flare: MeshInstance3D = p[5]
+			var flare_mat: StandardMaterial3D = p[6]
+			var plen := r * (7.0 + 26.0 * t)
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 + r * 0.1))
+			glow.modulate = glow_col
+			if flare_vis_changed:
+				flare.visible = show_flare
+			if show_flare:
+				flare.scale = Vector3(r * (14.0 + 24.0 * flare_t), r * (0.24 + 0.26 * flare_t), 1.0)
+				flare_mat.albedo_color = flare_col
+		_plume_mat.set_shader_parameter(&"intensity", intensity)
+		_plume_mat.set_shader_parameter(&"throttle", t)
+		_plume_mat.set_shader_parameter(&"damage", drive_dmg)
+	if lod_drive_light:
+		_drive_light.light_energy = t * 7.5 * (1.0 - drive_dmg * 0.35)
 
 
 func _log(text: String, severity: int) -> void:

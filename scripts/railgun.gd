@@ -24,12 +24,17 @@ var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
 var coast_only := false          # can't traverse under thrust (underpowered mounts)
 var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
+var _stow := Vector3.FORWARD
+var _last_posed := Vector3.ZERO
+var _is_turret := false
+var _inv_reload := 0.25
 var shots := 0
 
 
 func setup(p_ship: Ship, d: Dictionary) -> void:
 	ship = p_ship
 	kind = d.kind
+	_is_turret = kind == "turret"
 	mount_pos = d.pos
 	normal = d.normal
 	module = ship.mod[d.module]
@@ -37,14 +42,16 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	dmg = d.dmg
 	muzzle_speed = d.muzzle
 	reload = d.reload
+	_inv_reload = 1.0 / maxf(reload, 1e-4)
 	max_range = d.range
 	charge = randf_range(0.6, 1.0)
-	if kind == "turret":
+	if _is_turret:
 		_rig = TurretRig.new("rail", ship.def.livery, mount_pos, normal, d.scale)
 		coast_only = ship.def.get("turrets_coast_only", false)
 		ship.add_child(_rig.yaw)
 		_mount_basis = ShipBuilder.mount_basis(normal)
 		aim_local = -_mount_basis.z
+		_stow = aim_local
 
 
 ## Scene nodes of a turret mount (null for a keel gun).
@@ -65,21 +72,74 @@ func ready_to_fire() -> bool:
 	return charge >= 1.0 and operational() and ship.station_factor("gunner") > 0.0
 
 
+static func update_all(guns: Array[Railgun], dt: float, gb: Basis) -> void:
+	if guns.is_empty():
+		return
+	var sh := guns[0].ship
+	if not sh.alive or sh.derelict:
+		return
+	var p := -1.0
+	var gf := -1.0
+	var inv_gb := Basis.IDENTITY
+	var have_inv := false
+	var pose_vis := sh.lod_near
+	var is_pl := sh.is_player
+	var dg := sh.drive_g
+	var all_keel_charged := true
+	for r in guns:
+		if not r._is_turret:
+			if r.charge >= 1.0:
+				continue
+			all_keel_charged = false
+		else:
+			all_keel_charged = false
+		var m := r.module
+		if not m.functional():
+			continue
+		if r.charge < 1.0:
+			if p < 0.0:
+				p = sh.power()
+				gf = sh.station_factor("gunner") if p > 0.0 else 0.0
+			if p > 0.0 and gf > 0.0:
+				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * m.efficiency() * (0.5 + 0.5 * gf))
+				if r.charge >= Effects.RAIL_ARC_CHARGE:
+					sh.battle.effects.rail_charging(r)
+		if r._is_turret and not (r.coast_only and dg > COAST_G):
+			var desired := r._stow
+			if r.cmd_dir != Vector3.ZERO:
+				if not have_inv:
+					inv_gb = gb.transposed()
+					have_inv = true
+				desired = Ballistics.clamp_to_cone(inv_gb * r.cmd_dir, r.normal, TURRET_ARC_COS)
+			if r.aim_local != desired:
+				if r.aim_local.dot(desired) > 0.9999999:
+					r.aim_local = desired
+				else:
+					r.aim_local = Ballistics.rotate_toward(r.aim_local, desired, TURRET_TRAVERSE * m.efficiency() * dt)
+				if pose_vis and (is_pl or r.aim_local == r._stow or r.aim_local.dot(r._last_posed) < 0.999975):
+					r._last_posed = r.aim_local
+					r._rig.pose(r.aim_local)
+	sh._rails_idle = all_keel_charged
+
+
 func update(dt: float) -> void:
 	if not operational():
 		return
-	var p := ship.power()
-	var gf := ship.station_factor("gunner")
-	if p > 0.0 and gf > 0.0 and charge < 1.0:
-		charge = minf(1.0, charge + dt / reload * p * module.efficiency() * (0.5 + 0.5 * gf))
-		if charge >= Effects.RAIL_ARC_CHARGE:
-			ship.battle.effects.rail_charging(self)
-	if kind == "turret" and not slew_locked():
-		var desired := -_mount_basis.z
+	if charge < 1.0:
+		var p := ship.power()
+		var gf := ship.station_factor("gunner") if p > 0.0 else 0.0
+		if p > 0.0 and gf > 0.0:
+			charge = minf(1.0, charge + dt * _inv_reload * p * module.efficiency() * (0.5 + 0.5 * gf))
+			if charge >= Effects.RAIL_ARC_CHARGE:
+				ship.battle.effects.rail_charging(self)
+	if _is_turret and not slew_locked():
+		var desired := _stow
 		if cmd_dir != Vector3.ZERO:
-			desired = Ballistics.clamp_to_cone(ship.global_basis.inverse() * cmd_dir, normal, TURRET_ARC_COS)
-		aim_local = Ballistics.rotate_toward(aim_local, desired, TURRET_TRAVERSE * module.efficiency() * dt)
-		_rig.pose(aim_local)
+			desired = Ballistics.clamp_to_cone(ship.global_basis.transposed() * cmd_dir, normal, TURRET_ARC_COS)
+		if aim_local != desired:
+			aim_local = Ballistics.rotate_toward(aim_local, desired, TURRET_TRAVERSE * module.efficiency() * dt)
+			if ship.lod_near:
+				_rig.pose(aim_local)
 
 
 ## Length of the gun's rails: the turret barrel, or the run of the keel
@@ -94,7 +154,7 @@ func world_dir() -> Vector3:
 
 func muzzle_world() -> Vector3:
 	if _rig:
-		return _rig.muzzle_world()
+		return ship.global_transform * _rig.muzzle_local(aim_local)
 	return ship.global_transform * mount_pos
 
 
@@ -136,6 +196,7 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 	if ship.is_player:
 		ship.battle.controller.add_shake(0.25)
 	charge = 0.0
+	ship._rails_idle = false
 	shots += 1
 	ship.reveal()
 	return true

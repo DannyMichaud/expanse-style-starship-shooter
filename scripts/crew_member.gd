@@ -178,8 +178,10 @@ func title() -> String:
 
 ## Combined individual effectiveness scalar (0 when incapable, ~0.4..1.2 when active).
 func effectiveness() -> float:
-	if not capable():
+	if hp <= INCAP_HP or unconscious:
 		return 0.0
+	if hp >= 75.0 and fatigue <= 0.0 and morale >= 1.0 and not in_vacuum and oxygen >= HYPOXIA_WARN and bleeding <= BLEED_THRESHOLD:
+		return skill
 	var e := skill
 	if hp < 75.0:
 		e *= lerpf(0.72, 0.95, clampf((hp - INCAP_HP) / (75.0 - INCAP_HP), 0.0, 1.0))
@@ -200,7 +202,7 @@ func wound(amount: float, p_kind := "", bleed_rate := 0.0) -> String:
 		return ""
 	var was_capable := hp > INCAP_HP
 	hp = maxf(0.0, hp - amount)
-	if p_kind != "" and (injury_kind == "" or p_kind in ["g_stroke", "bleeding", "fracture"]):
+	if p_kind != "" and (injury_kind == "" or p_kind == "g_stroke" or p_kind == "bleeding" or p_kind == "fracture"):
 		injury_kind = p_kind
 	if bleed_rate > 0.0 and hp > 0.0:
 		bleeding = minf(3.0, bleeding + bleed_rate)
@@ -223,6 +225,14 @@ func wound(amount: float, p_kind := "", bleed_rate := 0.0) -> String:
 func update_g(g: float, juiced: bool, dt: float) -> String:
 	if hp <= 0.0:
 		return ""
+	# Fast-path steady buckled crew under tolerance with no juice/stress/toxicity.
+	if buckled and not juiced and juice_level <= 0.0 and toxicity <= 0.0 and g_stress <= 0.0 and not unconscious:
+		pinned = false
+		var base_tol := maxf(1.5, g_tolerance - fatigue * 0.6)
+		if g <= base_tol:
+			if g < 1.5 and fatigue > 0.0:
+				fatigue = maxf(0.0, fatigue - dt * 0.006)
+			return ""
 	# Crash couch auto-injector delivers juice only while strapped in.
 	var prev_juice := juice_level
 	if juiced and buckled:
@@ -299,6 +309,8 @@ func update_medical(dt: float, in_vac: bool) -> String:
 	if hp <= 0.0:
 		return ""
 	in_vacuum = in_vac
+	if not in_vac and oxygen >= 1.0 and bleeding <= 0.0 and injury_kind != "hypoxia":
+		return ""
 	var ev := ""
 	if in_vacuum and suit_integrity < 0.99:
 		var leak := (0.014 + (1.0 - suit_integrity) * 0.042) * dt
