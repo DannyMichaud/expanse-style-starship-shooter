@@ -45,6 +45,7 @@ var index := ShipIndex.new()     # per-tick proximity snapshot of the fleets
 var observer := false            # camera follows the action instead of one ship
 var _autopilot_before_observer := false
 var hud: Hud
+var crew_comms: CrewComms
 var time := 0.0
 var ended := false
 var end_time := -1.0
@@ -102,6 +103,7 @@ func _ready() -> void:
 	hud.name = "Hud"
 	layer.add_child(hud)
 	hud.setup(self)
+	crew_comms = CrewComms.new()
 	if Game.autotest:
 		autotest = AutotestDriver.new()
 		autotest.name = "Autotest"
@@ -233,6 +235,7 @@ func _physics_process(dt: float) -> void:
 	pt = Prof.end(&"ai", pt)
 	for s in ships:
 		s.step(dt)
+	crew_comms.step(self, dt)
 	pt = Prof.end(&"ships", pt)
 	var i := 0
 	while i < torpedoes.size():

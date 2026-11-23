@@ -99,6 +99,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev.is_action_pressed("juice"):
 		ship.juice = not ship.juice
 		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
+	elif ev.is_action_pressed("brace_crew"):
+		_toggle_brace()
 	elif ev.is_action_pressed("launch_torpedo"):
 		_launch_torpedo()
 	elif ev.is_action_pressed("torpedo_salvo"):
@@ -242,6 +244,20 @@ func _launch_salvo() -> void:
 	var n := ship.queue_torpedoes(ship.target, maxi(ship.tubes.size(), 2), battle.time)
 	if n > 0:
 		battle.hud.flash("Salvo: %d birds on %s — %d left after" % [n, ship.target.ship_name, ship.torpedoes_left - n])
+
+
+func _toggle_brace() -> void:
+	if ship == null or ship.is_out():
+		return
+	var cs: Variant = ship.get("crew_sys") if "crew_sys" in ship else null
+	if cs != null and cs.has_method("set_brace_order"):
+		var next := not bool(cs.get("brace_order"))
+		cs.call("set_brace_order", next)
+		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
+	else:
+		var next := not bool(ship.get_meta("brace_order", false))
+		ship.set_meta("brace_order", next)
+		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
 
 
 func _enemies() -> Array:

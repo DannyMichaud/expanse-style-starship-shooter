@@ -13,6 +13,7 @@ const SECTIONS := [
 		["Shift / Ctrl  (+ / -)", "Raise / lower burn g"],
 		["X", "Reset burn to 0.5 g"],
 		["J", "Juice — higher g tolerance, slow toxicity"],
+		["B", "Brace / strap in — order crew into crash couches (pauses repairs)"],
 		["C (hold)", "Free look"],
 		["Mouse wheel", "Camera distance"],
 	]],
