@@ -618,9 +618,27 @@ static func _draw_clipped_diag_stripe(ci: CanvasItem, top_a: float, top_b: float
 	var n2: int = _clip_poly_x(_clip_b, n1, _clip_a, x_max, false)
 	if n2 < 3 or n2 > 6:
 		return
-	var poly: PackedVector2Array = _sp3 if n2 == 3 else (_sp4 if n2 == 4 else (_sp5 if n2 == 5 else _sp6))
+	# Deduplicate near-coincident clipped vertices and skip degenerate slivers (< 0.5 px^2).
+	var dedup_n: int = 0
 	for i in n2:
-		poly[i] = _clip_a[i]
+		var p: Vector2 = _clip_a[i]
+		if dedup_n == 0 or p.distance_squared_to(_clip_b[dedup_n - 1]) > 0.04:
+			_clip_b[dedup_n] = p
+			dedup_n += 1
+	if dedup_n >= 2 and _clip_b[dedup_n - 1].distance_squared_to(_clip_b[0]) <= 0.04:
+		dedup_n -= 1
+	if dedup_n < 3 or dedup_n > 6:
+		return
+	var area2: float = 0.0
+	for i in dedup_n:
+		var a: Vector2 = _clip_b[i]
+		var b: Vector2 = _clip_b[(i + 1) % dedup_n]
+		area2 += a.x * b.y - b.x * a.y
+	if absf(area2) < 1.0:
+		return
+	var poly: PackedVector2Array = _sp3 if dedup_n == 3 else (_sp4 if dedup_n == 4 else (_sp5 if dedup_n == 5 else _sp6))
+	for i in dedup_n:
+		poly[i] = _clip_b[i]
 	ci.draw_colored_polygon(poly, col)
 
 

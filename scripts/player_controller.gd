@@ -119,13 +119,13 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
+	if flight_assist.handle_input(ev, self, ship, battle.hud):
+		return
 	if ev.is_action_pressed("cam_in"):
 		_cam_zoom_mul = maxf(0.35, _cam_zoom_mul / 1.15)
 		return
 	elif ev.is_action_pressed("cam_out"):
 		_cam_zoom_mul = minf(12.0, _cam_zoom_mul * 1.15)
-		return
-	if flight_assist.handle_input(ev, self, ship, battle.hud):
 		return
 	if fire_control.handle_input(ev, self, ship, battle):
 		return
@@ -146,12 +146,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 			battle.sfx.play("ui_toggle", -2.0, 1.04 if battle.player_autopilot else 0.9)
 		battle.hud.flash("Fleet autopilot: %s" % ("ENGAGED — following fleet orders" if battle.player_autopilot else "OFF — manual control"))
 	elif ev.is_action_pressed("free_look"):
+		if not free_look and not flight_assist.free_look_returning:
+			_locked_face = ship.ctl_face
+			_locked_up = ship.ctl_up
 		free_look = true
-		_locked_face = ship.ctl_face
-		_locked_up = ship.ctl_up
+		flight_assist.cancel_free_look_return()
 	elif ev.is_action_released("free_look"):
 		free_look = false
-		aim_basis = Basis.looking_at(_locked_face, _locked_up)
+		flight_assist.begin_free_look_return(self)
 
 
 func _observer_input(ev: InputEvent) -> void:
@@ -195,10 +197,6 @@ func control(dt: float) -> void:
 	flight_assist.apply(dt, self, ship)
 	var mouse_ok := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode
 	fire_control.update(dt, self, ship, battle, mouse_ok)
-	if ship.pdc_mode == Ship.PdcMode.MANUAL:
-		_update_manual_pdc(mouse_ok)
-	else:
-		ship.pdc_manual_fire = false
 
 
 func _cycle_pdc_mode() -> void:
@@ -450,6 +448,8 @@ func update_camera(dt: float) -> void:
 	if vs != ship:
 		_cam_dist = vs.radius * 2.4 + 40.0
 	_detect_rail_recoil(vs)
+	if dt > 0.0 and not free_look and flight_assist.free_look_returning:
+		flight_assist.step_free_look_return(dt, self)
 
 	var cd := _cam_dist * _cam_zoom_mul
 	var b := aim_basis * view_offset
