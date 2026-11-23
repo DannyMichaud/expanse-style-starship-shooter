@@ -27,29 +27,42 @@ const RAIL_ARC_GLOW := Color(0.42, 0.3, 0.75)
 const RAIL_LINE := Color(0.72, 0.68, 0.79)
 const RAIL_HIT_GLOW := Color(0.55, 0.79, 0.87)
 const MAX_GLITTER := 256
+const MAX_STREAKS := 768         # GPU-flown ricochet sparks, molten slag & plasma ejecta
+const MAX_PUFFS := 256           # GPU-faded torpedo cold-gas puffs & ignition flashes
 const MAX_WAKE := 8192         # torpedo wake segments (Torpedo.WAKE_LIFE / WAKE_STEP per burning torpedo)
 const WARHEAD_SIZE := 60.0
 const WARHEAD_COLOR := Color(0.45, 0.65, 1.0)
+const CHERENKOV_CORE := Color(0.88, 0.97, 1.0)
+const CHERENKOV_GLOW := Color(0.24, 0.66, 1.0)
+const PDC_HEAT_RANGE := 420.0
 const MAX_VENTS := 48
 const SCARS_MIN := 48      # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
 const SCAR_COOL_TIME := 12.0
 const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
+const SHOCKWAVE_SHADER := preload("res://shaders/shockwave.gdshader")
 const MAX_FRAGMENTS := 48   # pieces torn off ships drifting at once (oldest go first)
 
 var battle: Node
 var _items: Array = []   # [node, age, duration, kind, data]
 var _sphere: SphereMesh
+var _shockwave_sphere: SphereMesh
 var _debris_meshes: Dictionary = {}
 var _trail_mesh: ImmediateMesh
 var _trail_open := false         # _trail_mesh has a surface begun this frame
 var _rail_trails: Dictionary = {}  # id -> [muzzle, head, age, finished]
 var _rail_flashes: Array = []      # [Railgun, age]: barrel flashes, drawn along the live barrel
 var _arc_guns: Dictionary = {}     # Railgun -> Vector2(battle time its charge arcs, after-shot lightning end)
+var _hit_arcs: Array = []          # [Ship, entry_local, exit_local, age, duration]
+var _pdc_heat: Dictionary = {}     # PDC -> heat (0..1)
+var _breach_fx: Dictionary = {}    # Ship -> {"max_t": float, "cd": float, "glow": Sprite3D, "mat": StandardMaterial3D, "light": OmniLight3D}
 var _glitter: GpuPool
+var _streaks: GpuPool
+var _cold_puffs: GpuPool
+var _ignitions: GpuPool
 var _streak_mesh: QuadMesh
 var _next_trail_id := 0
-var _vents: Array = []           # [CPUParticles3D, time_left]
+var _vents: Array = []           # [CPUParticles3D, time_left, ice_cd]
 var _vent_mesh: QuadMesh
 var _scar_mesh: QuadMesh
 var _scars: Dictionary = {}      # Ship -> {"mm": MultiMesh, "next": int}
@@ -65,6 +78,11 @@ func _ready() -> void:
 	_sphere.height = 2.0
 	_sphere.radial_segments = 16
 	_sphere.rings = 8
+	_shockwave_sphere = SphereMesh.new()
+	_shockwave_sphere.radius = 1.0
+	_shockwave_sphere.height = 2.0
+	_shockwave_sphere.radial_segments = 24
+	_shockwave_sphere.rings = 12
 	_trail_mesh = ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _trail_mesh
@@ -109,6 +127,26 @@ func _ready() -> void:
 	glitter_mesh.size = Vector2.ONE
 	glitter_mesh.material = glitter_mat
 	_glitter = GpuPool.new(self, glitter_mesh, MAX_GLITTER)
+	var streak_mat := ShaderMaterial.new()
+	streak_mat.shader = preload("res://shaders/spark_streak.gdshader")
+	var streak_quad := QuadMesh.new()
+	streak_quad.size = Vector2.ONE
+	streak_quad.material = streak_mat
+	_streaks = GpuPool.new(self, streak_quad, MAX_STREAKS)
+	var puff_mat := spark_mat.duplicate() as ShaderMaterial
+	puff_mat.set_shader_parameter(&"color", Vector3(0.76, 0.88, 1.0))
+	puff_mat.set_shader_parameter(&"peak", 2.2)
+	var puff_mesh := QuadMesh.new()
+	puff_mesh.size = Vector2.ONE
+	puff_mesh.material = puff_mat
+	_cold_puffs = GpuPool.new(self, puff_mesh, MAX_PUFFS)
+	var ign_mat := spark_mat.duplicate() as ShaderMaterial
+	ign_mat.set_shader_parameter(&"color", Vector3(1.0, 0.90, 0.65))
+	ign_mat.set_shader_parameter(&"peak", 3.0)
+	var ign_mesh := QuadMesh.new()
+	ign_mesh.size = Vector2.ONE
+	ign_mesh.material = ign_mat
+	_ignitions = GpuPool.new(self, ign_mesh, MAX_PUFFS)
 	var wake_mat := ShaderMaterial.new()
 	wake_mat.shader = preload("res://shaders/torp_wake.gdshader")
 	wake_mat.set_shader_parameter(&"life", Torpedo.WAKE_LIFE)
@@ -181,15 +219,15 @@ func rail_charging(rg: Railgun) -> void:
 
 
 ## A slug striking `ship` (`hit` from Ship.hit_test). One that punches
-## through leaves glitter along its line through the hull and, a moment
-## later, a pale cyan glow blooming through the holes; one stopped by the
-## armor just glitters where it struck.
+## through leaves glitter, molten slag droplets erupting from entry and exit,
+## brief internal cyan/violet electrical arcs, and a pale cyan glow blooming
+## through the holes; one stopped by armor glitters where it struck.
 func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	var entry: Vector3 = hit.point
 	var xf := ship.global_transform
 	var speck := clampf(ship.length * 0.012, 1.5, 6.0)
 	if not penetrated:
-		for k in 3:
+		for k in 4:
 			_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(1.0, 2.5)), xf * entry),
 				Color(battle.time, 0.3, 0.0, 0.0))
 		return
@@ -201,6 +239,24 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		var p := entry.lerp(exit, randf()) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * speck
 		_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(0.8, 2.0)), xf * p),
 			Color(battle.time, randf_range(0.15, 0.4), 0.0, 0.0))
+	# Molten glowing slag droplets: back-spatter from entry and high-velocity jet from exit.
+	var w_entry := xf * entry
+	var w_exit := xf * exit
+	var w_dir := (xf.basis * dir).normalized()
+	var h_norm: Vector3 = hit.normal
+	var w_n := (xf.basis * h_norm).normalized()
+	var slag_scale := clampf(ship.length * 0.008, 0.35, 1.6)
+	for k in 10:
+		var sp_dir := (-w_dir * 0.55 + w_n * 0.45 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.55).normalized()
+		var v := ship.velocity + sp_dir * randf_range(45.0, 140.0)
+		_spawn_streak(w_entry, v, Vector3(1.0, randf_range(0.55, 0.78), 0.2), slag_scale * 0.45, slag_scale * 5.0, 0.0008, randf_range(0.4, 0.85), 4.5, 0.85)
+	for k in 14:
+		var ej_dir := (w_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.32).normalized()
+		var v := ship.velocity + ej_dir * randf_range(90.0, 260.0)
+		_spawn_streak(w_exit, v, Vector3(1.0, randf_range(0.48, 0.72), 0.16), slag_scale * 0.5, slag_scale * 7.5, 0.001, randf_range(0.45, 0.95), 5.0, 0.9)
+	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
+	if _hit_arcs.size() < 24:
+		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
 	# The glow shows through the entry and exit holes.
 	var size := clampf(ship.length * 0.2, 8.0, 50.0)
 	for p: Vector3 in [entry - dir * speck, exit + dir * speck]:
@@ -212,6 +268,63 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		glow.position = p
 		ship.add_child(glow)
 		_items.append([glow, 0.0, RAIL_HIT_DELAY + 0.6, "rail_glow", {"mat": glow.material_override, "size": size}])
+
+
+## Glancing orange-white ricochet spark streaks bouncing off sloped armor.
+func ricochet(pos: Vector3, refl_dir: Vector3, normal: Vector3, ship_vel: Vector3, is_rail := false) -> void:
+	var count := 12 if is_rail else 3
+	var base_spd := 190.0 if is_rail else 95.0
+	var base_w := 0.55 if is_rail else 0.24
+	var base_l := 12.0 if is_rail else 5.0
+	var base_dur := 0.48 if is_rail else 0.24
+	for k in count:
+		var spread := 0.28 if is_rail else 0.34
+		var d := (refl_dir + normal * randf_range(0.08, 0.32) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * spread).normalized()
+		var spd := base_spd * randf_range(0.65, 1.45)
+		var col := Vector3(1.0, randf_range(0.68, 0.88), randf_range(0.28, 0.48))
+		_spawn_streak(pos, ship_vel + d * spd, col, base_w * randf_range(0.7, 1.3), base_l * randf_range(0.6, 1.5),
+			0.00075 if is_rail else 0.00045, base_dur * randf_range(0.7, 1.35), 5.2 if is_rail else 4.2, 0.75)
+
+
+## Pressurized cold-gas launch puff as a torpedo clears its tube.
+func torpedo_launch_puff(pos: Vector3, ship_vel: Vector3, launch_dir: Vector3) -> void:
+	for k in 4:
+		var off := launch_dir * randf_range(0.5, 4.5) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * randf_range(0.4, 1.4)
+		var sz := randf_range(3.5, 8.0)
+		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * sz), pos + off),
+			Color(battle.time, randf_range(0.35, 0.65), 0.0, 0.0))
+	for k in 5:
+		var d := (launch_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.45).normalized()
+		_spawn_streak(pos, ship_vel + d * randf_range(40.0, 95.0), Vector3(0.68, 0.86, 1.0),
+			0.35, 4.5, 0.0005, randf_range(0.3, 0.55), 2.4, 0.0)
+
+
+## Subtle cold-gas attitude puff during a torpedo's 0.8s coast before ignition.
+func torpedo_coast_puff(pos: Vector3, vel: Vector3, up_dir: Vector3) -> void:
+	for sgn: float in [-1.0, 1.0]:
+		var d := (up_dir * sgn + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.25).normalized()
+		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * randf_range(2.2, 4.0)), pos + d * 0.8),
+			Color(battle.time, randf_range(0.22, 0.38), 0.0, 0.0))
+		_spawn_streak(pos, vel + d * randf_range(25.0, 55.0), Vector3(0.72, 0.88, 1.0),
+			0.22, 2.8, 0.00035, randf_range(0.18, 0.32), 2.0, 0.0)
+
+
+## Crisp bright fusion-drive ignition flash when a torpedo's drive lights up.
+func torpedo_ignition(pos: Vector3, vel: Vector3, exhaust_dir: Vector3) -> void:
+	_ignitions.cycle(Transform3D(Basis.from_scale(Vector3.ONE * randf_range(5.5, 8.0)), pos),
+		Color(battle.time, 0.18, 0.0, 0.0))
+	for k in 6:
+		var d := (exhaust_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.38).normalized()
+		_spawn_streak(pos, vel + d * randf_range(80.0, 175.0), Vector3(1.0, 0.86, 0.45),
+			0.32, 6.0, 0.0005, randf_range(0.16, 0.30), 4.2, 0.65)
+	if _items.size() < int(MAX_ACTIVE * 0.75):
+		_lens_streak(self, pos, 16.0, 0.48, Color(1.0, 0.88, 0.58), 0.16)
+
+
+func _spawn_streak(pos: Vector3, vel: Vector3, color_lin: Vector3, width_m: float, length_m: float,
+		w_per_m: float, duration: float, peak_energy: float, cool_shift: float) -> void:
+	_streaks.cycle(Transform3D(Basis(vel, color_lin, Vector3(width_m, length_m, w_per_m)), pos),
+		Color(battle.time, duration, peak_energy, cool_shift))
 
 
 ## A flat glow across the screen through `pos`, local to `parent`
@@ -229,33 +342,34 @@ func _lens_streak(parent: Node3D, pos: Vector3, w: float, h: float, color: Color
 	_items.append([mi, 0.0, duration, "fade", {"mat": m, "color": color}])
 
 
-## Atmosphere venting from a hull breach at a ship-local point.
+## Atmosphere venting from a hull breach at a ship-local point: pressurized
+## backlit vacuum mist plus glinting frozen ice crystals stepped in _step_vents.
 func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> void:
 	if _vents.size() >= MAX_VENTS or not ship.structure.has_section(ship.structure.section_at(local_p)):
 		return   # (nothing left there to vent from)
 	var p := CPUParticles3D.new()
 	p.mesh = _vent_mesh
-	p.amount = 24
-	p.lifetime = 1.4
+	p.amount = 28
+	p.lifetime = 1.5
 	p.local_coords = true
 	p.position = local_p + local_n * 0.5
 	p.direction = local_n
-	p.spread = 25.0
+	p.spread = 32.0
 	p.gravity = Vector3.ZERO
 	var s := clampf(ship.length * 0.02, 1.5, 8.0)
-	p.initial_velocity_min = s * 4.0
-	p.initial_velocity_max = s * 9.0
-	p.scale_amount_min = s * 0.6
-	p.scale_amount_max = s * 1.6
+	p.initial_velocity_min = s * 5.0
+	p.initial_velocity_max = s * 11.0
+	p.scale_amount_min = s * 0.55
+	p.scale_amount_max = s * 1.75
 	var g := Gradient.new()
-	g.set_color(0, Color(0.9, 0.95, 1.0, 0.55))
-	g.set_color(1, Color(0.8, 0.85, 0.9, 0.0))
+	g.set_color(0, Color(0.86, 0.94, 1.0, 0.62))
+	g.set_color(1, Color(0.72, 0.84, 0.96, 0.0))
 	p.color_ramp = g
-	p.damping_min = 2.0
-	p.damping_max = 4.0
+	p.damping_min = 1.8
+	p.damping_max = 3.6
 	ship.add_child(p)
 	p.emitting = true
-	_vents.append([p, duration])
+	_vents.append([p, duration, randf_range(0.04, 0.14)])
 
 
 ## Persistent scorch / breach mark on a hull at a ship-local surface point.
@@ -482,18 +596,54 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 		l.light_energy = 8.0
 		root.add_child(l)
 	_items.append([root, 0.0, duration, "explosion", {"ball": ball, "mat": m, "fmat": fm, "size": size, "light": l, "color": color}])
+	# Major reactor / capital explosions get an expanding shockwave shell and anamorphic streak.
+	if size >= 50.0:
+		var is_reactor := color.b > 0.7
+		var sw_col := Color(0.45, 0.8, 1.0) if is_reactor else Color(1.0, 0.68, 0.32)
+		var sw_core := Color(0.95, 0.98, 1.0) if is_reactor else Color(1.0, 0.95, 0.82)
+		_shockwave(pos, size * 0.25, size * 2.6, sw_col, sw_core, minf(duration * 0.45, 1.15), 3.8)
+		_lens_streak(self, pos, size * 14.0, size * 0.24, sw_col, minf(duration * 0.38, 0.95))
+		_lens_streak(self, pos, size * 8.0, size * 0.12, sw_core, minf(duration * 0.22, 0.55))
 
 
-## A torpedo warhead going off, as on the show: a blue-white nuclear flash
-## that washes the hulls around it in blue light, with a horizontal lens streak.
+## Expanding ionized plasma shockwave shell (nuclear warheads & reactor breaches).
+func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color, duration: float, energy := 4.0) -> void:
+	if _items.size() > MAX_ACTIVE:
+		return
+	var mi := MeshInstance3D.new()
+	mi.mesh = _shockwave_sphere
+	var sm := ShaderMaterial.new()
+	sm.shader = SHOCKWAVE_SHADER
+	sm.set_shader_parameter(&"color", col)
+	sm.set_shader_parameter(&"core_color", core_col)
+	sm.set_shader_parameter(&"progress", 0.0)
+	sm.set_shader_parameter(&"energy", energy)
+	sm.set_shader_parameter(&"seed", randf() * 10.0)
+	mi.material_override = sm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = pos
+	mi.scale = Vector3.ONE * r0
+	add_child(mi)
+	_items.append([mi, 0.0, duration, "shockwave", {"mat": sm, "r0": r0, "r1": r1}])
+
+
+## A torpedo warhead going off, as on the show: multi-layered Expanse nuclear
+## detonation — blinding blue-white core, expanding ionized plasma shockwave
+## shell, strong horizontal anamorphic lens streak, and bright hull wash light.
 func warhead(pos: Vector3) -> void:
 	if battle != null:
 		battle.play_sound("explosion_small", pos)
 	if _items.size() > MAX_ACTIVE:
 		return
-	_flash(pos, WARHEAD_SIZE * 2.0, Color(0.8, 0.9, 1.0), 1.0, 1500.0)
-	_flash(pos, WARHEAD_SIZE * 12.0, Color(0.1, 0.22, 0.5), 1.4)
-	_lens_streak(self, pos, WARHEAD_SIZE * 16.0, WARHEAD_SIZE * 0.25, WARHEAD_COLOR, 0.7)
+	_flash(pos, WARHEAD_SIZE * 2.4, Color(0.92, 0.97, 1.0), 0.9, 2200.0, 18.0)
+	_flash(pos, WARHEAD_SIZE * 11.5, Color(0.14, 0.34, 0.85), 1.45)
+	_shockwave(pos, WARHEAD_SIZE * 0.2, WARHEAD_SIZE * 3.3, Color(0.28, 0.64, 1.0), Color(0.92, 0.98, 1.0), 0.72, 4.4)
+	_lens_streak(self, pos, WARHEAD_SIZE * 24.0, WARHEAD_SIZE * 0.32, WARHEAD_COLOR, 0.78)
+	_lens_streak(self, pos, WARHEAD_SIZE * 14.0, WARHEAD_SIZE * 0.13, Color(0.92, 0.98, 1.0), 0.42)
+	for k in 14:
+		var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
+		_spawn_streak(pos, d * randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
+			0.75, 16.0, 0.0011, randf_range(0.32, 0.65), 5.5, 0.25)
 
 
 ## A torpedo shot down, as on the show: its drive and fuel go up in a small,
@@ -509,7 +659,7 @@ func torpedo_puff(pos: Vector3) -> void:
 
 ## A glow sprite `size` m across at `pos` that fades out over `duration`,
 ## with a light of that colour out to `light_range` if given.
-func _flash(pos: Vector3, size: float, color: Color, duration: float, light_range := 0.0) -> void:
+func _flash(pos: Vector3, size: float, color: Color, duration: float, light_range := 0.0, light_energy := 10.0) -> void:
 	var s := Sprite3D.new()
 	s.texture = ShipBuilder.glow_texture()
 	s.material_override = ShipBuilder.glow_sprite_material(color, 4.0)
@@ -521,10 +671,10 @@ func _flash(pos: Vector3, size: float, color: Color, duration: float, light_rang
 		var l := OmniLight3D.new()
 		l.light_color = color
 		l.omni_range = light_range
-		l.light_energy = 10.0
+		l.light_energy = light_energy
 		s.add_child(l)
 		data["light"] = l
-		data["light_energy"] = 10.0
+		data["light_energy"] = light_energy
 	_items.append([s, 0.0, duration, "fade", data])
 
 
@@ -592,6 +742,20 @@ func _step_vents(dt: float) -> void:
 			continue
 		if v[1] <= 0.0 and p.emitting:
 			p.emitting = false
+		elif p.emitting:
+			# Glinting frozen ice crystals sparkling inside the venting vacuum plume.
+			v[2] -= dt
+			if v[2] <= 0.0:
+				v[2] = randf_range(0.08, 0.18)
+				var par := p.get_parent() as Node3D
+				if par != null:
+					var wdir := (par.global_basis * p.direction).normalized()
+					var wp := par.global_transform * p.position
+					var dist := randf_range(2.0, p.initial_velocity_max * 0.75)
+					var off := wdir * dist + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * (dist * 0.24)
+					var sz := clampf(p.scale_amount_min * randf_range(0.45, 0.95), 0.7, 3.2)
+					_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * sz), wp + off),
+						Color(battle.time, randf_range(0.12, 0.28), 0.0, 0.0))
 		if v[1] < -2.0:
 			p.queue_free()
 			_vents.remove_at(i)
@@ -599,7 +763,66 @@ func _step_vents(dt: float) -> void:
 		i += 1
 
 
-## Camera-facing ribbons for railgun shots and the arcs on railgun mounts.
+## Multi-stage visual buildup during reactor containment failure (pulsing
+## Cherenkov blue-white glow & plasma ejecta leaking from engineering).
+func _step_reactor_breaches(dt: float) -> void:
+	if battle == null:
+		return
+	var active_ships := {}
+	for s in battle.ships:
+		var ship: Ship = s
+		if not ship.alive or ship.breach_timer <= 0.0 or ship.breach_kind != "reactor":
+			continue
+		active_ships[ship] = true
+		var st: Dictionary = _breach_fx.get(ship, {})
+		var rc: Vector3 = ship.mod["reactor"].aabb.get_center() if ship.mod.has("reactor") else Vector3(0.0, 0.0, ship.length * 0.2)
+		var rr: float = maxf(ship.mod["reactor"].aabb.size.length() * 0.5, ship.length * 0.08) if ship.mod.has("reactor") else ship.length * 0.1
+		if st.is_empty():
+			var glow := Sprite3D.new()
+			glow.texture = ShipBuilder.glow_texture()
+			var mat := ShipBuilder.glow_sprite_material(CHERENKOV_GLOW, 0.0)
+			glow.material_override = mat
+			glow.position = rc
+			glow.pixel_size = rr * 2.5 / 128.0
+			glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			ship.add_child(glow)
+			var l := OmniLight3D.new()
+			l.light_color = CHERENKOV_CORE
+			l.omni_range = ship.length * 2.2
+			l.light_energy = 0.0
+			glow.add_child(l)
+			st = {"max_t": maxf(ship.breach_timer, 0.5), "cd": 0.05, "glow": glow, "mat": mat, "light": l, "rc": rc, "rr": rr}
+			_breach_fx[ship] = st
+		var prog := clampf(1.0 - ship.breach_timer / float(st.max_t), 0.0, 1.0)
+		var pulse_hz := lerpf(4.0, 18.0, prog)
+		var pulse := 0.55 + 0.45 * sin(battle.time * pulse_hz * TAU)
+		var energy := (0.4 + 6.5 * prog * prog) * (0.65 + 0.55 * pulse)
+		var col := CHERENKOV_GLOW.lerp(CHERENKOV_CORE, prog * 0.75)
+		var mat: StandardMaterial3D = st.mat
+		mat.albedo_color = Color(col.r * energy, col.g * energy, col.b * energy, 1.0)
+		var glow: Sprite3D = st.glow
+		glow.pixel_size = float(st.rr) * (2.2 + 5.0 * prog * prog) * (0.85 + 0.25 * pulse) / 128.0
+		var l: OmniLight3D = st.light
+		l.light_energy = (1.5 + 14.0 * prog * prog) * (0.6 + 0.5 * pulse)
+		st.cd -= dt
+		if st.cd <= 0.0:
+			st.cd = lerpf(0.24, 0.04, prog)
+			var w_rc := ship.global_transform * rc
+			var n_sparks := 1 + int(prog * 4.0)
+			for k in n_sparks:
+				var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
+				_spawn_streak(w_rc + d * rr * 0.6, ship.velocity + d * randf_range(40.0, 160.0 * (0.5 + prog)),
+					Vector3(0.42, 0.82, 1.0), clampf(rr * 0.08, 0.35, 1.6), clampf(rr * 0.8, 5.0, 20.0),
+					0.0009, randf_range(0.22, 0.5), 4.5 + prog * 3.0, 0.15)
+	for s in _breach_fx.keys():
+		if not active_ships.has(s):
+			var st: Dictionary = _breach_fx[s]
+			if is_instance_valid(st.glow):
+				st.glow.queue_free()
+			_breach_fx.erase(s)
+
+
+## Camera-facing ribbons for railgun shots, arcs, PDC barrel heat & reactor breaches.
 func _draw_trails(dt: float) -> void:
 	_trail_mesh.clear_surfaces()
 	_trail_open = false
@@ -620,6 +843,9 @@ func _draw_trails(dt: float) -> void:
 		var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
 		_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
 	_draw_rail_guns(dt, cp, draw)
+	_draw_hit_arcs(dt, cp, draw)
+	_draw_pdc_heat(dt, cp, draw)
+	_draw_breach_arcs(cp, draw)
 	if _trail_open:
 		_trail_mesh.surface_end()
 
@@ -683,11 +909,113 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 				_arc(base - dir * len * randf() * 0.5, base + out * len * randf_range(0.3, 1.0), cp, len * 0.04, w)
 
 
+## Brief violet/cyan electrical arcs leaping across railgun penetration breaches.
+func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
+	var i := 0
+	while i < _hit_arcs.size():
+		var ha: Array = _hit_arcs[i]
+		ha[3] += dt
+		var ship: Ship = ha[0]
+		if ha[3] >= ha[4] or not is_instance_valid(ship) or not ship.alive:
+			_hit_arcs.remove_at(i)
+			continue
+		i += 1
+		if not draw:
+			continue
+		var xf := ship.global_transform
+		var w_entry := xf * (ha[1] as Vector3)
+		var w_exit := xf * (ha[2] as Vector3)
+		var max_d := clampf(ship.length * 40.0, 2000.0, 12000.0)
+		if w_entry.distance_squared_to(cp) > max_d * max_d:
+			continue
+		var fade := 1.0 - float(ha[3]) / float(ha[4])
+		var span := clampf(ship.length * 0.055, 2.2, 12.0)
+		var w := clampf(ship.length * 0.004, 0.18, 0.9) * fade
+		for p: Vector3 in [w_entry, w_exit]:
+			var out := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * span * randf_range(0.5, 1.2)
+			var c_glow := Color(RAIL_ARC_GLOW.lerp(RAIL_HIT_GLOW, randf() * 0.65), 0.75 * fade)
+			var c_core := Color(RAIL_ARC_CORE, 0.85 * fade)
+			_arc_colored(p, p + out, cp, span * 0.18, w, c_core, c_glow)
+
+
+## Subtle incandescent barrel heat glow & firing shimmer on hot PDC turrets.
+func _draw_pdc_heat(dt: float, cp: Vector3, draw: bool) -> void:
+	if battle == null:
+		return
+	for s in battle.ships:
+		var ship: Ship = s
+		if not ship.alive:
+			continue
+		for p in ship.pdcs:
+			if p.firing:
+				_pdc_heat[p] = minf(1.0, float(_pdc_heat.get(p, 0.0)) + dt * 0.45)
+	var r2 := PDC_HEAT_RANGE * PDC_HEAT_RANGE
+	for k in _pdc_heat.keys():
+		var p: PDC = k
+		if not is_instance_valid(p.ship) or not p.ship.alive or p.module.detached or not p.module.functional():
+			_pdc_heat.erase(k)
+			continue
+		var heat: float = _pdc_heat[k]
+		if not p.firing:
+			heat -= dt * 0.20
+			if heat <= 0.0:
+				_pdc_heat.erase(k)
+				continue
+			_pdc_heat[k] = heat
+		if not draw or heat < 0.08:
+			continue
+		var mp := p._rig.muzzle_world()
+		if mp.distance_squared_to(cp) > r2:
+			continue
+		var bdir := (p.ship.global_basis * p.aim_local).normalized()
+		var blen := p._rig.barrel_length()
+		var tip := mp + (cp - mp).normalized() * 0.12
+		var base := tip - bdir * (blen * 0.65)
+		var flick := randf_range(0.85, 1.25) if p.firing else 1.0
+		var col := Color(1.0, lerpf(0.24, 0.62, heat), lerpf(0.04, 0.18, heat), clampf(heat * 0.72 * flick, 0.0, 0.9))
+		var tip_col := Color(1.0, lerpf(0.45, 0.85, heat), lerpf(0.10, 0.36, heat), clampf(heat * 0.92 * flick, 0.0, 1.0))
+		_ribbon(base, tip, cp, 0.0005, blen * 0.055 * (0.6 + 0.5 * heat), col, tip_col)
+
+
+## Cherenkov blue-white electrical arcs leaking from reactors losing containment.
+func _draw_breach_arcs(cp: Vector3, draw: bool) -> void:
+	if not draw or _breach_fx.is_empty():
+		return
+	for s in _breach_fx.keys():
+		var ship: Ship = s
+		if not is_instance_valid(ship) or not ship.alive or ship.breach_timer <= 0.0:
+			continue
+		var st: Dictionary = _breach_fx[s]
+		var prog := clampf(1.0 - ship.breach_timer / float(st.max_t), 0.0, 1.0)
+		var w_rc := ship.global_transform * (st.rc as Vector3)
+		var max_d := clampf(ship.length * 60.0, 4000.0, 24000.0)
+		if w_rc.distance_squared_to(cp) > max_d * max_d:
+			continue
+		var rr: float = st.rr
+		var n_arcs := 1 + int(prog * 5.0)
+		var w := clampf(rr * 0.045, 0.25, 2.2) * (0.6 + 0.7 * prog)
+		for k in n_arcs:
+			var d0 := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
+			var d1 := (d0 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.85).normalized()
+			var a := w_rc + d0 * rr * randf_range(0.4, 1.1)
+			var b := w_rc + d1 * rr * randf_range(1.0, 1.6 + prog * 1.4)
+			var c_glow := Color(CHERENKOV_GLOW, 0.55 + 0.4 * prog)
+			var c_core := Color(CHERENKOV_CORE, 0.7 + 0.3 * prog)
+			_arc_colored(a, b, cp, rr * (0.14 + 0.16 * prog), w, c_core, c_glow)
+
+
 ## One jagged electrical arc from `a` to `b`, re-drawn at random every frame
 ## so it flickers: a thin near-white core (`w` wide up close) in a violet glow.
 func _arc(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float) -> void:
+	_arc_colored(a, b, cp, jag, w, Color(RAIL_ARC_CORE, 0.7), Color(RAIL_ARC_GLOW, 0.7))
+
+
+func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, core_c: Color, glow_c: Color) -> void:
 	var seg := b - a
-	var side := seg.cross(a - cp).normalized()
+	var side := seg.cross(a - cp)
+	if side.length_squared() < 1e-8:
+		return
+	side = side.normalized()
 	var up := side.cross(seg).normalized()
 	var prev := a
 	for k in range(1, 11):
@@ -695,8 +1023,8 @@ func _arc(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float) -> void:
 		var p := a + seg * f
 		if k < 10:
 			p += (side * randfn(0, 1) + up * randfn(0, 0.5)) * jag
-		_ribbon(prev, p, cp, 0.0006, w * 3.0, Color(RAIL_ARC_GLOW, 0.7), Color(RAIL_ARC_GLOW, 0.7))
-		_ribbon(prev, p, cp, 0.0002, w * 0.7, Color(RAIL_ARC_CORE, 0.7), Color(RAIL_ARC_CORE, 0.7))
+		_ribbon(prev, p, cp, 0.0006, w * 3.0, glow_c, glow_c)
+		_ribbon(prev, p, cp, 0.0002, w * 0.7, core_c, core_c)
 		prev = p
 
 
@@ -756,6 +1084,7 @@ func step(dt: float) -> void:
 	for f in _fragments:
 		f.step(dt)
 	_step_vents(dt)
+	_step_reactor_breaches(dt)
 	_step_scars(dt)
 	pt = Prof.end(&"fx.scars", pt)
 	_draw_trails(dt)
@@ -766,6 +1095,9 @@ func step(dt: float) -> void:
 		var node: Node3D = it[0]
 		it[1] += dt
 		var t: float = it[1] / it[2]
+		if not is_instance_valid(node):
+			_items.remove_at(i)
+			continue
 		if t >= 1.0:
 			node.queue_free()
 			_items.remove_at(i)
@@ -786,6 +1118,11 @@ func step(dt: float) -> void:
 				fm.albedo_color = Color(ff, ff * 0.9, ff * 0.8, 1.0)
 				if data.light:
 					data.light.light_energy = 8.0 * fade
+			"shockwave":
+				var r := lerpf(float(data.r0), float(data.r1), pow(t, 0.58))
+				node.scale = Vector3.ONE * r
+				var sm: ShaderMaterial = data.mat
+				sm.set_shader_parameter(&"progress", t)
 			"rail_glow":
 				# Dark while the slug's energy spreads, then a quick bloom that fades.
 				var at: float = it[1] - RAIL_HIT_DELAY
