@@ -25,6 +25,8 @@ var _cam_zoom_mul := 1.0
 var spectate: Ship = null
 var mouse_sens := 0.0022
 var test_mode := false   # autotest drives inputs without a captured mouse
+var flight_assist: FlightAssist = FlightAssist.new()
+var fire_control: FireControl = FireControl.new()
 # Expanse Newtonian camera feel: G-load pull-back, airframe vibration, angular
 # flip-and-burn inertia, directional impact/recoil springs, and zoom optics.
 var _g_smooth := 0.0
@@ -45,6 +47,8 @@ func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
 	battle = p_battle
 	ship = p_ship
 	camera = p_cam
+	flight_assist.reset()
+	fire_control.reset()
 	if ship != null:
 		aim_basis = ship.global_basis
 		_cam_dist = ship.radius * 2.4 + 40.0
@@ -117,35 +121,29 @@ func _unhandled_input(ev: InputEvent) -> void:
 		return
 	if ev.is_action_pressed("cam_in"):
 		_cam_zoom_mul = maxf(0.35, _cam_zoom_mul / 1.15)
+		return
 	elif ev.is_action_pressed("cam_out"):
 		_cam_zoom_mul = minf(12.0, _cam_zoom_mul * 1.15)
-	elif ev.is_action_pressed("throttle_up"):
-		throttle_g = minf(ship.def.max_g, throttle_g + 0.5)
-	elif ev.is_action_pressed("throttle_down"):
-		throttle_g = maxf(0.5, throttle_g - 0.5)
-	elif ev.is_action_pressed("cut_throttle"):
-		throttle_g = 0.5
-	elif ev.is_action_pressed("cycle_target"):
-		_cycle_target()
-	elif ev.is_action_pressed("nearest_target"):
-		_nearest_target()
-	elif ev.is_action_pressed("aim_target"):
-		_target_under_crosshair()
-	elif ev.is_action_pressed("pdc_mode"):
+		return
+	if flight_assist.handle_input(ev, self, ship, battle.hud):
+		return
+	if fire_control.handle_input(ev, self, ship, battle):
+		return
+	if ev.is_action_pressed("pdc_mode"):
 		_cycle_pdc_mode()
 	elif ev.is_action_pressed("pdc_vip"):
 		_command_pdc_vip()
 	elif ev.is_action_pressed("juice"):
 		ship.juice = not ship.juice
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -2.0, 1.06 if ship.juice else 0.92)
 		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
 	elif ev.is_action_pressed("brace_crew"):
 		_toggle_brace()
-	elif ev.is_action_pressed("launch_torpedo"):
-		_launch_torpedo()
-	elif ev.is_action_pressed("torpedo_salvo"):
-		_launch_salvo()
 	elif ev.is_action_pressed("fleet_autopilot"):
 		battle.player_autopilot = not battle.player_autopilot
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -2.0, 1.04 if battle.player_autopilot else 0.9)
 		battle.hud.flash("Fleet autopilot: %s" % ("ENGAGED — following fleet orders" if battle.player_autopilot else "OFF — manual control"))
 	elif ev.is_action_pressed("free_look"):
 		free_look = true
@@ -185,38 +183,18 @@ func control(dt: float) -> void:
 		aim_basis = (aim_basis * Basis(Vector3.FORWARD, roll * 0.9 * dt)).orthonormalized()
 	if not ship.alive or ship.derelict:
 		ship.pdc_manual_fire = false
+		flight_assist.reset()
+		fire_control.update(dt, self, ship, battle, false)
 		return
 	if battle.player_autopilot:
 		ship.pdc_manual_fire = false
 		aim_basis = aim_basis.slerp(Basis.looking_at(ship.forward(), ship.global_basis.y), minf(1.0, dt * 2.0))
+		flight_assist.apply(dt, self, ship)
+		fire_control.update(dt, self, ship, battle, false)
 		return
-	var aim := -aim_basis.z
-	if free_look:
-		ship.ctl_face = _locked_face
-		ship.ctl_up = _locked_up
-	else:
-		ship.ctl_face = aim
-		ship.ctl_up = aim_basis.y
-	ship.ctl_steer = true
-	ship.ctl_burn_g = throttle_g if Input.is_action_pressed("thrust") else 0.0
-	var rcs := Vector3(
-		Input.get_action_strength("strafe_right") - Input.get_action_strength("strafe_left"),
-		Input.get_action_strength("strafe_up") - Input.get_action_strength("strafe_down"), 0.0)
-	ship.ctl_rcs = rcs
-	if Input.is_action_pressed("flip_burn"):
-		var tv := ship.target.velocity if ship.target != null and not ship.target.is_out() else Vector3.ZERO
-		var dv := tv - ship.velocity
-		if dv.length() > 0.5:
-			Pilot.burn_toward(ship, dv, throttle_g * G)
-			ship.ctl_up = aim_basis.y
-	# Weapons: turrets track the aim point (or the lead pip when near it).
+	flight_assist.apply(dt, self, ship)
 	var mouse_ok := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode
-	var firing := Input.is_action_pressed("fire_railgun") and mouse_ok
-	for r in ship.railguns:
-		var want := aim_assist(r)
-		r.cmd_dir = want
-		if firing and r.ready_to_fire() and r.aim_error(want) < (0.004 if r.kind == "turret" else 0.002):
-			r.fire(want)
+	fire_control.update(dt, self, ship, battle, mouse_ok)
 	if ship.pdc_mode == Ship.PdcMode.MANUAL:
 		_update_manual_pdc(mouse_ok)
 	else:
@@ -228,6 +206,8 @@ func _cycle_pdc_mode() -> void:
 		return
 	var next := (ship.pdc_mode + 1) % Ship.PDC_MODE_LABEL.size()
 	ship.set_pdc_mode(next)
+	if battle.sfx != null:
+		battle.sfx.play("ui_toggle", -2.0, 0.94 + float(next) * 0.06)
 	var msg := ""
 	match next:
 		Ship.PdcMode.NET_AUTO:
@@ -340,57 +320,17 @@ func _update_manual_pdc(mouse_ok: bool) -> void:
 
 ## World-space PDC lead pip for HUD display in Manual PDC mode.
 func pdc_lead_point() -> Vector3:
-	if ship == null or ship.is_out():
-		return Vector3.INF
-	var spos := ship.position
-	var svel := ship.velocity
-	var tp := ship.pdc_manual_torp
-	if tp != null and tp.alive:
-		var rp := tp.position - spos
-		var rv := tp.velocity - svel
-		var tt := Ballistics.intercept_time(rp, rv, tp.accel_vec, PDC.MUZZLE)
-		if tt >= 0.0:
-			return spos + Ballistics.aim_offset(rp, rv, tp.accel_vec, tt)
-	var tgt := ship.target
-	if tgt != null and not tgt.is_out() and spos.distance_squared_to(tgt.position) < (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35):
-		var ap := tgt.aim_point()
-		var rp := ap - spos
-		var rv := tgt.velocity - svel
-		var tt := Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
-		if tt >= 0.0:
-			return spos + Ballistics.aim_offset(rp, rv, tgt.accel, tt)
-	return Vector3.INF
+	return fire_control.pdc_lead_point(ship)
 
 
 ## Aim direction for a railgun: snaps to the target's lead solution when the
 ## player's aim is within a few degrees of it.
 func aim_assist(r: Railgun) -> Vector3:
-	var aim := -aim_basis.z if not free_look else _locked_face
-	if r.kind == "keel":
-		aim = ship.forward()
-	var t := ship.target
-	if t == null or t.is_out():
-		return aim
-	var lead := Ballistics.lead_dir(r.muzzle_world(), ship.velocity, t.aim_point(), t.velocity, t.accel, r.muzzle_speed)
-	if lead == Vector3.ZERO:
-		return aim
-	var snap := 0.05 if r.kind == "turret" else Railgun.KEEL_GIMBAL
-	if aim.angle_to(lead) < snap:
-		return lead
-	return aim
+	return fire_control.aim_assist(r, self, ship)
 
 
 func lead_point(r: Railgun) -> Vector3:
-	var t := ship.target
-	if t == null or t.is_out():
-		return Vector3.INF
-	var mp := r.muzzle_world()
-	var rp := t.aim_point() - mp
-	var rv := t.velocity - ship.velocity
-	var tt := Ballistics.intercept_time(rp, rv, t.accel, r.muzzle_speed)
-	if tt < 0.0:
-		return Vector3.INF
-	return mp + Ballistics.aim_offset(rp, rv, t.accel, tt)
+	return fire_control.lead_point(r, ship)
 
 
 ## Shared launch preconditions for single shots and salvos; flashes why not.
@@ -410,25 +350,13 @@ func _torpedo_ready() -> bool:
 
 
 func _launch_torpedo() -> void:
-	if not _torpedo_ready():
-		return
-	if ship.launch_torpedo(ship.target):
-		battle.hud.flash("Torpedo away — %d remaining" % ship.torpedoes_left)
-	else:
-		battle.hud.flash("Tubes reloading")
+	fire_control.launch_single(ship, battle.hud)
 
 
-## One bird from every tube (at least two), ripple-fired as tubes come free,
-## to saturate the target's PDCs the way the fleet's salvos do.
+## One bird from every tube (or selected salvo preset), ripple-fired as tubes
+## come free, to saturate the target's PDCs the way the fleet's salvos do.
 func _launch_salvo() -> void:
-	if not _torpedo_ready():
-		return
-	if not ship.torp_queue.is_empty():
-		battle.hud.flash("Salvo already in the tubes")
-		return
-	var n := ship.queue_torpedoes(ship.target, maxi(ship.tubes.size(), 2), battle.time)
-	if n > 0:
-		battle.hud.flash("Salvo: %d birds on %s — %d left after" % [n, ship.target.ship_name, ship.torpedoes_left - n])
+	fire_control.launch_salvo(ship, battle.hud)
 
 
 func _toggle_brace() -> void:
@@ -438,10 +366,14 @@ func _toggle_brace() -> void:
 	if cs != null and cs.has_method("set_brace_order"):
 		var next := not bool(cs.get("brace_order"))
 		cs.call("set_brace_order", next)
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -2.0, 1.05 if next else 0.92)
 		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
 	else:
 		var next := not bool(ship.get_meta("brace_order", false))
 		ship.set_meta("brace_order", next)
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -2.0, 1.05 if next else 0.92)
 		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
 
 
@@ -472,9 +404,7 @@ func _cycle_target() -> void:
 
 
 func _nearest_target() -> void:
-	var es := _enemies()
-	if not es.is_empty():
-		ship.target = es[0]
+	fire_control.lock_nearest(ship, battle, null)
 
 
 func _target_under_crosshair() -> void:

@@ -196,9 +196,11 @@ func _fuzz_step(dt: float) -> void:
 			_fuzz_held.erase(a)
 			_send_action(a, false)
 	var actions := ["thrust", "flip_burn", "strafe_left", "strafe_right", "strafe_up", "strafe_down", "roll_left",
-		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "fire_pdc", "zoom", "launch_torpedo", "torpedo_salvo",
-		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "pdc_vip", "juice", "toggle_xray", "free_look", "pause",
-		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out", "observer_cam"]
+		"roll_right", "throttle_up", "throttle_down", "throttle_preset_1", "throttle_preset_2", "throttle_preset_3",
+		"throttle_preset_4", "cruise_burn", "evasive_jink", "cut_throttle", "fire_railgun", "fire_pdc", "zoom",
+		"launch_torpedo", "torpedo_salvo", "torpedo_salvo_size", "cycle_target", "nearest_target", "threat_target",
+		"aim_target", "cycle_subsystem", "pdc_mode", "pdc_vip", "juice", "brace_crew", "toggle_xray", "free_look",
+		"pause", "help", "tactical", "fleet_autopilot", "cam_in", "cam_out", "observer_cam"]
 	var a: String = actions[randi() % actions.size()]
 	if a == "pause" and randf() < 0.7:
 		return   # keep pauses rare so the battle still progresses
