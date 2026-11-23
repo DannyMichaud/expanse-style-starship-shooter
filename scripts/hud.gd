@@ -552,6 +552,8 @@ func _draw_overlay(pl: Ship) -> void:
 		_draw_tactical(pl)
 	if show_help:
 		_draw_help()
+	if battle.tutorial != null:
+		battle.tutorial.draw_hud(self, _ci, pl)
 
 
 ## Marker color for a ship of faction `fac` as seen from `pl`: friend/enemy

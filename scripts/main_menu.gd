@@ -318,27 +318,42 @@ func _build_ui() -> void:
 	_launch_btn.add_theme_font_size_override("font_size", 18)
 	_launch_btn.pressed.connect(func():
 		_sfx.play("ui_lock")
+		Game.tutorial = false
 		Game.observer = false
 		Game.start_battle())
 	launch_row.add_child(_launch_btn)
+	var tut_btn := Button.new()
+	tut_btn.text = "TUTORIAL"
+	tut_btn.tooltip_text = "Watch a Demo AI walk through every control & combat mechanic (F2 to take over)"
+	tut_btn.custom_minimum_size = Vector2(114, 48)
+	tut_btn.add_theme_font_size_override("font_size", 13)
+	tut_btn.pressed.connect(func():
+		_sfx.play("ui_lock")
+		Game.tutorial = true
+		Game.observer = false
+		Game.selected_class = "corvette"
+		Game.squadrons = 1
+		Game.start_battle())
+	launch_row.add_child(tut_btn)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	lv.add_child(row)
 	_observe_btn = Button.new()
 	_observe_btn.text = "OBSERVE"
 	_observe_btn.tooltip_text = "Watch an all-AI battle; the camera follows the heaviest fighting"
-	_observe_btn.custom_minimum_size = Vector2(114, 48)
-	_observe_btn.add_theme_font_size_override("font_size", 13)
+	_observe_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_observe_btn.add_theme_font_size_override("font_size", 11)
 	_observe_btn.pressed.connect(func():
 		_sfx.play("ui_toggle")
+		Game.tutorial = false
 		Game.observer = true
 		Game.start_battle())
-	launch_row.add_child(_observe_btn)
-
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	lv.add_child(row)
+	row.add_child(_observe_btn)
 	var ctl := Button.new()
 	ctl.text = "CONTROLS"
 	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ctl.add_theme_font_size_override("font_size", 12)
+	ctl.add_theme_font_size_override("font_size", 11)
 	ctl.pressed.connect(func():
 		_sfx.play("ui_toggle")
 		_toggle_overlay(_controls_panel))
@@ -346,7 +361,7 @@ func _build_ui() -> void:
 	var st := Button.new()
 	st.text = "SETTINGS"
 	st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	st.add_theme_font_size_override("font_size", 12)
+	st.add_theme_font_size_override("font_size", 11)
 	st.pressed.connect(func():
 		_sfx.play("ui_toggle")
 		_toggle_overlay(_settings_panel))
@@ -354,7 +369,7 @@ func _build_ui() -> void:
 	var quit := Button.new()
 	quit.text = "QUIT"
 	quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	quit.add_theme_font_size_override("font_size", 12)
+	quit.add_theme_font_size_override("font_size", 11)
 	quit.pressed.connect(func(): get_tree().quit())
 	row.add_child(quit)
 

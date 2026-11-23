@@ -8,6 +8,7 @@ const MAX_SQUADRONS := 12
 
 var selected_class: String = "corvette"
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own
+var tutorial := false    # interactive CIC tutorial with live Demo AI walkthrough
 var squadrons := 1       # battle size: each squadron adds five ships to either fleet
 var squadron_start := [-1, -1]   # per faction (MCRN, UNN): first squadron template, -1 = pick
 var last_result: Dictionary = {}
@@ -65,14 +66,20 @@ func _parse_args() -> void:
 			autotest_player_ai = false
 		elif a == "--observer":
 			observer = true
+		elif a == "--tutorial":
+			tutorial = true
+			observer = false
+			selected_class = "corvette"
+			squadrons = 1
 		elif a.begins_with("--templates="):
 			# --templates=M,U: the squadron template each fleet starts with (testing)
 			var parts := a.substr(12).split(",")
 			squadron_start = [int(parts[0]), int(parts[1]) if parts.size() > 1 else -1]
 		elif a.begins_with("--squadrons="):
 			squadrons = clampi(int(a.substr(12)), 1, MAX_SQUADRONS)
-	if autotest:
+	if autotest or tutorial:
 		call_deferred("start_battle")
+	if autotest:
 		# Watchdog: never leave a broken test run hanging.
 		get_tree().create_timer(1800.0, true, false, true).timeout.connect(func():
 			printerr("[autotest] watchdog timeout")
@@ -91,6 +98,7 @@ func start_battle() -> void:
 
 
 func return_to_menu() -> void:
+	tutorial = false
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE

@@ -58,6 +58,7 @@ var _dead_torp_head := 0
 var _render_lod: Script = null
 var _separated_time := 0.0
 var autotest: AutotestDriver = null   # test harness, only with --autotest
+var tutorial: TutorialDirector = null   # live Demo AI walkthrough, only when Game.tutorial
 # Hull-conducted audio state (RCS bursts, bulkhead groans, CIC pings, breach vents).
 var _audio_ship: Ship = null
 var _audio_prev_w := Vector3.ZERO
@@ -117,15 +118,23 @@ func _ready() -> void:
 	crew_comms = CrewComms.new()
 	if ResourceLoader.exists("res://scripts/render_lod.gd"):
 		_render_lod = load("res://scripts/render_lod.gd")
+	if Game.tutorial:
+		tutorial = TutorialDirector.new()
+		tutorial.name = "Tutorial"
+		add_child(tutorial)
+		tutorial.setup(self)
 	if Game.autotest:
 		autotest = AutotestDriver.new()
 		autotest.name = "Autotest"
 		add_child(autotest)
 		autotest.setup(self)
-	else:
+	elif not Game.tutorial:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	var n := ships.size() / 2
-	log_event("Battle stations. The MCRN fleet (%d ships) is burning for Earth; the UNN home fleet (%d ships) moves to intercept." % [n, n], 4, null)
+	if Game.tutorial:
+		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
+	else:
+		log_event("Battle stations. The MCRN fleet (%d ships) is burning for Earth; the UNN home fleet (%d ships) moves to intercept." % [n, n], 4, null)
 
 
 func _build_environment() -> void:
@@ -165,6 +174,9 @@ func _build_environment() -> void:
 
 
 func _spawn_fleets() -> void:
+	if Game.tutorial:
+		_spawn_tutorial_theatre()
+		return
 	var sel: String = Game.selected_class
 	var sel_faction: String = ShipDefs.get_def(sel).faction
 	for fac in ["MCRN", "UNN"]:
@@ -214,6 +226,67 @@ func _spawn_fleets() -> void:
 		s.ai.commander = commanders[s.faction_id]
 
 
+## Curated high-orbit Expanse training theatre for the interactive Demo AI tutorial:
+## MCRN Tachi (player) + Donnager (local PDC command hub) + Hyperion escort vs
+## three UNN destroyers starting ~24 km ahead in crisp railgun/torpedo geometry.
+func _spawn_tutorial_theatre() -> void:
+	var mcrn_origin := Vector3(0, 2000, -24000)
+	var mcrn_fb := Basis.looking_at(Vector3.BACK, Vector3.UP)
+	var mcrn_vel := Vector3.BACK * 320.0
+	var mcrn_roster := [
+		["corvette", Vector3(0, 0, 0)],
+		["donnager", Vector3(-2000, 350, -1400)],
+		["morrigan", Vector3(1900, -250, -1200)],
+	]
+	for i in mcrn_roster.size():
+		var cid: String = mcrn_roster[i][0]
+		var off: Vector3 = mcrn_roster[i][1]
+		var def := ShipDefs.get_def(cid)
+		ShipBuilder.triangle_mesh(def)
+		var s := Ship.new()
+		s.setup(def, ShipDefs.ship_name(def, 0), self)
+		add_child(s)
+		s.position = mcrn_origin + mcrn_fb * Vector3(off.x, off.y, -off.z)
+		s.prev_position = s.position
+		s.global_basis = mcrn_fb
+		s.velocity = mcrn_vel
+		s.ctl_face = Vector3.BACK
+		s.reset_physics_interpolation()
+		ships.append(s)
+		if i == 0:
+			player = s
+	var unn_origin := Vector3(0, 2000, 0)
+	var unn_fb := Basis.looking_at(Vector3.FORWARD, Vector3.UP)
+	var unn_vel := Vector3.FORWARD * 140.0
+	var unn_roster := [
+		["truman", Vector3(400, 120, 0), 0],
+		["munroe", Vector3(-3200, -500, -2200), 0],
+		["munroe", Vector3(3400, 650, -3500), 1],
+	]
+	for entry in unn_roster:
+		var cid: String = entry[0]
+		var off: Vector3 = entry[1]
+		var name_i: int = entry[2]
+		var def := ShipDefs.get_def(cid)
+		ShipBuilder.triangle_mesh(def)
+		var s := Ship.new()
+		s.setup(def, ShipDefs.ship_name(def, name_i), self)
+		add_child(s)
+		s.position = unn_origin + unn_fb * Vector3(off.x, off.y, -off.z)
+		s.prev_position = s.position
+		s.global_basis = unn_fb
+		s.velocity = unn_vel
+		s.ctl_face = Vector3.FORWARD
+		s.reset_physics_interpolation()
+		ships.append(s)
+	player.is_player = true
+	player.juice = true
+	player.target = ships[3]
+	for s in ships:
+		s.ai = ShipAI.new(s)
+		s.ai.commander = commanders[s.faction_id]
+
+
 ## Squadron k's slot offset: the fixed layout first, then rings further out
 ## for very large fleets.
 static func squadron_offset(k: int) -> Vector3:
@@ -240,6 +313,8 @@ func _physics_process(dt: float) -> void:
 	var pt := Prof.end(&"index", t0)
 	for c in commanders:
 		c.update(dt)
+	if tutorial != null:
+		tutorial.step(dt)
 	controller.control(dt)
 	pt = Prof.end(&"cmd", pt)
 	for s in ships:
@@ -589,6 +664,8 @@ func _credit(s: Ship, source: Ship) -> void:
 
 func _check_end() -> void:
 	if ended:
+		return
+	if tutorial != null and tutorial.demo_ai_active and not tutorial.completed:
 		return
 	# Fleets that drift out of range have effectively broken contact.
 	var sep_sq := commanders[0].own_center.distance_squared_to(commanders[1].own_center)

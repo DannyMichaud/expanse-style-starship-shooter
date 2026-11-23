@@ -179,7 +179,7 @@ func _observer_input(ev: InputEvent) -> void:
 func control(dt: float) -> void:
 	if ship == null:
 		return
-	zoom = Input.is_action_pressed("zoom") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	zoom = Input.is_action_pressed("zoom") and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode)
 	var roll := Input.get_action_strength("roll_right") - Input.get_action_strength("roll_left")
 	if roll != 0.0:
 		aim_basis = (aim_basis * Basis(Vector3.FORWARD, roll * 0.9 * dt)).orthonormalized()

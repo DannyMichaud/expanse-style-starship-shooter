@@ -18,8 +18,9 @@ func setup(p_battle: Node) -> void:
 	battle = p_battle
 	# Keeps running while the tree is paused so fuzzed input can unpause it.
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	battle.player_autopilot = Game.autotest_player_ai
-	battle.controller.test_mode = Game.autotest_fuzz
+	if not Game.tutorial:
+		battle.player_autopilot = Game.autotest_player_ai
+		battle.controller.test_mode = Game.autotest_fuzz
 	_shot_times = Game.autotest_shot_times.duplicate()
 	Prof.enabled = true
 	Prof.take()
@@ -37,7 +38,7 @@ func setup(p_battle: Node) -> void:
 ## Called by Battle at the end of every physics tick.
 func tick() -> void:
 	var t: float = battle.time
-	if battle.player != null and not battle.player_autopilot and not Game.autotest_fuzz:
+	if battle.player != null and not battle.player_autopilot and not Game.autotest_fuzz and not Game.tutorial:
 		_manual_inputs()
 	if battle.player != null and Game.autotest_kill_player >= 0.0 and t >= Game.autotest_kill_player and battle.player.alive:
 		battle.player.destroy("reactor", null)
