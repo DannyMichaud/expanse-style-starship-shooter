@@ -11,9 +11,13 @@ static var _palettes: Dictionary = {}
 # Reusable scratch buffers for zero-allocation immediate-mode CanvasItem drawing.
 static var _poly8 := PackedVector2Array()
 static var _poly9 := PackedVector2Array()
-static var _quad := PackedVector2Array()
-static var _stripe_poly := PackedVector2Array()
 static var _brackets := PackedVector2Array()
+static var _clip_a := PackedVector2Array()
+static var _clip_b := PackedVector2Array()
+static var _sp3 := PackedVector2Array()
+static var _sp4 := PackedVector2Array()
+static var _sp5 := PackedVector2Array()
+static var _sp6 := PackedVector2Array()
 
 
 # --- Palettes ----------------------------------------------------------------
@@ -564,25 +568,37 @@ static func draw_hazard_banner(ci: CanvasItem, r: Rect2, col: Color, phase := 0.
 	ci.draw_rect(Rect2(x1 - 3.0, y0, 3.0, h), col)
 
 
-static func _clip_poly_x(poly: Array[Vector2], bound: float, keep_greater: bool) -> Array[Vector2]:
-	var out: Array[Vector2] = []
-	var n: int = poly.size()
-	if n == 0:
-		return out
-	var prev: Vector2 = poly[n - 1]
+static func _ensure_clip_scratch() -> void:
+	if _clip_a.size() != 8:
+		_clip_a.resize(8)
+		_clip_b.resize(8)
+		_sp3.resize(3)
+		_sp4.resize(4)
+		_sp5.resize(5)
+		_sp6.resize(6)
+
+
+static func _clip_poly_x(src: PackedVector2Array, src_n: int, dst: PackedVector2Array, bound: float, keep_greater: bool) -> int:
+	if src_n <= 0:
+		return 0
+	var out_n: int = 0
+	var prev: Vector2 = src[src_n - 1]
 	var prev_in: bool = (prev.x >= bound) if keep_greater else (prev.x <= bound)
-	for i in n:
-		var cur: Vector2 = poly[i]
+	for i in src_n:
+		var cur: Vector2 = src[i]
 		var cur_in: bool = (cur.x >= bound) if keep_greater else (cur.x <= bound)
 		if cur_in != prev_in:
 			var dx: float = cur.x - prev.x
 			var t: float = (bound - prev.x) / dx if absf(dx) > 0.0001 else 0.0
-			out.append(Vector2(bound, lerpf(prev.y, cur.y, t)))
-		if cur_in:
-			out.append(cur)
+			if out_n < 8:
+				dst[out_n] = Vector2(bound, lerpf(prev.y, cur.y, t))
+				out_n += 1
+		if cur_in and out_n < 8:
+			dst[out_n] = cur
+			out_n += 1
 		prev = cur
 		prev_in = cur_in
-	return out
+	return out_n
 
 
 static func _draw_clipped_diag_stripe(ci: CanvasItem, top_a: float, top_b: float, x_min: float, x_max: float, y_top: float, y_bot: float, col: Color) -> void:
@@ -591,20 +607,21 @@ static func _draw_clipped_diag_stripe(ci: CanvasItem, top_a: float, top_b: float
 	var bot_b: float = top_b - h
 	if top_b <= x_min or bot_a >= x_max:
 		return
-	var poly: Array[Vector2] = [
-		Vector2(top_a, y_top),
-		Vector2(top_b, y_top),
-		Vector2(bot_b, y_bot),
-		Vector2(bot_a, y_bot),
-	]
-	poly = _clip_poly_x(poly, x_min, true)
-	poly = _clip_poly_x(poly, x_max, false)
-	if poly.size() < 3:
+	_ensure_clip_scratch()
+	_clip_a[0] = Vector2(top_a, y_top)
+	_clip_a[1] = Vector2(top_b, y_top)
+	_clip_a[2] = Vector2(bot_b, y_bot)
+	_clip_a[3] = Vector2(bot_a, y_bot)
+	var n1: int = _clip_poly_x(_clip_a, 4, _clip_b, x_min, true)
+	if n1 < 3:
 		return
-	_stripe_poly.resize(poly.size())
-	for i in poly.size():
-		_stripe_poly[i] = poly[i]
-	ci.draw_colored_polygon(_stripe_poly, col)
+	var n2: int = _clip_poly_x(_clip_b, n1, _clip_a, x_max, false)
+	if n2 < 3 or n2 > 6:
+		return
+	var poly: PackedVector2Array = _sp3 if n2 == 3 else (_sp4 if n2 == 4 else (_sp5 if n2 == 5 else _sp6))
+	for i in n2:
+		poly[i] = _clip_a[i]
+	ci.draw_colored_polygon(poly, col)
 
 
 ## Sleek military segmented bar with subtle top LED specular edge.

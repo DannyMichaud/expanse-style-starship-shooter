@@ -38,10 +38,12 @@ func setup(p_hud: Hud) -> void:
 	theme = CicTheme.make_ui_theme(_faction)
 
 	_dim = ColorRect.new()
-	_dim.color = Color(0.015, 0.014, 0.016, 0.60)
+	_dim.color = Color(0.015, 0.014, 0.016, 0.64)
 	_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_dim.visible = false
+	_dim.draw.connect(func():
+		CicTheme.draw_scanline_grid(_dim, Rect2(Vector2.ZERO, _dim.size), _pal, 0.045))
 	add_child(_dim)
 
 	_build_pause_panel()
@@ -118,7 +120,8 @@ func _apply_faction_theme(faction: String) -> void:
 	var text_dim: Color = _pal["text_dim"]
 	var callsign: String = String(_pal["callsign"])
 
-	_dim.color = Color(0.010, 0.018, 0.032, 0.62) if _faction == "UNN" else Color(0.020, 0.014, 0.012, 0.62)
+	_dim.color = Color(0.010, 0.018, 0.032, 0.66) if _faction == "UNN" else Color(0.020, 0.014, 0.012, 0.66)
+	_dim.queue_redraw()
 
 	var modal_sb: StyleBoxFlat = CicTheme.make_panel_style(_pal, true, true, 24)
 	modal_sb.content_margin_top = 40.0
