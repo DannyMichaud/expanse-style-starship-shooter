@@ -905,9 +905,30 @@ func _draw_ship_panel(pl: Ship) -> void:
 		_txt(Vector2(x + 220, y), "SET %.1f g" % ctl.throttle_g, 14, TEXT)
 	y += 20
 	_txt(Vector2(x, y), "JUICE %s" % ("ON" if pl.juice else "OFF"), 14, Color(0.5, 1.0, 0.8) if pl.juice else DIM)
-	_txt(Vector2(x + 110, y), "PDC %s" % ("OFFENSIVE" if pl.pdc_offensive else "DEFENSIVE"), 14, TEXT)
+	var pdc_txt := "PDC FULL AUTO"
+	var pdc_col := TEXT
+	match pl.pdc_mode:
+		Ship.PdcMode.NET_AUTO:
+			if pl.pdc_net_node != null:
+				var cl: PdcNetwork.Cluster = pl.pdc_net_node
+				var tag := "VIP" if cl.custom_vip != null else (cl.policy_short() if cl.cover_policy != "auto" else "")
+				pdc_txt = "PDC NET [%s]%s" % [PdcNetwork.short_name(cl.cmd_ship), ("·" + tag) if tag != "" else ""]
+				pdc_col = Color(0.45, 0.95, 0.78)
+			else:
+				pdc_txt = "PDC NET [LOCAL]"
+				pdc_col = Color(0.95, 0.78, 0.35)
+		Ship.PdcMode.FULL_AUTO:
+			pdc_txt = "PDC FULL AUTO"
+			pdc_col = TEXT
+		Ship.PdcMode.DEFENSIVE:
+			pdc_txt = "PDC DEF%s" % (" [NET]" if pl.pdc_net_node != null else "")
+			pdc_col = Color(0.55, 0.85, 1.0)
+		Ship.PdcMode.MANUAL:
+			pdc_txt = "PDC MANUAL"
+			pdc_col = Color(0.35, 0.95, 1.0)
+	_txt(Vector2(x + 86, y), pdc_txt, 13, pdc_col)
 	if pl == battle.player and battle.player_autopilot:
-		_txt(Vector2(x + 250, y), "AUTO", 14, Color(0.4, 0.9, 1.0))
+		_txt(Vector2(x + 266, y), "AUTO", 13, Color(0.4, 0.9, 1.0))
 	y += 22
 	_draw_sys_stat(x, y, "DRV", pl.module_eff("drive") * pl.thrust_left if pl.mod.drive.functional() else 0.0)
 	_draw_sys_stat(x + 64.0, y, "PWR", pl.power())

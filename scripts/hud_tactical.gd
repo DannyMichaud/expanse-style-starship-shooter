@@ -173,6 +173,38 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 				if tp != null:
 					ci.draw_line(p, tp, Color(c, 0.32), 1.0)
 
+	# 4b. Manual PDC lead diamond & clear-arc indicator.
+	if pl.pdc_mode == Ship.PdcMode.MANUAL and pl == battle.player and not battle.player_autopilot:
+		var pdc_lp := ctl.pdc_lead_point()
+		if pdc_lp != Vector3.INF:
+			var pp: Variant = hud._proj(cam, pdc_lp)
+			if pp != null and scr.grow(200.0).has_point(pp):
+				var p: Vector2 = pp
+				var snapped := pl.pdc_manual_snap
+				var c := Color(0.32, 0.96, 1.0)
+				var rad := 7.5 if snapped else 6.0
+				var pts := _pip_pts
+				pts[0] = Vector2(p.x, p.y - rad)
+				pts[1] = Vector2(p.x + rad, p.y)
+				pts[2] = Vector2(p.x, p.y + rad)
+				pts[3] = Vector2(p.x - rad, p.y)
+				if snapped:
+					ci.draw_colored_polygon(pts, Color(c, 0.32))
+				var poly := _pip_poly
+				poly[0] = pts[0]; poly[1] = pts[1]; poly[2] = pts[2]; poly[3] = pts[3]; poly[4] = pts[0]
+				ci.draw_polyline(poly, Color(0.75, 1.0, 1.0) if snapped else c, 1.7 if snapped else 1.3)
+				if snapped:
+					ci.draw_arc(p, 11.0, 0.0, TAU, 18, Color(c, 0.72), 1.2)
+				var tag := "PDC TORP" if (pl.pdc_manual_torp != null and pl.pdc_manual_torp.alive) else "PDC"
+				hud._txt_sh(p + Vector2(10.0, 4.0), tag, 10, c)
+		if ap != null and scr.grow(-40.0).has_point(aim_p):
+			var n_ok := pl.functional_pdc_count()
+			var col := Color(0.32, 0.96, 1.0, 0.94) if pl.pdc_manual_arcs > 0 else Color(0.95, 0.55, 0.3, 0.9)
+			var mtxt := "PDC MAN · %d/%d ARCS%s" % [pl.pdc_manual_arcs, n_ok, " · FIRE" if pl.pdc_manual_fire else ""]
+			var mw := float(mtxt.length()) * 6.2 + 12.0
+			ci.draw_rect(Rect2(aim_p.x - mw * 0.5, aim_p.y + 30.0, mw, 15.0), Color(0.01, 0.02, 0.03, 0.52))
+			hud._txt_sh_raw(Vector2(aim_p.x - mw * 0.5 + 6.0, aim_p.y + 41.0), mtxt, 10, col)
+
 	# 5. Prograde / retrograde velocity vectors + flip-and-burn guidance.
 	var flip_info := _compute_flip_info(pl, ctl)
 	_draw_velocity_vectors(hud, ci, cam, pl, ship_pos, nose_p, flip_info, pal, now)

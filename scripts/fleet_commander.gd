@@ -31,6 +31,7 @@ var faction_id: int
 var phase := "approach"
 var play := "phalanx"              # current neural-selected tactical play
 var tactics: FleetTactics
+var pdc_net: PdcNetwork
 var flagship: Ship = null
 var priority_target: Ship = null   # the fleet's primary focus target
 var targets: Array[Ship] = []      # focus targets, primary first
@@ -101,6 +102,7 @@ func _init(p_battle: Node, p_faction: String) -> void:
 	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
 	doctrine = DOCTRINE[faction]
 	tactics = FleetTactics.new(faction)
+	pdc_net = PdcNetwork.new(faction)
 	play = tactics.active_play
 	_salvo_timer = randf_range(8.0, 14.0)
 	_timer = 0.5 * faction_id   # the two fleets replan on different ticks
@@ -176,6 +178,10 @@ func update(dt: float) -> void:
 
 	_timer -= dt
 	if _timer > 0.0:
+		if pdc_net.clusters.is_empty():
+			var own_init := own_ships()
+			if not own_init.is_empty():
+				pdc_net.refresh(own_init, flagship, _own_rescue, battle.torpedoes)
 		return
 	_timer = 1.0
 	var own := own_ships()
@@ -217,6 +223,8 @@ func update(dt: float) -> void:
 			why = "crippled and falling back"
 			prev_flag.set_meta("withdrawn", true)
 		_announce("%s %s — %s takes command of the fleet" % [prev_flag.ship_name, why, flagship.ship_name])
+
+	pdc_net.refresh(own, flagship, _own_rescue, battle.torpedoes)
 
 	var new_phase := "approach" if dist > ENGAGE_RANGE else "engage"
 	var entered_engage := false

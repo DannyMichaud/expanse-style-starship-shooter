@@ -132,8 +132,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev.is_action_pressed("aim_target"):
 		_target_under_crosshair()
 	elif ev.is_action_pressed("pdc_mode"):
-		ship.pdc_offensive = not ship.pdc_offensive
-		battle.hud.flash("PDCs: %s" % ("DEFENSIVE + OFFENSIVE" if ship.pdc_offensive else "DEFENSIVE ONLY"))
+		_cycle_pdc_mode()
+	elif ev.is_action_pressed("pdc_vip"):
+		_command_pdc_vip()
 	elif ev.is_action_pressed("juice"):
 		ship.juice = not ship.juice
 		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
@@ -183,8 +184,10 @@ func control(dt: float) -> void:
 	if roll != 0.0:
 		aim_basis = (aim_basis * Basis(Vector3.FORWARD, roll * 0.9 * dt)).orthonormalized()
 	if not ship.alive or ship.derelict:
+		ship.pdc_manual_fire = false
 		return
 	if battle.player_autopilot:
+		ship.pdc_manual_fire = false
 		aim_basis = aim_basis.slerp(Basis.looking_at(ship.forward(), ship.global_basis.y), minf(1.0, dt * 2.0))
 		return
 	var aim := -aim_basis.z
@@ -207,12 +210,156 @@ func control(dt: float) -> void:
 			Pilot.burn_toward(ship, dv, throttle_g * G)
 			ship.ctl_up = aim_basis.y
 	# Weapons: turrets track the aim point (or the lead pip when near it).
-	var firing := Input.is_action_pressed("fire_railgun") and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode)
+	var mouse_ok := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mode
+	var firing := Input.is_action_pressed("fire_railgun") and mouse_ok
 	for r in ship.railguns:
 		var want := aim_assist(r)
 		r.cmd_dir = want
 		if firing and r.ready_to_fire() and r.aim_error(want) < (0.004 if r.kind == "turret" else 0.002):
 			r.fire(want)
+	if ship.pdc_mode == Ship.PdcMode.MANUAL:
+		_update_manual_pdc(mouse_ok)
+	else:
+		ship.pdc_manual_fire = false
+
+
+func _cycle_pdc_mode() -> void:
+	if ship == null or ship.is_out():
+		return
+	var next := (ship.pdc_mode + 1) % Ship.PDC_MODE_LABEL.size()
+	ship.set_pdc_mode(next)
+	var msg := ""
+	match next:
+		Ship.PdcMode.NET_AUTO:
+			if ship.pdc_net_node != null:
+				msg = "PDCs: NETWORKED AUTO — linked to %s (%s)" % [
+					ship.pdc_net_node.cmd_ship.ship_name,
+					PdcNetwork.POLICY_LABELS.get(ship.pdc_net_node.cover_policy, "AUTO DOCTRINE")]
+			else:
+				msg = "PDCs: NETWORKED AUTO — local fallback (no command datalink)"
+		Ship.PdcMode.FULL_AUTO:
+			msg = "PDCs: FULL AUTO — autonomous defense + close hull engagement"
+		Ship.PdcMode.DEFENSIVE:
+			msg = "PDCs: DEFENSIVE ONLY — anti-torpedo %s" % ("(networked)" if ship.pdc_net_node != null else "(local)")
+		Ship.PdcMode.MANUAL:
+			msg = "PDCs: MANUAL — aim with crosshair, fire with Z or LMB"
+	battle.hud.flash(msg)
+
+
+func _command_pdc_vip() -> void:
+	if ship == null or ship.is_out():
+		return
+	var cmd: FleetCommander = battle.commanders[ship.faction_id]
+	if cmd == null or cmd.pdc_net == null:
+		return
+	# Check for a friendly ship under the crosshair first.
+	var aim := -aim_basis.z
+	var best: Ship = null
+	var best_a := 0.16
+	var cam_p := camera.global_position if camera != null else ship.position
+	for s in battle.ships:
+		var sh: Ship = s
+		if sh.faction_id != ship.faction_id or sh.is_out():
+			continue
+		var rel := sh.position - cam_p
+		if rel.length_squared() < 1.0:
+			continue
+		var a := aim.angle_to(rel.normalized())
+		if a < best_a:
+			best_a = a
+			best = sh
+	if best != null and best != ship:
+		var msg := cmd.pdc_net.set_custom_vip(ship, best)
+		if msg != "":
+			battle.hud.flash(msg)
+		return
+	battle.hud.flash(cmd.pdc_net.cycle_cover_policy(ship, cmd.flagship))
+
+
+func _update_manual_pdc(mouse_ok: bool) -> void:
+	var aim := -aim_basis.z if not free_look else _locked_face
+	var cam_p := camera.global_position if camera != null else ship.position
+	ship.pdc_manual_dir = aim
+	ship.pdc_manual_torp = null
+	ship.pdc_manual_ship = null
+	ship.pdc_manual_snap = false
+	ship.pdc_manual_point = cam_p + aim * 3000.0
+	var fid := ship.faction_id
+	var spos := ship.position
+	var svel := ship.velocity
+	# 1. Check enemy torpedoes near crosshair (or near their PDC lead pip).
+	var best_t: Torpedo = null
+	var best_ang := 0.14
+	var best_lead := Vector3.ZERO
+	var max_r2 := (PDC.RANGE_TORP * 1.15) * (PDC.RANGE_TORP * 1.15)
+	for t in battle.torpedoes:
+		var tp: Torpedo = t
+		if not tp.alive or tp.faction_id == fid:
+			continue
+		var rel_s := tp.position - spos
+		if rel_s.length_squared() > max_r2:
+			continue
+		var lead := Ballistics.lead_dir(spos, svel, tp.position, tp.velocity, tp.accel_vec, PDC.MUZZLE)
+		var rel_c := tp.position - cam_p
+		var a_pos := aim.angle_to(rel_c.normalized()) if rel_c.length_squared() > 1.0 else PI
+		var a_lead := aim.angle_to(lead) if lead != Vector3.ZERO else PI
+		var ang := minf(a_pos, a_lead)
+		if ang < best_ang:
+			best_ang = ang
+			best_t = tp
+			best_lead = lead
+	if best_t != null:
+		ship.pdc_manual_torp = best_t
+		if best_lead != Vector3.ZERO:
+			var a_l := aim.angle_to(best_lead)
+			ship.pdc_manual_snap = a_l < 0.06
+			var rp := best_t.position - spos
+			var rv := best_t.velocity - svel
+			var tt := Ballistics.intercept_time(rp, rv, best_t.accel_vec, PDC.MUZZLE)
+			if tt >= 0.0 and ship.pdc_manual_snap:
+				ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, best_t.accel_vec, tt)
+	else:
+		# 2. Check locked target (within PDC hull range + margin).
+		var tgt := ship.target
+		if tgt != null and not tgt.is_out() and tgt.faction_id != fid:
+			var ap := tgt.aim_point()
+			var d2 := spos.distance_squared_to(ap)
+			if d2 < (PDC.RANGE_SHIP * 1.2) * (PDC.RANGE_SHIP * 1.2):
+				var lead := Ballistics.lead_dir(spos, svel, ap, tgt.velocity, tgt.accel, PDC.MUZZLE)
+				if lead != Vector3.ZERO and aim.angle_to(lead) < 0.07:
+					ship.pdc_manual_ship = tgt
+					ship.pdc_manual_snap = true
+					var rp := ap - spos
+					var rv := tgt.velocity - svel
+					var tt := Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
+					if tt >= 0.0:
+						ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, tgt.accel, tt)
+	var pdc_trigger := Input.is_action_pressed("fire_pdc") or Input.is_action_pressed("fire_railgun")
+	ship.pdc_manual_fire = pdc_trigger and mouse_ok
+
+
+## World-space PDC lead pip for HUD display in Manual PDC mode.
+func pdc_lead_point() -> Vector3:
+	if ship == null or ship.is_out():
+		return Vector3.INF
+	var spos := ship.position
+	var svel := ship.velocity
+	var tp := ship.pdc_manual_torp
+	if tp != null and tp.alive:
+		var rp := tp.position - spos
+		var rv := tp.velocity - svel
+		var tt := Ballistics.intercept_time(rp, rv, tp.accel_vec, PDC.MUZZLE)
+		if tt >= 0.0:
+			return spos + Ballistics.aim_offset(rp, rv, tp.accel_vec, tt)
+	var tgt := ship.target
+	if tgt != null and not tgt.is_out() and spos.distance_squared_to(tgt.position) < (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35):
+		var ap := tgt.aim_point()
+		var rp := ap - spos
+		var rv := tgt.velocity - svel
+		var tt := Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
+		if tt >= 0.0:
+			return spos + Ballistics.aim_offset(rp, rv, tgt.accel, tt)
+	return Vector3.INF
 
 
 ## Aim direction for a railgun: snaps to the target's lead solution when the

@@ -353,7 +353,8 @@ func update(dt: float) -> void:
 		_emcon_active = false
 	else:
 		_emcon_active = _should_hold_emcon(pos, tgt, otype)
-	ship.pdc_offensive = not _emcon_active
+	if not ship.is_player:
+		ship.set_pdc_mode(Ship.PdcMode.DEFENSIVE if _emcon_active else Ship.PdcMode.NET_AUTO)
 
 	# Advance evasion phases smoothly every tick; refresh neural evasion policy adaptively.
 	var t_flight := clampf(_shooter_dist / maxf(_shooter_muzzle, 8000.0), 0.8, 5.5) if _shooter != null else 3.0

@@ -196,8 +196,8 @@ func _fuzz_step(dt: float) -> void:
 			_fuzz_held.erase(a)
 			_send_action(a, false)
 	var actions := ["thrust", "flip_burn", "strafe_left", "strafe_right", "strafe_up", "strafe_down", "roll_left",
-		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "zoom", "launch_torpedo", "torpedo_salvo",
-		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "juice", "toggle_xray", "free_look", "pause",
+		"roll_right", "throttle_up", "throttle_down", "cut_throttle", "fire_railgun", "fire_pdc", "zoom", "launch_torpedo", "torpedo_salvo",
+		"cycle_target", "nearest_target", "aim_target", "pdc_mode", "pdc_vip", "juice", "toggle_xray", "free_look", "pause",
 		"help", "tactical", "fleet_autopilot", "cam_in", "cam_out", "observer_cam"]
 	var a: String = actions[randi() % actions.size()]
 	if a == "pause" and randf() < 0.7:

@@ -23,7 +23,9 @@ const SECTIONS := [
 		["Space", "Launch torpedo at target"],
 		["G", "Torpedo salvo — a bird from every tube"],
 		["T / Y / MMB", "Cycle target / nearest enemy / under crosshair"],
-		["V", "PDC mode (defensive / also engage ships < 3.5 km)"],
+		["V", "PDC mode (Net Auto / Full Auto / Defensive / Manual)"],
+		["Z / LMB", "Manual PDC fire (Z in Manual; LMB also fires in Manual)"],
+		["H", "PDC network: set crosshair friendly as VIP, or cycle cover policy"],
 	]],
 	["INFO", [
 		["Tab", "X-ray damage view"],

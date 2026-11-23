@@ -136,6 +136,8 @@ func _setup_input() -> void:
 	_key("nearest_target", KEY_Y)
 	_mouse("aim_target", MOUSE_BUTTON_MIDDLE)
 	_key("pdc_mode", KEY_V)
+	_key("fire_pdc", KEY_Z)
+	_key("pdc_vip", KEY_H)
 	_key("juice", KEY_J)
 	_key("brace_crew", KEY_B)
 	_key("toggle_xray", KEY_TAB)

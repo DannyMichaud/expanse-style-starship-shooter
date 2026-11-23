@@ -12,6 +12,7 @@ const RANGE_TORP := 6000.0
 const RANGE_TORP_ACQ_SQ := (6000.0 * 1.3) * (6000.0 * 1.3)
 const RANGE_SHIP := 3500.0
 const ALIGN_COS := 0.99955       # cos(0.03 rad)
+const ALIGN_COS_MANUAL := 0.996  # ~5 deg tolerance for responsive manual fire
 const PEN := 120.0              # 40 mm tungsten AP: through escort and frigate armor
 const DMG := 9.0
 const SPREAD := 0.0022
@@ -39,6 +40,8 @@ var _parked := false             # no target, at rest, flash dark: update_all on
 var _last_posed := Vector3.ZERO
 var _flash_rng := 1
 var _tech_spread := 1.0
+var _claimed_uid := -1
+var _claimed_cluster: PdcNetwork.Cluster = null
 
 static var _flash_mat: Material
 
@@ -73,10 +76,33 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 ## The mount goes with a section torn off its ship: it falls silent, and
 ## its turret node (returned) rides on with the wreckage.
 func detach() -> Node3D:
+	release_network_claim()
+	target_torp = null
+	target_ship = null
 	firing = false
 	_flash.visible = false
 	_flash_on = false
 	return _rig.yaw
+
+
+func release_network_claim() -> void:
+	if _claimed_uid >= 0 and _claimed_cluster != null:
+		_claimed_cluster.release(_claimed_uid)
+	_claimed_uid = -1
+	_claimed_cluster = null
+
+
+func _set_torp_target(t: Torpedo, use_net: bool) -> void:
+	target_torp = t
+	var new_uid := t.uid if (t != null and use_net and ship.pdc_net_node != null) else -1
+	var new_cl: PdcNetwork.Cluster = ship.pdc_net_node if new_uid >= 0 else null
+	if _claimed_uid != new_uid or _claimed_cluster != new_cl:
+		if _claimed_uid >= 0 and _claimed_cluster != null:
+			_claimed_cluster.release(_claimed_uid)
+		_claimed_uid = new_uid
+		_claimed_cluster = new_cl
+		if _claimed_uid >= 0 and _claimed_cluster != null:
+			_claimed_cluster.claim(_claimed_uid)
 
 
 func set_lod_near(near: bool) -> void:
@@ -97,13 +123,16 @@ static func update_all(mounts: Array[PDC], dt: float, gb := Basis.IDENTITY, pos 
 		return
 	var sh := mounts[0].ship
 	var out := sh.is_out()
-	var no_targets := sh.threats.is_empty() and (not sh.pdc_offensive or sh.close_enemies.is_empty())
+	var manual := sh.pdc_mode == Ship.PdcMode.MANUAL and not out
+	if manual:
+		sh.pdc_manual_arcs = 0
+	var no_targets := not manual and sh.threats.is_empty() and (not sh.pdc_offensive or sh.close_enemies.is_empty())
 	var xf := Transform3D.IDENTITY
 	var inv := Basis.IDENTITY
 	var have_xf := false
-	var all_idle := true
+	var all_idle := not manual
 	for p in mounts:
-		if p._parked and not out and p.module.functional():
+		if not manual and p._parked and not out and p.module.functional():
 			var r := p._retarget - dt
 			if r > 0.0:
 				p._retarget = r
@@ -133,7 +162,10 @@ static func update_all(mounts: Array[PDC], dt: float, gb := Basis.IDENTITY, pos 
 
 ## `xf` is the ship's global transform and `inv` its basis' inverse.
 func update(dt: float, xf: Transform3D, inv: Basis) -> void:
-	_update_gun(dt, xf, inv)
+	if ship.pdc_mode == Ship.PdcMode.MANUAL:
+		_update_manual(dt, xf, inv)
+	else:
+		_update_gun(dt, xf, inv)
 	# Flickering muzzle flash while the mount is firing (the node is only
 	# touched when that changes: most mounts sit idle most ticks).
 	if ship.lod_near:
@@ -151,13 +183,81 @@ func update(dt: float, xf: Transform3D, inv: Basis) -> void:
 	elif _flash_on:
 		_flash_on = false
 		_flash.visible = false
-	_parked = target_torp == null and target_ship == null and aim_local == _stow and not _flash_on
+	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow and not _flash_on
+
+
+func _update_manual(dt: float, xf: Transform3D, inv: Basis) -> void:
+	firing = false
+	if _claimed_uid >= 0:
+		release_network_claim()
+	target_torp = null
+	target_ship = null
+	if not module.functional() or ship.is_out():
+		return
+	var mp := xf * _rig.muzzle_local(aim_local)
+	var sh_vel := ship.velocity
+	var aim_torp: Torpedo = ship.pdc_manual_torp if (ship.pdc_manual_torp != null and ship.pdc_manual_torp.alive) else null
+	var aim_ship: Ship = ship.pdc_manual_ship if (aim_torp == null and ship.pdc_manual_ship != null and not ship.pdc_manual_ship.is_out()) else null
+	var want := Vector3.ZERO
+	var dist := 3000.0
+	if aim_torp != null and ship.pdc_manual_snap:
+		want = Ballistics.lead_dir(mp, sh_vel, aim_torp.position, aim_torp.velocity, aim_torp.accel_vec, MUZZLE)
+		dist = mp.distance_to(aim_torp.position)
+	elif aim_ship != null and ship.pdc_manual_snap:
+		var ap := aim_ship.aim_point()
+		want = Ballistics.lead_dir(mp, sh_vel, ap, aim_ship.velocity, aim_ship.accel, MUZZLE)
+		dist = mp.distance_to(ap)
+	if want == Vector3.ZERO:
+		var rel := ship.pdc_manual_point - mp
+		var d := rel.length()
+		if d > 1.0:
+			want = rel / d
+			dist = d
+		else:
+			want = ship.pdc_manual_dir
+	var want_local := inv * want
+	var in_cone := want_local.dot(normal) >= ARC_COS
+	var desired := Ballistics.clamp_to_cone(want_local, normal, ARC_COS)
+	var eff := module.efficiency()
+	if aim_local != desired:
+		aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * eff * dt)
+		if ship.lod_near and (ship.is_player or aim_local == _stow or aim_local.dot(_last_posed) < 0.999975):
+			_last_posed = aim_local
+			_rig.pose(aim_local)
+	_cd -= dt
+	var reach := minf(dist, RANGE_TORP)
+	if in_cone and ammo > 0 and _rig.line_clear(ship, desired, reach):
+		ship.pdc_manual_arcs += 1
+	if not ship.pdc_manual_fire or ammo <= 0 or not in_cone:
+		_cd = maxf(_cd, 0.0)
+		return
+	var wd := xf.basis * aim_local
+	if wd.dot(want) < ALIGN_COS_MANUAL:
+		_cd = maxf(_cd, 0.0)
+		return
+	if _cd <= 0.0 and not _rig.line_clear(ship, aim_local, reach):
+		_cd = maxf(_cd, 0.0)
+		return
+	firing = true
+	ship.reveal(Ship.REVEAL_PDC)
+	if _cd <= 0.0:
+		var spread := SPREAD * _tech_spread * (2.0 - eff) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
+		var projs: ProjectileManager = ship.battle.projectiles
+		while _cd <= 0.0 and ammo > 0:
+			_cd += INTERVAL
+			ammo -= 1
+			var d := Ballistics.perturb(wd, spread)
+			projs.spawn_pdc(mp + d * 2.0, sh_vel + d * MUZZLE, ship, aim_torp)
 
 
 func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 	firing = false
 	if not module.functional() or ship.is_out():
+		if _claimed_uid >= 0:
+			release_network_claim()
 		return
+	if target_torp != null and not target_torp.alive:
+		_set_torp_target(null, false)
 	_retarget -= dt
 	if _retarget <= 0.0:
 		_retarget = 0.15 + randf() * 0.1
@@ -211,8 +311,10 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 		_retarget = minf(_retarget, 0.05)
 		_masked_id = (target_torp if has_torp else target_ship).get_instance_id()
 		_masked_until = ship.battle.time + MASK_MEMORY
-		if has_torp and ship.pdc_assign.has(target_torp):
-			ship.pdc_assign[target_torp] = maxi(0, ship.pdc_assign[target_torp] - 1)
+		if has_torp:
+			if ship.pdc_assign.has(target_torp):
+				ship.pdc_assign[target_torp] = maxi(0, ship.pdc_assign[target_torp] - 1)
+			release_network_claim()
 		return
 	firing = true
 	ship.reveal(Ship.REVEAL_PDC)
@@ -227,29 +329,35 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis) -> void:
 
 
 func _choose_target(xf: Transform3D, inv: Basis) -> void:
-	target_torp = null
 	target_ship = null
 	var has_threats := not ship.threats.is_empty()
 	var has_close := ship.pdc_offensive and not ship.close_enemies.is_empty()
 	if not has_threats and not has_close:
+		_set_torp_target(null, false)
 		return
+	var use_net := ship.pdc_network_active()
 	var mp := xf * mount_pos
 	var skip0 := _masked_id if ship.battle.time < _masked_until else 0
 	var skip1 := 0
-	# The most urgent torpedo (discounted by the mounts already on it) this
+	# The most urgent torpedo (discounted by the mounts already on it — across
+	# the local command cluster when networked, or per-ship in Full Auto) this
 	# mount can actually shoot: its line of fire toward the torpedo, and
 	# toward the lead point the burst goes to, must clear our own hull. If
 	# the best one's lead line is masked, the runner-up gets one chance.
 	if has_threats:
+		var chosen: Torpedo = null
 		for attempt in 2:
-			var t := _best_torp(mp, inv, skip0, skip1)
+			var t := _best_torp(mp, inv, skip0, skip1, use_net)
 			if t == null or _lead_clear(mp, inv, t):
-				target_torp = t
+				chosen = t
 				break
 			skip1 = t.get_instance_id()
-		if target_torp != null:
-			ship.pdc_assign[target_torp] = ship.pdc_assign.get(target_torp, 0) + 1
+		_set_torp_target(chosen, use_net)
+		if chosen != null:
+			ship.pdc_assign[chosen] = ship.pdc_assign.get(chosen, 0) + 1
 			return
+	else:
+		_set_torp_target(null, false)
 	if not has_close:
 		return
 	var best_d := RANGE_SHIP
@@ -275,11 +383,14 @@ func _choose_target(xf: Transform3D, inv: Basis) -> void:
 
 ## Best-scored live threat in range and arc with a clear line toward it,
 ## passing over instance ids `skip0`/`skip1`.
-func _best_torp(mp: Vector3, inv: Basis, skip0: int, skip1: int) -> Torpedo:
+func _best_torp(mp: Vector3, inv: Basis, skip0: int, skip1: int, use_net: bool) -> Torpedo:
 	var best: Torpedo = null
 	var best_score := INF
 	var assign := ship.pdc_assign
 	var has_assign := not assign.is_empty()
+	var cl: PdcNetwork.Cluster = ship.pdc_net_node if use_net else null
+	var penalty := cl.spread_penalty if cl != null else 1.5
+	var self_uid := _claimed_uid if cl != null and cl == _claimed_cluster else -1
 	for th in ship.threats:
 		var base_pri: float = th[0]
 		if base_pri >= best_score:
@@ -295,8 +406,14 @@ func _best_torp(mp: Vector3, inv: Basis, skip0: int, skip1: int) -> Torpedo:
 		var d2 := rel.length_squared()
 		if d2 > RANGE_TORP_ACQ_SQ:
 			continue
-		var n := int(assign.get(t, 0)) if has_assign else 0
-		var score: float = base_pri + n * 1.5
+		var n := 0
+		if cl != null:
+			n = cl.assigned(t.uid)
+			if t.uid == self_uid and n > 0:
+				n -= 1
+		elif has_assign:
+			n = int(assign.get(t, 0))
+		var score: float = base_pri + n * penalty
 		if score >= best_score:
 			continue
 		var d := sqrt(d2)

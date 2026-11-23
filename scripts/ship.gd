@@ -96,7 +96,18 @@ var torpedoes_max := 0
 var torpedoes_left := 0
 var torp_queue: Array = []       # [{"target": Ship, "at": float}]
 var target: Ship = null
+enum PdcMode { NET_AUTO, FULL_AUTO, DEFENSIVE, MANUAL }
+const PDC_MODE_LABEL := ["NET AUTO", "FULL AUTO", "DEFENSIVE", "MANUAL"]
+var pdc_mode: int = PdcMode.NET_AUTO
 var pdc_offensive := true
+var pdc_net_node: PdcNetwork.Cluster = null
+var pdc_manual_point := Vector3.ZERO
+var pdc_manual_dir := Vector3.FORWARD
+var pdc_manual_fire := false
+var pdc_manual_snap := false
+var pdc_manual_torp: Torpedo = null
+var pdc_manual_ship: Ship = null
+var pdc_manual_arcs := 0
 
 # --- Status
 var alive := true
@@ -510,6 +521,33 @@ func functional_pdc_count() -> int:
 	return n
 
 
+func pdc_network_active() -> bool:
+	return (pdc_mode == PdcMode.NET_AUTO or pdc_mode == PdcMode.DEFENSIVE) and pdc_net_node != null
+
+
+func set_pdc_mode(mode: int) -> void:
+	var next := clampi(mode, PdcMode.NET_AUTO, PdcMode.MANUAL)
+	if next == pdc_mode:
+		return
+	pdc_mode = next
+	pdc_offensive = (pdc_mode == PdcMode.NET_AUTO or pdc_mode == PdcMode.FULL_AUTO)
+	if pdc_mode == PdcMode.MANUAL or pdc_mode == PdcMode.FULL_AUTO:
+		release_pdc_claims()
+	if pdc_mode != PdcMode.MANUAL:
+		pdc_manual_fire = false
+		pdc_manual_snap = false
+		pdc_manual_torp = null
+		pdc_manual_ship = null
+		pdc_manual_arcs = 0
+	_pdcs_idle = false
+	_threat_timer = 0.0
+
+
+func release_pdc_claims() -> void:
+	for p in pdcs:
+		p.release_network_claim()
+
+
 ## Where this ship's PDCs rake `target` (world): one weak point for every
 ## mount, so their fire concentrates, re-picked every PDC_AIM_HOLD s or as
 ## soon as what's there is knocked out.
@@ -679,7 +717,7 @@ func _update_weapons(dt: float, gb: Basis, pos: Vector3) -> void:
 	if not _rails_idle and not railguns.is_empty():
 		Railgun.update_all(railguns, dt, gb)
 	if not pdcs.is_empty():
-		if not _pdcs_idle or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
+		if not _pdcs_idle or pdc_mode == PdcMode.MANUAL or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
 			PDC.update_all(pdcs, dt, gb, pos, true)
 	for i in tube_cd.size():
 		var cd := tube_cd[i]
@@ -717,6 +755,7 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 		pdc_assign.clear()
 	incoming = 0
 	var fid := faction_id
+	var use_net := pdc_network_active()
 	var torps: Array = battle.torpedoes
 	if not torps.is_empty():
 		for t in torps:
@@ -733,13 +772,9 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 			var d := sqrt(d2)
 			if aimed:
 				incoming += 1
-			var rv := tp.velocity - vel
-			var closing := -rv.dot(rel) / maxf(d, 1.0)
-			if closing < 0.0 and not aimed:
-				continue
-			var tgo := d / maxf(closing, 100.0)
-			var pri := tgo * (1.0 if aimed else 1.8)
-			threats.append([pri, tp])
+			var pri := PdcNetwork.score_threat(self, tp, pos, vel, rel, d, use_net)
+			if pri < INF:
+				threats.append([pri, tp])
 		if threats.size() > 1:
 			threats.sort_custom(_cmp_threat)
 	# Offensive PDC candidates until the next scan: the PDCs' own range test
@@ -855,6 +890,9 @@ func _can_fight(fixers: bool) -> bool:
 
 func _put_out_of_action(reason: String, text: String) -> void:
 	derelict = true
+	release_pdc_claims()
+	pdc_net_node = null
+	pdc_manual_fire = false
 	_log(text, 3)
 	battle.on_ship_out(self, last_attacker if is_instance_valid(last_attacker) else null, reason)
 
@@ -1016,6 +1054,9 @@ func destroy(kind: String, source: Ship) -> void:
 	if not alive:
 		return
 	alive = false
+	release_pdc_claims()
+	pdc_net_node = null
+	pdc_manual_fire = false
 	if crew_sys != null:
 		crew_sys.on_destroy(kind)
 	else:
