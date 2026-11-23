@@ -200,7 +200,7 @@ func _fuzz_step(dt: float) -> void:
 		"roll_right", "throttle_up", "throttle_down", "throttle_preset_1", "throttle_preset_2", "throttle_preset_3",
 		"throttle_preset_4", "cruise_burn", "evasive_jink", "cut_throttle", "fire_railgun", "fire_pdc", "zoom",
 		"launch_torpedo", "torpedo_salvo", "torpedo_salvo_size", "cycle_target", "nearest_target", "threat_target",
-		"aim_target", "cycle_subsystem", "pdc_mode", "pdc_vip", "juice", "brace_crew", "toggle_xray", "free_look",
+		"aim_target", "cycle_subsystem", "rail_mode", "pdc_mode", "pdc_vip", "juice", "brace_crew", "toggle_xray", "free_look",
 		"pause", "help", "tactical", "fleet_autopilot", "cam_in", "cam_out", "observer_cam"]
 	var a: String = actions[randi() % actions.size()]
 	if a == "pause" and randf() < 0.7:

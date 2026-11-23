@@ -6,13 +6,22 @@ extends RefCounted
 ## All hot-path state lives in preallocated dictionaries/packed arrays so
 ## `update()` performs zero per-frame heap allocations.
 
-const SUBSYSTEMS: PackedStringArray = ["auto", "reactor", "drive", "weapons", "cic"]
+enum RailMode { ASSIST, AUTO_TRACK, MANUAL }
+const RAIL_MODE_LABELS: PackedStringArray = ["ASSIST", "AUTO-TRACK", "MANUAL"]
+const RAIL_MODE_SHORT: PackedStringArray = ["AST", "TRK", "MAN"]
+
+const SUBSYSTEMS: PackedStringArray = ["auto", "reactor", "drive", "weapons", "cic", "bow", "midship", "aft", "joints"]
 const SUBSYSTEM_LABELS: Dictionary = {
 	"auto": "AUTO",
 	"reactor": "REACTOR",
 	"drive": "DRIVE",
 	"weapons": "WEAPONS",
 	"cic": "CIC",
+	"bow": "BOW",
+	"midship": "MIDSHIP",
+	"aft": "AFT",
+	"joints": "JOINTS",
+	"custom": "PINNED",
 }
 const SUBSYSTEM_HINTS: Dictionary = {
 	"auto": "center mass / weak points",
@@ -20,6 +29,11 @@ const SUBSYSTEM_HINTS: Dictionary = {
 	"drive": "main propulsion",
 	"weapons": "railguns, magazines & PDCs",
 	"cic": "command & sensors",
+	"bow": "forward prow & keel",
+	"midship": "central hull section",
+	"aft": "rear engineering block",
+	"joints": "weakest structural seam",
+	"custom": "pinned 3D hull point",
 }
 
 const SALVO_PRESETS: PackedInt32Array = [2, 4, 0]   # 0 = MAX (all tubes, min 2)
@@ -33,6 +47,7 @@ const RAIL_SNAP_TURRET := 0.05
 const SENSOR_SUBSYS_MIN := 0.35
 const RAD_TO_DEG := 57.29577951308232
 
+var rail_mode: int = RailMode.ASSIST
 var salvo_mode: int = 2   # default to MAX tubes
 var rail_armed: bool = false
 var _trigger_buffer: float = 0.0
@@ -57,6 +72,9 @@ var _threat_eta: Dictionary = {}
 func _init() -> void:
 	status = {
 		# Railguns
+		"rail_mode": RailMode.ASSIST,
+		"rail_mode_label": "ASSIST",
+		"rail_mode_short": "AST",
 		"rail_status": "OFFLINE",
 		"rail_block_reason": "",
 		"rail_blocked": false,
@@ -126,12 +144,14 @@ func _init() -> void:
 		"subsys_hp_frac": -1.0,
 		"subsys_active": false,
 		"subsys_world_pos": Vector3.INF,
+		"subsys_local_pos": Vector3.INF,
 		"subsys_module": null,
 		"sensors_degraded": false,
 	}
 
 
 func reset() -> void:
+	rail_mode = RailMode.ASSIST
 	salvo_mode = 2
 	rail_armed = false
 	_trigger_buffer = 0.0
@@ -168,6 +188,9 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 		return true
 	if ship.is_out():
 		return false
+	if InputMap.has_action("rail_mode") and ev.is_action_pressed("rail_mode"):
+		cycle_rail_mode(ship, hud)
+		return true
 	if InputMap.has_action("cycle_subsystem") and ev.is_action_pressed("cycle_subsystem"):
 		cycle_subsystem(ship, hud)
 		return true
@@ -209,12 +232,13 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	var sq: float = ship.sensor_quality()
 	var degraded: bool = sq <= SENSOR_SUBSYS_MIN
 	var sub_id: String = ship.target_subsystem
-	var sub_mod: ShipModule = tgt.subsystem_module(sub_id) if (has_tgt and sub_id != "auto" and not degraded) else null
+	var is_optical_area: bool = sub_id == "bow" or sub_id == "midship" or sub_id == "aft" or sub_id == "custom"
+	var sub_mod: ShipModule = tgt.subsystem_module(sub_id) if (has_tgt and sub_id != "auto" and not is_optical_area and sub_id != "joints" and not degraded) else null
 	var aim_pt: Vector3 = Vector3.ZERO
 	var tgt_dist: float = 0.0
 	var closing: float = 0.0
 	if has_tgt:
-		aim_pt = (tgt.position + tgt.global_basis * sub_mod.aabb.get_center()) if sub_mod != null else tgt.aim_point()
+		aim_pt = target_aim_point(ship, tgt)
 		var rel: Vector3 = tgt.position - ship.position
 		tgt_dist = rel.length()
 		if tgt_dist > 1.0:
@@ -271,9 +295,18 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 				var off_len2: float = off.length_squared()
 				if off_len2 > 1e-8:
 					var ldir: Vector3 = off / sqrt(off_len2)
-					if base_aim.angle_to(ldir) < RAIL_SNAP_TURRET:
-						want = ldir
-						snapped = true
+					if rail_mode == RailMode.AUTO_TRACK:
+						if r.kind == "turret":
+							want = ldir
+							snapped = true
+						elif base_aim.angle_to(ldir) < RAIL_SNAP_TURRET:
+							want = ldir
+							snapped = true
+					elif rail_mode == RailMode.ASSIST:
+						if base_aim.angle_to(ldir) < RAIL_SNAP_TURRET:
+							want = ldir
+							snapped = true
+					# RailMode.MANUAL: zero snap assist — guns aim strictly along crosshair!
 
 		if not autopilot:
 			r.cmd_dir = want
@@ -437,6 +470,9 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 			net_pol = net_cl.policy_short()
 
 	# 5. Write preallocated status dictionary in-place.
+	status["rail_mode"] = rail_mode
+	status["rail_mode_label"] = RAIL_MODE_LABELS[rail_mode]
+	status["rail_mode_short"] = RAIL_MODE_SHORT[rail_mode]
 	status["rail_status"] = rail_status_str
 	status["rail_block_reason"] = rail_block_str
 	status["rail_blocked"] = rail_blocked
@@ -482,8 +518,8 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	status["pdc_net_policy"] = net_pol
 
 	status["subsys_id"] = sub_id
-	status["subsys_label"] = SUBSYSTEM_LABELS.get(sub_id, "AUTO")
-	status["subsys_active"] = sub_id != "auto" and not degraded and sub_mod != null
+	status["subsys_label"] = ship.target_aim_label if (sub_id == "custom" and not ship.target_aim_label.is_empty()) else SUBSYSTEM_LABELS.get(sub_id, "AUTO")
+	status["subsys_active"] = sub_id != "auto" and ((is_optical_area and sq > 0.05) or (not degraded and (sub_mod != null or sub_id == "joints")))
 	status["sensors_degraded"] = degraded
 
 	status["has_target"] = has_tgt
@@ -496,19 +532,21 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 
 # --- Railgun & Manual PDC Aim Helpers ----------------------------------------
 
-## World-space aim point on `tgt` honoring `ship.target_subsystem` when sensors allow.
+## World-space aim point on `tgt` honoring `ship.target_subsystem` & pinned areas.
 static func target_aim_point(ship: Ship, tgt: Ship) -> Vector3:
 	if tgt == null:
 		return Vector3.ZERO
 	if ship == null or ship.target_subsystem == "auto":
 		return tgt.aim_point()
-	return tgt.aim_point_for(ship.target_subsystem, ship.sensor_quality())
+	return tgt.aim_point_for(ship.target_subsystem, ship.sensor_quality(), ship.target_aim_local, ship.target_has_custom_aim)
 
 
-## Aim direction for a railgun: snaps to the target's lead solution (including
-## selected subsystem) when player aim is within the snap cone.
+## Aim direction for a railgun: honors RailMode (MANUAL = strict crosshair,
+## AUTO_TRACK = turrets track target lead continuously, ASSIST = snap cone).
 func aim_assist(r: Railgun, ctl: PlayerController, ship: Ship) -> Vector3:
 	var aim: Vector3 = _player_aim_dir(ctl, ship)
+	if rail_mode == RailMode.MANUAL:
+		return aim
 	var t: Ship = ship.target
 	if t == null or t.is_out():
 		return aim
@@ -516,6 +554,8 @@ func aim_assist(r: Railgun, ctl: PlayerController, ship: Ship) -> Vector3:
 	var lead: Vector3 = Ballistics.lead_dir(r.muzzle_world(), ship.velocity, ap, t.velocity, t.accel, r.muzzle_speed)
 	if lead == Vector3.ZERO:
 		return aim
+	if rail_mode == RailMode.AUTO_TRACK and r.kind == "turret":
+		return lead
 	if aim.angle_to(lead) < RAIL_SNAP_TURRET:
 		return lead
 	return aim
@@ -624,13 +664,32 @@ func pdc_lead_point(ship: Ship) -> Vector3:
 	return Vector3.INF
 
 
-# --- Subsystem Priority Targeting --------------------------------------------
+# --- Railgun Aim Mode & Area / Subsystem Priority Targeting ------------------
+
+func cycle_rail_mode(ship: Ship, hud: Hud) -> int:
+	rail_mode = (rail_mode + 1) % RAIL_MODE_LABELS.size()
+	status["rail_mode"] = rail_mode
+	status["rail_mode_label"] = RAIL_MODE_LABELS[rail_mode]
+	status["rail_mode_short"] = RAIL_MODE_SHORT[rail_mode]
+	if hud != null:
+		match rail_mode:
+			RailMode.ASSIST:
+				hud.flash("Railguns: ASSIST — crosshair aim with lead-pip snap")
+			RailMode.AUTO_TRACK:
+				hud.flash("Railguns: AUTO-TRACK — turrets continuously track target area")
+			RailMode.MANUAL:
+				hud.flash("Railguns: MANUAL — zero aim-assist, fires strictly at crosshair")
+	_play_ui_sfx(ship, "ui_toggle", true)
+	return rail_mode
+
 
 func cycle_subsystem(ship: Ship, hud: Hud) -> String:
 	if ship == null or ship.is_out():
 		return "auto"
+	ship.target_has_custom_aim = false
+	ship.target_aim_label = ""
 	var cur_idx: int = SUBSYSTEMS.find(ship.target_subsystem)
-	var next_idx: int = (cur_idx + 1) % SUBSYSTEMS.size()
+	var next_idx: int = 0 if cur_idx < 0 else (cur_idx + 1) % SUBSYSTEMS.size()
 	var next_id: String = SUBSYSTEMS[next_idx]
 	ship.target_subsystem = next_id
 	status["subsys_id"] = next_id
@@ -638,10 +697,64 @@ func cycle_subsystem(ship: Ship, hud: Hud) -> String:
 	if hud != null:
 		var label: String = SUBSYSTEM_LABELS.get(next_id, "AUTO")
 		var hint: String = SUBSYSTEM_HINTS.get(next_id, "")
-		var deg: String = " [SENSORS DEGRADED]" if (next_id != "auto" and ship.sensor_quality() <= SENSOR_SUBSYS_MIN) else ""
-		hud.flash("Target priority: %s (%s)%s" % [label, hint, deg])
+		var is_opt: bool = next_id == "bow" or next_id == "midship" or next_id == "aft"
+		var deg: String = " [SENSORS DEGRADED]" if (next_id != "auto" and not is_opt and ship.sensor_quality() <= SENSOR_SUBSYS_MIN) else ""
+		hud.flash("Target area: %s (%s)%s" % [label, hint, deg])
 	_play_ui_sfx(ship, "ui_toggle", true)
 	return next_id
+
+
+## Pins autotargeting to the exact 3D hull point under the player's crosshair on `tgt`.
+func pin_hull_area(ctl: PlayerController, ship: Ship, tgt: Ship, hud: Hud) -> bool:
+	if ship == null or tgt == null or tgt.is_out() or tgt.hull_boxes.is_empty():
+		return false
+	var aim: Vector3 = -ctl.aim_basis.z if ctl != null else ship.forward()
+	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.position
+	var inv: Transform3D = tgt.global_transform.affine_inverse()
+	var la: Vector3 = inv * cam_p
+	var ld: Vector3 = (inv.basis * aim).normalized()
+	var best_t: float = INF
+	var hit_local: Vector3 = Vector3.INF
+	for b in tgt.hull_boxes:
+		var r: Vector2 = Ship.ray_aabb(la, ld, b)
+		if r.x >= 0.0 and r.x < best_t:
+			best_t = r.x
+			hit_local = la + ld * r.x
+	if hit_local == Vector3.INF:
+		# Grazing shot at long range: project closest point on ray onto hull surface.
+		var to_c: Vector3 = tgt.hull_bounds.get_center() - la
+		var proj_t: float = maxf(0.0, to_c.dot(ld))
+		var near_pt: Vector3 = la + ld * proj_t
+		var surf: Array = tgt.surface_point(near_pt)
+		hit_local = surf[0]
+	# Name the pinned spot by nearest module if close, else hull zone (BOW/MID/AFT + side).
+	var label: String = ""
+	var best_md2: float = 16.0 * 16.0
+	for m in tgt.modules:
+		var md2: float = hit_local.distance_squared_to(m.aabb.get_center())
+		if md2 < best_md2:
+			best_md2 = md2
+			label = m.display_name.to_upper()
+	if label.is_empty():
+		var bz: float = tgt.hull_bounds.size.z
+		var z_norm: float = (hit_local.z - tgt.hull_bounds.get_center().z) / maxf(bz * 0.5, 1.0)
+		var fore_aft: String = "BOW" if z_norm < -0.3 else ("AFT" if z_norm > 0.3 else "MID")
+		var side: String = ""
+		if absf(hit_local.x) > tgt.hull_bounds.size.x * 0.22:
+			side = " STBD" if hit_local.x > 0.0 else " PORT"
+		elif absf(hit_local.y) > tgt.hull_bounds.size.y * 0.22:
+			side = " DORSAL" if hit_local.y > 0.0 else " VENTRAL"
+		label = fore_aft + side
+	if label.length() > 12:
+		label = label.left(12).strip_edges()
+	ship.target_subsystem = "custom"
+	ship.target_aim_local = hit_local
+	ship.target_has_custom_aim = true
+	ship.target_aim_label = label
+	_play_ui_sfx(ship, "ui_lock", true)
+	if hud != null:
+		hud.flash("AIM PINNED: %s on %s (U to clear/cycle)" % [label, tgt.ship_name])
+	return true
 
 
 # --- Torpedo Fire-Control & Salvo Helpers ------------------------------------
@@ -781,6 +894,7 @@ func lock_highest_threat(ship: Ship, battle: Node, hud: Hud) -> Ship:
 		if hud != null:
 			hud.flash("No hostile contacts")
 		return null
+	_clear_custom_pin(ship)
 	ship.target = best
 	_play_ui_sfx(ship, "ui_lock", true)
 	if hud != null:
@@ -817,11 +931,15 @@ func lock_under_crosshair(ctl: PlayerController, ship: Ship, battle: Node, hud: 
 			best_wide = e
 	var chosen: Ship = best_tight if best_tight != null else best_wide
 	if chosen != null:
+		if chosen == ship.target and best_tight == chosen:
+			pin_hull_area(ctl, ship, chosen, hud)
+			return chosen
+		_clear_custom_pin(ship)
 		ship.target = chosen
 		_play_ui_sfx(ship, "ui_lock", true)
 		if hud != null:
 			var d_km: float = ship.position.distance_to(chosen.position) * 0.001
-			hud.flash("Locked: %s (%.1f km)" % [chosen.ship_name, d_km])
+			hud.flash("Locked: %s (%.1f km) — MMB again to pin hull spot" % [chosen.ship_name, d_km])
 		return chosen
 	if hud != null:
 		hud.flash("No hostile near crosshair")
@@ -847,6 +965,7 @@ func lock_nearest(ship: Ship, battle: Node, hud: Hud) -> Ship:
 		if hud != null:
 			hud.flash("No hostile contacts")
 		return null
+	_clear_custom_pin(ship)
 	ship.target = best
 	_play_ui_sfx(ship, "ui_lock", true)
 	if hud != null:
@@ -883,6 +1002,7 @@ func cycle_target(ctl: PlayerController, ship: Ship, battle: Node, hud: Hud) -> 
 	es.sort_custom(func(a: Ship, b: Ship) -> bool: return a.position.distance_squared_to(spos) < b.position.distance_squared_to(spos))
 	var i: int = es.find(ship.target)
 	var next_t: Ship = es[(i + 1) % es.size()]
+	_clear_custom_pin(ship)
 	ship.target = next_t
 	_play_ui_sfx(ship, "ui_lock", true)
 	if hud != null:
@@ -915,22 +1035,39 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 		max_rg_range = ship.railguns[0].max_range
 
 	var sub_id: String = ship.target_subsystem
-	var sub_name: String = SUBSYSTEM_LABELS.get(sub_id, "AUTO")
+	var sub_name: String = ship.target_aim_label if (sub_id == "custom" and not ship.target_aim_label.is_empty()) else SUBSYSTEM_LABELS.get(sub_id, "AUTO")
 	var degraded: bool = ship.sensor_quality() <= SENSOR_SUBSYS_MIN
+	var is_opt: bool = sub_id == "bow" or sub_id == "midship" or sub_id == "aft" or sub_id == "custom"
 	var sub_hp: float = -1.0
 	var sub_active: bool = false
 	var sub_mod: ShipModule = null
+	var sub_local: Vector3 = Vector3.INF
 	var sub_world: Vector3 = Vector3.INF
 	if sub_id != "auto":
-		var sm: ShipModule = tgt.subsystem_module(sub_id)
-		if sm != null:
-			sub_hp = sm.frac()
-			if not degraded:
+		if is_opt or sub_id == "joints":
+			var lp: Vector3 = tgt.area_aim_local(sub_id, ship.target_aim_local, ship.target_has_custom_aim)
+			if lp != Vector3.INF and ((is_opt and ship.sensor_quality() > 0.05) or (not degraded)):
 				sub_active = true
-				sub_mod = sm
-				sub_world = tgt.position + tgt.global_basis * sm.aabb.get_center()
-		elif _target_has_category(tgt, sub_id):
-			sub_hp = 0.0
+				sub_local = lp
+				sub_world = tgt.position + tgt.global_basis * lp
+				if sub_id == "joints" and tgt.structure != null:
+					var min_jf: float = INF
+					for j in tgt.structure.joints:
+						if not j.broken and j.frac() < min_jf:
+							min_jf = j.frac()
+					if min_jf < INF:
+						sub_hp = min_jf
+		else:
+			var sm: ShipModule = tgt.subsystem_module(sub_id)
+			if sm != null:
+				sub_hp = sm.frac()
+				if not degraded:
+					sub_active = true
+					sub_mod = sm
+					sub_local = sm.aabb.get_center()
+					sub_world = tgt.position + tgt.global_basis * sub_local
+			elif _target_has_category(tgt, sub_id):
+				sub_hp = 0.0
 
 	intel["has_target"] = true
 	intel["dist_km"] = dist * 0.001
@@ -947,9 +1084,19 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 	intel["subsys_hp_frac"] = sub_hp
 	intel["subsys_active"] = sub_active
 	intel["subsys_world_pos"] = sub_world
+	intel["subsys_local_pos"] = sub_local
 	intel["subsys_module"] = sub_mod
 	intel["sensors_degraded"] = degraded
 	return intel
+
+
+func _clear_custom_pin(ship: Ship) -> void:
+	if ship == null:
+		return
+	ship.target_has_custom_aim = false
+	ship.target_aim_label = ""
+	if ship.target_subsystem == "custom":
+		ship.target_subsystem = "auto"
 
 
 # --- Internals ---------------------------------------------------------------

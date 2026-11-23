@@ -60,18 +60,18 @@ const CHAPTERS: Array[Dictionary] = [
 	},
 	{
 		"id": "subsys_zoom",
-		"title": "SUBSYSTEM AIMING & 5x OPTIC ZOOM",
-		"duration": 12.0,
-		"keys": ["U", "RMB (HOLD)"],
-		"desc1": "Tap U to prioritize Reactor, Drive, Weapons, or CIC on locked target.",
-		"desc2": "Hold RMB for 5x gyro-stabilized zoom optics — see the pulsing module.",
+		"title": "HULL AREA PINNING & 5x OPTIC ZOOM",
+		"duration": 13.0,
+		"keys": ["U", "MMB", "RMB (HOLD)"],
+		"desc1": "Tap U to target Reactor, Drive, Wpns, CIC, Bow, Mid, Aft, or Joints.",
+		"desc2": "Hold RMB (5x Zoom) & click MMB on a locked ship to pin ANY hull spot!",
 	},
 	{
 		"id": "railgun",
-		"title": "RAILGUN LEAD PIP & TRIGGER QUEUE",
-		"duration": 14.5,
-		"keys": ["MOUSE", "LMB (HOLD)"],
-		"desc1": "Place reticle on the yellow Lead Diamond (shows slug TOF & range).",
+		"title": "RAILGUN MODES, LEAD PIP & TRIGGER",
+		"duration": 15.0,
+		"keys": ["L", "MOUSE", "LMB (HOLD)"],
+		"desc1": "Tap L for Assist (snap), Auto-Track (turret lock), or pure Manual aim.",
 		"desc2": "Hold LMB to arm — fires the instant charged, aligned, and clear!",
 	},
 	{
@@ -424,21 +424,26 @@ func _step_subsys_zoom(dt: float, pl: Ship) -> void:
 		_set_hold("zoom", true, "RMB (HOLD)")
 	else:
 		_set_hold("zoom", false)
-	if _once("sub1", chapter_t >= 1.8):
+	if _once("sub1", chapter_t >= 1.6):
 		_tap_action("cycle_subsystem", "U")
-		action_status = "DEMO AI: [U] Subsystem -> REACTOR (pulsing box in Target Intel!)"
-	if _once("sub2", chapter_t >= 4.2):
+		action_status = "DEMO AI: [U] Target -> REACTOR (pulsing box in Target Intel!)"
+	if _once("sub2", chapter_t >= 3.6):
 		_tap_action("cycle_subsystem", "U")
-		action_status = "DEMO AI: [U] Subsystem -> DRIVE (cripple enemy propulsion)"
-	if _once("sub3", chapter_t >= 6.4):
-		_tap_action("cycle_subsystem", "U")
-		action_status = "DEMO AI: [U] Subsystem -> WEAPONS (strip enemy guns/PDCs)"
-	if _once("sub4", chapter_t >= 8.6):
-		_tap_action("cycle_subsystem", "U")
-		action_status = "DEMO AI: [U] Subsystem -> CIC (blind enemy sensors & datalink)"
-	if _once("sub_reac", chapter_t >= 10.4):
-		_tap_action("cycle_subsystem", "U")   # back to AUTO
-		_tap_action("cycle_subsystem", "U")   # REACTOR for railgun chapter!
+		action_status = "DEMO AI: [U] Target -> DRIVE (cripple enemy propulsion)"
+	if _once("sub_bow", chapter_t >= 5.6):
+		for _i in 3:
+			_tap_action("cycle_subsystem", "U")   # BOW
+		action_status = "DEMO AI: [U] Target -> BOW structural section!"
+	if _once("sub_jnt", chapter_t >= 7.6):
+		for _i in 3:
+			_tap_action("cycle_subsystem", "U")   # JOINTS
+		action_status = "DEMO AI: [U] Target -> JOINTS (saw hull sections apart!)"
+	if _once("sub_pin", chapter_t >= 9.6):
+		_tap_action("aim_target", "MMB")
+		action_status = "DEMO AI: [MMB] PINNED exact 3D hull spot under crosshair!"
+	if _once("sub_reac", chapter_t >= 11.4):
+		_tap_action("cycle_subsystem", "U")   # AUTO
+		_tap_action("cycle_subsystem", "U")   # REACTOR for railgun strike
 		action_status = "DEMO AI: [U] Locked REACTOR — ready for railgun strike!"
 
 
@@ -462,7 +467,16 @@ func _step_railgun(dt: float, pl: Ship) -> void:
 			lead_dir = (lp - rg.muzzle_world()).normalized()
 	_slew_aim(dt, lead_dir, 6.5)
 	_pulse_key("MOUSE", 0.2)
-	if chapter_t >= 1.8 and chapter_t < 13.6:
+	if _once("rg_m_trk", chapter_t >= 1.2):
+		_tap_action("rail_mode", "L")   # AUTO-TRACK
+		action_status = "DEMO AI: [L] Railguns -> AUTO-TRACK (turrets track target area!)"
+	if _once("rg_m_man", chapter_t >= 3.4):
+		_tap_action("rail_mode", "L")   # MANUAL
+		action_status = "DEMO AI: [L] Railguns -> MANUAL (zero snap — pure free-aim!)"
+	if _once("rg_m_ast", chapter_t >= 5.6):
+		_tap_action("rail_mode", "L")   # ASSIST
+		action_status = "DEMO AI: [L] Railguns -> ASSIST (lead-pip snap + smart trigger!)"
+	if chapter_t >= 6.0 and chapter_t < 14.2:
 		_set_hold("fire_railgun", true, "LMB (HOLD)")
 		var fc: FireControl = battle.controller.fire_control
 		var rstat: String = String(fc.status.get("rail_status", "READY"))

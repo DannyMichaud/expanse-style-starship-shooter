@@ -96,7 +96,10 @@ var torpedoes_max := 0
 var torpedoes_left := 0
 var torp_queue: Array = []       # [{"target": Ship, "at": float}]
 var target: Ship = null
-var target_subsystem: String = "auto"   # player subsystem priority: "auto", "reactor", "drive", "weapons", "cic"
+var target_subsystem: String = "auto"
+var target_aim_local: Vector3 = Vector3.ZERO
+var target_has_custom_aim: bool = false
+var target_aim_label: String = ""   # player subsystem priority: "auto", "reactor", "drive", "weapons", "cic"
 enum PdcMode { NET_AUTO, FULL_AUTO, DEFENSIVE, MANUAL }
 const PDC_MODE_LABEL := ["NET AUTO", "FULL AUTO", "DEFENSIVE", "MANUAL"]
 var pdc_mode: int = PdcMode.NET_AUTO
@@ -416,13 +419,71 @@ func subsystem_module(subsys: String) -> ShipModule:
 	return best
 
 
-## World-space aim point for a targeted subsystem category. Falls back to
-## hull center (aim_point()) when "auto", sensors degraded, or destroyed.
-func aim_point_for(subsys: String, sensor_qual: float = 1.0) -> Vector3:
-	if subsys != "auto" and sensor_qual > 0.35:
-		var m: ShipModule = subsystem_module(subsys)
-		if m != null:
-			return position + global_basis * m.aabb.get_center()
+## Ship-local aim point for a subsystem, structural area ("bow", "midship",
+## "aft", "joints"), or pinned custom point ("custom"). Returns Vector3.INF
+## if "auto" or unavailable.
+func area_aim_local(subsys: String, custom_local := Vector3.ZERO, has_custom := false) -> Vector3:
+	if subsys == "auto" or subsys.is_empty():
+		return Vector3.INF
+	if subsys == "custom":
+		if not has_custom or hull_boxes.is_empty():
+			return Vector3.INF
+		return custom_local.clamp(hull_bounds.position, hull_bounds.end)
+	if subsys == "bow" or subsys == "aft" or subsys == "midship":
+		if hull_boxes.is_empty():
+			return Vector3.INF
+		var best_b: AABB = hull_boxes[0]
+		if subsys == "bow":
+			var best_z := INF
+			for b in hull_boxes:
+				var cz := b.get_center().z
+				if cz < best_z:
+					best_z = cz
+					best_b = b
+		elif subsys == "aft":
+			var best_z := -INF
+			for b in hull_boxes:
+				var cz := b.get_center().z
+				if cz > best_z:
+					best_z = cz
+					best_b = b
+		else:
+			var mid_z := hull_bounds.get_center().z
+			var best_d := INF
+			for b in hull_boxes:
+				var dz := absf(b.get_center().z - mid_z)
+				if dz < best_d:
+					best_d = dz
+					best_b = b
+		return best_b.get_center()
+	if subsys == "joints":
+		if structure == null or structure.joints.is_empty():
+			return Vector3.INF
+		var best_j: ShipStructure.Joint = null
+		var best_f := INF
+		for j in structure.joints:
+			if j.broken:
+				continue
+			var f := j.frac()
+			if f < best_f:
+				best_f = f
+				best_j = j
+		return best_j.region.get_center() if best_j != null else Vector3.INF
+	var m: ShipModule = subsystem_module(subsys)
+	return m.aabb.get_center() if m != null else Vector3.INF
+
+
+## World-space aim point for a targeted subsystem, hull area, or pinned spot.
+## Optical hull areas ("bow"/"midship"/"aft"/"custom") only require basic
+## tracking; internal subsystems ("reactor"/"drive"/"weapons"/"cic"/"joints")
+## require sensor quality > 0.35.
+func aim_point_for(subsys: String, sensor_qual: float = 1.0, custom_local := Vector3.ZERO, has_custom := false) -> Vector3:
+	if subsys != "auto" and not subsys.is_empty():
+		var optical := subsys == "bow" or subsys == "midship" or subsys == "aft" or subsys == "custom"
+		if (optical and sensor_qual > 0.05) or (not optical and sensor_qual > 0.35):
+			var lp := area_aim_local(subsys, custom_local, has_custom)
+			if lp != Vector3.INF:
+				return position + global_basis * lp
 	return aim_point()
 
 
@@ -609,10 +670,13 @@ func release_pdc_claims() -> void:
 ## mount, so their fire concentrates, re-picked every PDC_AIM_HOLD s or as
 ## soon as what's there is knocked out.
 func pdc_aim(target: Ship) -> Vector3:
-	if target_subsystem != "auto" and sensor_quality() > 0.35:
-		var sm: ShipModule = target.subsystem_module(target_subsystem)
-		if sm != null:
-			return target.position + target.global_basis * sm.aabb.get_center()
+	if target_subsystem != "auto":
+		var optical := target_subsystem == "bow" or target_subsystem == "midship" or target_subsystem == "aft" or target_subsystem == "custom"
+		var sq := sensor_quality()
+		if (optical and sq > 0.05) or (not optical and sq > 0.35):
+			var lp := target.area_aim_local(target_subsystem, target_aim_local, target_has_custom_aim)
+			if lp != Vector3.INF:
+				return target.position + target.global_basis * lp
 	var e: Array = _pdc_aims.get(target, [])
 	if e.is_empty() or battle.time >= e[3] or _still_working(e[1]) != e[2]:
 		if _pdc_aims.size() >= 8:

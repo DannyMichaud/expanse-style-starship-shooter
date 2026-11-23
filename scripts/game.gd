@@ -153,6 +153,7 @@ func _setup_input() -> void:
 	_key("threat_target", KEY_I)
 	_key("threat_target", KEY_BACKSPACE)
 	_key("cycle_subsystem", KEY_U)
+	_key("rail_mode", KEY_L)
 	_mouse("aim_target", MOUSE_BUTTON_MIDDLE)
 	_key("pdc_mode", KEY_V)
 	_key("fire_pdc", KEY_Z)

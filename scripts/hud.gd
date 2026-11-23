@@ -1095,6 +1095,7 @@ func _draw_target_panel(pl: Ship) -> void:
 	var sub_txt := "AIM: AUTO"
 	var sub_col := DIM
 	var target_mod: ShipModule = null
+	var target_local := Vector3.INF
 	var fc := HudDock.get_fire_control(battle.controller)
 	var used_fc := false
 	if fc != null and fc.has_method(&"target_intel"):
@@ -1106,27 +1107,36 @@ func _draw_target_panel(pl: Ship) -> void:
 			var smv: Variant = idict.get("subsys_module", null)
 			if smv is ShipModule:
 				target_mod = smv as ShipModule
+			var slv: Variant = idict.get("subsys_local_pos", Vector3.INF)
+			if slv is Vector3:
+				target_local = slv as Vector3
 			if sn.to_upper() != "AUTO" and not sn.is_empty():
 				sub_txt = ("AIM: %s %d%%" % [sn.to_upper(), int(round(sf * 100.0))]) if sf >= 0.0 else ("AIM: %s" % sn.to_upper())
 				sub_col = Color(1.0, 0.78, 0.32) if sf > 0.35 else (STATE_COLORS[3] if sf >= 0.0 else Color(0.55, 0.90, 1.0))
 				used_fc = true
 	var sub := HudDock.get_target_subsystem(pl)
-	if sub != "auto" and target_mod == null:
+	if sub != "auto" and target_mod == null and target_local == Vector3.INF:
 		target_mod = t.subsystem_module(sub)
 		if target_mod == null:
+			target_local = t.area_aim_local(sub, pl.target_aim_local, pl.target_has_custom_aim)
+		if target_mod == null and target_local == Vector3.INF:
 			target_mod = _best_subsys_module(t, sub)
 	if not used_fc and sub != "auto":
 		if target_mod != null:
 			var mf := clampf(target_mod.frac(), 0.0, 1.0)
 			sub_txt = "AIM: %s %d%%" % [sub.to_upper(), int(round(mf * 100.0))]
 			sub_col = STATE_COLORS[0] if mf > 0.65 else (STATE_COLORS[1] if mf > 0.3 else STATE_COLORS[3])
+		elif target_local != Vector3.INF:
+			var lbl := pl.target_aim_label if (sub == "custom" and not pl.target_aim_label.is_empty()) else sub.to_upper()
+			sub_txt = "AIM: %s" % lbl
+			sub_col = Color(0.55, 0.90, 1.0)
 		else:
 			sub_txt = "AIM: %s OUT" % sub.to_upper()
 			sub_col = STATE_COLORS[3]
 	_txt_raw(Vector2(x, r.position.y + 56.0), sub_txt, 10, sub_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
 
-	# Sensor-derived damage schematic with pulsing highlight on targeted subsystem.
-	_schematic(t, Rect2(x, r.position.y + 63.0, iw, 95.0), "side", pl.sensor_quality() > 0.5, target_mod)
+	# Sensor-derived damage schematic with pulsing highlight on targeted subsystem or hull area.
+	_schematic(t, Rect2(x, r.position.y + 63.0, iw, 95.0), "side", pl.sensor_quality() > 0.5, target_mod, target_local)
 
 
 func _best_subsys_module(t: Ship, sub: String) -> ShipModule:
@@ -1149,7 +1159,7 @@ func _best_subsys_module(t: Ship, sub: String) -> ShipModule:
 	return best
 
 
-func _schematic(s: Ship, r: Rect2, view: String, detail := true, highlight_mod: ShipModule = null) -> void:
+func _schematic(s: Ship, r: Rect2, view: String, detail := true, highlight_mod: ShipModule = null, highlight_local := Vector3.INF) -> void:
 	var L := s.length * 1.15
 	var is_side := view == "side"
 	var hmax := 1.0
@@ -1228,6 +1238,16 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true, highlight_mod: 
 		var csince := btime - c.last_hit
 		if csince < 2.5:
 			_ci.draw_arc(p, 5.0, 0, TAU, 10, Color(1, 1, 1, 1.0 - csince * 0.4), 1.5)
+	if highlight_local != Vector3.INF and highlight_mod == null:
+		var hp := Vector2(cx + highlight_local.z * sc, cy - (highlight_local.y if is_side else highlight_local.x) * sc)
+		var hpulse := 0.65 + 0.35 * sin(now_t * 8.5)
+		var hcol := Color(pal.cyan, 0.96 * hpulse)
+		var hr := 7.0 + 1.5 * hpulse
+		_ci.draw_arc(hp, hr, 0.0, TAU, 18, hcol, 1.6)
+		_ci.draw_line(hp + Vector2(-hr - 3.0, 0.0), hp + Vector2(-3.0, 0.0), hcol, 1.3)
+		_ci.draw_line(hp + Vector2(3.0, 0.0), hp + Vector2(hr + 3.0, 0.0), hcol, 1.3)
+		_ci.draw_line(hp + Vector2(0.0, -hr - 3.0), hp + Vector2(0.0, -3.0), hcol, 1.3)
+		_ci.draw_line(hp + Vector2(0.0, 3.0), hp + Vector2(0.0, hr + 3.0), hcol, 1.3)
 
 
 func _draw_xray(pl: Ship) -> void:

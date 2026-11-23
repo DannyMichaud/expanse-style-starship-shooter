@@ -29,6 +29,11 @@ const SUBSYS_SHORT := {
 	"drive": "DRV",
 	"weapons": "WPN",
 	"cic": "CIC",
+	"bow": "BOW",
+	"midship": "MID",
+	"aft": "AFT",
+	"joints": "JNT",
+	"custom": "PIN",
 }
 
 # Preallocated hit-marker geometry buffers (zero per-frame allocations).
@@ -472,15 +477,23 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 	var y := zr.position.y
 	var w := zr.size.x
 
-	# --- Row 1: [LMB] Railgun(s) charge bar + clear state badge ---
+	# --- Row 1: [LMB] Railgun(s) charge bar + [L] aim mode + clear state badge ---
 	var rg := primary_railgun(pl)
 	var row1_y := y + 2.0
-	var key_w := 34.0
+	var key_w := 32.0
 	_draw_keycap(hud, ci, Rect2(x, row1_y, key_w, 16.0), "LMB", Input.is_action_pressed("fire_railgun"), pal.accent)
+	var rm_short: String = str(fc_st.get("rail_mode_short", "AST"))
+	var rm_id: int = int(fc_st.get("rail_mode", FireControl.RailMode.ASSIST))
+	var rm_w := 36.0 if compact else 42.0
+	var rm_col := COL_CYAN if rm_id == FireControl.RailMode.MANUAL else (COL_JUICE if rm_id == FireControl.RailMode.AUTO_TRACK else Hud.DIM)
+	var rm_r := Rect2(x + key_w + 3.0, row1_y, rm_w, 16.0)
+	ci.draw_rect(rm_r, Color(rm_col, 0.24 if rm_id != FireControl.RailMode.ASSIST else 0.10))
+	ci.draw_rect(rm_r, Color(rm_col, 0.80 if rm_id != FireControl.RailMode.ASSIST else 0.35), false, 1.0)
+	hud._txt(Vector2(rm_r.position.x + 1.0, row1_y + 12.0), "L %s" % rm_short, 9, rm_col.lightened(0.15) if rm_id != FireControl.RailMode.ASSIST else Hud.TEXT, HORIZONTAL_ALIGNMENT_CENTER, rm_w - 2.0)
 
-	var badge_w := 74.0 if compact else 88.0
-	var bar_x := x + key_w + 5.0
-	var bar_w := maxf(40.0, w - key_w - badge_w - 10.0)
+	var badge_w := 64.0 if compact else 78.0
+	var bar_x := rm_r.end.x + 4.0
+	var bar_w := maxf(32.0, w - (bar_x - x) - badge_w - 4.0)
 
 	var rg_badge := "NO RAIL"
 	var rg_col := COL_MUTED

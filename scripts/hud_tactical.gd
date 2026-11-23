@@ -142,15 +142,22 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 			var pp: Variant = hud._proj(cam, lp)
 			if pp != null and scr.grow(200.0).has_point(pp):
 				var p: Vector2 = pp
+				var rail_mode: int = int(fc_st.get("rail_mode", FireControl.RailMode.ASSIST))
 				var c := Color(1.0, 0.9, 0.3) if rail_in_range else Color(0.94, 0.66, 0.28, 0.78)
-				var snapped := rail_in_range and rg.ready_to_fire() and aim.angle_to((lp - mp).normalized()) < (0.05 if rg.kind == "turret" else Railgun.KEEL_GIMBAL)
+				var snapped := false
+				if rail_mode == FireControl.RailMode.MANUAL:
+					snapped = false
+				elif rail_mode == FireControl.RailMode.AUTO_TRACK and rg.kind == "turret":
+					snapped = rail_in_range and rg.ready_to_fire()
+				else:
+					snapped = rail_in_range and rg.ready_to_fire() and aim.angle_to((lp - mp).normalized()) < (0.05 if rg.kind == "turret" else Railgun.KEEL_GIMBAL)
 				var rad := 9.5 if snapped else 8.0
 				var pts := _pip_pts
 				pts[0] = Vector2(p.x, p.y - rad)
 				pts[1] = Vector2(p.x + rad, p.y)
 				pts[2] = Vector2(p.x, p.y + rad)
 				pts[3] = Vector2(p.x - rad, p.y)
-				if rg.ready_to_fire() and rail_in_range:
+				if rg.ready_to_fire() and rail_in_range and rail_mode != FireControl.RailMode.MANUAL:
 					ci.draw_colored_polygon(pts, Color(c, 0.42 if snapped else 0.28))
 				var poly := _pip_poly
 				poly[0] = pts[0]; poly[1] = pts[1]; poly[2] = pts[2]; poly[3] = pts[3]; poly[4] = pts[0]
@@ -162,11 +169,12 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 				# Compact dark-backed TOF & range badge beside lead diamond (cleanly at aim_p.y - 38 when near reticle).
 				var tag := ""
 				var tag_col := Color(0.75, 0.98, 1.0, 0.96) if snapped else Color(1.0, 0.92, 0.50, 0.95)
+				var mode_sfx := " · MAN" if rail_mode == FireControl.RailMode.MANUAL else (" · TRK" if rail_mode == FireControl.RailMode.AUTO_TRACK else "")
 				if not rail_in_range:
 					tag = ("TOF %.1fs · OUT RNG" % rail_tof) if rail_tof > 0.0 else "OUT OF RNG"
 					tag_col = Color(0.96, 0.68, 0.28, 0.95)
 				elif rail_tof > 0.0:
-					tag = "TOF %.1fs" % rail_tof
+					tag = "TOF %.1fs%s" % [rail_tof, mode_sfx]
 				if not tag.is_empty():
 					var tw := float(tag.length()) * 6.0 + 10.0
 					var near_reticle := absf(p.x - aim_p.x) < 135.0 and absf(p.y - aim_p.y) < 42.0
