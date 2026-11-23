@@ -53,13 +53,14 @@ void vertex() {
 }
 
 void fragment() {
-	if (life_t >= 1.0) {
-		discard;
-	}
+	// Expired instances clip behind the camera in vertex(); avoiding discard
+	// preserves hardware Early-Z culling across all 768 streak quads.
+	float alive = clamp((1.0 - life_t) * 20.0, 0.0, 1.0);
 	float across = clamp(1.0 - abs(q.x), 0.0, 1.0);
 	float along = clamp(q.y, 0.0, 1.0);
+	float a2 = along * along;
 	float core = pow(across, 2.2) * pow(along, 1.25);
-	float hot_head = pow(across, 3.5) * pow(along, 5.0) * (1.0 - life_t * 0.6);
+	float hot_head = pow(across, 3.5) * (a2 * a2 * along) * (1.0 - life_t * 0.6) * alive;
 	ALBEDO = tint * core + vec3(1.0, 0.95, 0.85) * hot_head * 2.4;
 	ALPHA = 1.0;
 }

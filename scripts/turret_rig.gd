@@ -14,6 +14,8 @@ var _pivot: Vector3         # barrel pivot in ship space
 var _barrel: float          # pivot-to-muzzle length in ship space
 var _mount_inv: Basis
 var _posed := Vector3.ZERO  # aim the nodes were last posed for
+var _vis_enabled := true
+var _pose_dirty := false
 
 
 func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: float) -> void:
@@ -21,12 +23,26 @@ func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: f
 	var mb := ShipBuilder.mount_basis(normal)
 	_mount_inv = mb.inverse()
 	_rest = mb.scaled(Vector3.ONE * scale)
+	_posed = -mb.z
 	yaw = MeshInstance3D.new()
 	yaw.mesh = meshes[0]
 	yaw.transform = Transform3D(_rest, pos)
 	pitch = MeshInstance3D.new()
 	pitch.mesh = meshes[1]
 	pitch.position = Vector3(0, 0.45 if kind == "pdc" else 0.8, 0)
+	if kind == "pdc":
+		# 1.5-3 m PDC turrets are sub-pixel beyond ~3-4 km and cast no meaningful
+		# shadow at battle scale; cull cleanly without touching tracers.
+		yaw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pitch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var vr := clampf(scale * 2400.0, 2600.0, 4200.0)
+		yaw.visibility_range_end = vr
+		pitch.visibility_range_end = vr
+	else:
+		pitch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var vr := clampf(scale * 4500.0, 6000.0, 12000.0)
+		yaw.visibility_range_end = vr
+		pitch.visibility_range_end = vr
 	yaw.add_child(pitch)
 	muzzle = Vector3(0, 0, -1.6 if kind == "pdc" else -3.7)
 	_pivot = pos + _rest * pitch.position
@@ -34,21 +50,56 @@ func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: f
 
 
 ## Points the barrel along `aim_local` (ship space, already inside the arc).
-## Idle guns cost nothing: the nodes are only touched when the aim moved.
+## Idle guns and distant LOD-hidden guns skip touching Node3D transforms while
+## keeping `_posed` exact for simulation queries.
 func pose(aim_local: Vector3) -> void:
 	if aim_local == _posed:
 		return
 	_posed = aim_local
+	if not _vis_enabled:
+		_pose_dirty = true
+		return
+	_apply_pose(aim_local)
+
+
+func _apply_pose(aim_local: Vector3) -> void:
+	_pose_dirty = false
 	var dm := _mount_inv * aim_local
 	yaw.basis = _rest * Basis(Vector3.UP, atan2(-dm.x, -dm.z))
 	pitch.basis = Basis(Vector3.RIGHT, atan2(dm.y, Vector2(dm.x, dm.z).length()))
+
+
+## Toggles turret node visibility for distance/frustum LOD and syncs any
+## deferred aim pose immediately when re-shown.
+func set_lod_visible(vis: bool) -> void:
+	if _vis_enabled == vis:
+		return
+	_vis_enabled = vis
+	yaw.visible = vis
+	if vis and _pose_dirty:
+		_apply_pose(_posed)
+
+
+## Forces the visual pose to match `aim_local` (useful if a caller skipped pose()
+## while the ship was far away and just re-entered near range).
+func sync_pose(aim_local: Vector3) -> void:
+	_posed = aim_local
+	if _vis_enabled:
+		_apply_pose(aim_local)
+	else:
+		_pose_dirty = true
 
 
 func barrel_length() -> float:
 	return _barrel
 
 
+## Computes world muzzle directly from parent transform + cached aim, avoiding
+## mid-tick child global_transform tree walks and staying exact while LOD-hidden.
 func muzzle_world() -> Vector3:
+	var par := yaw.get_parent() as Node3D
+	if par != null:
+		return par.global_transform * (_pivot + _posed * _barrel)
 	return pitch.global_transform * muzzle
 
 

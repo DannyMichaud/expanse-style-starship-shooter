@@ -1,0 +1,80 @@
+shader_type spatial;
+// Hardware-instanced Epstein drive torch plume (identical look to plume.gdshader,
+// using per-instance uniforms so all ships batch into shared draw calls).
+// Mesh is a unit-height cone along local Y (y = +0.5 at the nozzle, -0.5 at the tail).
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+
+global uniform float battle_now;
+
+uniform vec3 core_color : source_color = vec3(0.90, 0.96, 1.0);
+uniform vec3 edge_color : source_color = vec3(0.24, 0.48, 1.0);
+uniform float pinch_strength = 0.38;
+
+// x = intensity, y = throttle, z = damage, w = seed
+instance uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
+
+varying float along;
+varying float angle_rad;
+
+void vertex() {
+	along = clamp(0.5 - VERTEX.y, 0.0, 1.0);
+	angle_rad = atan(VERTEX.z, VERTEX.x);
+	float t = battle_now;
+	float throttle = params.y;
+	float damage = params.z;
+	float seed = params.w;
+	float pinch_wave = sin(along * 26.0 - t * 52.0 + seed * 17.0) * 0.045
+		+ sin(along * 44.0 - t * 88.0 + seed * 31.0) * 0.02;
+	float neck = mix(0.86, 1.04, smoothstep(0.0, 0.24, along));
+	float dmg_jitter = damage * 0.14 * sin(t * 63.0 + along * 14.0 + seed * 11.0) * sin(t * 29.0 + seed * 5.0);
+	float rad_mod = neck * (1.0 + pinch_wave * pinch_strength * (0.4 + 0.6 * throttle) * (1.0 - along * 0.45) + dmg_jitter);
+	VERTEX.x *= rad_mod;
+	VERTEX.z *= rad_mod;
+}
+
+void fragment() {
+	float t = battle_now;
+	float intensity = params.x;
+	float throttle = params.y;
+	float damage = params.z;
+	float seed = params.w;
+
+	float facing = clamp(abs(dot(normalize(NORMAL), VIEW)), 0.0, 1.0);
+	float f2 = facing * facing;
+	float core_tight = f2 * f2 * f2;
+	float core_mid = pow(max(facing, 1e-5), 2.2);
+	float a = clamp(along, 0.0, 1.0);
+
+	float s1 = sin(a * 18.0 - t * 40.0 + seed * 13.0 + cos(angle_rad * 3.0 + seed) * 1.25);
+	float s2 = sin(a * 34.0 - t * 72.0 - seed * 7.0 + sin(angle_rad * 5.0 - seed * 2.0) * 1.0);
+	float turb = mix(0.72, 1.32, (0.5 + 0.5 * s1) * 0.6 + (0.5 + 0.5 * s2) * 0.4);
+	float diamond = 1.0 + 0.28 * pinch_strength * exp(-a * 3.8) * cos(a * 34.0 - t * 32.0 + seed * 9.0);
+
+	float th = a * 11.764706;
+	float throat = exp(-th * th);
+	float tip_kill = smoothstep(1.0, 0.72, a);
+	float core_len = exp(-a * 2.55) * smoothstep(1.0, 0.48, a);
+	float fade = pow(max(1.0 - a, 1e-5), 2.15) * tip_kill;
+
+	float sputter = 1.0;
+	float dmg_amber = 0.0;
+	if (damage > 0.02) {
+		float w1 = sin(t * 23.0 + seed * 19.0) * sin(t * 41.0 + seed * 7.0);
+		float w2 = sin(t * 71.0 + a * 9.0 + seed * 3.0);
+		float dip = smoothstep(0.15, 0.85, (w1 * 0.6 + w2 * 0.4) * 0.5 + 0.5);
+		sputter = mix(1.0, mix(0.18, 1.25, dip), clamp(damage * 1.15, 0.0, 1.0));
+		dmg_amber = damage * clamp(0.5 + 0.5 * sin(a * 14.0 - t * 47.0 + seed * 29.0), 0.0, 1.0) * (1.0 - core_tight);
+	}
+
+	vec3 sheath = mix(edge_color, core_color, core_mid) * (0.55 + 1.95 * core_mid) * turb;
+	vec3 filament = core_color * (core_tight * core_len * (2.6 + 1.4 * throttle) * diamond);
+	vec3 throat_glow = mix(edge_color, vec3(1.0, 0.99, 1.0), 0.78) * throat * (1.55 + 1.25 * core_mid) * (0.7 + 0.5 * throttle);
+
+	vec3 col = sheath * fade + filament + throat_glow;
+	if (dmg_amber > 0.001) {
+		col = mix(col, vec3(1.0, 0.48, 0.14) * (1.2 + core_mid) * fade, clamp(dmg_amber * 0.65, 0.0, 0.75));
+	}
+
+	ALBEDO = col * intensity * sputter * 1.55;
+	ALPHA = 1.0;
+}

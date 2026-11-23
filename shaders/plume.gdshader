@@ -35,9 +35,10 @@ void vertex() {
 
 void fragment() {
 	float t = battle_now;
-	float facing = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
+	float facing = clamp(abs(dot(normalize(NORMAL), VIEW)), 0.0, 1.0);
 	// Blinding tight blue-white magnetic core + vivid outer plasma sheath.
-	float core_tight = pow(facing, 6.0);
+	float f2 = facing * facing;
+	float core_tight = f2 * f2 * f2;
 	float core_mid = pow(facing, 2.2);
 	float a = clamp(along, 0.0, 1.0);
 
@@ -49,7 +50,8 @@ void fragment() {
 	float diamond = 1.0 + 0.28 * pinch_strength * exp(-a * 3.8) * cos(a * 34.0 - t * 32.0 + seed * 9.0);
 
 	// Incandescent nozzle throat glow right at the bell exit lip.
-	float throat = exp(-pow(a / 0.085, 2.0));
+	float th = a * 11.764706;
+	float throat = exp(-th * th);
 	// Smoothly zero out before the geometric cone end so no cut-off edge ever shows.
 	float tip_kill = smoothstep(1.0, 0.72, a);
 	float core_len = exp(-a * 2.55) * smoothstep(1.0, 0.48, a);

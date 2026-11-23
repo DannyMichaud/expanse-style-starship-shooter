@@ -34,10 +34,9 @@ void vertex() {
 }
 
 void fragment() {
-	if (intensity < 0.01) {
-		discard;
-	}
-	float facing = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	// Idle nozzles collapse to degenerate triangles in vertex(); keeping fragment()
+	// free of discard preserves hardware Early-Z culling behind ship hulls.
+	float facing = abs(dot(normalize(NORMAL), VIEW));
 	float edge = pow(clamp(facing, 0.0, 1.0), 1.35);
 	float ang = atan(local_pos.z, local_pos.x);
 	// Fast-moving cold-gas vapor streaks shooting out of the nozzle.
@@ -45,7 +44,8 @@ void fragment() {
 	float flow2 = 0.5 + 0.5 * sin(along * 21.0 - battle_now * 52.0 - seed * 13.0 + sin(ang * 5.0 - seed * 5.0) * 1.1);
 	float mist = mix(0.62, 1.18, flow1 * 0.65 + flow2 * 0.35);
 	// Crisp backlit core right at the nozzle orifice, expanding into soft blue-white nitrogen steam.
-	float throat = exp(-pow(along / 0.13, 2.0));
+	float th = along * 7.692308;
+	float throat = exp(-th * th);
 	float fade = smoothstep(0.0, 0.04, along) * pow(clamp(1.0 - along, 0.0, 1.0), 2.1) * smoothstep(1.0, 0.82, along);
 	// Subtle valve flutter for authentic pulsed attitude jets.
 	float flutter = 0.88 + 0.12 * sin(battle_now * 37.0 + seed * 41.0);

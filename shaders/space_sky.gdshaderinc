@@ -85,13 +85,17 @@ vec3 starfield(vec3 d) {
 	// Milky Way band along a tilted great circle.
 	vec3 gal_n = normalize(vec3(0.35, 0.6, -0.72));
 	float band = 1.0 - abs(dot(d, gal_n));
-	float b = pow(band, 10.0);
-	float neb = fbm(d * 6.0, 5);
-	float dust = fbm(d * 14.0 + 3.0, 4);
-	vec3 mw = mix(vec3(0.35, 0.33, 0.42), vec3(0.55, 0.45, 0.35), neb) * b * (0.3 + 0.9 * neb);
-	mw *= smoothstep(0.25, 0.65, dust + 0.2);
-	col += mw * 0.18;
-	col += star_layer(d, 700.0, 0.35 * b, 0.4 * b);
+	float b2 = band * band;
+	float b4 = b2 * b2;
+	float b = b4 * b4 * b2;
+	if (b > 0.002) {
+		float neb = fbm(d * 6.0, 5);
+		float dust = fbm(d * 14.0 + 3.0, 4);
+		vec3 mw = mix(vec3(0.35, 0.33, 0.42), vec3(0.55, 0.45, 0.35), neb) * b * (0.3 + 0.9 * neb);
+		mw *= smoothstep(0.25, 0.65, dust + 0.2);
+		col += mw * 0.18;
+		col += star_layer(d, 700.0, 0.35 * b, 0.4 * b);
+	}
 	return col * star_intensity;
 }
 
