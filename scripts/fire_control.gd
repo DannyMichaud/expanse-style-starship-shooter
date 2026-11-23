@@ -125,6 +125,8 @@ func _init() -> void:
 		"subsys_name": "AUTO",
 		"subsys_hp_frac": -1.0,
 		"subsys_active": false,
+		"subsys_world_pos": Vector3.INF,
+		"subsys_module": null,
 		"sensors_degraded": false,
 	}
 
@@ -152,7 +154,8 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 	if InputMap.has_action("fire_railgun") and ev.is_action_pressed("fire_railgun"):
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or (ctl != null and ctl.test_mode):
 			_trigger_buffer = TRIGGER_BUFFER_SEC
-			if bool(status["rail_blocked"]) and str(status["rail_status"]) != "ARMED · SLEWING":
+			var manual_pdc_active: bool = ship != null and ship.pdc_mode == Ship.PdcMode.MANUAL and ship.pdc_manual_arcs > 0
+			if not manual_pdc_active and bool(status["rail_blocked"]) and str(status["rail_status"]) != "ARMED · SLEWING":
 				var now_t: float = float(battle.time)
 				if now_t - _last_warn_sfx_t >= 0.45:
 					_last_warn_sfx_t = now_t
@@ -487,7 +490,7 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	status["target_dist_km"] = tgt_dist * 0.001
 	status["target_closing"] = closing
 
-	# 6. Refresh target_intel in-place for HUD Target Panel.
+	# 6. Refresh target_intel in-place for HUD Target Panel (reuse already-found sub_mod).
 	target_intel(ship, tgt)
 
 
@@ -916,11 +919,16 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 	var degraded: bool = ship.sensor_quality() <= SENSOR_SUBSYS_MIN
 	var sub_hp: float = -1.0
 	var sub_active: bool = false
+	var sub_mod: ShipModule = null
+	var sub_world: Vector3 = Vector3.INF
 	if sub_id != "auto":
 		var sm: ShipModule = tgt.subsystem_module(sub_id)
 		if sm != null:
 			sub_hp = sm.frac()
-			sub_active = not degraded
+			if not degraded:
+				sub_active = true
+				sub_mod = sm
+				sub_world = tgt.position + tgt.global_basis * sm.aabb.get_center()
 		elif _target_has_category(tgt, sub_id):
 			sub_hp = 0.0
 
@@ -938,6 +946,8 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 	intel["subsys_name"] = sub_name
 	intel["subsys_hp_frac"] = sub_hp
 	intel["subsys_active"] = sub_active
+	intel["subsys_world_pos"] = sub_world
+	intel["subsys_module"] = sub_mod
 	intel["sensors_degraded"] = degraded
 	return intel
 
@@ -1086,4 +1096,6 @@ func _reset_intel() -> void:
 	intel["subsys_name"] = "AUTO"
 	intel["subsys_hp_frac"] = -1.0
 	intel["subsys_active"] = false
+	intel["subsys_world_pos"] = Vector3.INF
+	intel["subsys_module"] = null
 	intel["sensors_degraded"] = false
