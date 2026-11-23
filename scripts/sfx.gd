@@ -10,7 +10,7 @@ extends Node
 ## volume is faded in _process.
 
 const RATE := 22050
-const POOL_SIZE := 16
+const POOL_SIZE := 20
 const FAR_BUS := "SfxFar"
 const FAR_DIST := 6000.0
 const PEAK := 0.84  # -1.5 dBFS
@@ -19,14 +19,25 @@ const PEAK := 0.84  # -1.5 dBFS
 const KIND_DB := {
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "pdc_single": -10.0,
+	"rcs_burst": -11.0, "hull_groan": -9.5, "torp_ping": -12.0,
+	"rail_pen": 1.0, "rail_ricochet": -2.0, "pdc_hull_hit": -10.5,
 }
 ## Max plays per kind per second, to keep dense fights from turning to mud.
 const RATE_LIMIT := {
 	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
 	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "pdc_single": 30,
+	"rcs_burst": 10, "hull_groan": 2, "torp_ping": 4,
+	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
-const LOOP_DB := {"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -8.0}
-const LOOP_FADE := {"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0}
+const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop"]
+const LOOP_DB := {
+	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -8.0,
+	"rcs_loop": -14.5, "rail_charge_loop": -15.5, "vent_loop": -13.0, "heartbeat_loop": -9.0,
+}
+const LOOP_FADE := {
+	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0,
+	"rcs_loop": 12.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
+}
 
 static var _streams: Dictionary = {}
 static var synth_msec := 0
@@ -37,7 +48,7 @@ var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
 var _loop_gain: Dictionary = {}       # name -> current linear gain
 var _loop_target: Dictionary = {}     # name -> target linear gain
-var _drive_pitch := 1.0
+var _loop_pitch: Dictionary = {}      # name -> pitch_scale
 
 
 func _ready() -> void:
@@ -47,7 +58,7 @@ func _ready() -> void:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		_pool.append(p)
-	for n in ["pdc_loop", "alarm_loop", "drive_loop"]:
+	for n in LOOP_NAMES:
 		var lp := AudioStreamPlayer.new()
 		lp.stream = _streams[n]
 		lp.volume_db = -80.0
@@ -55,6 +66,7 @@ func _ready() -> void:
 		_loops[n] = lp
 		_loop_gain[n] = 0.0
 		_loop_target[n] = 0.0
+		_loop_pitch[n] = 1.0
 
 
 func _notification(what: int) -> void:
@@ -80,8 +92,9 @@ func _process(dt: float) -> void:
 		if not p.playing:
 			p.play()
 		p.volume_db = linear_to_db(g) + LOOP_DB[n]
-		if n == "drive_loop":
-			p.pitch_scale = _drive_pitch
+		var pitch: float = _loop_pitch[n]
+		if absf(p.pitch_scale - pitch) > 0.002:
+			p.pitch_scale = pitch
 
 
 # --- Public API --------------------------------------------------------------
@@ -113,7 +126,33 @@ func set_alarm(active: bool) -> void:
 func set_drive(throttle: float) -> void:
 	var t := clampf(throttle, 0.0, 1.0)
 	_loop_target["drive_loop"] = 0.0 if t <= 0.001 else 0.25 + 0.75 * t
-	_drive_pitch = 0.8 + 0.45 * t
+	_loop_pitch["drive_loop"] = 0.8 + 0.45 * t
+
+
+func set_rcs(intensity: float) -> void:
+	var v := clampf(intensity, 0.0, 1.0)
+	_loop_target["rcs_loop"] = 0.0 if v < 0.03 else v
+	_loop_pitch["rcs_loop"] = 0.9 + 0.25 * v
+
+
+func set_rail_charge(charge_frac: float) -> void:
+	if charge_frac < 0.70 or charge_frac >= 0.999:
+		_loop_target["rail_charge_loop"] = 0.0
+		return
+	var u := clampf((charge_frac - 0.70) / 0.30, 0.0, 1.0)
+	_loop_target["rail_charge_loop"] = 0.18 + 0.82 * u
+	_loop_pitch["rail_charge_loop"] = 0.78 + 0.62 * u
+
+
+func set_vent(intensity: float) -> void:
+	var v := clampf(intensity, 0.0, 1.0)
+	_loop_target["vent_loop"] = 0.0 if v < 0.01 else v
+
+
+func set_heartbeat(stress_frac: float) -> void:
+	var v := clampf(stress_frac, 0.0, 1.0)
+	_loop_target["heartbeat_loop"] = 0.0 if v < 0.02 else 0.2 + 0.8 * v
+	_loop_pitch["heartbeat_loop"] = 0.92 + 0.63 * v
 
 
 func stop_all() -> void:
@@ -185,6 +224,16 @@ static func _ensure_streams() -> void:
 	_streams["ui_click"] = _to_stream(_gen_ui_click())
 	_streams["alarm_loop"] = _to_stream(_gen_alarm(), true)
 	_streams["drive_loop"] = _to_stream(_gen_drive(), true)
+	_streams["rcs_burst"] = _to_stream(_gen_rcs_burst())
+	_streams["rcs_loop"] = _to_stream(_gen_rcs_loop(), true)
+	_streams["rail_charge_loop"] = _to_stream(_gen_rail_charge_loop(), true)
+	_streams["hull_groan"] = _to_stream(_gen_hull_groan())
+	_streams["vent_loop"] = _to_stream(_gen_vent_loop(), true)
+	_streams["torp_ping"] = _to_stream(_gen_torp_ping())
+	_streams["heartbeat_loop"] = _to_stream(_gen_heartbeat_loop(), true)
+	_streams["rail_pen"] = _to_stream(_gen_rail_pen())
+	_streams["rail_ricochet"] = _to_stream(_gen_rail_ricochet())
+	_streams["pdc_hull_hit"] = _to_stream(_gen_pdc_hull_hit())
 	synth_msec = int((Time.get_ticks_usec() - t0) / 1000)
 
 
@@ -491,4 +540,218 @@ static func _gen_drive() -> PackedFloat32Array:
 		var t := float(i) / RATE
 		var wob := 1.0 + 0.15 * sin(TAU * 1.5 * t)
 		b[i] = v * 6.0 * wob + (sin(TAU * 38.0 * t) * 0.35 + sin(TAU * 57.0 * t) * 0.12) * wob
+	return b
+
+
+## Cold-gas nitrogen RCS valve thump + pressurized thruster puff (hull-conducted).
+static func _gen_rcs_burst() -> PackedFloat32Array:
+	var b := _buf(0.24)
+	var lp_hi := 0.0
+	var lp_lo := 0.0
+	var a_hi := _lp_coef(2600.0)
+	var a_lo := _lp_coef(420.0)
+	var ph := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var w := randf_range(-1.0, 1.0)
+		lp_hi += a_hi * (w - lp_hi)
+		lp_lo += a_lo * (w - lp_lo)
+		ph += TAU * (68.0 - 26.0 * minf(t * 14.0, 1.0)) / RATE
+		var thump := sin(ph) * exp(-t * 34.0) * 0.9
+		var hiss := (lp_hi - lp_lo) * (1.0 - exp(-t * 180.0)) * exp(-t * 13.0) * 1.5
+		b[i] = thump + hiss
+	return b
+
+
+## Seamless continuous cold-gas RCS thruster hiss + muffled valve hum.
+static func _gen_rcs_loop() -> PackedFloat32Array:
+	var n := int(1.0 * RATE)
+	var x := int(0.15 * RATE)
+	var raw := PackedFloat32Array()
+	raw.resize(n + x)
+	var lp_hi := 0.0
+	var lp_lo := 0.0
+	var a_hi := _lp_coef(2400.0)
+	var a_lo := _lp_coef(480.0)
+	for i in n + x:
+		var w := randf_range(-1.0, 1.0)
+		lp_hi += a_hi * (w - lp_hi)
+		lp_lo += a_lo * (w - lp_lo)
+		raw[i] = lp_hi - lp_lo
+	var b := PackedFloat32Array()
+	b.resize(n)
+	for i in n:
+		var v := raw[i]
+		if i < x:
+			var u := float(i) / x
+			v = raw[i] * sqrt(u) + raw[n + i] * sqrt(1.0 - u)
+		var t := float(i) / RATE
+		b[i] = v * 2.2 + sin(TAU * 92.0 * t) * 0.14
+	return b
+
+
+## Seamless railgun capacitor whine (integer cycles per 1.0 s loop; pitched in _process).
+static func _gen_rail_charge_loop() -> PackedFloat32Array:
+	var b := _buf(1.0)
+	for i in b.size():
+		var t := float(i) / RATE
+		var pulse := 0.88 + 0.12 * sin(TAU * 6.0 * t)
+		var v := sin(TAU * 420.0 * t) * 0.55 + sin(TAU * 840.0 * t) * 0.24 + sin(TAU * 1260.0 * t) * 0.10
+		v += sin(TAU * 60.0 * t) * 0.18
+		b[i] = v * pulse
+	_lowpass_wrap(b, 2200.0)
+	return b
+
+
+## Metallic bulkhead flexural groan / creak under high-g load or structural stress.
+static func _gen_hull_groan() -> PackedFloat32Array:
+	var b := _buf(1.35)
+	var ph1 := 0.0
+	var ph2 := 0.0
+	var ph3 := 0.0
+	var ph4 := 0.0
+	var nlp := 0.0
+	var a_n := _lp_coef(280.0)
+	for i in b.size():
+		var t := float(i) / RATE
+		var u := t / 1.35
+		var bend := 1.0 - 0.14 * sin(PI * u) - 0.06 * u
+		var stick := 0.72 + 0.28 * sin(TAU * (7.5 + 3.0 * u) * t)
+		ph1 += TAU * 82.0 * bend / RATE
+		ph2 += TAU * 139.0 * bend / RATE
+		ph3 += TAU * 233.0 * bend / RATE
+		ph4 += TAU * 389.0 * bend / RATE
+		nlp += a_n * (randf_range(-1.0, 1.0) - nlp)
+		var env := sin(PI * u) * (1.0 - 0.35 * u)
+		var v := (sin(ph1) * 0.48 + sin(ph2) * 0.32 + sin(ph3) * 0.18 + sin(ph4) * 0.09) * stick
+		v += nlp * 0.65
+		b[i] = tanh(v * 1.4) * env
+	return b
+
+
+## Seamless pressurized atmosphere venting through hull breaches.
+static func _gen_vent_loop() -> PackedFloat32Array:
+	var n := int(1.2 * RATE)
+	var x := int(0.18 * RATE)
+	var raw := PackedFloat32Array()
+	raw.resize(n + x)
+	var lp_hi := 0.0
+	var lp_lo := 0.0
+	var a_hi := _lp_coef(3600.0)
+	var a_lo := _lp_coef(850.0)
+	for i in n + x:
+		var w := randf_range(-1.0, 1.0)
+		lp_hi += a_hi * (w - lp_hi)
+		lp_lo += a_lo * (w - lp_lo)
+		raw[i] = lp_hi - lp_lo
+	var b := PackedFloat32Array()
+	b.resize(n)
+	for i in n:
+		var v := raw[i]
+		if i < x:
+			var u := float(i) / x
+			v = raw[i] * sqrt(u) + raw[n + i] * sqrt(1.0 - u)
+		var t := float(i) / RATE
+		var flutter := 0.84 + 0.16 * sin(TAU * 2.5 * t)
+		var whistle := sin(TAU * 1620.0 * t) * 0.055 * (0.7 + 0.3 * sin(TAU * 5.0 * t))
+		b[i] = (v * 2.4 + whistle) * flutter
+	return b
+
+
+## Subtle CIC sonar-style torpedo threat alert ping.
+static func _gen_torp_ping() -> PackedFloat32Array:
+	var b := _buf(0.22)
+	for i in b.size():
+		var t := float(i) / RATE
+		var att := 1.0 - exp(-t * 1400.0)
+		var v := sin(TAU * 1180.0 * t) * exp(-t * 22.0) * 0.75
+		v += sin(TAU * 1770.0 * t) * exp(-t * 36.0) * 0.25
+		v += sin(TAU * 2360.0 * t) * exp(-t * 65.0) * 0.12
+		b[i] = v * att
+	return b
+
+
+## Seamless muffled dual-thump heartbeat under severe high-g pilot stress.
+static func _gen_heartbeat_loop() -> PackedFloat32Array:
+	var b := _buf(1.0)
+	var ph1 := 0.0
+	var ph2 := 0.0
+	var y := 0.0
+	var a_n := _lp_coef(140.0)
+	for i in b.size():
+		var t := float(i) / RATE
+		var v := 0.0
+		if t >= 0.04 and t < 0.24:
+			var u := t - 0.04
+			ph1 += TAU * (52.0 - 20.0 * minf(u * 8.0, 1.0)) / RATE
+			v += sin(ph1) * (1.0 - exp(-u * 120.0)) * exp(-u * 22.0) * 1.0
+		if t >= 0.26 and t < 0.48:
+			var u2 := t - 0.26
+			ph2 += TAU * (62.0 - 24.0 * minf(u2 * 8.0, 1.0)) / RATE
+			v += sin(ph2) * (1.0 - exp(-u2 * 130.0)) * exp(-u2 * 26.0) * 0.72
+		y += a_n * (randf_range(-1.0, 1.0) - y)
+		var rush := exp(-absf(t - 0.18) * 12.0) * 0.25
+		b[i] = v + y * rush
+	_lowpass_wrap(b, 220.0)
+	return b
+
+
+## Visceral penetrating railgun slug impact: hull punch, metallic shred & spall.
+static func _gen_rail_pen() -> PackedFloat32Array:
+	var b := _buf(1.45)
+	var partials := [[148.0, 3.2, 0.26], [368.0, 4.8, 0.20], [742.0, 7.5, 0.14], [1390.0, 11.0, 0.09]]
+	var nlp := 0.0
+	var hlp := 0.0
+	var a_n := _lp_coef(320.0)
+	var a_h := _lp_coef(1800.0)
+	var ph := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var w := randf_range(-1.0, 1.0)
+		nlp += a_n * (w - nlp)
+		hlp += a_h * (w - hlp)
+		ph += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / RATE
+		var v := sin(ph) * (1.0 - exp(-t * 450.0)) * exp(-t * 4.5) * 1.15
+		v += nlp * exp(-t * 8.5) * 2.4
+		v += (w - hlp) * exp(-t * 55.0) * 0.85
+		for p in partials:
+			v += sin(TAU * p[0] * t) * exp(-t * p[1]) * p[2]
+		b[i] = tanh(v * 1.15)
+	return b
+
+
+## Armor non-penetration / ricochet: sharp metallic clang + glancing slug zing.
+static func _gen_rail_ricochet() -> PackedFloat32Array:
+	var b := _buf(0.95)
+	var partials := [[468.0, 5.5, 0.34], [912.0, 6.8, 0.26], [1485.0, 8.5, 0.18], [2310.0, 11.5, 0.11]]
+	var ph_z := 0.0
+	var nlp := 0.0
+	var a_n := _lp_coef(900.0)
+	for i in b.size():
+		var t := float(i) / RATE
+		var w := randf_range(-1.0, 1.0)
+		nlp += a_n * (w - nlp)
+		var v := (w - nlp) * exp(-t * 110.0) * 0.75
+		for p in partials:
+			v += sin(TAU * p[0] * t) * exp(-t * p[1]) * p[2]
+		# Deflection zing sweeping downward.
+		ph_z += TAU * (900.0 + 2100.0 * exp(-t * 5.2)) / RATE
+		v += sin(ph_z) * (1.0 - exp(-t * 180.0)) * exp(-t * 6.5) * 0.38
+		b[i] = v
+	return b
+
+
+## Muffled autocannon patter on ship armor plating (hull-conducted PDC hit).
+static func _gen_pdc_hull_hit() -> PackedFloat32Array:
+	var b := _buf(0.14)
+	var nlp := 0.0
+	var a_n := _lp_coef(700.0)
+	var ph := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		nlp += a_n * (randf_range(-1.0, 1.0) - nlp)
+		ph += TAU * (95.0 + 80.0 * exp(-t * 45.0)) / RATE
+		var v := sin(ph) * exp(-t * 36.0) * 0.85 + nlp * exp(-t * 60.0) * 1.1
+		v += (sin(TAU * 680.0 * t) * 0.25 + sin(TAU * 1340.0 * t) * 0.14) * exp(-t * 65.0)
+		b[i] = v
 	return b

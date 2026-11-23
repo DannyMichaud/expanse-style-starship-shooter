@@ -25,6 +25,20 @@ var _cam_zoom_mul := 1.0
 var spectate: Ship = null
 var mouse_sens := 0.0022
 var test_mode := false   # autotest drives inputs without a captured mouse
+# Expanse Newtonian camera feel: G-load pull-back, airframe vibration, angular
+# flip-and-burn inertia, directional impact/recoil springs, and zoom optics.
+var _g_smooth := 0.0
+var _accel_lag := Vector3.ZERO
+var _ang_lag := Vector3.ZERO
+var _roll_lag := 0.0
+var _vib_phase := 0.0
+var _optic_stab := 0.0
+var _jolt_pos := Vector3.ZERO
+var _jolt_vel := Vector3.ZERO
+var _jolt_rot := Vector2.ZERO
+var _jolt_rvel := Vector2.ZERO
+var _last_vs: Ship = null
+var _last_rail_shots := PackedInt32Array()
 
 
 func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
@@ -58,6 +72,30 @@ func view_ship() -> Ship:
 
 func add_shake(amount: float) -> void:
 	_shake = minf(_shake + amount, 2.0)
+
+
+## Directional impact kick in world space (pushes camera along impact vector
+## with a crisp spring-damped recovery, paired with structural tremor).
+func add_impact_jolt(world_push_dir: Vector3, amount: float) -> void:
+	add_shake(amount * 0.7)
+	var cd := _cam_dist * _cam_zoom_mul
+	var local_d := Vector3(0.0, 0.0, 1.0)
+	if camera != null and world_push_dir.length_squared() > 1e-6:
+		local_d = (camera.global_basis.inverse() * world_push_dir).normalized()
+	_jolt_vel += local_d * (amount * cd * 0.24)
+	_jolt_rvel += Vector2(-local_d.y, local_d.x) * (amount * 0.22)
+
+
+## Tactile railgun firing recoil kick along the negative fire axis.
+func add_recoil(world_fire_dir: Vector3, strength := 1.0) -> void:
+	var s := clampf(strength, 0.3, 2.0)
+	var cd := _cam_dist * _cam_zoom_mul
+	var local_back := Vector3(0.0, 0.0, 1.0)
+	if camera != null and world_fire_dir.length_squared() > 1e-6:
+		local_back = (camera.global_basis.inverse() * (-world_fire_dir)).normalized()
+	_jolt_vel += local_back * (s * cd * 0.14)
+	_jolt_rvel += Vector2(0.09 * s, randf_range(-0.02, 0.02) * s)
+	add_shake(0.12 * s)
 
 
 func _unhandled_input(ev: InputEvent) -> void:
@@ -305,15 +343,109 @@ func update_camera(dt: float) -> void:
 		battle.director.update_camera(camera, dt)
 		return
 	var vs := view_ship()
+	if vs != _last_vs:
+		_last_vs = vs
+		_g_smooth = vs.g_load if vs != null else 0.0
+		_accel_lag = Vector3.ZERO
+		_ang_lag = Vector3.ZERO
+		_roll_lag = 0.0
+		_jolt_pos = Vector3.ZERO
+		_jolt_vel = Vector3.ZERO
+		_jolt_rot = Vector2.ZERO
+		_jolt_rvel = Vector2.ZERO
+		_sync_rail_shots(vs)
 	if vs != ship:
 		_cam_dist = vs.radius * 2.4 + 40.0
-	var fov_target := FOV_ZOOM if zoom else FOV_NORMAL
-	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * 10.0)) if dt > 0.0 else fov_target
+	_detect_rail_recoil(vs)
+
 	var cd := _cam_dist * _cam_zoom_mul
 	var b := aim_basis * view_offset
-	var pos := vs.get_global_transform_interpolated().origin + b * Vector3(0, cd * 0.28, cd)
+	var side_shot := not view_offset.is_equal_approx(Basis.IDENTITY)
+	var feel_scale := 0.25 if side_shot else 1.0
+
+	# Optic gyro-stabilization when holding RMB zoom.
+	var stab_target := 1.0 if zoom else 0.0
+	_optic_stab = lerpf(_optic_stab, stab_target, minf(1.0, dt * 14.0)) if dt > 0.0 else stab_target
+	var stab_keep := 1.0 - _optic_stab * 0.85
+
+	# Dynamic G-load pull-back & FOV breathing (dead smooth at 0g on the float).
+	var g_now := vs.g_load if vs.alive and not vs.derelict else 0.0
+	_g_smooth = lerpf(_g_smooth, g_now, minf(1.0, dt * 4.5)) if dt > 0.0 else g_now
+	var g_norm := clampf(_g_smooth / maxf(vs.def.max_g, 1.0), 0.0, 1.0)
+	var fov_normal_g := FOV_NORMAL + 4.0 * smoothstep(0.1, 1.0, g_norm) * feel_scale
+	var fov_target := FOV_ZOOM if zoom else fov_normal_g
+	camera.fov = lerpf(camera.fov, fov_target, minf(1.0, dt * (14.0 if zoom else 9.0))) if dt > 0.0 else fov_target
+
+	# Newtonian acceleration inertia in camera space.
+	var inv_b := b.inverse()
+	var local_a := inv_b * vs.accel
+	var max_a := maxf(vs.def.max_g, 1.0) * G
+	var want_alag := Vector3(
+		clampf(-local_a.x / maxf(vs.rcs_accel * 3.0, 15.0), -1.0, 1.0),
+		clampf(-local_a.y / maxf(vs.rcs_accel * 3.0, 15.0), -1.0, 1.0),
+		clampf(-local_a.z / max_a, -0.35, 1.15))
+	_accel_lag = _accel_lag.lerp(want_alag, minf(1.0, dt * 3.8)) if dt > 0.0 else want_alag
+	var g_pull_z := cd * 0.14 * maxf(_accel_lag.z, 0.0) * (1.0 - _optic_stab * 0.78) * feel_scale
+	var lat_inertia := Vector3(_accel_lag.x, _accel_lag.y, 0.0) * (cd * 0.035 * stab_keep * feel_scale)
+
+	# Angular inertia & subtle roll-lag during high-rate flip-and-burn maneuvers.
+	var local_w := inv_b * vs.ang_vel
+	_ang_lag = _ang_lag.lerp(local_w, minf(1.0, dt * 5.0)) if dt > 0.0 else local_w
+	var want_roll := clampf(-_ang_lag.y * 0.06 - _ang_lag.z * 0.08, -0.065, 0.065) * stab_keep * feel_scale
+	_roll_lag = lerpf(_roll_lag, want_roll, minf(1.0, dt * 6.0)) if dt > 0.0 else want_roll
+	var ang_off := Vector3(
+		clampf(_ang_lag.y * cd * 0.04, -cd * 0.06, cd * 0.06),
+		clampf(-_ang_lag.x * cd * 0.04, -cd * 0.05, cd * 0.05),
+		0.0) * stab_keep * feel_scale
+
+	# Tactile airframe micro-vibration: zero on the float, rattling at 6-10g.
+	var vib_off := Vector3.ZERO
+	var vib_roll := 0.0
+	if _g_smooth > 0.35 and dt > 0.0:
+		var g_ex := maxf(0.0, _g_smooth - 0.35)
+		_vib_phase += dt * (1.0 + _g_smooth * 0.14)
+		var amp := (pow(clampf(g_ex / 9.5, 0.0, 1.3), 1.65) * 0.0042 + clampf(g_ex / 12.0, 0.0, 1.0) * 0.0008) * cd * stab_keep * feel_scale
+		var vx := sin(_vib_phase * 43.0) * 0.55 + sin(_vib_phase * 71.3) * 0.30 + sin(_vib_phase * 113.7) * 0.15
+		var vy := sin(_vib_phase * 47.7 + 1.3) * 0.55 + sin(_vib_phase * 79.1 + 2.1) * 0.30 + sin(_vib_phase * 107.3) * 0.15
+		vib_off = Vector3(vx, vy, 0.0) * amp
+		vib_roll = (sin(_vib_phase * 53.0 + 0.7) * 0.6 + sin(_vib_phase * 89.0) * 0.4) * clampf(g_ex / 10.0, 0.0, 1.0) * 0.0028 * stab_keep * feel_scale
+
+	# Spring-damped directional impact jolt & railgun recoil kick.
+	var sdt := clampf(dt, 0.0, 0.05)
+	if sdt > 0.0:
+		_jolt_vel += (-140.0 * _jolt_pos - 18.0 * _jolt_vel) * sdt
+		_jolt_pos = (_jolt_pos + _jolt_vel * sdt).limit_length(cd * 0.08)
+		_jolt_rvel += (-160.0 * _jolt_rot - 20.0 * _jolt_rvel) * sdt
+		_jolt_rot = (_jolt_rot + _jolt_rvel * sdt).limit_length(0.045)
+
+	var jolt_scale := 1.0 - _optic_stab * 0.45
+	var local_pos := Vector3(0.0, cd * 0.28, cd + g_pull_z) + lat_inertia + ang_off + vib_off + _jolt_pos * jolt_scale
 	if _shake > 0.0:
-		var j := _shake * cd * 0.01
-		pos += b * Vector3(randf_range(-j, j), randf_range(-j, j), 0)
+		var j := _shake * cd * 0.01 * jolt_scale
+		local_pos += Vector3(randf_range(-j, j), randf_range(-j, j), 0.0)
 		_shake = maxf(0.0, _shake - dt * 2.5)
-	camera.global_transform = Transform3D(b, pos)
+	var cam_b := (b * Basis(Vector3.FORWARD, _roll_lag + vib_roll) * Basis(Vector3.RIGHT, _jolt_rot.x * jolt_scale) * Basis(Vector3.UP, _jolt_rot.y * jolt_scale)).orthonormalized()
+	var pos := vs.get_global_transform_interpolated().origin + b * local_pos
+	camera.global_transform = Transform3D(cam_b, pos)
+
+
+func _sync_rail_shots(vs: Ship) -> void:
+	if vs == null:
+		_last_rail_shots.clear()
+		return
+	_last_rail_shots.resize(vs.railguns.size())
+	for i in vs.railguns.size():
+		_last_rail_shots[i] = vs.railguns[i].shots
+
+
+func _detect_rail_recoil(vs: Ship) -> void:
+	if vs == null:
+		return
+	if _last_rail_shots.size() != vs.railguns.size():
+		_sync_rail_shots(vs)
+		return
+	for i in vs.railguns.size():
+		var r: Railgun = vs.railguns[i]
+		if r.shots > _last_rail_shots[i]:
+			_last_rail_shots[i] = r.shots
+			add_recoil(r.world_dir(), clampf(r.dmg / 380.0, 0.7, 1.5))

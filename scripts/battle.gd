@@ -54,6 +54,14 @@ var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted"
 var _dead_torps: Array = []  # [Torpedo, free_at] — freed late so stale refs stay valid
 var _separated_time := 0.0
 var autotest: AutotestDriver = null   # test harness, only with --autotest
+# Hull-conducted audio state (RCS bursts, bulkhead groans, CIC pings, breach vents).
+var _audio_ship: Ship = null
+var _audio_prev_w := Vector3.ZERO
+var _audio_rcs_was := false
+var _audio_groan_cd := 0.0
+var _audio_ping_cd := 0.0
+var _ship_breach_until: Dictionary = {}   # Ship -> battle time venting subsides
+var _ship_breach_count: Dictionary = {}   # Ship -> active breach intensity count
 
 
 func _ready() -> void:
@@ -250,7 +258,7 @@ func _physics_process(dt: float) -> void:
 	pt = Prof.end(&"proj", pt)
 	effects.step(dt)
 	pt = Prof.end(&"fx", pt)
-	_update_audio()
+	_update_audio(dt)
 	_check_end()
 	Prof.end(&"tick", t0)
 	if autotest:
@@ -274,14 +282,23 @@ func set_observer(on: bool) -> void:
 
 
 ## Continuous sounds follow the player's ship state (the watched ship's when
-## observing, minus the alarm).
-func _update_audio() -> void:
+## observing, minus alarms/heartbeat).
+func _update_audio(dt: float) -> void:
 	var pl: Ship = controller.view_ship() if observer else player
 	if pl == null or not pl.alive:
 		sfx.set_pdc_firing(false)
 		sfx.set_alarm(false)
 		sfx.set_drive(0.0)
+		sfx.set_rcs(0.0)
+		sfx.set_rail_charge(0.0)
+		sfx.set_vent(0.0)
+		sfx.set_heartbeat(0.0)
+		_audio_ship = null
 		return
+	if pl != _audio_ship:
+		_audio_ship = pl
+		_audio_prev_w = pl.ang_vel
+		_audio_rcs_was = false
 	var firing := 0
 	for p in pl.pdcs:
 		if p.firing:
@@ -291,6 +308,80 @@ func _update_audio() -> void:
 	if not observer and pl.incoming > 0 and pl.min_impact_eta() < 4.0:
 		callout("brace", "captain", "Brace for impact!", 12.0)
 	sfx.set_drive(pl.g_load / maxf(pl.def.max_g, 1.0))
+
+	# Cold-gas RCS thruster hiss & valve burst from angular accel + lateral RCS.
+	var dw := (pl.ang_vel - _audio_prev_w).length() / maxf(dt, 1e-4)
+	_audio_prev_w = pl.ang_vel
+	var rcs_ok := not pl.derelict and pl.power() > 0.0 and (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) > 0.05
+	var rcs_rot := clampf((dw - 0.08) / maxf(pl.ang_accel * 0.75, 0.15), 0.0, 1.0)
+	var rcs_lat := pl.ctl_rcs.length()
+	var rcs_lvl := clampf(maxf(rcs_rot, rcs_lat), 0.0, 1.0) if rcs_ok else 0.0
+	sfx.set_rcs(rcs_lvl * (0.55 if observer else 1.0))
+	if rcs_lvl > 0.25 and not _audio_rcs_was:
+		sfx.play("rcs_burst", -4.0 if observer else 0.0, randf_range(0.9, 1.12))
+	_audio_rcs_was = rcs_lvl > 0.15
+
+	# Railgun capacitor charge whine climbing subtly past 70% charge.
+	var best_charge := 0.0
+	if not pl.derelict and pl.power() > 0.0 and pl.station_factor("gunner") > 0.0:
+		for r in pl.railguns:
+			if r.operational() and r.charge >= 0.70 and r.charge < 0.999:
+				best_charge = maxf(best_charge, r.charge)
+	sfx.set_rail_charge(best_charge)
+
+	# Metallic hull groans / bulkhead creaks under high-g burns or weakened joints.
+	_audio_groan_cd = maxf(0.0, _audio_groan_cd - dt)
+	var min_j := 1.0
+	for j in pl.structure.joints:
+		min_j = minf(min_j, j.frac())
+	var struct_stress := (1.0 - min_j) + (0.35 if pl.structure.broken_up() else 0.0)
+	var g_stress_hull := clampf((pl.g_load - 4.2) / 5.5, 0.0, 1.0)
+	var maneuver_load := clampf(pl.g_load * 0.3 + pl.ang_vel.length() * 1.4, 0.0, 1.0)
+	var groan_drive := maxf(g_stress_hull, struct_stress * maneuver_load)
+	if groan_drive > 0.12 and _audio_groan_cd <= 0.0:
+		sfx.play("hull_groan", lerpf(-7.0, 0.0, clampf(groan_drive, 0.0, 1.0)) + (-4.0 if observer else 0.0), randf_range(0.84, 1.14))
+		_audio_groan_cd = lerpf(4.8, 1.7, clampf(groan_drive, 0.0, 1.0)) * randf_range(0.8, 1.25)
+
+	# Pressurized air-venting hiss when ship has active hull breaches.
+	var vent_lvl := 0.0
+	var until: float = _ship_breach_until.get(pl, -1.0)
+	if until > time:
+		var cnt: int = _ship_breach_count.get(pl, 1)
+		vent_lvl = clampf((until - time) / 3.0, 0.0, 1.0) * clampf(0.45 + 0.18 * cnt, 0.0, 1.0)
+	if "crew_sys" in pl and pl.crew_sys != null:
+		var cs: Variant = pl.crew_sys
+		if "section_breaches" in cs:
+			var bsum := 0
+			for b in cs.section_breaches:
+				bsum += int(b)
+			if bsum > 0:
+				vent_lvl = maxf(vent_lvl, clampf(0.45 + 0.18 * bsum, 0.0, 1.0))
+	sfx.set_vent(vent_lvl * (0.45 if observer else 1.0))
+
+	# Subtle CIC torpedo-threat warning ping accelerating as ETA shrinks.
+	_audio_ping_cd = maxf(0.0, _audio_ping_cd - dt)
+	if not observer and pl.incoming > 0 and not pl.derelict and _audio_ping_cd <= 0.0:
+		var eta := pl.min_impact_eta()
+		var urg := clampf(1.0 - (eta - 2.5) / 18.0, 0.0, 1.0)
+		sfx.play("torp_ping", lerpf(-4.0, 1.5, urg), lerpf(0.95, 1.22, urg))
+		_audio_ping_cd = lerpf(1.45, 0.32, urg)
+
+	# Pilot g-stress heartbeat thump approaching blackout.
+	var hb := 0.0
+	if not observer and pl == player and not pl.derelict and not player_autopilot:
+		var pc: CrewMember = pl.stations.get("pilot")
+		if pc != null and not pc.dead():
+			hb = 1.0 if pc.unconscious else clampf((pc.g_stress - 3.2) / (CrewMember.BLACKOUT_STRESS - 3.2), 0.0, 1.0)
+	sfx.set_heartbeat(hb)
+
+
+func _mark_breach(s: Ship, duration: float) -> void:
+	if s == null or not s.alive:
+		return
+	var prev_t: float = _ship_breach_until.get(s, -1.0)
+	_ship_breach_until[s] = maxf(prev_t, time + duration)
+	var prev_c: int = _ship_breach_count.get(s, 0) if prev_t > time else 0
+	_ship_breach_count[s] = mini(prev_c + 1, 5)
 
 
 ## Positional one-shot relative to the camera; the player's own ship plays at full volume.
@@ -344,18 +435,27 @@ func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
 
 
 func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
+	var bounced := report.has("Ricochet") or report.has("Non-penetration")
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
 		callout("hit", "gunner", HIT_LINES[randi() % HIT_LINES.size()] % target.ship_name, 12.0)
-		sfx.play("hit_confirm")
-		hud.hit_report("HIT %s: %s" % [target.ship_name, _rep(report)], Color(1.0, 0.85, 0.4))
+		sfx.play("hit_confirm", -4.5 if bounced else 0.5, 0.72 if bounced else 1.08)
+		hud.hit_report("HIT %s: %s" % [target.ship_name, _rep(report)], Color(0.75, 0.8, 0.85) if bounced else Color(1.0, 0.85, 0.4))
+	if is_rail and not bounced:
+		_mark_breach(target, 18.0)
 	if target.is_player:
-		controller.add_shake(0.6 if is_rail else 0.06)
-		hud.damage_flash(0.45 if is_rail else 0.02)
+		var push_dir := (target.position - shooter.position).normalized() if shooter != null and is_instance_valid(shooter) else -target.forward()
 		if is_rail:
-			sfx.play("hull_hit")
-		if is_rail:
+			controller.add_impact_jolt(push_dir, 0.34 if bounced else 0.85)
+			hud.damage_flash(0.20 if bounced else 0.52, push_dir)
+			sfx.play("rail_ricochet" if bounced else "rail_pen")
 			hud.hit_report("RAILGUN HIT FROM %s: %s" % [shooter.ship_name if shooter else "?", _rep(report)], Color(1.0, 0.35, 0.3))
+		else:
+			controller.add_impact_jolt(push_dir, 0.05)
+			hud.damage_flash(0.03, push_dir)
+			sfx.play("pdc_hull_hit", -3.0 if bounced else 0.0, randf_range(0.88, 1.15))
+	elif is_rail:
+		play_sound("rail_ricochet" if bounced else "rail_pen", target.global_position, false)
 
 
 ## Hit-report text: most severe items first, capped for readability.
@@ -385,12 +485,14 @@ func _sev(t: String) -> int:
 func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
 	stats.torps_hit[t.faction_id] += 1
 	target.torp_hits_taken += 1
+	_mark_breach(target, 25.0)
 	if t.shooter != null and is_instance_valid(t.shooter) and t.shooter.is_player:
 		hud.hit_report("TORPEDO HIT %s: %s" % [target.ship_name, _rep(report)], Color(1.0, 0.85, 0.4))
 	if target.is_player:
-		controller.add_shake(1.2)
-		hud.damage_flash(0.9)
-		sfx.play("hull_hit", 2.0, 0.8)
+		var push_dir := (target.position - t.position).normalized() if is_instance_valid(t) else -target.forward()
+		controller.add_impact_jolt(push_dir, 1.35)
+		hud.damage_flash(0.95, push_dir)
+		sfx.play("hull_hit", 2.0, 0.78)
 		hud.hit_report("TORPEDO IMPACT: %s" % _rep(report), Color(1.0, 0.35, 0.3))
 
 
