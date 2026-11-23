@@ -325,7 +325,7 @@ static func score_threat(shooter: Ship, tp: Torpedo, pos: Vector3, vel: Vector3,
 
 	var victim: Ship = tp.target
 	if victim != null and not victim.is_out() and victim.faction_id == shooter.faction_id:
-		var vrel := tp.position - victim.position
+		var vrel := tp.sim_pos - victim.sim_pos
 		var vd2 := vrel.length_squared()
 		var vd := sqrt(vd2)
 		var vrv := tp.velocity - victim.velocity

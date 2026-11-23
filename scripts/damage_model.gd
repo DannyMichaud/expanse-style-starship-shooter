@@ -73,6 +73,10 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 	return report
 
 
+static func _cmp_path(a: Array, b: Array) -> bool:
+	return a[0] < b[0]
+
+
 ## Modules, living crew and structural joints on the line from local point
 ## `p` along `dir`, nearest first: [entry distance, 0 = module / 1 = crew /
 ## 2 = joint, it, span inside].
@@ -82,14 +86,16 @@ static func _path_items(ship: Ship, p: Vector3, dir: Vector3) -> Array:
 		var iv := Ship.ray_aabb(p, dir, m.aabb)
 		if iv.y > 0.0:
 			items.append([iv.x, 0, m, iv.y - iv.x])
+	var cr := ship.crew_radius
 	for c in ship.crew:
 		if c.dead():
 			continue
-		var t := Ship.ray_sphere(p, dir, c.pos, ship.crew_radius)
+		var t := Ship.ray_sphere(p, dir, c.pos, cr)
 		if t >= 0.0:
 			items.append([t, 1, c, 0.0])
 	ship.structure.path_items(p, dir, items)
-	items.sort_custom(func(a, b): return a[0] < b[0])
+	if items.size() > 1:
+		items.sort_custom(_cmp_path)
 	return items
 
 
@@ -206,22 +212,17 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 	# 3. Still-pressurized structural sections (swiss-cheese & vent the whole hull!).
 	if has_cs:
 		var lay := st.layout
+		var sec_boxes: Array[AABB] = lay["sec_boxes"]
+		var sec_has: PackedByteArray = lay["sec_has"]
 		var n_sec := mini(lay.sections.size(), cs.section_pressure.size())
 		for si in n_sec:
-			if not st.has_section(si):
+			if not st.has_section(si) or sec_has[si] == 0:
 				continue
 			var pres: float = cs.section_pressure[si]
 			var br: int = cs.section_breaches[si] if si < cs.section_breaches.size() else 0
 			if pres <= 0.30 or br >= 2:
 				continue
-			var sec_box := AABB()
-			var got := false
-			for bi in lay.boxes.size():
-				if lay.box_section[bi] == si:
-					sec_box = lay.boxes[bi] if not got else sec_box.merge(lay.boxes[bi])
-					got = true
-			if not got:
-				continue
+			var sec_box: AABB = sec_boxes[si]
 			var sv := AIM_VENT_SECTION * pres + (0.45 if int(sec_crew.get(si, 0)) > 0 else 0.0)
 			if br == 0:
 				sv *= 1.18   # untouched pressurized section: punch the first holes here!
@@ -303,10 +304,13 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	if rel.length_squared() < 1e-6:
 		return 1.0
 	var dir := rel.normalized()
+	if Ship.ray_aabb(from, dir, ship.hull_bounds).x < 0.0:
+		return 1.0
 	var entry := INF
 	var box_i := -1
-	for i in ship.hull_boxes.size():
-		var r := Ship.ray_aabb(from, dir, ship.hull_boxes[i])
+	var hboxes := ship.hull_boxes
+	for i in hboxes.size():
+		var r := Ship.ray_aabb(from, dir, hboxes[i])
 		if r.x >= 0.0 and r.x < entry:
 			entry = r.x
 			box_i = i
@@ -314,7 +318,7 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		return 1.0
 	var p := from + dir * entry
 	var plate: float = ship.plate(box_i)
-	var cos_i := absf(dir.dot(Ship._aabb_normal(p, ship.hull_boxes[box_i])))
+	var cos_i := absf(dir.dot(Ship._aabb_normal(p, hboxes[box_i])))
 	if cos_i < 0.17 and pen < plate * 6.0:
 		return 0.0
 	var remaining := pen - plate / maxf(cos_i, 0.25)
@@ -334,20 +338,29 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	if target is ShipModule:
 		t_to = Ship.ray_aabb(p, dir, target.aabb).x
 		remaining -= target.shielding
+		if remaining <= 0.0:
+			return 0.0
 	else:
 		t_to = Ship.ray_sphere(p, dir, target.pos, ship.crew_radius)
+	if t_to <= 0.0:
+		return 0.4 + 0.6 * minf(remaining / pen, 1.0)
 	for m in ship.modules:
 		if m == target:
 			continue
 		var iv := Ship.ray_aabb(p, dir, m.aabb)
 		if iv.y > 0.0 and iv.x < t_to:
 			remaining -= _pass_cost(m, iv.y - iv.x)
+			if remaining <= 0.0:
+				return 0.0
+	var cr := ship.crew_radius
 	for c in ship.crew:
 		if c != target and not c.dead():
-			var t := Ship.ray_sphere(p, dir, c.pos, ship.crew_radius)
+			var t := Ship.ray_sphere(p, dir, c.pos, cr)
 			if t >= 0.0 and t < t_to:
 				remaining -= CREW_STOP
-	return 0.0 if remaining <= 0.0 else 0.4 + 0.6 * minf(remaining / pen, 1.0)
+				if remaining <= 0.0:
+					return 0.0
+	return 0.4 + 0.6 * minf(remaining / pen, 1.0)
 
 
 ## Explosion centered at a ship-local point.
@@ -373,8 +386,8 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 
 
 static func _surface(ship: Ship, p: Vector3, r: float, dmg: float, source: Ship, report: Array) -> void:
-	for m in ship.modules:
-		if m.external and Ship.aabb_distance(m.aabb, p) <= r:
+	for m in ship.external_modules:
+		if Ship.aabb_distance(m.aabb, p) <= r:
 			ship.damage_module(m, dmg, source, report)
 
 

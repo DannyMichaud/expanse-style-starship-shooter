@@ -34,6 +34,7 @@ var faction_id: int
 var velocity := Vector3.ZERO
 var accel_vec := Vector3.ZERO
 var prev_position := Vector3.ZERO
+var sim_pos := Vector3.ZERO      # thread-safe cached position updated on main thread
 var age := 0.0
 var fuel := FUEL
 var alive := true
@@ -70,6 +71,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	fuel = FUEL * float(shooter.def.tech.torp_range)
 	position = pos
 	prev_position = pos
+	sim_pos = pos
 	velocity = vel
 	_wake_drift = shooter.velocity
 	if _body_mesh == null:
@@ -155,6 +157,7 @@ func step(dt: float) -> void:
 	velocity += a * dt
 	pos += velocity * dt
 	position = pos
+	sim_pos = pos
 	var a2 := a.length_squared()
 	var look := a if a2 > 1.0 else velocity
 	var look2 := a2 if a2 > 1.0 else look.length_squared()

@@ -41,6 +41,25 @@ var ai: ShipAI = null
 var velocity := Vector3.ZERO
 var ang_vel := Vector3.ZERO
 var prev_position := Vector3.ZERO
+var sim_pos := Vector3.ZERO          # thread-safe cached world position
+var sim_basis := Basis.IDENTITY      # thread-safe cached world basis
+var sim_inv_basis := Basis.IDENTITY  # thread-safe cached inverse basis
+var battle_idx := -1                 # index in battle.ships (assigned at spawn)
+var _drawn_aabb := AABB()            # tight AABB of hull_mesh for fast hull_clear reject
+var _pending_pdc_shots: Array = []   # [p, v, target_torp] queued by parallel PDC step
+var _pending_pdc_claims: Array = []  # [PDC, new_uid, new_cl] queued by parallel PDC step
+var _pending_rail_arcs: Array = []   # [Railgun] queued by parallel Railgun step
+var _rf0 := PackedVector3Array()     # 6 lock-free directional rake caches (+X,-X,+Y,-Y,+Z,-Z)
+var _rf1 := PackedVector3Array()
+var _rf2 := PackedVector3Array()
+var _rf3 := PackedVector3Array()
+var _rf4 := PackedVector3Array()
+var _rf5 := PackedVector3Array()
+var _rake_until := PackedFloat32Array()
+var _rake_want_mask := 0
+var _ally_pri_scale := 1.45          # cached from pdc_net_node on main thread
+var _net_spread_penalty := 1.5       # cached from pdc_net_node on main thread
+var _net_active_cached := false      # cached pdc_network_active() for lock-free workers
 var accel := Vector3.ZERO
 var g_load := 0.0
 var drive_g := 0.0               # main-drive thrust this tick
@@ -73,6 +92,7 @@ var _aim_offset := Vector3.ZERO   # ship space: the centre of what is left of th
 
 # --- Components
 var modules: Array[ShipModule] = []
+var external_modules: Array[ShipModule] = []
 var mod: Dictionary = {}
 var _mod_reactor: ShipModule = null
 var _mod_drive: ShipModule = null
@@ -212,6 +232,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	radius = geo.radius
 	hull_mesh = MeshInstance3D.new()
 	hull_mesh.mesh = geo.mesh
+	_drawn_aabb = geo.mesh.get_aabb().grow(0.5)
 	hull_tri = ShipBuilder.triangle_mesh(def)
 	add_child(hull_mesh)
 	_box_sec = geo.struct.box_section
@@ -219,6 +240,8 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	for md in def.modules:
 		var m := ShipModule.new(md)
 		modules.append(m)
+		if m.external:
+			external_modules.append(m)
 		mod[m.id] = m
 		_cond_total += CONDITION_WEIGHT.get(m.type, 0.0)
 		if m.type == "magazine":
@@ -256,6 +279,8 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	tubes = def.tubes
 	tube_cd.resize(tubes.size())
 	_tube_sec = geo.struct.tube_section
+	_rake_until.resize(6)
+	_rake_until.fill(-10.0)
 	_build_drive_visuals()
 
 
@@ -364,13 +389,13 @@ func _build_drive_visuals() -> void:
 # --- Queries ----------------------------------------------------------------
 
 func forward() -> Vector3:
-	return -global_basis.z
+	return -sim_basis.z
 
 
 ## Where to aim at this ship (world): its origin, or once it has broken up,
 ## the middle of what is left of it.
 func aim_point() -> Vector3:
-	return position if _aim_offset == Vector3.ZERO else position + global_basis * _aim_offset
+	return sim_pos if _aim_offset == Vector3.ZERO else sim_pos + sim_basis * _aim_offset
 
 
 ## Best functional module matching a subsystem priority category
@@ -666,13 +691,79 @@ func release_pdc_claims() -> void:
 		p.release_network_claim()
 
 
+const _RAKE_FACE_DIRS: Array[Vector3] = [
+	Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.BACK, Vector3.FORWARD
+]
+
+
+static func _rake_face_index(local_from: Vector3) -> int:
+	var ax := absf(local_from.x)
+	var ay := absf(local_from.y)
+	var az := absf(local_from.z)
+	if ax >= ay and ax >= az:
+		return 0 if local_from.x >= 0.0 else 1
+	if ay >= az:
+		return 2 if local_from.y >= 0.0 else 3
+	return 4 if local_from.z >= 0.0 else 5
+
+
+func _get_rake_face(fi: int) -> PackedVector3Array:
+	match fi:
+		0: return _rf0
+		1: return _rf1
+		2: return _rf2
+		3: return _rf3
+		4: return _rf4
+		_: return _rf5
+
+
+func _set_rake_face(fi: int, pts: PackedVector3Array) -> void:
+	match fi:
+		0: _rf0 = pts
+		1: _rf1 = pts
+		2: _rf2 = pts
+		3: _rf3 = pts
+		4: _rf4 = pts
+		_: _rf5 = pts
+
+
+## Rebuilds up to `budget` requested 6-face PDC rake caches on the main thread
+## (staggered per ship) so worker threads read lock-free PackedVector3Arrays.
+## Returns the number of faces rebuilt.
+func rebuild_rake_faces(now: float, budget := 6) -> int:
+	var mask := _rake_want_mask
+	if mask == 0 or not alive or budget <= 0:
+		_rake_want_mask = 0
+		return 0
+	var reach_d := radius * 2.0 + 50.0
+	var built := 0
+	var jitter := fmod(float(maxi(battle_idx, 0)) * 0.618034, 0.8)
+	for fi in 6:
+		var bit := 1 << fi
+		if (mask & bit) == 0:
+			continue
+		if now < _rake_until[fi] and not _get_rake_face(fi).is_empty():
+			mask &= ~bit
+			continue
+		if built >= budget:
+			break
+		var rpts := DamageModel.rake_points(self, _RAKE_FACE_DIRS[fi] * reach_d, PDC.PEN, 10)
+		var packed := PackedVector3Array()
+		packed.resize(rpts.size() * 2)
+		for k in rpts.size():
+			var slot: Array = rpts[k]
+			packed[k * 2] = slot[0]
+			packed[k * 2 + 1] = slot[1]
+		_set_rake_face(fi, packed)
+		_rake_until[fi] = now + 1.5 + jitter
+		mask &= ~bit
+		built += 1
+	_rake_want_mask = mask
+	return built
+
+
 ## Where PDC mount `mount_idx` rakes `target` (world).
-## When the player explicitly pins a subsystem/area/spot (`target_subsystem != "auto"`),
-## mounts focus-stitch tightly around that point. Otherwise (all AI ships + player
-## AUTO), mounts spread across a spatially diverse rake plan (pressurized compartments
-## to vent, living crew, unprotected/external systems) and continuously stitch lines
-## across the hull like the Rocinante shredding the Amun-Ra.
-func pdc_aim(target: Ship, mount_idx: int = 0) -> Vector3:
+func pdc_aim(target: Ship, mount_idx: int = 0, parallel := false) -> Vector3:
 	var btime: float = float(battle.time)
 	if target_subsystem != "auto":
 		var optical := target_subsystem == "bow" or target_subsystem == "midship" or target_subsystem == "aft" or target_subsystem == "custom"
@@ -682,30 +773,23 @@ func pdc_aim(target: Ship, mount_idx: int = 0) -> Vector3:
 			if lp != Vector3.INF:
 				var micro := sin(btime * 2.6 + float(mount_idx) * 1.9) * minf(target.length * 0.04, 3.5)
 				var st_lp := (lp + Vector3(0.0, 0.0, micro)).clamp(target.hull_bounds.position, target.hull_bounds.end)
-				return target.position + target.global_basis * st_lp
-	var e: Array = _pdc_aims.get(target, [])
-	var need_refresh: bool = e.is_empty() or btime >= float(e[1])
-	if not need_refresh:
-		var pts: Array = e[0]
+				return target.sim_pos + target.sim_basis * st_lp
+	var local_from := target.sim_inv_basis * (sim_pos - target.sim_pos)
+	var fi := _rake_face_index(local_from)
+	var pts := target._get_rake_face(fi)
+	if pts.is_empty():
+		if not parallel:
+			target._rake_want_mask |= (1 << fi)
+			target.rebuild_rake_faces(btime, 1)
+			pts = target._get_rake_face(fi)
 		if pts.is_empty():
-			need_refresh = true
-		else:
-			var slot: Array = pts[(mount_idx + int(e[2])) % pts.size()]
-			if slot[2] != null and not _still_working(slot[2]):
-				need_refresh = true
-	if need_refresh:
-		if _pdc_aims.size() >= 8:
-			_pdc_aims.clear()   # drop stale targets
-		var prev_shift: int = int(e[2]) if not e.is_empty() else -1
-		var rpts := DamageModel.rake_points(target, target.global_transform.affine_inverse() * position, PDC.PEN, maxi(pdcs.size(), 6))
-		e = [rpts, btime + PDC_AIM_HOLD, prev_shift + 1]
-		_pdc_aims[target] = e
-	var slots: Array = e[0]
-	var slot: Array = slots[(mount_idx + int(e[2])) % slots.size()]
-	var pa: Vector3 = slot[0]
-	var pb: Vector3 = slot[1]
+			return target.aim_point()
+	var n_pairs := pts.size() >> 1
+	var pair_idx := (mount_idx + int(btime * 0.65)) % n_pairs
+	var pa := pts[pair_idx << 1]
+	var pb := pts[(pair_idx << 1) + 1]
 	var sweep_t := 0.5 + 0.5 * sin(btime * 2.4 + float(mount_idx) * 1.7)
-	return target.position + target.global_basis * pa.lerp(pb, sweep_t)
+	return target.sim_pos + target.sim_basis * pa.lerp(pb, sweep_t)
 
 
 static func _still_working(what: Variant) -> bool:
@@ -729,18 +813,33 @@ func _exit_tree() -> void:
 
 
 func step(dt: float) -> void:
-	var xf := global_transform
-	var cur_pos := xf.origin
+	step_body(dt)
+	step_weapons_parallel(dt, false)
+	commit_weapons_and_visuals(dt, false)
+
+
+## Phase 1 (main thread): crew, breach timer, Newtonian motion & Node3D transform sync.
+func step_body(dt: float) -> void:
+	var cur_pos := sim_pos
+	var cur_basis := sim_basis
 	prev_position = cur_pos
 	if hull_tri == null:   # rebuilt on a worker since the breakup
 		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
 		_pending_tri_mask = -1
 	if not alive:
-		_integrate_free(dt, xf.basis, cur_pos)
+		_integrate_free(dt, cur_basis, cur_pos)
+		sim_pos = position
+		sim_basis = global_basis
+		sim_inv_basis = sim_basis.transposed()
 		return
 	crew_sys.step(dt)
 	if breach_timer >= 0.0:
 		_update_breach(dt)
+	if not alive:
+		sim_pos = position
+		sim_basis = global_basis
+		sim_inv_basis = sim_basis.transposed()
+		return
 	if derelict:
 		ctl_burn_g = 0.0
 		ctl_rcs = Vector3.ZERO
@@ -752,11 +851,96 @@ func step(dt: float) -> void:
 	var rf := _mod_rcs_fore.efficiency() if _mod_rcs_fore != null else 1.0
 	var ra := _mod_rcs_aft.efficiency() if _mod_rcs_aft != null else 1.0
 	var rcs_eff := (rf + ra) * 0.5
-	var gb := _update_rotation(dt, xf.basis, pilot, rcs_eff)
+	var gb := _update_rotation(dt, cur_basis, pilot, rcs_eff)
 	var new_pos := _update_translation(dt, gb, cur_pos, pilot, p, rcs_eff)
 	# Single Node3D transform update per ship per tick (halves C++ scene-tree propagation).
 	global_transform = Transform3D(gb, new_pos)
-	_update_weapons(dt, gb, new_pos)
+	sim_pos = new_pos
+	sim_basis = gb
+	sim_inv_basis = gb.transposed()
+
+
+## Phase 2 (worker-thread-safe when `parallel == true`): threat scans, railgun charge/slew & PDC targeting/ballistics.
+func step_weapons_parallel(dt: float, parallel := true) -> void:
+	if not alive:
+		return
+	if parallel:
+		if not _pending_pdc_shots.is_empty():
+			_pending_pdc_shots.clear()
+		if not _pending_pdc_claims.is_empty():
+			_pending_pdc_claims.clear()
+		if not _pending_rail_arcs.is_empty():
+			_pending_rail_arcs.clear()
+	_threat_timer -= dt
+	if _threat_timer <= 0.0:
+		_threat_timer += THREAT_PERIOD
+		_compute_threats(sim_pos, velocity)
+	if not _rails_idle and not railguns.is_empty():
+		Railgun.update_all(railguns, dt, sim_basis, sim_inv_basis, parallel)
+	if not pdcs.is_empty():
+		if not _pdcs_idle or pdc_mode == PdcMode.MANUAL or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
+			PDC.update_all(pdcs, dt, sim_basis, sim_pos, true, parallel)
+
+
+## Phase 3 (main thread, deterministic order): commit queued PDC claims/shots, rail arcs, turret poses, torpedoes & drive visuals.
+func commit_weapons_and_visuals(dt: float, from_parallel := true) -> void:
+	if not alive:
+		return
+	if from_parallel:
+		if not _pending_rail_arcs.is_empty():
+			var fx: Effects = battle.effects
+			for r: Railgun in _pending_rail_arcs:
+				fx.rail_charging(r)
+			_pending_rail_arcs.clear()
+		if not _pending_pdc_claims.is_empty():
+			for cl_req: Array in _pending_pdc_claims:
+				(cl_req[0] as PDC).apply_network_claim(int(cl_req[1]), cl_req[2])
+			_pending_pdc_claims.clear()
+		if not _pending_pdc_shots.is_empty():
+			var projs: ProjectileManager = battle.projectiles
+			for sh_req: Array in _pending_pdc_shots:
+				projs.spawn_pdc(sh_req[0], sh_req[1], self, sh_req[2])
+			_pending_pdc_shots.clear()
+		if lod_near:
+			for r in railguns:
+				r.commit_visuals()
+			for p in pdcs:
+				p.commit_visuals()
+	# Request 6-face rake caches on main thread for targets our PDCs are engaging/approaching.
+	if pdc_offensive and not pdcs.is_empty():
+		var last_t: Ship = null
+		for p in pdcs:
+			var ts := p.target_ship
+			if ts != null and ts != last_t and ts.alive:
+				last_t = ts
+				var lf := ts.sim_inv_basis * (sim_pos - ts.sim_pos)
+				ts._rake_want_mask |= (1 << _rake_face_index(lf))
+		if not close_enemies.is_empty():
+			var ce_n := mini(close_enemies.size(), 3)
+			for ci in ce_n:
+				var ce: Ship = close_enemies[ci]
+				if ce.alive:
+					var lf := ce.sim_inv_basis * (sim_pos - ce.sim_pos)
+					ce._rake_want_mask |= (1 << _rake_face_index(lf))
+	for i in tube_cd.size():
+		var cd := tube_cd[i]
+		if cd > 0.0:
+			tube_cd[i] = maxf(0.0, cd - dt)
+	if not torp_queue.is_empty():
+		var t: float = battle.time
+		var i := 0
+		while i < torp_queue.size():
+			var q: Dictionary = torp_queue[i]
+			var tgt: Ship = q.target
+			# Drop birds that can't go (target gone, magazines out, nobody on the
+			# weapons) rather than holding them until conditions change.
+			if tgt == null or tgt.is_out() or not can_launch_torpedo():
+				torp_queue.remove_at(i)
+				continue
+			if t >= q.at and launch_torpedo(tgt):
+				torp_queue.remove_at(i)
+				continue
+			i += 1
 	_update_visuals(dt)
 
 
@@ -856,35 +1040,11 @@ func _update_translation(dt: float, gb: Basis, cur_pos: Vector3, pilot: float, p
 
 
 func _update_weapons(dt: float, gb: Basis, pos: Vector3) -> void:
-	_threat_timer -= dt
-	if _threat_timer <= 0.0:
-		_threat_timer += THREAT_PERIOD
-		_compute_threats(pos, velocity)
-	if not _rails_idle and not railguns.is_empty():
-		Railgun.update_all(railguns, dt, gb)
-	if not pdcs.is_empty():
-		if not _pdcs_idle or pdc_mode == PdcMode.MANUAL or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
-			PDC.update_all(pdcs, dt, gb, pos, true)
-	for i in tube_cd.size():
-		var cd := tube_cd[i]
-		if cd > 0.0:
-			tube_cd[i] = maxf(0.0, cd - dt)
-	if torp_queue.is_empty():
-		return
-	var t: float = battle.time
-	var i := 0
-	while i < torp_queue.size():
-		var q: Dictionary = torp_queue[i]
-		var tgt: Ship = q.target
-		# Drop birds that can't go (target gone, magazines out, nobody on the
-		# weapons) rather than holding them until conditions change.
-		if tgt == null or tgt.is_out() or not can_launch_torpedo():
-			torp_queue.remove_at(i)
-			continue
-		if t >= q.at and launch_torpedo(tgt):
-			torp_queue.remove_at(i)
-			continue
-		i += 1
+	sim_basis = gb
+	sim_pos = pos
+	sim_inv_basis = gb.transposed()
+	step_weapons_parallel(dt, false)
+	commit_weapons_and_visuals(dt, false)
 
 
 static func _cmp_threat(a: Array, b: Array) -> bool:
@@ -893,7 +1053,7 @@ static func _cmp_threat(a: Array, b: Array) -> bool:
 
 func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 	if pos == Vector3.ZERO and vel == Vector3.ZERO:
-		pos = position
+		pos = sim_pos
 		vel = velocity
 	if not threats.is_empty():
 		threats.clear()
@@ -901,16 +1061,32 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 		pdc_assign.clear()
 	incoming = 0
 	var fid := faction_id
-	var use_net := pdc_network_active()
-	var torps: Array = battle.torpedoes
-	if not torps.is_empty():
-		for t in torps:
-			var tp: Torpedo = t
-			if not tp.alive or tp.faction_id == fid:
+	var use_net := _net_active_cached
+	var self_bi := battle_idx
+	var protect_bi := -1
+	if ai != null and ai._ord_protect != null:
+		protect_bi = ai._ord_protect.battle_idx
+	var ally_scale := _ally_pri_scale
+	var tp_pos: PackedVector3Array = battle.tp_pos
+	var tn := tp_pos.size()
+	if tn > 0:
+		var tp_vel: PackedVector3Array = battle.tp_vel
+		var tp_fac: PackedInt32Array = battle.tp_fac
+		var tp_tgt: PackedInt32Array = battle.tp_tgt_idx
+		var tp_list: Array = battle.tp_list
+		var sh_pos: PackedVector3Array = battle.sh_pos
+		var sh_vel: PackedVector3Array = battle.sh_vel
+		var sh_fac: PackedInt32Array = battle.sh_fac
+		var sh_out: PackedByteArray = battle.sh_out
+		var sh_vip: PackedFloat32Array = battle.sh_vip_w
+		for ti in tn:
+			if tp_fac[ti] == fid:
 				continue
-			var rel := tp.position - pos
+			var tpos := tp_pos[ti]
+			var rel := tpos - pos
 			var d2 := rel.length_squared()
-			var aimed := tp.target == self
+			var tgt_i := tp_tgt[ti]
+			var aimed := tgt_i == self_bi and self_bi >= 0
 			if d2 > 64000000.0:   # 8000^2
 				if aimed and d2 < 3600000000.0:   # 60000^2
 					incoming += 1
@@ -918,31 +1094,64 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 			var d := sqrt(d2)
 			if aimed:
 				incoming += 1
-			var pri := PdcNetwork.score_threat(self, tp, pos, vel, rel, d, use_net)
+			var tvel := tp_vel[ti]
+			var pri := INF
+			if aimed:
+				var closing := -(tvel - vel).dot(rel) / maxf(d, 1.0)
+				pri = d / maxf(closing, 100.0)
+				if use_net and d < 2500.0:
+					pri *= 0.85
+			elif tgt_i >= 0 and sh_out[tgt_i] == 0 and sh_fac[tgt_i] == fid:
+				var vrel := tpos - sh_pos[tgt_i]
+				var vd := vrel.length()
+				var vclosing := -(tvel - sh_vel[tgt_i]).dot(vrel) / maxf(vd, 1.0)
+				if vclosing <= 0.0:
+					var sclosing := -(tvel - vel).dot(rel) / maxf(d, 1.0)
+					if sclosing > 0.0:
+						pri = (d / maxf(sclosing, 100.0)) * 2.2
+				else:
+					var tgo_v := vd / maxf(vclosing, 100.0)
+					var factor := 1.08 if tgt_i == protect_bi else 1.8
+					if use_net:
+						var net_factor := ally_scale / sh_vip[tgt_i]
+						if vd > 2200.0:
+							net_factor *= 0.90
+						factor = minf(factor, net_factor)
+					pri = tgo_v * factor
+			else:
+				var sclosing := -(tvel - vel).dot(rel) / maxf(d, 1.0)
+				if sclosing > 0.0:
+					pri = (d / maxf(sclosing, 100.0)) * 2.0
 			if pri < INF:
-				threats.append([pri, tp])
+				threats.append([pri, tp_list[ti], ti])
 		if threats.size() > 1:
 			threats.sort_custom(_cmp_threat)
-	# Offensive PDC candidates until the next scan: the PDCs' own range test
-	# (from a mount, up to `radius` off the hull centre) plus the closing a
-	# pair can do in THREAT_PERIOD, and a margin for acceleration.
+	# Offensive PDC candidates until the next scan.
 	if not close_enemies.is_empty():
 		close_enemies.clear()
 	if not pdc_offensive or pdcs.is_empty():
 		return
 	var reach := PDC.RANGE_SHIP + radius + 50.0
-	for o in battle.index.enemies_of(fid):
-		var e: Ship = o
-		var d2 := e.position.distance_squared_to(pos)
-		var base_r := reach + e.radius * 0.5
-		var dv := e.velocity - vel
-		# Lossless L1-norm upper bound on |dv| avoids sqrt for 98% of distant enemies.
+	var index: ShipIndex = battle.index
+	var efac := 1 - fid
+	var epos: PackedVector3Array = index.seen_pos[efac]
+	var evel: PackedVector3Array = index.seen_vel[efac]
+	var erad: PackedFloat32Array = index.seen_rad[efac]
+	var eships: Array = index.seen[efac]
+	var broad_r := reach + index.max_radius * 0.5 + (index.max_speed + velocity.length()) * THREAT_PERIOD * 1.2 + 250.0
+	var broad_r2 := broad_r * broad_r
+	for ei in epos.size():
+		var d2 := epos[ei].distance_squared_to(pos)
+		if d2 >= broad_r2:
+			continue
+		var base_r := reach + erad[ei] * 0.5
+		var dv := evel[ei] - vel
 		var r_hi := base_r + (absf(dv.x) + absf(dv.y) + absf(dv.z)) * THREAT_PERIOD
 		if d2 >= r_hi * r_hi:
 			continue
 		var r := base_r + dv.length() * THREAT_PERIOD
 		if d2 < r * r:
-			close_enemies.append(e)
+			close_enemies.append(eships[ei])
 
 
 ## Whether this ship can launch at all right now (ignoring tube reload).
@@ -1239,14 +1448,18 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 	for g in groups:
 		riders.append([] as Array[Node3D])
 	var kept_mods: Array[ShipModule] = []
+	var kept_ext: Array[ShipModule] = []
 	for m in modules:
 		if piece[lay.module_section[m.id]] < 0:
 			kept_mods.append(m)
+			if m.external:
+				kept_ext.append(m)
 			continue
 		m.detached = true
 		if m.type == "magazine" and m.losses == 0:
 			_lose_magazine_load()
 	modules = kept_mods
+	external_modules = kept_ext
 	var kept_mags: Array[ShipModule] = []
 	for m in magazines:
 		if not m.detached:
@@ -1314,12 +1527,14 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
+	_drawn_aabb = hull_mesh.mesh.get_aabb().grow(0.5)
 	if _pending_tri_mask >= 0:
 		ShipBuilder.section_tri(def, _pending_tri_mask, true)
 	hull_tri = ShipBuilder.section_tri(def, structure.attached)   # null until the next step()
 	_pending_tri_mask = structure.attached if hull_tri == null else -1
 	_pdcs_idle = false
 	_rails_idle = false
+	_rake_until.fill(-10.0)
 	# Thrust: the nozzles left push the mass left, never harder than the drive could.
 	var noz := [0.0, 0.0]
 	for i in def.drives.size():
@@ -1455,7 +1670,8 @@ func _update_visuals(dt: float) -> void:
 	var t := _throttle_vis
 	var lit := t > 0.01
 	var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
-	if lit == _vis_lit and absf(t - _vis_throttle) < 0.008 and absf(drive_dmg - _vis_drive_dmg) < 0.01:
+	var t_eps := 0.008 if lod_near else 0.04
+	if lit == _vis_lit and absf(t - _vis_throttle) < t_eps and absf(drive_dmg - _vis_drive_dmg) < 0.02:
 		return
 	_vis_throttle = t
 	_vis_drive_dmg = drive_dmg
@@ -1598,8 +1814,12 @@ static func aabb_distance(b: AABB, p: Vector3) -> float:
 ## before reaching a target `reach` away (hull beyond the target doesn't
 ## matter: a torpedo closing on a flank has more hull behind it).
 func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
+	var seg_r := minf(reach, radius * 2.0)
+	var iv := ray_aabb(from, dir, _drawn_aabb)
+	if iv.x < 0.0 or iv.x > seg_r:
+		return true
 	var tm := hull_tri if hull_tri != null else ShipBuilder.triangle_mesh(def)   # (the hull before it broke up)
-	return tm.intersect_segment(from, from + dir * minf(reach, radius * 2.0)).is_empty()
+	return tm.intersect_segment(from, from + dir * seg_r).is_empty()
 
 
 ## Nearest hull-box surface point to a ship-local point: [point, outward normal, box].

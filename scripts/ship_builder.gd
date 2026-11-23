@@ -258,9 +258,22 @@ static func _layout(def: Dictionary) -> Dictionary:
 	lay["core"] = mod_sec.get("reactor", 0)
 	var vol := PackedFloat32Array()
 	vol.resize(sections.size())
+	var sec_boxes: Array[AABB] = []
+	var sec_has := PackedByteArray()
+	sec_boxes.resize(sections.size())
+	sec_has.resize(sections.size())
 	for i in lay.boxes.size():
-		vol[lay.box_section[i]] += lay.boxes[i].get_volume()
+		var si: int = lay.box_section[i]
+		var b: AABB = lay.boxes[i]
+		vol[si] += b.get_volume()
+		if sec_has[si] == 0:
+			sec_boxes[si] = b
+			sec_has[si] = 1
+		else:
+			sec_boxes[si] = sec_boxes[si].merge(b)
 	lay["volume"] = vol
+	lay["sec_boxes"] = sec_boxes
+	lay["sec_has"] = sec_has
 	lay["joints"] = []
 	for i in sections.size():
 		if sections[i].parent >= 0:

@@ -26,6 +26,7 @@ var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var _stow := Vector3.FORWARD
 var _last_posed := Vector3.ZERO
+var _pose_dirty_vis := false
 var _is_turret := false
 var _inv_reload := 0.25
 var shots := 0
@@ -72,7 +73,7 @@ func ready_to_fire() -> bool:
 	return charge >= 1.0 and operational() and ship.station_factor("gunner") > 0.0
 
 
-static func update_all(guns: Array[Railgun], dt: float, gb: Basis) -> void:
+static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Basis.IDENTITY, parallel := false) -> void:
 	if guns.is_empty():
 		return
 	var sh := guns[0].ship
@@ -80,8 +81,7 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis) -> void:
 		return
 	var p := -1.0
 	var gf := -1.0
-	var inv_gb := Basis.IDENTITY
-	var have_inv := false
+	var have_inv := inv_gb != Basis.IDENTITY
 	var pose_vis := sh.lod_near
 	var is_pl := sh.is_player
 	var dg := sh.drive_g
@@ -103,7 +103,10 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis) -> void:
 			if p > 0.0 and gf > 0.0:
 				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * m.efficiency() * (0.5 + 0.5 * gf))
 				if r.charge >= Effects.RAIL_ARC_CHARGE:
-					sh.battle.effects.rail_charging(r)
+					if parallel:
+						sh._pending_rail_arcs.append(r)
+					else:
+						sh.battle.effects.rail_charging(r)
 		if r._is_turret and not (r.coast_only and dg > COAST_G):
 			var desired := r._stow
 			if r.cmd_dir != Vector3.ZERO:
@@ -117,9 +120,19 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis) -> void:
 				else:
 					r.aim_local = Ballistics.rotate_toward(r.aim_local, desired, TURRET_TRAVERSE * m.efficiency() * dt)
 				if pose_vis and (is_pl or r.aim_local == r._stow or r.aim_local.dot(r._last_posed) < 0.999975):
-					r._last_posed = r.aim_local
-					r._rig.pose(r.aim_local)
+					if parallel:
+						r._pose_dirty_vis = true
+					else:
+						r._last_posed = r.aim_local
+						r._rig.pose(r.aim_local)
 	sh._rails_idle = all_keel_charged
+
+
+func commit_visuals() -> void:
+	if _pose_dirty_vis and _rig != null:
+		_pose_dirty_vis = false
+		_last_posed = aim_local
+		_rig.pose(aim_local)
 
 
 func update(dt: float) -> void:
@@ -149,13 +162,13 @@ func barrel_length() -> float:
 
 
 func world_dir() -> Vector3:
-	return ship.global_basis * aim_local
+	return ship.sim_basis * aim_local
 
 
 func muzzle_world() -> Vector3:
 	if _rig:
-		return ship.global_transform * _rig.muzzle_local(aim_local)
-	return ship.global_transform * mount_pos
+		return ship.sim_pos + ship.sim_basis * _rig.muzzle_local(aim_local)
+	return ship.sim_pos + ship.sim_basis * mount_pos
 
 
 ## Whether a turret can engage a target `reach` away along a unit direction

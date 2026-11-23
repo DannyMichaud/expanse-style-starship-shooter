@@ -9,6 +9,8 @@ extends RefCounted
 const CELL := 2000.0
 const INV_CELL := 1.0 / CELL
 const CELL_BIAS := 524288        # supports +/- 1,000,000 km with 20 bits per axis
+const HASH_SIZE := 1024          # lock-free flat spatial hash slots (power of 2)
+const HASH_MASK := HASH_SIZE - 1
 const _EMPTY: Array = []
 
 var live: Array = [[], []]       # per faction: ships still in the fight (not is_out)
@@ -16,15 +18,38 @@ var seen: Array = [[], []]       # per faction: its live ships the other side ca
 var alive: Array = [[], []]      # per faction: ships not destroyed (derelicts included)
 var live_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var seen_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
+var seen_vel: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
+var seen_rad: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
+var alive_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
+var alive_rad: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 var rail_ships: Array = [[], []] # per faction: seen ships with >=1 operational railgun
 var rail_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 
 var max_radius := 0.0            # largest hull radius among alive ships
 var max_speed := 0.0             # fastest alive ship (m/s)
-var _cells: Dictionary = {}      # int packed cell key -> Array of alive ships in that cell
+var _cells: Dictionary = {}      # int packed cell key -> Array of alive ships in that cell (main-thread queries)
 var _cell_pool: Array[Array] = []
 var _cell_used := 0
+# Lock-free flat Packed*Array mirror of alive ships & cells for zero-contention parallel avoidance_push().
+var _h_key := PackedInt64Array()
+var _h_head := PackedInt32Array()
+var _h_used := PackedInt32Array()
+var _h_idx := PackedInt32Array()
+var _h_next := PackedInt32Array()
+var _all_pos := PackedVector3Array()
+var _all_vel := PackedVector3Array()
+var _all_rad := PackedFloat32Array()
+var _all_id := PackedInt64Array()
+
+
+func _init() -> void:
+	_h_key.resize(HASH_SIZE); _h_key.fill(-1)
+	_h_head.resize(HASH_SIZE); _h_head.fill(-1)
+
+
+static func _cell_hash(cx: int, cy: int, cz: int) -> int:
+	return ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & HASH_MASK
 
 
 static func cell_of(p: Vector3, size: float) -> Vector3i:
@@ -51,9 +76,27 @@ func rebuild(ships: Array, now: float) -> void:
 	for i in _cell_used:
 		_cell_pool[i].clear()
 	_cell_used = 0
+	for slot in _h_used:
+		_h_key[slot] = -1
+		_h_head[slot] = -1
+	_h_used.resize(0)
+	_h_idx.resize(0)
+	_h_next.resize(0)
+	var total_n := ships.size()
+	if _all_pos.size() < total_n:
+		_all_pos.resize(total_n)
+		_all_vel.resize(total_n)
+		_all_rad.resize(total_n)
+		_all_id.resize(total_n)
+	var all_cnt := 0
 
 	for s in ships:
 		var o: Ship = s
+		var p := o.position
+		var b := o.global_basis
+		o.sim_pos = p
+		o.sim_basis = b
+		o.sim_inv_basis = b.transposed()
 		if not o.alive:
 			continue
 		var f := o.faction_id
@@ -65,8 +108,10 @@ func rebuild(ships: Array, now: float) -> void:
 		var v2 := o.velocity.length_squared()
 		if v2 > max_speed2:
 			max_speed2 = v2
-		var p := o.position
-		var key := _cell_key(floori(p.x * INV_CELL), floori(p.y * INV_CELL), floori(p.z * INV_CELL))
+		var cx := floori(p.x * INV_CELL)
+		var cy := floori(p.y * INV_CELL)
+		var cz := floori(p.z * INV_CELL)
+		var key := _cell_key(cx, cy, cz)
 		var list: Variant = _cells.get(key)
 		if list != null:
 			(list as Array).append(o)
@@ -80,16 +125,43 @@ func rebuild(ships: Array, now: float) -> void:
 			_cell_used += 1
 			bucket.append(o)
 			_cells[key] = bucket
+		# Mirror into lock-free flat spatial hash for parallel avoidance_push().
+		var ai := all_cnt
+		all_cnt += 1
+		_all_pos[ai] = p
+		_all_vel[ai] = o.velocity
+		_all_rad[ai] = o.radius
+		_all_id[ai] = o.get_instance_id()
+		var h := _cell_hash(cx, cy, cz)
+		while _h_key[h] != -1 and _h_key[h] != key:
+			h = (h + 1) & HASH_MASK
+		if _h_key[h] == -1:
+			_h_key[h] = key
+			_h_used.append(h)
+		var ei := _h_idx.size()
+		_h_idx.append(ai)
+		_h_next.append(_h_head[h])
+		_h_head[h] = ei
 	max_speed = sqrt(max_speed2)
 
-	# Build packed live positions first so stealth visibility checks avoid Ship property reads.
+	# Build packed alive_pos/alive_rad & live_pos so workers avoid shared Array/Object reads.
 	for f in 2:
+		var af: Array = alive[f]
+		var an := af.size()
+		var ap: PackedVector3Array = alive_pos[f]
+		var ar: PackedFloat32Array = alive_rad[f]
+		ap.resize(an)
+		ar.resize(an)
+		for i in an:
+			var ao: Ship = af[i]
+			ap[i] = ao.sim_pos
+			ar[i] = ao.radius
 		var lf: Array = live[f]
 		var ln := lf.size()
 		var lp: PackedVector3Array = live_pos[f]
 		lp.resize(ln)
 		for i in ln:
-			lp[i] = (lf[i] as Ship).position
+			lp[i] = (lf[i] as Ship).sim_pos
 
 	for f in 2:
 		var lf: Array = live[f]
@@ -97,10 +169,14 @@ func rebuild(ships: Array, now: float) -> void:
 		var rf: Array = rail_ships[f]
 		var enemy_lp: PackedVector3Array = live_pos[1 - f]
 		var sp: PackedVector3Array = seen_pos[f]
+		var sv: PackedVector3Array = seen_vel[f]
+		var sr: PackedFloat32Array = seen_rad[f]
 		var rp: PackedVector3Array = rail_pos[f]
 		var rm: PackedFloat32Array = rail_muzzle[f]
 		var ln := lf.size()
 		sp.resize(ln)
+		sv.resize(ln)
+		sr.resize(ln)
 		rp.resize(ln)
 		rm.resize(ln)
 		var sn := 0
@@ -112,6 +188,8 @@ func rebuild(ships: Array, now: float) -> void:
 			if not o.hidden:
 				sf.append(o)
 				sp[sn] = op
+				sv[sn] = o.velocity
+				sr[sn] = o.radius
 				sn += 1
 				if not o.railguns.is_empty():
 					var has_op := false
@@ -127,6 +205,8 @@ func rebuild(ships: Array, now: float) -> void:
 						rm[rn] = mz
 						rn += 1
 		sp.resize(sn)
+		sv.resize(sn)
+		sr.resize(sn)
 		rp.resize(rn)
 		rm.resize(rn)
 
@@ -211,11 +291,12 @@ func query_near(p: Vector3, r: float, out: Array) -> bool:
 	return found
 
 
-## Zero-allocation collision-avoidance velocity nudge for `ship`.
+## Zero-allocation, lock-free collision-avoidance velocity nudge for `ship` (100% Packed*Array).
 func avoidance_push(ship: Ship) -> Vector3:
-	var pos := ship.position
+	var pos := ship.sim_pos
 	var vel := ship.velocity
 	var sr := ship.radius
+	var sid := ship.get_instance_id()
 	var r := sr + max_radius + 450.0
 	var lx := floori((pos.x - r) * INV_CELL)
 	var ly := floori((pos.y - r) * INV_CELL)
@@ -224,40 +305,38 @@ func avoidance_push(ship: Ship) -> Vector3:
 	var hy := floori((pos.y + r) * INV_CELL)
 	var hz := floori((pos.z + r) * INV_CELL)
 	var push := Vector3.ZERO
-	if lx == hx and ly == hy and lz == hz:
-		var one: Variant = _cells.get(_cell_key(lx, ly, lz))
-		if one != null:
-			for s in (one as Array):
-				var o: Ship = s
-				if o == ship:
-					continue
-				var rel := pos - o.position
-				var min_d := sr + o.radius + 420.0
-				var d2 := rel.length_squared()
-				if d2 < min_d * min_d and d2 > 0.01:
-					var d := sqrt(d2)
-					var n := rel / d
-					var closing := -(vel - o.velocity).dot(n)
-					push += n * ((min_d - d) * 0.14 + maxf(closing, 0.0) * 1.15)
-		return push
+	var h_key := _h_key
+	var h_head := _h_head
+	var h_idx := _h_idx
+	var h_next := _h_next
+	var all_pos := _all_pos
+	var all_vel := _all_vel
+	var all_rad := _all_rad
+	var all_id := _all_id
 	for x in range(lx, hx + 1):
 		var kx := (x + CELL_BIAS) << 40
+		var hx_c := x * 73856093
 		for y in range(ly, hy + 1):
 			var kxy := kx | ((y + CELL_BIAS) << 20)
+			var hxy := hx_c ^ (y * 19349663)
 			for z in range(lz, hz + 1):
-				var list: Variant = _cells.get(kxy | (z + CELL_BIAS))
-				if list == null:
+				var ckey := kxy | (z + CELL_BIAS)
+				var h := (hxy ^ (z * 83492791)) & HASH_MASK
+				while h_key[h] != -1 and h_key[h] != ckey:
+					h = (h + 1) & HASH_MASK
+				if h_key[h] != ckey:
 					continue
-				for s in (list as Array):
-					var o: Ship = s
-					if o == ship:
-						continue
-					var rel := pos - o.position
-					var min_d := sr + o.radius + 420.0
-					var d2 := rel.length_squared()
-					if d2 < min_d * min_d and d2 > 0.01:
-						var d := sqrt(d2)
-						var n := rel / d
-						var closing := -(vel - o.velocity).dot(n)
-						push += n * ((min_d - d) * 0.14 + maxf(closing, 0.0) * 1.15)
+				var e := h_head[h]
+				while e >= 0:
+					var ai := h_idx[e]
+					if all_id[ai] != sid:
+						var rel := pos - all_pos[ai]
+						var min_d := sr + all_rad[ai] + 420.0
+						var d2 := rel.length_squared()
+						if d2 < min_d * min_d and d2 > 0.01:
+							var d := sqrt(d2)
+							var n := rel / d
+							var closing := -(vel - all_vel[ai]).dot(n)
+							push += n * ((min_d - d) * 0.14 + maxf(closing, 0.0) * 1.15)
+					e = h_next[e]
 	return push

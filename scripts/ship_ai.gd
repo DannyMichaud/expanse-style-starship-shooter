@@ -150,6 +150,8 @@ var _emcon_active := false
 var _enemy_near := false
 var _max_tox := 0.0
 var _low_g_repair := false
+var _want_pdc_mode := -1
+var _pending_fires: Array = []       # [[Railgun, Vector3 lead], ...] deferred during parallel AI pass
 
 
 func _init(p_ship: Ship) -> void:
@@ -287,15 +289,15 @@ func _unpack_order() -> void:
 						_ord_aggression = 0.52
 
 
-func update(dt: float) -> void:
+func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, parallel := false) -> void:
 	if ship.is_out():
 		return
 
 	if not is_same(order, _cached_order):
 		_unpack_order()
-	var pos := ship.position
+	var pos := ship.sim_pos
 	var vel := ship.velocity
-	var basis := ship.global_basis
+	var basis := ship.sim_basis
 	var fwd := -basis.z
 	var cur_up := basis.y
 	var index: ShipIndex = ship.battle.index
@@ -346,7 +348,7 @@ func update(dt: float) -> void:
 	_tc_timer -= dt
 	if _tc_timer <= 0.0:
 		_tc_timer += TACTICAL_PERIOD
-		_eval_tactical_net(pos, vel, index, fac, tgt)
+		_eval_tactical_net(pos, vel, index, fac, tgt, tc_net)
 
 	# Determine EMCON dark-drift state (fast-out for non-stealth ships).
 	if ship.stealth_range <= 0.0 and not _ord_emcon:
@@ -354,7 +356,12 @@ func update(dt: float) -> void:
 	else:
 		_emcon_active = _should_hold_emcon(pos, tgt, otype)
 	if not ship.is_player:
-		ship.set_pdc_mode(Ship.PdcMode.DEFENSIVE if _emcon_active else Ship.PdcMode.NET_AUTO)
+		var want_mode := Ship.PdcMode.DEFENSIVE if _emcon_active else Ship.PdcMode.NET_AUTO
+		if ship.pdc_mode != want_mode:
+			if parallel:
+				_want_pdc_mode = want_mode
+			else:
+				ship.set_pdc_mode(want_mode)
 
 	# Advance evasion phases smoothly every tick; refresh neural evasion policy adaptively.
 	var t_flight := clampf(_shooter_dist / maxf(_shooter_muzzle, 8000.0), 0.8, 5.5) if _shooter != null else 3.0
@@ -378,7 +385,7 @@ func update(dt: float) -> void:
 			_ev_timer = EVASION_MID_PERIOD
 		else:
 			_ev_timer = EVASION_IDLE_PERIOD
-		_eval_evasion_net(pos, vel, basis.transposed())
+		_eval_evasion_net(pos, vel, ship.sim_inv_basis, ev_net)
 
 	# Crew-aware juice & g-load limit calculation (inlined).
 	var tox := _max_tox
@@ -502,7 +509,21 @@ func update(dt: float) -> void:
 
 	# Fire railguns with neural patience/commitment threshold & EMCON gating.
 	if _has_railguns:
-		_gunnery(dt, pos, vel, basis, index, fac, gun_face, keel_mp, keel_dist, keel_lead_fresh, keel_off_bow)
+		_gunnery(dt, pos, vel, basis, index, fac, gun_face, keel_mp, keel_dist, keel_lead_fresh, keel_off_bow, parallel)
+
+
+## Main-thread deterministic commit after parallel AI pass.
+func commit_parallel() -> void:
+	if _want_pdc_mode >= 0:
+		if not ship.is_player:
+			ship.set_pdc_mode(_want_pdc_mode)
+		_want_pdc_mode = -1
+	if not _pending_fires.is_empty():
+		for f: Array in _pending_fires:
+			var r: Railgun = f[0]
+			var lead: Vector3 = f[1]
+			_dbg("fired" if r.fire(lead) else "masked")
+		_pending_fires.clear()
 
 
 # --- Order & Target Helpers -------------------------------------------------
@@ -522,7 +543,7 @@ func _should_hold_emcon(pos: Vector3, tgt: Ship, otype: String) -> bool:
 	if otype == "ambush":
 		var orng := _ord_range if _ord_range >= 0.0 else ship.stealth_range * 1.05
 		release_r = maxf(orng, ship.stealth_range * 0.92)
-	if tgt != null and pos.distance_squared_to(tgt.position) <= release_r * release_r:
+	if tgt != null and pos.distance_squared_to(tgt.sim_pos) <= release_r * release_r:
 		return false
 	if _ord_emcon:
 		return true
@@ -561,7 +582,7 @@ func _update_local_threats(pos: Vector3, vel: Vector3, index: ShipIndex, fac: in
 			_shooter_dist = INF
 			_shooter_muzzle = 9500.0
 	else:
-		_shooter_dist = _shooter.position.distance_to(pos)
+		_shooter_dist = _shooter.sim_pos.distance_to(pos)
 
 	# Dominant incoming torpedo wave direction & minimum impact ETA.
 	_min_torp_eta = INF
@@ -573,7 +594,7 @@ func _update_local_threats(pos: Vector3, vel: Vector3, index: ShipIndex, fac: in
 		var tp: Torpedo = th[1]
 		if not tp.alive:
 			continue
-		var rel := tp.position - pos
+		var rel := tp.sim_pos - pos
 		var d2 := rel.length_squared()
 		if d2 < 1.0:
 			continue
@@ -647,9 +668,9 @@ func _max_crew_toxicity() -> float:
 	return mx
 
 
-func _eval_evasion_net(pos: Vector3, vel: Vector3, inv: Basis) -> void:
+func _eval_evasion_net(pos: Vector3, vel: Vector3, inv: Basis, ev_net: NeuralNet = null) -> void:
 	var has_sh := _shooter != null and _shooter_dist < 50000.0
-	var s_local := inv * ((_shooter.position - pos) / maxf(_shooter_dist, 1.0)) if has_sh else Vector3.ZERO
+	var s_local := inv * ((_shooter.sim_pos - pos) / maxf(_shooter_dist, 1.0)) if has_sh else Vector3.ZERO
 	var has_torp := _torp_dir_world != Vector3.ZERO and (ship.incoming > 0 or not ship.threats.is_empty())
 	var t_local := inv * _torp_dir_world if has_torp else Vector3.ZERO
 	var rf := _rcs_fore.efficiency() if _rcs_fore != null else 1.0
@@ -679,7 +700,7 @@ func _eval_evasion_net(pos: Vector3, vel: Vector3, inv: Basis) -> void:
 	ev[14] = clampf(rel_spd * 0.0005, 0.0, 1.5)
 	ev[15] = _agility
 
-	var res := _evasion_net.forward(ev)
+	var res := (ev_net if ev_net != null else _evasion_net).forward(ev)
 	var jv := Vector3(res[0], res[1], 0.0)
 	if jv.length_squared() > 1.0:
 		jv = jv.normalized()
@@ -689,7 +710,7 @@ func _eval_evasion_net(pos: Vector3, vel: Vector3, inv: Basis) -> void:
 	_def_roll_pref = clampf(res[4], -1.0, 1.0)
 
 
-func _eval_tactical_net(pos: Vector3, vel: Vector3, index: ShipIndex, fac: int, tgt: Ship) -> void:
+func _eval_tactical_net(pos: Vector3, vel: Vector3, index: ShipIndex, fac: int, tgt: Ship, tc_net: NeuralNet = null) -> void:
 	var own_max_rail := 0.0
 	var max_charge := 0.0
 	for r in ship.railguns:
@@ -705,7 +726,7 @@ func _eval_tactical_net(pos: Vector3, vel: Vector3, index: ShipIndex, fac: int, 
 	var t_pdc := 0.5
 	var t_size := 0.5
 	if tgt != null and not tgt.gone():
-		var rel := tgt.position - pos
+		var rel := tgt.sim_pos - pos
 		dist = rel.length()
 		if dist > 1.0:
 			closing = -(tgt.velocity - vel).dot(rel / dist)
@@ -745,7 +766,7 @@ func _eval_tactical_net(pos: Vector3, vel: Vector3, index: ShipIndex, fac: int, 
 	tc[14] = _own_pdc_frac
 	tc[15] = t_size
 
-	var res := _tactical_net.forward(tc)
+	var res := (tc_net if tc_net != null else _tactical_net).forward(tc)
 	_range_aggr = clampf(res[0], -1.0, 1.0)
 	_fire_commit = clampf(0.5 * (res[1] + 1.0), 0.0, 1.0)
 	_flank_intensity = clampf(0.5 * (res[2] + 1.0), 0.0, 1.0)
@@ -792,12 +813,12 @@ func _compute_defensive_up(dt: float, pos: Vector3, fwd: Vector3, cur_up: Vector
 		strength = clampf(maxf(_def_roll_pref, 0.65 if _min_torp_eta < 12.0 else 0.0), 0.25, 1.0)
 	# Priority 2: Damaged armor / weakened structural joints -> roll damaged side AWAY from shooter!
 	elif _dmg_armor_xy != Vector2.ZERO and _shooter != null and _shooter_dist < 45000.0 and (_def_roll_pref < -0.05 or ship.condition() < 0.75):
-		target_world = (_shooter.position - pos).normalized()
+		target_world = (_shooter.sim_pos - pos).normalized()
 		local_align_xy = -_dmg_armor_xy
 		strength = clampf(maxf(-_def_roll_pref, 0.5), 0.25, 1.0)
 	# Priority 3: Asymmetric surviving railgun turret -> roll intact turret toward target.
 	elif _turret_best_xy != Vector2.ZERO and tgt != null:
-		target_world = (tgt.position - pos).normalized()
+		target_world = (tgt.sim_pos - pos).normalized()
 		local_align_xy = _turret_best_xy
 		strength = 0.55
 
@@ -857,7 +878,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				mspd = 320.0
 				murg = 1.0
 			else:
-				mpos = anchor.position + fr * _ord_offset
+				mpos = anchor.sim_pos + fr * _ord_offset
 				mvel = anchor.velocity
 				mspd = 950.0
 				murg = 1.0
@@ -872,14 +893,14 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 		"standoff":
 			if tgt != null:
 				var rng := (_ord_range if _ord_range >= 0.0 else 18000.0) * range_mult
-				var away := pos - tgt.position
+				var away := pos - tgt.sim_pos
 				var d := away.length()
 				away = away / maxf(d, 1.0)
 				var lateral := away.cross(fc_up)
 				var lat2 := lateral.length_squared()
 				lateral = (lateral / sqrt(lat2) if lat2 > 1e-4 else fr.x) * _orbit_sign
 				var lat_w := lerpf(0.22, 0.55, _flank_intensity)
-				mpos = tgt.position + (away + lateral * lat_w).normalized() * rng
+				mpos = tgt.sim_pos + (away + lateral * lat_w).normalized() * rng
 				mvel = fc.enemy_velocity if fc else tgt.velocity
 				mspd = 720.0
 				murg = clampf(absf(d - rng) / maxf(rng * 0.45, 1000.0), 0.0, 1.0)
@@ -887,14 +908,14 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 		"kite":
 			if tgt != null:
 				var base_rng := (_ord_range if _ord_range >= 0.0 else 24000.0) * clampf(1.0 - 0.18 * _range_aggr, 0.82, 1.35)
-				var away := pos - tgt.position
+				var away := pos - tgt.sim_pos
 				var d := away.length()
 				away = away / maxf(d, 1.0)
 				var lat := _ord_side if _ord_has_side else away.cross(fc_up)
 				var lat2 := lat.length_squared()
 				lat = (lat / sqrt(lat2) if lat2 > 1e-4 else fr.x) * _orbit_sign
 				var pressed := clampf((base_rng - d) / maxf(base_rng * 0.35, 1000.0), 0.0, 1.0)
-				mpos = tgt.position + (away * (1.0 + 0.6 * pressed) + lat * 0.38).normalized() * base_rng
+				mpos = tgt.sim_pos + (away * (1.0 + 0.6 * pressed) + lat * 0.38).normalized() * base_rng
 				mvel = fc.enemy_velocity if fc else tgt.velocity
 				mspd = 900.0
 				murg = clampf(maxf(pressed * 1.1, absf(d - base_rng) / maxf(base_rng * 0.5, 1000.0)), 0.0, 1.0)
@@ -903,10 +924,10 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 			var p := _ord_protect
 			if p != null and not p.is_out():
 				var off := _ord_offset if _ord_has_offset else Vector3(0, 0, -2500)
-				var goal := p.position + fr * off
+				var goal := p.sim_pos + fr * off
 				if _ord_has_threat_axis:
 					var slot_d := clampf(off.length(), 1500.0, 4000.0)
-					var ta_goal := p.position + _ord_threat_axis * slot_d
+					var ta_goal := p.sim_pos + _ord_threat_axis * slot_d
 					goal = goal.lerp(ta_goal, 0.45)
 				mpos = goal
 				mvel = p.velocity
@@ -918,9 +939,9 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 			if p != null and not p.is_out():
 				var ta := _ord_threat_axis
 				if not _ord_has_threat_axis:
-					ta = (tgt.position - p.position).normalized() if tgt != null else axis
+					ta = (tgt.sim_pos - p.sim_pos).normalized() if tgt != null else axis
 				var stand := clampf(_ord_range if _ord_range >= 0.0 else 1450.0, 900.0, 3200.0)
-				var goal := p.position + ta * stand + (fr * _ord_offset * 0.25 if _ord_has_offset else Vector3.ZERO)
+				var goal := p.sim_pos + ta * stand + (fr * _ord_offset * 0.25 if _ord_has_offset else Vector3.ZERO)
 				mpos = goal
 				mvel = p.velocity
 				mspd = 1150.0
@@ -936,7 +957,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 					var uw2 := up_w.length_squared()
 					up_w = up_w / sqrt(uw2) if uw2 > 1e-4 else fr.y
 					weave = up_w * (sin(_corkscrew_phase) * rng * 0.22 * _flank_intensity)
-				var goal := tgt.position + side * rng + weave
+				var goal := tgt.sim_pos + side * rng + weave
 				mpos = goal
 				mvel = tgt.velocity
 				mspd = lerpf(1100.0, 1750.0, _flank_intensity)
@@ -946,14 +967,14 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 			if tgt != null:
 				var side := _ord_side if _ord_has_side else fr.x * _orbit_sign
 				var rng := (_ord_range if _ord_range >= 0.0 else 7500.0) * range_mult
-				var to_ship := (pos - tgt.position).normalized()
+				var to_ship := (pos - tgt.sim_pos).normalized()
 				var goal: Vector3
 				if to_ship.dot(side) < 0.35:
-					goal = tgt.position + side * (rng * 1.45)
+					goal = tgt.sim_pos + side * (rng * 1.45)
 				else:
 					var stern := -tgt.forward()
 					var anvil_dir := (side * 0.72 + stern * 0.28).normalized()
-					goal = tgt.position + anvil_dir * rng
+					goal = tgt.sim_pos + anvil_dir * rng
 				mpos = goal
 				mvel = tgt.velocity
 				mspd = lerpf(1250.0, 1850.0, _flank_intensity)
@@ -965,10 +986,10 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				var rng := _ord_range if _ord_range >= 0.0 else maxf(ship.stealth_range * 0.95, 6500.0)
 				var goal: Vector3
 				if _emcon_active:
-					goal = tgt.position + side * (rng * 0.85)
+					goal = tgt.sim_pos + side * (rng * 0.85)
 					mspd = 850.0
 				else:
-					goal = tgt.position + side * (rng * 0.58 * range_mult)
+					goal = tgt.sim_pos + side * (rng * 0.58 * range_mult)
 					mspd = 1650.0
 				mpos = goal
 				mvel = tgt.velocity
@@ -983,7 +1004,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				var pa2 := pass_axis.length_squared()
 				pass_axis = pass_axis / sqrt(pa2) if pa2 > 1e-4 else axis
 				var cork_up := side.cross(pass_axis).normalized()
-				var rel_pos := pos - tgt.position
+				var rel_pos := pos - tgt.sim_pos
 				var along := rel_pos.dot(pass_axis)
 				var dist_t := rel_pos.length()
 				if dt > 0.0:
@@ -992,7 +1013,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 						_slash_leg = -_slash_leg
 						_slash_timer = 4.0
 				var cork := (side * cos(_corkscrew_phase) + cork_up * sin(_corkscrew_phase)) * (rng * 0.45 * _flank_intensity)
-				mpos = tgt.position + side * (rng * 0.65) + pass_axis * (_slash_leg * rng * 1.65) + cork
+				mpos = tgt.sim_pos + side * (rng * 0.65) + pass_axis * (_slash_leg * rng * 1.65) + cork
 				mvel = tgt.velocity
 				mspd = lerpf(1350.0, 2100.0, _flank_intensity)
 				murg = clampf(dist_t / maxf(rng * 1.4, 1200.0), 0.0, 1.0)
@@ -1006,7 +1027,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				mspd = 260.0
 				murg = 1.0
 			else:
-				mpos = fs.position - axis * 12000.0
+				mpos = fs.sim_pos - axis * 12000.0
 				mvel = fs.velocity
 				mspd = 700.0
 				murg = 1.0
@@ -1017,7 +1038,7 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 	# 2-ship hunter-killer wingman cohesion & cross-cover!
 	var wing := _ord_wingman
 	if wing != null and not wing.is_out() and wing != ship:
-		var wpos := wing.position
+		var wpos := wing.sim_pos
 		var sep := pos.distance_to(wpos)
 		if _ord_wing_is_wingman:
 			var wing_slot := wpos + fr * _ord_wing_offset
@@ -1036,9 +1057,8 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 # --- Gunnery with Neural Patience & EMCON Discipline ------------------------
 
 func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIndex, fac: int,
-		keel_face: Vector3, keel_mp: Vector3, keel_dist: float, keel_lead_fresh: bool, keel_off_bow: bool) -> void:
-	var inv_basis: Basis
-	var have_inv := false
+		keel_face: Vector3, keel_mp: Vector3, keel_dist: float, keel_lead_fresh: bool, keel_off_bow: bool, parallel := false) -> void:
+	var inv_basis := ship.sim_inv_basis
 	var railguns := ship.railguns
 	for ri in railguns.size():
 		var r: Railgun = railguns[ri]
@@ -1090,16 +1110,16 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			if not _line_clear(mp, t.aim_point(), index, fac):
 				_dbg("blocked")
 				continue
-			_dbg("fired" if r.fire(lead) else "masked")
+			if parallel:
+				_pending_fires.append([r, lead])
+			else:
+				_dbg("fired" if r.fire(lead) else "masked")
 		else:
 			# Turret railgun: cache target selection (~3 Hz, invalidated immediately if dead/hidden).
 			var t := _turret_tgts[ri]
 			_turret_tgt_t[ri] -= dt
 			if t == null or t.gone() or _turret_tgt_t[ri] <= 0.0:
 				_turret_tgt_t[ri] = TURRET_TGT_PERIOD
-				if not have_inv:
-					inv_basis = basis.transposed()
-					have_inv = true
 				t = _turret_target(r, pos, inv_basis, index, fac)
 				_turret_tgts[ri] = t
 			if t == null:
@@ -1108,7 +1128,7 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 
 			# Cheap ship-center range check before touching turret muzzle_world() or Ballistics.lead_dir()!
 			var max_r := r.max_range
-			var approx_d2 := pos.distance_squared_to(t.position)
+			var approx_d2 := pos.distance_squared_to(t.sim_pos)
 			var margin_r := max_r + ship.radius + t.radius
 			var out_of_range := approx_d2 > margin_r * margin_r
 
@@ -1167,7 +1187,10 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			if not _line_clear(mp, ap, index, fac):
 				_dbg("blocked")
 				continue
-			_dbg("fired" if r.fire(lead) else "masked")
+			if parallel:
+				_pending_fires.append([r, lead])
+			else:
+				_dbg("fired" if r.fire(lead) else "masked")
 
 
 func _dbg(k: String) -> void:
@@ -1179,7 +1202,7 @@ func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac:
 	var pt := ship.target
 	var mp := r.muzzle_world()
 	if pt != null and not pt.gone():
-		var rel := pt.position - mp
+		var rel := pt.sim_pos - mp
 		var d2 := rel.length_squared()
 		if d2 > 1.0:
 			var d := sqrt(d2)
@@ -1206,21 +1229,24 @@ func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac:
 	return best if best != null else pt
 
 
-## Don't shoot through friendlies (zero-sqrt segment distance with cheap projection reject).
+## Don't shoot through friendlies (100% Packed*Array zero-contention segment reject).
 func _line_clear(from: Vector3, to: Vector3, index: ShipIndex, fac: int) -> bool:
 	var ab := to - from
 	var l2 := ab.length_squared()
 	if l2 < 1e-6:
 		return true
 	var inv_l2 := 1.0 / l2
-	for s in index.alive[fac]:
-		var o: Ship = s
-		if o == ship:
+	var apos: PackedVector3Array = index.alive_pos[fac]
+	var arad: PackedFloat32Array = index.alive_rad[fac]
+	var self_p := ship.sim_pos
+	for i in apos.size():
+		var op := apos[i]
+		if op == self_p:
 			continue
-		var ap := o.position - from
+		var ap := op - from
 		var u := clampf(ap.dot(ab) * inv_l2, 0.0, 1.0)
 		var diff := ap - ab * u
-		var clear_r := o.radius * 1.2
+		var clear_r := arad[i] * 1.2
 		if diff.length_squared() < clear_r * clear_r:
 			return false
 	return true

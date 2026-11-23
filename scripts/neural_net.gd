@@ -86,6 +86,31 @@ func get_input_buffer() -> PackedFloat32Array:
 	return _in_buf
 
 
+## Returns a lightweight worker-local clone with independent weight/bias/scratch
+## copies so parallel WorkerThreadPool threads never contend on shared Array refcounts.
+func clone_buffers() -> NeuralNet:
+	var c := NeuralNet.new()
+	c.input_size = input_size
+	c.output_size = output_size
+	c.layer_count = layer_count
+	c._in_dims = _in_dims.duplicate()
+	c._out_dims = _out_dims.duplicate()
+	c._acts = _acts.duplicate()
+	c._weights.resize(layer_count)
+	c._biases.resize(layer_count)
+	c._bufs.resize(layer_count)
+	for l in layer_count:
+		c._weights[l] = _weights[l].duplicate()
+		c._biases[l] = _biases[l].duplicate()
+		var buf := PackedFloat32Array()
+		buf.resize(_out_dims[l])
+		buf.fill(0.0)
+		c._bufs[l] = buf
+	c._in_buf.resize(input_size)
+	c._in_buf.fill(0.0)
+	return c
+
+
 ## Runs a deterministic forward pass with zero heap allocations.
 ## Returns the internal output buffer (read before the next forward() call on this instance).
 func forward(inp: PackedFloat32Array) -> PackedFloat32Array:

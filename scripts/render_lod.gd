@@ -258,7 +258,7 @@ static func update(battle: Node, _dt: float) -> void:
 								flare.set_instance_shader_parameter(&"tint", Vector3(lin.r, lin.g, lin.b))
 
 		# Batch Sprite3D nozzle glows into 1 MultiMesh draw call while preserving exact look.
-		if ship.visible and ship._vis_lit and not ship._plumes.is_empty():
+		if not ship._instanced_plumes and ship.visible and ship._vis_lit and not ship._plumes.is_empty():
 			var have_xf := false
 			var xf_interp := Transform3D.IDENTITY
 			for p in ship._plumes:
