@@ -16,8 +16,12 @@ const JUICE_SAFE_CAP_G := 8.5
 
 const RAMP_DELAY := 0.22         # s before held Shift/Ctrl transitions from tap to smooth ramp
 const RAMP_RATE := 6.0           # g/s smooth hold-to-ramp rate
+const WHEEL_RAMP_LOCK := 0.45    # s to suppress Shift auto-ramp while using Shift+Wheel
+const FREE_LOOK_RETURN_TIME := 0.18  # s smooth slerp back to locked heading on C release
+const MATCH_CHIME_CD := 0.6      # s minimum interval between velocity-matched lock chimes
 
 const MATCH_DONE_DV := 2.0       # m/s: velocity matched
+const MATCH_DONE_EXIT_DV := 3.2  # m/s: hysteresis before leaving MATCHED state
 const MATCH_RCS_ENTER_DV := 20.0 # m/s: drop main drive and finish with fine RCS nulling
 const MATCH_RCS_EXIT_DV := 26.0  # m/s: hysteresis before re-engaging main drive flip
 
@@ -31,11 +35,19 @@ var match_target_name: String = ""
 var active_preset: int = 2         # 1..4 or 0 (custom)
 var throttle_ramp_dir: int = 0     # -1, 0, +1
 var jink_vec: Vector2 = Vector2.ZERO
+var free_look_returning: bool = false
 
-# --- Internal ramp & hysteresis state ---
+# --- Internal ramp, match-chime & free-look state ---
 var _ramp_dir: int = 0
 var _ramp_hold_t: float = 0.0
+var _wheel_throttle_lock: float = 0.0
 var _match_in_rcs: bool = false
+var _match_in_done: bool = false
+var _prev_match_state: String = "IDLE"
+var _last_match_chime_t: float = -10.0
+var _free_look_return_t: float = 0.0
+var _free_look_has_target: bool = false
+var _free_look_to_basis: Basis = Basis.IDENTITY
 
 # Preallocated telemetry dictionary (updated in-place; zero per-frame allocations).
 var _telemetry: Dictionary = {
@@ -59,6 +71,8 @@ var _telemetry: Dictionary = {
 	"match_eta": 0.0,
 	"match_target": "",
 	"unbuckled_warn": false,
+	"free_look": false,
+	"free_look_returning": false,
 }
 
 
@@ -72,9 +86,17 @@ func reset() -> void:
 	active_preset = 2
 	throttle_ramp_dir = 0
 	jink_vec = Vector2.ZERO
+	free_look_returning = false
 	_ramp_dir = 0
 	_ramp_hold_t = 0.0
+	_wheel_throttle_lock = 0.0
 	_match_in_rcs = false
+	_match_in_done = false
+	_prev_match_state = "IDLE"
+	_last_match_chime_t = -10.0
+	_free_look_return_t = 0.0
+	_free_look_has_target = false
+	_free_look_to_basis = Basis.IDENTITY
 
 
 # --- Input handling ----------------------------------------------------------
@@ -85,6 +107,25 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, hud: Hud) -
 	if ship == null or ship.is_out():
 		return false
 	var max_g: float = _ship_max_g(ship)
+
+	# Shift + Mouse Wheel: fine ±0.5 g throttle adjust (consumes event before camera zoom).
+	if _is_shift_held(ev):
+		if _ev_pressed(ev, &"cam_in"):
+			var next_g: float = minf(max_g, floorf(ctl.throttle_g * 2.0 + 0.001) * 0.5 + 0.5)
+			ctl.throttle_g = clampf(next_g, MIN_THROTTLE_G, max_g)
+			_wheel_throttle_lock = WHEEL_RAMP_LOCK
+			_ramp_hold_t = 0.0
+			_sync_active_preset(ctl.throttle_g, ship)
+			_sfx(ctl, "ui_click", 1.08)
+			return true
+		if _ev_pressed(ev, &"cam_out"):
+			var next_g: float = maxf(MIN_THROTTLE_G, ceilf(ctl.throttle_g * 2.0 - 0.001) * 0.5 - 0.5)
+			ctl.throttle_g = clampf(next_g, MIN_THROTTLE_G, max_g)
+			_wheel_throttle_lock = WHEEL_RAMP_LOCK
+			_ramp_hold_t = 0.0
+			_sync_active_preset(ctl.throttle_g, ship)
+			_sfx(ctl, "ui_click", 0.92)
+			return true
 
 	if _ev_pressed(ev, &"throttle_preset_1"):
 		var g: float = minf(max_g, PRESET_1_G)
@@ -198,15 +239,21 @@ func apply(dt: float, ctl: PlayerController, ship: Ship) -> void:
 		match_target_name = ""
 		throttle_ramp_dir = 0
 		jink_vec = Vector2.ZERO
+		free_look_returning = false
 		_match_in_rcs = false
+		_match_in_done = false
+		_prev_match_state = "IDLE"
 		return
 
 	var max_g: float = _ship_max_g(ship)
 	_update_throttle_ramp(dt, ctl, ship, max_g)
 
-	# Default nose orientation follows mouse-aim (or locked attitude in free-look).
-	var aim: Vector3 = -ctl.aim_basis.z
+	# Default nose orientation follows mouse-aim (or locked attitude in free-look / smooth return).
 	if ctl.free_look:
+		free_look_returning = false
+		_free_look_has_target = false
+	var aim: Vector3 = -ctl.aim_basis.z
+	if ctl.free_look or free_look_returning:
 		ship.ctl_face = ctl._locked_face
 		ship.ctl_up = ctl._locked_up
 	else:
@@ -225,6 +272,8 @@ func apply(dt: float, ctl: PlayerController, ship: Ship) -> void:
 		match_eta = 0.0
 		match_target_name = ""
 		_match_in_rcs = false
+		_match_in_done = false
+		_prev_match_state = "IDLE"
 		var thrust_held: bool = _action_pressed(&"thrust")
 		ship.ctl_burn_g = ctl.throttle_g if (thrust_held or cruise_burn) else 0.0
 		_apply_rcs(ship)
@@ -232,11 +281,57 @@ func apply(dt: float, ctl: PlayerController, ship: Ship) -> void:
 	_sync_active_preset(ctl.throttle_g, ship)
 
 
+## Starts a smooth ~0.18s camera slerp back to the ship's locked heading when C is released.
+func begin_free_look_return(ctl: PlayerController = null) -> void:
+	free_look_returning = true
+	_free_look_return_t = 0.0
+	if ctl != null:
+		_free_look_to_basis = _safe_looking_at(ctl._locked_face, ctl._locked_up, ctl.aim_basis)
+		_free_look_has_target = true
+	else:
+		_free_look_has_target = false
+
+
+## Cancels an active free-look return (e.g. if C is pressed again mid-glide).
+func cancel_free_look_return() -> void:
+	free_look_returning = false
+	_free_look_return_t = 0.0
+	_free_look_has_target = false
+
+
+## Advances the smooth free-look return slerp on `ctl.aim_basis`. Call from
+## PlayerController.update_camera(dt) or control(dt). Returns true while returning.
+func step_free_look_return(dt: float, ctl: PlayerController) -> bool:
+	if not free_look_returning or ctl == null:
+		return false
+	if ctl.free_look:
+		cancel_free_look_return()
+		return false
+	if not _free_look_has_target:
+		_free_look_to_basis = _safe_looking_at(ctl._locked_face, ctl._locked_up, ctl.aim_basis)
+		_free_look_has_target = true
+	var step_dt: float = maxf(dt, 0.0)
+	_free_look_return_t += step_dt
+	var k: float = minf(1.0, 1.0 - exp(-22.0 * step_dt)) if step_dt > 0.0 else 0.0
+	if k > 0.0:
+		ctl.aim_basis = ctl.aim_basis.slerp(_free_look_to_basis, k).orthonormalized()
+	var fwd_dot: float = (-ctl.aim_basis.z).dot(-_free_look_to_basis.z)
+	var up_dot: float = ctl.aim_basis.y.dot(_free_look_to_basis.y)
+	if _free_look_return_t >= FREE_LOOK_RETURN_TIME or (fwd_dot > 0.99995 and up_dot > 0.99995):
+		ctl.aim_basis = _free_look_to_basis
+		free_look_returning = false
+		_free_look_has_target = false
+		return false
+	return true
+
+
 func _update_throttle_ramp(dt: float, ctl: PlayerController, ship: Ship, max_g: float) -> void:
+	if _wheel_throttle_lock > 0.0:
+		_wheel_throttle_lock = maxf(0.0, _wheel_throttle_lock - dt)
 	var up: bool = _action_pressed(&"throttle_up")
 	var down: bool = _action_pressed(&"throttle_down")
 	var dir: int = (1 if up else 0) - (1 if down else 0)
-	if dir != 0:
+	if dir != 0 and _wheel_throttle_lock <= 0.0:
 		if dir != _ramp_dir:
 			_ramp_dir = dir
 			_ramp_hold_t = 0.0
@@ -272,14 +367,22 @@ func _apply_flip_match(ctl: PlayerController, ship: Ship) -> void:
 	var amax: float = minf(ctl.throttle_g * G, ship.max_accel_now())
 	var rcs_a: float = maxf(ship.rcs_accel * _rcs_efficiency(ship), 0.01)
 
-	# 1. Velocity matched (< 2 m/s): hold relative zero with gentle RCS, nose free to aim.
-	if dv_mag < MATCH_DONE_DV:
+	# 1. Velocity matched (< 2 m/s, hysteresis exit > 3.2 m/s): hold relative zero, nose free to aim.
+	if dv_mag < MATCH_DONE_DV or (_match_in_done and dv_mag < MATCH_DONE_EXIT_DV):
 		_match_in_rcs = true
+		_match_in_done = true
 		match_state = "MATCHED"
 		match_eta = 0.0
 		ship.ctl_burn_g = 0.0
 		ship.ctl_rcs = (basis.transposed() * (dv / maxf(rcs_a * 0.5, 0.05))).limit_length(0.5)
+		if _prev_match_state != "MATCHED":
+			var now_t: float = ship.time() if ship.battle != null else 0.0
+			if now_t - _last_match_chime_t >= MATCH_CHIME_CD:
+				_last_match_chime_t = now_t
+				_sfx(ctl, "ui_lock", 1.05)
+		_prev_match_state = "MATCHED"
 		return
+	_match_in_done = false
 
 	# Hysteresis for RCS-only fine nulling vs full main-drive flip-and-burn.
 	if amax <= 0.1 or dv_mag < MATCH_RCS_ENTER_DV:
@@ -293,6 +396,7 @@ func _apply_flip_match(ctl: PlayerController, ship: Ship) -> void:
 		match_eta = dv_mag / maxf(rcs_a, 0.1)
 		ship.ctl_burn_g = 0.0
 		ship.ctl_rcs = (basis.transposed() * (dv / maxf(rcs_a * 0.5, 0.05))).limit_length(1.0)
+		_prev_match_state = match_state
 		return
 
 	# 3. Main-drive Flip & Burn: point drive tail against relative velocity, then burn cleanly.
@@ -321,6 +425,7 @@ func _apply_flip_match(ctl: PlayerController, ship: Ship) -> void:
 		ship.ctl_burn_g = 0.0
 		match_state = "FLIPPING"
 		match_eta = Pilot.flip_time(ship, angle) + dv_mag / maxf(amax, 0.1)
+	_prev_match_state = match_state
 
 
 func _apply_rcs(ship: Ship) -> void:
@@ -476,6 +581,8 @@ func get_telemetry(ctl: PlayerController, ship: Ship) -> Dictionary:
 		t["match_eta"] = match_eta
 		t["match_target"] = match_target_name
 		t["unbuckled_warn"] = false
+		t["free_look"] = ctl.free_look if ctl != null else false
+		t["free_look_returning"] = free_look_returning
 		return t
 
 	var set_g: float = ctl.throttle_g if ctl != null else 3.0
@@ -502,6 +609,8 @@ func get_telemetry(ctl: PlayerController, ship: Ship) -> Dictionary:
 	t["match_eta"] = match_eta
 	t["match_target"] = match_target_name
 	t["unbuckled_warn"] = ship.crew_sys != null and ship.crew_sys.unbuckled_count() > 0 and set_g > CrewMember.PIN_G + 0.05
+	t["free_look"] = ctl.free_look if ctl != null else false
+	t["free_look_returning"] = free_look_returning
 	return t
 
 
@@ -569,6 +678,24 @@ static func _sfx(ctl: PlayerController, kind: String, pitch: float = 1.0) -> voi
 
 static func _ev_pressed(ev: InputEvent, action: StringName) -> bool:
 	return InputMap.has_action(action) and ev.is_action_pressed(action)
+
+
+static func _is_shift_held(ev: InputEvent) -> bool:
+	if Input.is_key_pressed(KEY_SHIFT):
+		return true
+	if ev is InputEventWithModifiers:
+		return (ev as InputEventWithModifiers).shift_pressed
+	return false
+
+
+static func _safe_looking_at(face: Vector3, up: Vector3, fallback: Basis) -> Basis:
+	if face.length_squared() < 1e-6:
+		return fallback
+	var f: Vector3 = face.normalized()
+	var u: Vector3 = up.normalized() if up.length_squared() > 1e-6 else Vector3.UP
+	if absf(f.dot(u)) > 0.995:
+		u = Vector3.RIGHT if absf(f.x) < 0.9 else Vector3.UP
+	return Basis.looking_at(f, u).orthonormalized()
 
 
 static func _action_pressed(action: StringName) -> bool:
