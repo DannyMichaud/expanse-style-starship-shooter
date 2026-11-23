@@ -4,7 +4,7 @@ extends RefCounted
 ## Supports arbitrary 2-3+ dense layers on PackedFloat32Array with linear,
 ## tanh, relu, and sigmoid activations. Pre-allocates per-layer scratch
 ## buffers at construction so forward() allocates nothing per tick and
-## runs single-ship inference in well under 0.05 ms.
+## unrolls common layer widths (16, 20, 12) for fast GDScript VM execution.
 
 const ACT_LINEAR := 0
 const ACT_TANH := 1
@@ -98,29 +98,69 @@ func forward(inp: PackedFloat32Array) -> PackedFloat32Array:
 		var b: PackedFloat32Array = _biases[l]
 		var dst: PackedFloat32Array = _bufs[l]
 		var row := 0
-		for o in out_n:
-			var acc := b[o]
-			var i := 0
+		if act == ACT_TANH and in_n == 16:
+			var s0 := src[0]; var s1 := src[1]; var s2 := src[2]; var s3 := src[3]
+			var s4 := src[4]; var s5 := src[5]; var s6 := src[6]; var s7 := src[7]
+			var s8 := src[8]; var s9 := src[9]; var s10 := src[10]; var s11 := src[11]
+			var s12 := src[12]; var s13 := src[13]; var s14 := src[14]; var s15 := src[15]
+			for o in out_n:
+				var acc := b[o] \
+					+ w[row] * s0 + w[row + 1] * s1 + w[row + 2] * s2 + w[row + 3] * s3 \
+					+ w[row + 4] * s4 + w[row + 5] * s5 + w[row + 6] * s6 + w[row + 7] * s7 \
+					+ w[row + 8] * s8 + w[row + 9] * s9 + w[row + 10] * s10 + w[row + 11] * s11 \
+					+ w[row + 12] * s12 + w[row + 13] * s13 + w[row + 14] * s14 + w[row + 15] * s15
+				row += 16
+				dst[o] = tanh(clampf(acc, -PREACT_CLAMP, PREACT_CLAMP))
+		elif act == ACT_TANH and in_n == 20:
+			var s0 := src[0]; var s1 := src[1]; var s2 := src[2]; var s3 := src[3]
+			var s4 := src[4]; var s5 := src[5]; var s6 := src[6]; var s7 := src[7]
+			var s8 := src[8]; var s9 := src[9]; var s10 := src[10]; var s11 := src[11]
+			var s12 := src[12]; var s13 := src[13]; var s14 := src[14]; var s15 := src[15]
+			var s16 := src[16]; var s17 := src[17]; var s18 := src[18]; var s19 := src[19]
+			for o in out_n:
+				var acc := b[o] \
+					+ w[row] * s0 + w[row + 1] * s1 + w[row + 2] * s2 + w[row + 3] * s3 \
+					+ w[row + 4] * s4 + w[row + 5] * s5 + w[row + 6] * s6 + w[row + 7] * s7 \
+					+ w[row + 8] * s8 + w[row + 9] * s9 + w[row + 10] * s10 + w[row + 11] * s11 \
+					+ w[row + 12] * s12 + w[row + 13] * s13 + w[row + 14] * s14 + w[row + 15] * s15 \
+					+ w[row + 16] * s16 + w[row + 17] * s17 + w[row + 18] * s18 + w[row + 19] * s19
+				row += 20
+				dst[o] = tanh(clampf(acc, -PREACT_CLAMP, PREACT_CLAMP))
+		elif act == ACT_TANH and in_n == 12:
+			var s0 := src[0]; var s1 := src[1]; var s2 := src[2]; var s3 := src[3]
+			var s4 := src[4]; var s5 := src[5]; var s6 := src[6]; var s7 := src[7]
+			var s8 := src[8]; var s9 := src[9]; var s10 := src[10]; var s11 := src[11]
+			for o in out_n:
+				var acc := b[o] \
+					+ w[row] * s0 + w[row + 1] * s1 + w[row + 2] * s2 + w[row + 3] * s3 \
+					+ w[row + 4] * s4 + w[row + 5] * s5 + w[row + 6] * s6 + w[row + 7] * s7 \
+					+ w[row + 8] * s8 + w[row + 9] * s9 + w[row + 10] * s10 + w[row + 11] * s11
+				row += 12
+				dst[o] = tanh(clampf(acc, -PREACT_CLAMP, PREACT_CLAMP))
+		else:
 			var end4 := in_n - 3
-			while i < end4:
-				acc += w[row + i] * src[i] + w[row + i + 1] * src[i + 1] + w[row + i + 2] * src[i + 2] + w[row + i + 3] * src[i + 3]
-				i += 4
-			while i < in_n:
-				acc += w[row + i] * src[i]
-				i += 1
-			row += in_n
-			if not is_finite(acc):
-				acc = 0.0
-			if act == ACT_TANH:
-				acc = clampf(acc, -PREACT_CLAMP, PREACT_CLAMP)
-				dst[o] = tanh(acc)
-			elif act == ACT_RELU:
-				dst[o] = acc if acc > 0.0 else 0.0
-			elif act == ACT_SIGMOID:
-				acc = clampf(acc, -PREACT_CLAMP, PREACT_CLAMP)
-				dst[o] = 1.0 / (1.0 + exp(-acc))
-			else:
-				dst[o] = acc
+			for o in out_n:
+				var acc := b[o]
+				var i := 0
+				while i < end4:
+					acc += w[row + i] * src[i] + w[row + i + 1] * src[i + 1] + w[row + i + 2] * src[i + 2] + w[row + i + 3] * src[i + 3]
+					i += 4
+				while i < in_n:
+					acc += w[row + i] * src[i]
+					i += 1
+				row += in_n
+				if not is_finite(acc):
+					acc = 0.0
+				if act == ACT_TANH:
+					acc = clampf(acc, -PREACT_CLAMP, PREACT_CLAMP)
+					dst[o] = tanh(acc)
+				elif act == ACT_RELU:
+					dst[o] = acc if acc > 0.0 else 0.0
+				elif act == ACT_SIGMOID:
+					acc = clampf(acc, -PREACT_CLAMP, PREACT_CLAMP)
+					dst[o] = 1.0 / (1.0 + exp(-acc))
+				else:
+					dst[o] = acc
 		src = dst
 	return src
 

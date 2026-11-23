@@ -160,6 +160,7 @@ var _h2 := PackedFloat32Array()
 var _out := PackedFloat32Array()
 var _ema := PackedFloat32Array()
 var _style_bias := PackedFloat32Array()
+var _valid := PackedFloat32Array()
 var _ema_ready := false
 
 var active_play_idx := PLAY_PHALANX
@@ -175,6 +176,7 @@ func _init(faction: String) -> void:
 	_out.resize(N_OUT)
 	_ema.resize(N_OUT)
 	_style_bias.resize(N_OUT)
+	_valid.resize(N_OUT)
 	# Deterministic commander personality bias (uses battle's seeded RNG)
 	# so different seeds show genuine tactical variety across battles.
 	for k in N_OUT:
@@ -213,7 +215,8 @@ func evaluate_play(state: Dictionary, now: float) -> bool:
 	var crippled_ratio: float = state.get("crippled_ratio", 0.0)
 
 	# Tactical feasibility masks so the fleet never selects a nonsensical play.
-	var valid := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+	var valid := _valid
+	valid.fill(0.0)
 	var cur_invalid := false
 	if hidden_stealth <= 0 or dist < 9500.0:
 		valid[PLAY_AMBUSH] = -8.0
@@ -363,10 +366,59 @@ static func compute_threat_axis(protect: Ship, enemies: Array, torpedoes: Array,
 	return desired
 
 
+## Fast zero-allocation threat-axis computation using per-replan packed enemy
+## positions/weights and pre-filtered enemy torpedoes (avoids O(N^2) combat_value calls).
+static func compute_threat_axis_fast(protect: Ship, en_pos: PackedVector3Array,
+		en_weight: PackedFloat32Array, torp_pos: PackedVector3Array,
+		torp_vel: PackedVector3Array, torp_tgt: Array,
+		fallback_axis: Vector3, prev_axis: Vector3) -> Vector3:
+	var vec := Vector3.ZERO
+	var ppos := protect.position
+	var pvel := protect.velocity
+
+	for i in torp_pos.size():
+		var rel := torp_pos[i] - ppos
+		var d2 := rel.length_squared()
+		if d2 < 100.0 or d2 > 1296000000.0:   # 10^2 .. 36000^2
+			continue
+		var aimed_here: bool = torp_tgt[i] == protect
+		if not aimed_here and d2 > 324000000.0:   # 18000^2
+			continue
+		var d := sqrt(d2)
+		var dir := rel / d
+		var closing := -(torp_vel[i] - pvel).dot(dir)
+		if not aimed_here and closing < 50.0:
+			continue
+		var eta := d / maxf(closing, 350.0)
+		var w := (5.0 if aimed_here else 1.8) / maxf(eta, 2.5)
+		vec += dir * w
+
+	for i in en_pos.size():
+		var rel := en_pos[i] - ppos
+		var d2 := rel.length_squared()
+		if d2 < 100.0:
+			continue
+		var d := sqrt(d2)
+		var w := en_weight[i] / (1.0 + d * 0.0000625)
+		vec += (rel / d) * w
+
+	var desired := vec.normalized() if vec.length_squared() > 1e-6 else fallback_axis.normalized()
+	if prev_axis.length_squared() > 0.5:
+		var blended := prev_axis.lerp(desired, 0.45)
+		if blended.length_squared() > 1e-6:
+			return blended.normalized()
+	return desired
+
+
 ## Builds an overlapping PDC dome slot around `protect` along `threat_axis`,
 ## returned in `fleet_frame` local coordinates (so `protect.position + fleet_frame * offset`
 ## places the escort right on the threat vector even on classic ShipAI).
 static func threat_screen_offset(slot_idx: int, threat_axis: Vector3, fleet_frame: Basis,
+		tight := false) -> Vector3:
+	return threat_screen_offset_inv(slot_idx, threat_axis, fleet_frame.transposed(), tight)
+
+
+static func threat_screen_offset_inv(slot_idx: int, threat_axis: Vector3, fleet_frame_inv: Basis,
 		tight := false) -> Vector3:
 	var fwd := threat_axis.normalized()
 	var ref := Vector3.UP if absf(fwd.y) < 0.92 else Vector3.RIGHT
@@ -388,12 +440,16 @@ static func threat_screen_offset(slot_idx: int, threat_axis: Vector3, fleet_fram
 			world_off = fwd * (stand + 450.0) + up * (lat * 0.95)
 		_:
 			world_off = fwd * (stand + 450.0) - up * (lat * 0.95)
-	return fleet_frame.inverse() * world_off
+	return fleet_frame_inv * world_off
 
 
 ## Interposition slot tightly between a withdrawing/scrammed ship and the
 ## dominant threat axis to soak/intercept incoming torpedoes and fire.
 static func rescue_cover_offset(slot_idx: int, threat_axis: Vector3, fleet_frame: Basis) -> Vector3:
+	return rescue_cover_offset_inv(slot_idx, threat_axis, fleet_frame.transposed())
+
+
+static func rescue_cover_offset_inv(slot_idx: int, threat_axis: Vector3, fleet_frame_inv: Basis) -> Vector3:
 	var fwd := threat_axis.normalized()
 	var ref := Vector3.UP if absf(fwd.y) < 0.92 else Vector3.RIGHT
 	var right := fwd.cross(ref).normalized()
@@ -402,7 +458,7 @@ static func rescue_cover_offset(slot_idx: int, threat_axis: Vector3, fleet_frame
 	var lateral := 0.0 if slot_idx == 0 else sgn * 650.0
 	var lift := 180.0 * sgn if slot_idx > 0 else 120.0
 	var world_off := fwd * (1250.0 + 300.0 * slot_idx) + right * lateral + up * lift
-	return fleet_frame.inverse() * world_off
+	return fleet_frame_inv * world_off
 
 
 # --- True Piecewise-Analytic Torpedo Time-on-Target Estimator -----------------

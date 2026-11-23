@@ -17,6 +17,7 @@ const KIND_RAIL := 1
 const PDC_LIFE := 5.0
 const RAIL_LIFE := 8.0
 const TORP_HIT_R := 5.0
+const TORP_HIT_R2 := TORP_HIT_R * TORP_HIT_R
 const MAX_PDC_VIS := 6000
 const MAX_RAIL_VIS := 256
 # Broadphase for round-vs-ship tests: a uniform grid per fleet rebuilt every
@@ -25,15 +26,18 @@ const MAX_RAIL_VIS := 256
 # per tick can only hit enemy ships listed in the cell of its end point.
 # Faster rounds (railgun slugs) test every enemy ship.
 const GRID_CELL := 1000.0
+const INV_CELL := 1.0 / GRID_CELL
+const CELL_BIAS := 524288        # supports +/- 500,000 km with 20 bits per axis
 const GRID_STEP := 120.0
-const SCAN_CHUNK := 512         # rounds per scan task
+const SCAN_CHUNK := 512          # rounds per scan task
 # Scan flags (_scan_range): any of them puts a round in the serial pass.
-const F_TORP := 1               # crosses its torpedo's path (if it's still alive)
-const F_LOST := 2               # fired at a torpedo that is gone
-const F_NEAR := 4               # an enemy ship is listed in its grid cell (or it skips the grid)
-const F_GONE := 8               # out of life
-const F_TRAIL := 16             # draws a slug line
-const TORP_SHIFT := 5           # flags >> TORP_SHIFT: index of its torpedo in _torps + 1
+const F_TORP := 1                # crosses its torpedo's path (if it's still alive)
+const F_LOST := 2                # fired at a torpedo that is gone
+const F_NEAR := 4                # an enemy ship is listed in its grid cell (or it skips the grid)
+const F_GONE := 8                # out of life
+const F_TRAIL := 16              # draws a slug line
+const TORP_SHIFT := 5            # flags >> TORP_SHIFT: index of its torpedo in _torps + 1
+const _NONE: Array = []
 
 
 ## One scan task: rounds [start, end) and their _scan_range() results.
@@ -54,13 +58,15 @@ var fac := PackedInt32Array()
 var pen := PackedFloat32Array()
 var dmg := PackedFloat32Array()
 var src: Array = []
-var aim := PackedInt32Array()     # uid of the torpedo a PDC round was fired at, or -1
-var trail := PackedInt32Array()   # Effects rail-trail id, or -1
-var slot := PackedInt32Array()    # tracer instance in its kind's pool, or -1 (pool full)
+var aim := PackedInt32Array()      # uid of the torpedo a PDC round was fired at, or -1
+var trail := PackedInt32Array()    # Effects rail-trail id, or -1
+var slot := PackedInt32Array()     # tracer instance in its kind's pool, or -1 (pool full)
 
 # Per-tick snapshot for step(): ships and torpedoes don't move while rounds are
 # stepped, and reading packed arrays is far cheaper than node properties.
-var _grids: Array[Dictionary] = [{}, {}]   # per fleet: Vector3i cell -> its alive ships' indices, ascending
+var _grids: Array[Dictionary] = [{}, {}]   # per fleet: int cell key -> its alive ships' indices, ascending
+var _grid_pool: Array[Array] = []
+var _grid_used := 0
 var _alive_of: Array = [[], []]            # per fleet: its alive ships' indices, ascending
 var _ship_pos := PackedVector3Array()      # by index in battle.ships
 var _ship_prev := PackedVector3Array()
@@ -71,11 +77,13 @@ var _torp_k: Dictionary = {}               # torpedo uid -> index in _torps
 var _torp_pos := PackedVector3Array()
 var _torp_prev := PackedVector3Array()
 var _torp_live := PackedByteArray()        # cleared when a round kills it this step
-var _tracers: Array[GpuPool] = []   # indexed by kind
+var _tracers: Array[GpuPool] = []          # indexed by kind
 var _scans: Array[Scan] = []
 var _scan_dt := 0.0
-var _scan := PackedInt32Array()   # by round index, kept in step with the round arrays: _scan_range() flags
-var _pos0 := PackedVector3Array()  # by round index, likewise: positions at the start of the tick
+var _last_dt := 1.0 / 60.0
+var _scan := PackedInt32Array()            # by round index, kept in step with the round arrays: _scan_range() flags
+var _pos0 := PackedVector3Array()          # by round index, likewise: positions at the start of the tick
+var _todo_buf := PackedInt32Array()
 var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills": 0}
 
 
@@ -110,6 +118,10 @@ static func _tracer_mesh(color: Color, energy: float, min_w: float, w_per_m: flo
 	return bm
 
 
+static func _cell_key(cx: int, cy: int, cz: int) -> int:
+	return ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
+
+
 func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 	_add(p, v, PDC_LIFE, KIND_PDC, shooter, PDC.PEN, PDC.DMG, torp)
 	stats.pdc_fired += 1
@@ -134,14 +146,13 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	trail.append(-1)
 	# Tracer launch data: position `p` at time t0, velocity, velocity relative to
 	# the shooter. It is stepped once this same tick, so its clock starts a tick back.
-	var t0: float = battle.time - get_physics_process_delta_time()
+	var t0: float = battle.time - _last_dt
 	slot.append(_tracers[k].open(Transform3D(Basis(v, v - shooter.velocity, Vector3.ZERO), p), Color(t0, 1.0, 0.0, 0.0)))
 
 
-func _remove(i: int) -> void:
+func _swap_slot(i: int, last: int) -> void:
 	if slot[i] >= 0:
 		_tracers[kind[i]].close(slot[i])
-	var last := pos.size() - 1
 	if i != last:
 		pos[i] = pos[last]
 		vel[i] = vel[last]
@@ -154,32 +165,38 @@ func _remove(i: int) -> void:
 		aim[i] = aim[last]
 		trail[i] = trail[last]
 		slot[i] = slot[last]
-	pos.resize(last)
-	vel.resize(last)
-	life.resize(last)
-	kind.resize(last)
-	fac.resize(last)
-	pen.resize(last)
-	dmg.resize(last)
-	src.resize(last)
-	aim.resize(last)
-	trail.resize(last)
-	slot.resize(last)
+
+
+func _shrink_all(new_n: int) -> void:
+	pos.resize(new_n)
+	vel.resize(new_n)
+	life.resize(new_n)
+	kind.resize(new_n)
+	fac.resize(new_n)
+	pen.resize(new_n)
+	dmg.resize(new_n)
+	src.resize(new_n)
+	aim.resize(new_n)
+	trail.resize(new_n)
+	slot.resize(new_n)
 
 
 func step(dt: float) -> void:
+	_last_dt = dt
+	var n := pos.size()
+	if n == 0:
+		return
 	var ships: Array = battle.ships
 	_snapshot(ships)
-	var todo := _scan_all(dt)
-	var none: Array = []
+	var todo := _scan_all(dt, n)
 	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)   # rounds faster than this skip the grid
-	var inv_cell := 1.0 / GRID_CELL
 	# Resolve the flagged rounds in the order a single pass over all rounds
 	# would: ascending, except that a removal moves the last round into the
 	# freed slot, where it comes up next. Unflagged rounds need nothing: the
 	# scan already moved them and counted down their life.
 	var lo := 0
 	var hi := todo.size()
+	var alive_n := n
 	while lo < hi:
 		var i := todo[lo]
 		var sc := _scan[i]
@@ -206,8 +223,12 @@ func step(dt: float) -> void:
 					aim[i] = -1   # its torpedo is gone: stop checking
 		if not hit and sc & F_NEAR:
 			var enemy := 1 - fac[i]
-			var cands: Array = _alive_of[enemy] if v.length_squared() > grid_v2 else _grids[enemy].get(
-				Vector3i(floori(p1.x * inv_cell), floori(p1.y * inv_cell), floori(p1.z * inv_cell)), none)
+			var cands: Array
+			if v.length_squared() > grid_v2:
+				cands = _alive_of[enemy]
+			else:
+				var ckey := _cell_key(floori(p1.x * INV_CELL), floori(p1.y * INV_CELL), floori(p1.z * INV_CELL))
+				cands = _grids[enemy].get(ckey, _NONE)
 			if not cands.is_empty():
 				var step_len := v.length() * dt
 				for j: int in cands:
@@ -267,16 +288,21 @@ func step(dt: float) -> void:
 		if not (hit or life[i] <= 0.0):
 			lo += 1
 			continue
-		var last := pos.size() - 1   # _remove() moves the last round into slot i
-		_scan[i] = _scan[last]
-		_scan.resize(last)
-		_pos0[i] = _pos0[last]
-		_pos0.resize(last)
-		_remove(i)
+		var last := alive_n - 1
+		if i != last:
+			_scan[i] = _scan[last]
+			_pos0[i] = _pos0[last]
+		_swap_slot(i, last)
+		alive_n = last
 		if last != i and todo[hi - 1] == last:
 			hi -= 1   # the moved round is flagged too: it comes up next, in slot i
 		else:
 			lo += 1
+	if alive_n != n:
+		_shrink_all(alive_n)
+	# Return _pos0 buffer to _scans[0] when single-chunk so next tick reuses capacity cleanly.
+	if not _scans.is_empty() and _scans[0].pos.is_empty():
+		_scans[0].pos = _pos0
 	_pos0 = PackedVector3Array()
 
 
@@ -284,9 +310,8 @@ func step(dt: float) -> void:
 ## threads when there are enough rounds to be worth it. Leaves the flags in
 ## _scan and the tick-start positions in _pos0; returns the flagged rounds,
 ## ascending.
-func _scan_all(dt: float) -> PackedInt32Array:
+func _scan_all(dt: float, n: int) -> PackedInt32Array:
 	_scan_dt = dt
-	var n := pos.size()
 	var tasks := maxi(1, ceili(float(n) / SCAN_CHUNK))
 	while _scans.size() < tasks:
 		_scans.append(Scan.new())
@@ -295,10 +320,22 @@ func _scan_all(dt: float) -> PackedInt32Array:
 		_scans[c].end = mini(n, (c + 1) * SCAN_CHUNK)
 	if tasks == 1:
 		_scan_task(0)
-	else:
-		var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
-		WorkerThreadPool.wait_for_group_task_completion(gid)
-	var todo := PackedInt32Array()
+		var sc0 := _scans[0]
+		var old_life := life
+		var old_scan := _scan
+		_pos0 = pos
+		pos = sc0.pos
+		life = sc0.life
+		_scan = sc0.flags
+		# Detach references from sc0 so `pos`/`life`/`_scan` stay uniquely owned (zero CoW on append).
+		sc0.pos = PackedVector3Array()
+		sc0.life = old_life
+		sc0.flags = old_scan
+		return sc0.todo
+	var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
+	WorkerThreadPool.wait_for_group_task_completion(gid)
+	var todo := _todo_buf
+	todo.resize(0)
 	var p1 := PackedVector3Array()
 	var l1 := PackedFloat32Array()
 	_scan = PackedInt32Array()
@@ -307,11 +344,8 @@ func _scan_all(dt: float) -> PackedInt32Array:
 		_scan.append_array(sc.flags)
 		p1.append_array(sc.pos)
 		l1.append_array(sc.life)
-		todo.append_array(sc.todo)
-		sc.flags = PackedInt32Array()
-		sc.pos = PackedVector3Array()
-		sc.life = PackedFloat32Array()
-		sc.todo = PackedInt32Array()
+		if not sc.todo.is_empty():
+			todo.append_array(sc.todo)
 	_pos0 = pos
 	pos = p1
 	life = l1
@@ -333,46 +367,69 @@ func _scan_task(c: int) -> void:
 func _scan_range(sc: Scan) -> void:
 	var a := sc.start
 	var m := sc.end - a
-	var flags := PackedInt32Array()
-	var p1s := PackedVector3Array()
-	var l1s := PackedFloat32Array()
-	var todo := PackedInt32Array()
+	var flags := sc.flags
+	var p1s := sc.pos
+	var l1s := sc.life
+	var todo := sc.todo
 	flags.resize(m)
 	p1s.resize(m)
 	l1s.resize(m)
+	todo.resize(0)
 	var dt := _scan_dt
-	var none: Array = []
 	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)
-	var inv_cell := 1.0 / GRID_CELL
+	var g0: Dictionary = _grids[0]
+	var g1: Dictionary = _grids[1]
+	var has_alive0: bool = not (_alive_of[0] as Array).is_empty()
+	var has_alive1: bool = not (_alive_of[1] as Array).is_empty()
+	var p_pos := pos
+	var p_vel := vel
+	var p_life := life
+	var p_kind := kind
+	var p_fac := fac
+	var p_aim := aim
+	var p_trail := trail
+	var t_pos := _torp_pos
+	var t_prev := _torp_prev
+	var t_k := _torp_k
+	var has_torps := not t_pos.is_empty()
 	for k in m:
 		var i := a + k
-		var p0 := pos[i]
-		var v := vel[i]
+		var p0 := p_pos[i]
+		var v := p_vel[i]
 		var p1 := p0 + v * dt
 		p1s[k] = p1
-		l1s[k] = life[i] - dt
+		var rem_l := p_life[i] - dt
+		l1s[k] = rem_l
 		var f := 0
-		if kind[i] == KIND_PDC:
-			var tu := aim[i]
+		if p_kind[i] == KIND_PDC:
+			var tu := p_aim[i]
 			if tu >= 0:
-				var ti: int = _torp_k.get(tu, -1)
+				var ti: int = t_k.get(tu, -1) if has_torps else -1
 				f = (ti + 1) << TORP_SHIFT
 				if ti < 0:
 					f |= F_LOST
 				else:
-					var rel0 := p0 - _torp_prev[ti]
-					var rel1 := p1 - _torp_pos[ti]
-					var reach := TORP_HIT_R + (rel1 - rel0).length()
-					if rel1.length_squared() <= reach * reach and Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
-						f |= F_TORP
-		var enemy := 1 - fac[i]
-		var cands: Array = _alive_of[enemy] if v.length_squared() > grid_v2 else _grids[enemy].get(
-			Vector3i(floori(p1.x * inv_cell), floori(p1.y * inv_cell), floori(p1.z * inv_cell)), none)
-		if not cands.is_empty():
-			f |= F_NEAR
+					var rel0 := p0 - t_prev[ti]
+					var rel1 := p1 - t_pos[ti]
+					var drel := rel1 - rel0
+					var d1_2 := rel1.length_squared()
+					var drel2 := drel.length_squared()
+					# (TORP_HIT_R + drel)^2 <= 2*(TORP_HIT_R^2 + drel^2): rejects 99.5% of rounds without sqrt!
+					if d1_2 <= 2.0 * (TORP_HIT_R2 + drel2):
+						var reach := TORP_HIT_R + sqrt(drel2)
+						if d1_2 <= reach * reach and Ballistics.point_segment_distance(Vector3.ZERO, rel0, rel1) < TORP_HIT_R:
+							f |= F_TORP
+		var enemy := 1 - p_fac[i]
+		if v.length_squared() > grid_v2:
+			if (has_alive0 if enemy == 0 else has_alive1):
+				f |= F_NEAR
+		else:
+			var ckey := _cell_key(floori(p1.x * INV_CELL), floori(p1.y * INV_CELL), floori(p1.z * INV_CELL))
+			if (g0 if enemy == 0 else g1).has(ckey):
+				f |= F_NEAR
 		if l1s[k] <= 0.0:   # as stored: float32
 			f |= F_GONE
-		if trail[i] >= 0:
+		if p_trail[i] >= 0:
 			f |= F_TRAIL
 		flags[k] = f
 		if f & (F_TORP | F_LOST | F_NEAR | F_GONE | F_TRAIL):
@@ -383,22 +440,21 @@ func _scan_range(sc: Scan) -> void:
 	sc.todo = todo
 
 
-## Grid cell of `p` (must match the inline key in step()).
-static func _cell(p: Vector3) -> Vector3i:
-	var inv_cell := 1.0 / GRID_CELL
-	return Vector3i(floori(p.x * inv_cell), floori(p.y * inv_cell), floori(p.z * inv_cell))
-
-
 ## Takes the per-tick snapshot of ships (per-fleet grids) and torpedoes.
 func _snapshot(ships: Array) -> void:
 	var n := ships.size()
-	_ship_pos.resize(n)
-	_ship_prev.resize(n)
-	_ship_rad.resize(n)
-	_ship_move.resize(n)
-	_alive_of = [[], []]
-	for g in _grids:
-		g.clear()
+	if _ship_pos.size() != n:
+		_ship_pos.resize(n)
+		_ship_prev.resize(n)
+		_ship_rad.resize(n)
+		_ship_move.resize(n)
+	_alive_of[0].clear()
+	_alive_of[1].clear()
+	_grids[0].clear()
+	_grids[1].clear()
+	for i in _grid_used:
+		_grid_pool[i].clear()
+	_grid_used = 0
 	for j in n:
 		var o: Ship = ships[j]
 		if not o.alive:
@@ -410,33 +466,55 @@ func _snapshot(ships: Array) -> void:
 		_ship_prev[j] = pv
 		_ship_rad[j] = o.radius
 		_ship_move[j] = move
-		_alive_of[o.faction_id].append(j)
-		var grid: Dictionary = _grids[o.faction_id]
+		var f := o.faction_id
+		_alive_of[f].append(j)
+		var grid: Dictionary = _grids[f]
 		var r: float = o.radius + move + GRID_STEP
-		var ext := Vector3(r, r, r)
-		var lo := _cell(p - ext)
-		var hi := _cell(p + ext)
-		for x in range(lo.x, hi.x + 1):
-			for y in range(lo.y, hi.y + 1):
-				for z in range(lo.z, hi.z + 1):
-					var c := Vector3i(x, y, z)
-					if grid.has(c):
-						grid[c].append(j)
+		var lx := floori((p.x - r) * INV_CELL)
+		var ly := floori((p.y - r) * INV_CELL)
+		var lz := floori((p.z - r) * INV_CELL)
+		var hx := floori((p.x + r) * INV_CELL)
+		var hy := floori((p.y + r) * INV_CELL)
+		var hz := floori((p.z + r) * INV_CELL)
+		for x in range(lx, hx + 1):
+			var kx := (x + CELL_BIAS) << 40
+			for y in range(ly, hy + 1):
+				var kxy := kx | ((y + CELL_BIAS) << 20)
+				for z in range(lz, hz + 1):
+					var ckey := kxy | (z + CELL_BIAS)
+					var cell: Variant = grid.get(ckey)
+					if cell != null:
+						(cell as Array).append(j)
 					else:
-						grid[c] = [j]
+						var bucket: Array
+						if _grid_used < _grid_pool.size():
+							bucket = _grid_pool[_grid_used]
+						else:
+							bucket = []
+							_grid_pool.append(bucket)
+						_grid_used += 1
+						bucket.append(j)
+						grid[ckey] = bucket
 	_torps.clear()
 	_torp_k.clear()
-	_torp_pos.clear()
-	_torp_prev.clear()
-	_torp_live.clear()
-	for t in battle.torpedoes:
+	var b_torps: Array = battle.torpedoes
+	var tn_max := b_torps.size()
+	_torp_pos.resize(tn_max)
+	_torp_prev.resize(tn_max)
+	_torp_live.resize(tn_max)
+	var tn := 0
+	for t in b_torps:
 		var tp: Torpedo = t
 		if tp.alive:
-			_torp_k[tp.uid] = _torps.size()
+			_torp_k[tp.uid] = tn
 			_torps.append(tp)
-			_torp_pos.append(tp.position)
-			_torp_prev.append(tp.prev_position)
-			_torp_live.append(1)
+			_torp_pos[tn] = tp.position
+			_torp_prev[tn] = tp.prev_position
+			_torp_live[tn] = 1
+			tn += 1
+	_torp_pos.resize(tn)
+	_torp_prev.resize(tn)
+	_torp_live.resize(tn)
 
 
 func count_pdc() -> int:
