@@ -18,8 +18,10 @@ var _ready_done: bool = false
 var _backdrop_hud: Control
 var _left_panel: PanelContainer
 var _right_panel: PanelContainer
+var _modal_scrim: Control
 var _controls_panel: PanelContainer
 var _settings_panel: PanelContainer
+var _keycap_nodes: Array[Control] = []
 
 var _eyebrow_label: Label
 var _title_label: Label
@@ -71,12 +73,12 @@ func _ready() -> void:
 		_shot_timer = 2.5
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")
 		_settings_panel.visible = Game.autotest_shot_views.has("settings")
+		_sync_modal_scrim()
 
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("pause") and (_controls_panel.visible or _settings_panel.visible):
-		_controls_panel.visible = false
-		_settings_panel.visible = false
+		_close_overlays()
 		get_viewport().set_input_as_handled()
 
 
@@ -416,6 +418,18 @@ func _build_ui() -> void:
 
 	_attach_frame(_right_panel, _draw_right_frame)
 
+	# --- Modal Backdrop Scrim (prevents Vessel Dossier / Roster bleed-through) ---
+	_modal_scrim = Control.new()
+	_modal_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_modal_scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_modal_scrim.visible = false
+	_modal_scrim.draw.connect(_draw_modal_scrim)
+	_modal_scrim.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed:
+			_sfx.play("ui_toggle")
+			_close_overlays())
+	add_child(_modal_scrim)
+
 	# --- Controls and Settings Modals ---
 	var cv: VBoxContainer = _overlay("FLIGHT & FIRE CONTROL REFERENCE", "CIC KEYBOARD MATRIX")
 	_controls_panel = cv.get_parent() as PanelContainer
@@ -430,14 +444,30 @@ func _build_ui() -> void:
 	_overlay_close(sv)
 
 
+func _make_keycap_control(key_text: String) -> Control:
+	var font: Font = ThemeDB.fallback_font
+	var fsize: int = 10
+	var tw: float = font.get_string_size(key_text.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
+	var kw: float = maxf(tw + 11.0, float(fsize) + 7.0)
+	var kh: float = float(fsize) + 7.0
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(maxf(kw, 146.0), kh + 2.0)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(func():
+		CicTheme.draw_keycap(c, font, Vector2(0.0, 1.0), key_text, false, _pal, fsize))
+	_keycap_nodes.append(c)
+	return c
+
+
 func _populate_controls(cv: VBoxContainer) -> void:
-	# Arrange FLIGHT in left column and WEAPONS + INFO in right column so the
-	# full reference placard fits comfortably inside 1600x900 with zero clipping.
+	# Arrange FLIGHT in left column and WEAPONS + CIC in right column so the
+	# full reference placard fits comfortably inside 1600x900 with zero orphan wraps.
 	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 28)
+	cols.add_theme_constant_override("separation", 26)
 	cv.add_child(cols)
 	var left_col := VBoxContainer.new()
-	left_col.add_theme_constant_override("separation", 6)
+	left_col.add_theme_constant_override("separation", 7)
 	cols.add_child(left_col)
 	var right_col := VBoxContainer.new()
 	right_col.add_theme_constant_override("separation", 10)
@@ -447,22 +477,21 @@ func _populate_controls(cv: VBoxContainer) -> void:
 	for si in sections.size():
 		var sec: Array = sections[si]
 		var target_col: VBoxContainer = left_col if si == 0 else right_col
-		var sh := _label(String(sec[0]), 12, _pal["accent_hi"])
+		var sh: Label = _label(String(sec[0]), 11, _pal["accent_hi"])
 		_modal_titles.append(sh)
 		target_col.add_child(sh)
 		var grid := GridContainer.new()
 		grid.columns = 2
-		grid.add_theme_constant_override("h_separation", 16)
-		grid.add_theme_constant_override("v_separation", 4)
+		grid.add_theme_constant_override("h_separation", 12)
+		grid.add_theme_constant_override("v_separation", 5)
 		target_col.add_child(grid)
 		var rows: Array = sec[1]
 		for r in rows:
-			var k_lbl: Label = _label(String(r[0]), 12, _pal["accent"])
-			k_lbl.custom_minimum_size = Vector2(126, 0)
-			grid.add_child(k_lbl)
+			grid.add_child(_make_keycap_control(String(r[0])))
 			var d_lbl: Label = _label(String(r[1]), 12, _pal["text"])
 			d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			d_lbl.custom_minimum_size = Vector2(310, 0)
+			d_lbl.custom_minimum_size = Vector2(398, 0)
+			d_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			grid.add_child(d_lbl)
 
 
@@ -490,11 +519,23 @@ func _overlay_close(v: VBoxContainer) -> void:
 	var close := Button.new()
 	close.text = "CLOSE TERMINAL  [ESC]"
 	close.custom_minimum_size = Vector2(0, 36)
-	var pc: Control = v.get_parent() as Control
 	close.pressed.connect(func():
 		_sfx.play("ui_toggle")
-		pc.visible = false)
+		_close_overlays())
 	v.add_child(close)
+
+
+func _close_overlays() -> void:
+	_controls_panel.visible = false
+	_settings_panel.visible = false
+	_sync_modal_scrim()
+
+
+func _sync_modal_scrim() -> void:
+	if _modal_scrim:
+		_modal_scrim.visible = _controls_panel.visible or _settings_panel.visible
+		if _modal_scrim.visible:
+			_modal_scrim.queue_redraw()
 
 
 func _toggle_overlay(panel: Control) -> void:
@@ -502,6 +543,7 @@ func _toggle_overlay(panel: Control) -> void:
 	_controls_panel.visible = false
 	_settings_panel.visible = false
 	panel.visible = show_it
+	_sync_modal_scrim()
 
 
 func _ship_button(def: Dictionary, group: ButtonGroup, fpal: Dictionary) -> Button:
@@ -669,6 +711,10 @@ func _apply_faction_theme(faction: String) -> void:
 	_settings_panel.queue_redraw()
 	_bars_canvas.queue_redraw()
 	_backdrop_hud.queue_redraw()
+	if _modal_scrim:
+		_modal_scrim.queue_redraw()
+	for kc in _keycap_nodes:
+		kc.queue_redraw()
 
 
 func _select(id: String) -> void:
@@ -770,6 +816,13 @@ func _draw_controls_frame(ov: Control) -> void:
 func _draw_settings_frame(ov: Control) -> void:
 	CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
 		String(_pal["callsign"]) + " // SYSTEM CONFIG", "LIVE PARAMS", _pal["good"])
+
+
+func _draw_modal_scrim() -> void:
+	var r := Rect2(Vector2.ZERO, _modal_scrim.size)
+	var scrim_col := Color(0.008, 0.015, 0.026, 0.70) if _faction == "UNN" else Color(0.015, 0.010, 0.009, 0.70)
+	_modal_scrim.draw_rect(r, scrim_col)
+	CicTheme.draw_scanline_grid(_modal_scrim, r, _pal, 0.055)
 
 
 func _draw_capability_bars() -> void:
