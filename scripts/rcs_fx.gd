@@ -22,6 +22,8 @@ var _rad := PackedFloat32Array()
 var _seed := PackedFloat32Array()
 var _intensity := PackedFloat32Array()
 var _vis := false
+var lod_enabled := true
+var _needs_clear := false
 
 static var _plume_mesh: ArrayMesh
 static var _plume_mat: ShaderMaterial
@@ -71,6 +73,7 @@ func _init(p_ship: Ship) -> void:
 	_mmi.multimesh = _mm
 	_mmi.material_override = _plume_mat
 	_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_mmi.visibility_range_end = clampf(ship.length * 24.0, 3200.0, 6000.0)
 	var pad := clampf(ship.length * 0.12, 6.0, 32.0)
 	_mmi.custom_aabb = ship.hull_bounds.grow(pad)
 	_mmi.visible = false
@@ -179,11 +182,28 @@ func _compute_nozzles() -> Array[Dictionary]:
 	return out
 
 
+## Enables or disables RCS plume simulation & rendering for distant/off-screen LOD.
+func set_lod_enabled(enabled: bool) -> void:
+	if lod_enabled == enabled:
+		return
+	lod_enabled = enabled
+	if not enabled and _vis:
+		_vis = false
+		_mmi.visible = false
+		_needs_clear = true
+
+
 ## Updates all RCS plumes from ship-local angular acceleration `local_alpha` (rad/s^2)
 ## and ship-local translation command `rcs_cmd` (-1..1 per axis).
 func step(dt: float, local_alpha: Vector3, rcs_cmd: Vector3) -> void:
-	if _count == 0:
+	if not lod_enabled or _count == 0:
 		return
+	if _needs_clear:
+		_needs_clear = false
+		for i in _count:
+			if _intensity[i] != 0.0:
+				_intensity[i] = 0.0
+				_mm.set_instance_custom_data(i, Color(0.0, _seed[i], _len[i], _rad[i]))
 	if not ship.alive or ship.derelict:
 		if _vis:
 			_vis = false

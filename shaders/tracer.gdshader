@@ -50,7 +50,8 @@ void fragment() {
 	float along = clamp(local_p.z + 0.5, 0.0, 1.0);   // 1 at head, 0 at tail
 	float radial = clamp(1.0 - length(local_p.xy) * 1.4, 0.0, 1.0);
 	float tail_fade = pow(along, 1.35);
-	float core_tip = pow(along, 4.5) * (0.45 + 0.55 * radial);
+	float a2 = along * along;
+	float core_tip = a2 * a2 * sqrt(along) * (0.45 + 0.55 * radial);
 	vec3 tail_col = color.rgb * vec3(1.0, 0.62, 0.26);
 	vec3 head_col = vec3(1.0, 0.96, 0.84) * 2.1;
 	vec3 col = mix(tail_col, color.rgb * 1.35, along) * (0.35 + 0.95 * radial) * tail_fade + head_col * core_tip;

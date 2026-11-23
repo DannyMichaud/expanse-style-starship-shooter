@@ -9,6 +9,12 @@ static var _panel_tex: ImageTexture
 static var _glow_tex: Texture2D
 static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
+static var _epstein_plume_mat: ShaderMaterial
+static var _drive_flare_mat: ShaderMaterial
+static var _drive_glow_mat: StandardMaterial3D
+static var _plume_meshes_hi: Dictionary = {}
+static var _plume_meshes_lo: Dictionary = {}
+static var _unit_quad: QuadMesh
 
 
 ## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB,
@@ -98,27 +104,94 @@ static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMe
 	return null
 
 
+## Releases dynamic render-cache resources and drains any pending WorkerThreadPool
+## section_tri jobs before engine shutdown so static refs never outlive
+## RenderingServer or WorkerThreadPool.
+static func clear_render_cache() -> void:
+	for g_v in _geom_cache.values():
+		var g: Dictionary = g_v
+		var tris: Dictionary = g.tris
+		for mask_v in tris.keys():
+			var t: Variant = tris[mask_v]
+			if t is Dictionary and t.has("task"):
+				WorkerThreadPool.wait_for_task_completion(int(t.task))
+				tris[mask_v] = t.tri
+	_epstein_plume_mat = null
+	_drive_flare_mat = null
+	_drive_glow_mat = null
+	_plume_meshes_hi.clear()
+	_plume_meshes_lo.clear()
+	_unit_quad = null
+
+
+## Maps color-only material keys onto a single merged vertex-colored bucket so
+## each ship hull uses ~6 surfaces instead of ~12 (exact same PBR shading, ~2x fewer
+## hull draw calls & render objects across 100 ships).
+static func _merge_bucket(livery: String, key: String) -> Array:
+	var info: Dictionary = ShipDefs.LIVERIES[livery]
+	match key:
+		"hull":
+			return ["_hull_panel", info.hull]
+		"hull2":
+			return ["_hull_panel", info.hull2]
+		"hull3":
+			return ["_hull_panel", info.hull.lightened(info.trim)]
+		"accent":
+			return ["_hull_panel", info.accent]
+		"text":
+			return ["_paint", info.text]
+		"stripe":
+			return ["_paint", info.stripe]
+		"light_red":
+			return ["_nav_light", Color(1.0, 0.1, 0.05)]
+		"light_green":
+			return ["_nav_light", Color(0.1, 1.0, 0.2)]
+		"light_white":
+			return ["_nav_light", Color(1.0, 1.0, 1.0)]
+		_:
+			return [key, Color.WHITE]
+
+
 static func _mask_mesh(g: Dictionary, livery: String, mask: int) -> ArrayMesh:
 	if g.masks.has(mask):
 		return g.masks[mask]
-	var merged := {}
+	var merged := {}   # bucket_key -> [PackedVector3Array verts, PackedVector3Array norms, PackedColorArray cols or null]
 	for si in g.sec_surf.size():
 		if mask & (1 << si) == 0:
 			continue
 		var pk: Dictionary = g.sec_surf[si]
-		for key in pk:
-			if not merged.has(key):
-				merged[key] = [PackedVector3Array(), PackedVector3Array()]
-			merged[key][0].append_array(pk[key][0])
-			merged[key][1].append_array(pk[key][1])
+		for key_v in pk:
+			var key: String = key_v
+			var mb: Array = _merge_bucket(livery, key)
+			var bkey: String = mb[0]
+			var bcol: Color = mb[1]
+			var use_vc: bool = bkey != key
+			var verts: PackedVector3Array = pk[key][0]
+			var norms: PackedVector3Array = pk[key][1]
+			if not merged.has(bkey):
+				merged[bkey] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray() if use_vc else null]
+			var dst: Array = merged[bkey]
+			dst[0].append_array(verts)
+			dst[1].append_array(norms)
+			if use_vc:
+				var vc: PackedColorArray = dst[2]
+				var old_n: int = vc.size()
+				var add_n: int = verts.size()
+				vc.resize(old_n + add_n)
+				for k in range(old_n, old_n + add_n):
+					vc[k] = bcol
 	var mesh := ArrayMesh.new()
-	for key in merged:
+	for bkey_v in merged:
+		var bkey: String = bkey_v
+		var dst: Array = merged[bkey]
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = merged[key][0]
-		arrays[Mesh.ARRAY_NORMAL] = merged[key][1]
+		arrays[Mesh.ARRAY_VERTEX] = dst[0]
+		arrays[Mesh.ARRAY_NORMAL] = dst[1]
+		if dst[2] != null:
+			arrays[Mesh.ARRAY_COLOR] = dst[2]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, key))
+		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
 	g.masks[mask] = mesh
 	return mesh
 
@@ -501,12 +574,37 @@ static func glow_texture() -> Texture2D:
 
 
 static func material(livery: String, key: String) -> Material:
-	var ck := livery + ":" + key
+	# Livery-independent materials are shared across all factions to maximize
+	# GPU batching and minimize material state switches.
+	var ck := (":" + key) if key in ["_paint", "_nav_light", "metal", "engine", "dark", "window", "windows", "light_red", "light_green", "light_white"] else (livery + ":" + key)
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
 	var m := StandardMaterial3D.new()
 	match key:
+		"_hull_panel":
+			m.albedo_color = Color.WHITE
+			m.vertex_color_use_as_albedo = true
+			m.vertex_color_is_srgb = true
+			m.metallic = 0.3
+			m.roughness = info.roughness
+			m.albedo_texture = panel_texture()
+			m.roughness_texture = panel_texture()
+			m.uv1_triplanar = true
+			m.uv1_scale = Vector3.ONE / 22.0
+			m.uv1_offset = Vector3(0.37, 0.61, 0.23)
+			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		"_paint":
+			m.albedo_color = Color.WHITE
+			m.vertex_color_use_as_albedo = true
+			m.vertex_color_is_srgb = true
+			m.metallic = 0.1
+			m.roughness = 0.6
+		"_nav_light":
+			m.albedo_color = Color(11.0, 11.0, 11.0).linear_to_srgb()
+			m.vertex_color_use_as_albedo = true
+			m.vertex_color_is_srgb = true
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		"hull", "hull2", "hull3", "accent":
 			m.albedo_color = info.hull.lightened(info.trim) if key == "hull3" else info[key]
 			m.metallic = 0.3
@@ -609,6 +707,60 @@ static func glow_sprite_material(color: Color, energy := 1.0, fixed_size := fals
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	return m
+
+
+## Shared unit QuadMesh for billboards, flares and GPU pools.
+static func unit_quad() -> QuadMesh:
+	if _unit_quad == null:
+		_unit_quad = QuadMesh.new()
+		_unit_quad.size = Vector2.ONE
+	return _unit_quad
+
+
+## Shared hardware-instanced Epstein drive plume shader material (uses per-instance
+## `params` uniform so all ships' plumes batch into shared draw calls).
+static func epstein_plume_material() -> ShaderMaterial:
+	if _epstein_plume_mat == null:
+		_epstein_plume_mat = ShaderMaterial.new()
+		_epstein_plume_mat.shader = preload("res://shaders/epstein_plume.gdshader")
+	return _epstein_plume_mat
+
+
+## Shared hardware-instanced anamorphic flare / glow quad shader material (uses
+## per-instance `tint` uniform so all burning drives batch into 1 draw call).
+static func drive_flare_material() -> ShaderMaterial:
+	if _drive_flare_mat == null:
+		_drive_flare_mat = ShaderMaterial.new()
+		_drive_flare_mat.shader = preload("res://shaders/drive_flare.gdshader")
+		_drive_flare_mat.set_shader_parameter(&"glow", glow_texture())
+	return _drive_flare_mat
+
+
+## Shared nozzle glow material (immutable across ships).
+static func drive_glow_material() -> StandardMaterial3D:
+	if _drive_glow_mat == null:
+		_drive_glow_mat = glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
+	return _drive_glow_mat
+
+
+## Cached CylinderMesh for a drive nozzle of `radius` (shared across ships of
+## matching nozzle size; `low_detail` uses 8x3 segments for distant LOD > 4.5 km).
+static func plume_mesh(radius: float, low_detail := false) -> CylinderMesh:
+	var key := int(roundf(radius * 10.0))
+	var cache := _plume_meshes_lo if low_detail else _plume_meshes_hi
+	if cache.has(key):
+		return cache[key]
+	var r := float(key) * 0.1
+	var cm := CylinderMesh.new()
+	cm.top_radius = r * 0.52
+	cm.bottom_radius = r * 1.65
+	cm.height = 1.0
+	cm.radial_segments = 8 if low_detail else 16
+	cm.rings = 3 if low_detail else 8
+	cm.cap_top = false
+	cm.cap_bottom = false
+	cache[key] = cm
+	return cm
 
 
 # --- Turrets ----------------------------------------------------------------
