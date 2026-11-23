@@ -40,9 +40,12 @@ var _status_due := 0.0
 var _occupied: Dictionary = {}   # CanvasItem -> Array[Rect2]
 var menus: HudMenus
 var _crew_ui: HudCrew
+var tactical: HudTactical
+var _cur_ship: Ship = null
 var _vignette: ColorRect
 var _g_amount := 0.0
 var _damage_flash := 0.0
+var _hit_dir := Vector2.ZERO
 
 
 func setup(p_battle: Node) -> void:
@@ -62,6 +65,7 @@ func setup(p_battle: Node) -> void:
 	add_child(_vignette)
 	_status = _add_layer(_draw_status, &"frame.hud.status")
 	_overlay = _add_layer(_draw_overlay, &"frame.hud.overlay")
+	tactical = HudTactical.new()
 	menus = HudMenus.new()
 	add_child(menus)
 	menus.setup(self)
@@ -125,8 +129,16 @@ func _unhandled_input(ev: InputEvent) -> void:
 		show_tactical = not show_tactical
 
 
-func damage_flash(amount: float) -> void:
+func damage_flash(amount: float, world_push_dir := Vector3.ZERO) -> void:
 	_damage_flash = minf(1.0, _damage_flash + amount)
+	if world_push_dir.length_squared() > 1e-6 and battle != null and battle.camera != null:
+		var cam: Camera3D = battle.camera
+		var local: Vector3 = cam.global_basis.inverse() * (-world_push_dir)
+		var d2 := Vector2(local.x, -local.y)
+		if d2.length_squared() > 1e-6:
+			_hit_dir = d2.normalized()
+	elif _damage_flash <= amount + 0.01:
+		_hit_dir = Vector2.ZERO
 
 
 func _process(dt: float) -> void:
@@ -153,9 +165,12 @@ func _process(dt: float) -> void:
 		target_g = clampf((stress - 2.0) / (CrewMember.BLACKOUT_STRESS - 2.0), 0.0, 1.0)
 	_g_amount = lerpf(_g_amount, target_g, minf(1.0, dt * 4.0))
 	_damage_flash = maxf(0.0, _damage_flash - dt * 1.5)
+	if _damage_flash <= 0.01:
+		_hit_dir = Vector2.ZERO
 	var sm: ShaderMaterial = _vignette.material
 	sm.set_shader_parameter("g_amount", _g_amount)
 	sm.set_shader_parameter("damage", _damage_flash)
+	sm.set_shader_parameter("hit_dir", _hit_dir)
 	_vignette.visible = _g_amount > 0.01 or _damage_flash > 0.01
 
 
@@ -230,8 +245,11 @@ func _occupy(r: Rect2) -> void:
 
 func _panel(r: Rect2) -> void:
 	_occupy(r)
-	_ci.draw_rect(r, PANEL_BG)
-	_ci.draw_rect(r, PANEL_BORDER, false, 1.0)
+	if tactical != null:
+		tactical.draw_panel_chrome(_ci, r, _cur_ship)
+	else:
+		_ci.draw_rect(r, PANEL_BG)
+		_ci.draw_rect(r, PANEL_BORDER, false, 1.0)
 
 
 func _bar(r: Rect2, frac: float, color: Color) -> void:
@@ -262,6 +280,7 @@ func _paint(layer: CanvasItem, painter: Callable, section: StringName) -> void:
 	if pl == null:
 		return
 	var pt := Prof.begin()
+	_cur_ship = pl
 	_ci = layer
 	painter.call(pl)
 	_ci = self
@@ -272,8 +291,13 @@ func _draw_world(pl: Ship) -> void:
 	var cam: Camera3D = battle.camera
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
+	if tactical != null:
+		tactical.draw_torpedo_threats(self, _ci, cam, pl)
 	if not battle.observer and pl == battle.player and pl.alive and not pl.derelict:
-		_draw_crosshair(cam, pl)
+		if tactical != null:
+			tactical.draw_crosshair(self, _ci, cam, pl)
+		else:
+			_draw_crosshair(cam, pl)
 		if not battle.player_autopilot:
 			_draw_order_marker(cam, pl)
 
@@ -376,10 +400,11 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			label += "  [DERELICT]"
 		var fs := 15 if is_t else 13
 		var lw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		# Keep labels on screen when the ship sits near an edge.
+		# Keep labels on screen and clear of the center reticle charge ring.
+		var clear_r := maxf(r, 34.0) if (is_t and p.distance_to(size * 0.5) < 70.0) else r
 		var lx := clampf(p.x - r, 6.0, size.x - maxf(lw, 170.0) - 6.0)
-		var ly_top := maxf(p.y - r - 8.0, 20.0)
-		var ly_bot := minf(p.y + r + 15.0, size.y - 6.0)
+		var ly_top := maxf(p.y - clear_r - 8.0, 20.0)
+		var ly_bot := minf(p.y + clear_r + 15.0, size.y - 6.0)
 		var lr := Rect2(lx, ly_bot - fs, lw, fs + 3)
 		if is_t:
 			lr = lr.merge(Rect2(Vector2(lx, ly_top - 12.0), Vector2(170, 16)))
