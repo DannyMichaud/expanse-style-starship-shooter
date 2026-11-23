@@ -18,11 +18,14 @@ uniform float width_per_m = 0.0011;
 uniform float min_length = 18.0;
 uniform float length_per_m = 0.012;
 
+varying vec3 local_p;
+
 void vertex() {
 	vec3 v = MODEL_MATRIX[0].xyz;
 	float sp = length(v);
 	if (INSTANCE_CUSTOM.g < 0.5 || sp < 1.0) {
 		VERTEX = vec3(0.0, 0.0, 1.0);   // behind the camera: clipped
+		local_p = vec3(0.0);
 	} else {
 		vec3 p = MODEL_MATRIX[3].xyz + v * (battle_now - INSTANCE_CUSTOM.r);
 		vec3 cam = INV_VIEW_MATRIX[3].xyz;
@@ -35,6 +38,7 @@ void vertex() {
 		vec3 up = abs(dir.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
 		vec3 x = normalize(cross(up, dir));
 		vec3 y = cross(dir, x);
+		local_p = VERTEX;
 		// The unit box spans z in [-0.5, 0.5]: head at the round, tail behind.
 		vec3 world = p + x * (VERTEX.x * w) + y * (VERTEX.y * w) + dir * ((VERTEX.z - 0.5) * l);
 		VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
@@ -42,6 +46,14 @@ void vertex() {
 }
 
 void fragment() {
-	ALBEDO = color.rgb;
+	// Incandescent Expanse PDC tracer: blinding white-gold nose tapering cleanly to fiery amber tail.
+	float along = clamp(local_p.z + 0.5, 0.0, 1.0);   // 1 at head, 0 at tail
+	float radial = clamp(1.0 - length(local_p.xy) * 1.4, 0.0, 1.0);
+	float tail_fade = pow(along, 1.35);
+	float core_tip = pow(along, 4.5) * (0.45 + 0.55 * radial);
+	vec3 tail_col = color.rgb * vec3(1.0, 0.62, 0.26);
+	vec3 head_col = vec3(1.0, 0.96, 0.84) * 2.1;
+	vec3 col = mix(tail_col, color.rgb * 1.35, along) * (0.35 + 0.95 * radial) * tail_fade + head_col * core_tip;
+	ALBEDO = col;
 	ALPHA = color.a;
 }

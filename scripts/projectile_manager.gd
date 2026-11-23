@@ -82,9 +82,9 @@ var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills":
 func setup(p_battle: Node) -> void:
 	battle = p_battle
 	_tracers.resize(2)
-	# PDC tracers stay near the glow threshold: a burst reads as a dashed line
-	# (as on the show) and only dense crossfire blooms.
-	_tracers[KIND_PDC] = GpuPool.new(self, _tracer_mesh(Color(1.0, 0.78, 0.45), 1.2, 0.25, 0.0009, 12.0, 0.005), MAX_PDC_VIS)
+	# PDC tracers stay near the glow threshold: a burst reads as a crisp
+	# incandescent dashed stream (as on the show) and dense crossfire blooms.
+	_tracers[KIND_PDC] = GpuPool.new(self, _tracer_mesh(Color(1.0, 0.78, 0.42), 1.4, 0.22, 0.00075, 11.0, 0.0045), MAX_PDC_VIS)
 	# Slugs: a cyan-white teardrop in a violet halo; Effects draws the line
 	# from the muzzle.
 	var slug_mat := ShaderMaterial.new()
@@ -244,10 +244,22 @@ func step(dt: float) -> void:
 						battle.effects.rail_hit(o, h, penetrated)
 						if penetrated:
 							battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
+						else:
+							var hn: Vector3 = h.normal
+							var hd: Vector3 = h.dir
+							var wn := (o.global_basis * hn).normalized()
+							var refl := (o.global_basis * hd).normalized().bounce(wn)
+							battle.effects.ricochet(wp, refl, wn, o.velocity, true)
 						battle.on_kinetic_hit(o, shooter, rep, true)
 					else:
 						var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)
 						battle.effects.spark(wp)
+						if rep.has("Ricochet") or rep.has("Non-penetration"):
+							var hn: Vector3 = h.normal
+							var hd: Vector3 = h.dir
+							var wn := (o.global_basis * hn).normalized()
+							var refl := (o.global_basis * hd).normalized().bounce(wn)
+							battle.effects.ricochet(wp, refl, wn, o.velocity, false)
 						battle.on_kinetic_hit(o, shooter, rep, false)
 					break
 		if trail[i] >= 0:

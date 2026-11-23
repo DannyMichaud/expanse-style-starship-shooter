@@ -121,13 +121,18 @@ var hidden := false               # set by ShipIndex each tick: no enemy can see
 
 # --- Visuals
 var hull_mesh: MeshInstance3D
-var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section]
+var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section, MeshInstance3D flare, StandardMaterial3D flare_mat]
 var _drive_light: OmniLight3D
 var _plume_mat: ShaderMaterial
+var _rcs_fx: RcsFx
 var _throttle_vis := 0.0
 var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
+var _vis_drive_dmg := -1.0        # drive damage last shown on the plume shader
 var _vis_lit := true              # plumes, glows and drive light shown
 var _prev_face := Vector3.ZERO
+var _ang_accel_local := Vector3.ZERO
+
+static var _flare_mesh: QuadMesh
 
 
 func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
@@ -223,17 +228,21 @@ func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
 func _build_drive_visuals() -> void:
 	_plume_mat = ShaderMaterial.new()
 	_plume_mat.shader = preload("res://shaders/plume.gdshader")
+	_plume_mat.set_shader_parameter(&"seed", float(hash(ship_name) & 1023) * 0.017)
+	if _flare_mesh == null:
+		_flare_mesh = QuadMesh.new()
+		_flare_mesh.size = Vector2.ONE
 	var total_r := 0.0
 	for di in def.drives.size():
 		var d: Dictionary = def.drives[di]
 		var r: float = d.radius
 		total_r = maxf(total_r, r)
 		var cm := CylinderMesh.new()
-		cm.top_radius = r * 0.55
-		cm.bottom_radius = r * 1.7
+		cm.top_radius = r * 0.52
+		cm.bottom_radius = r * 1.65
 		cm.height = 1.0
 		cm.radial_segments = 20
-		cm.rings = 1
+		cm.rings = 10
 		cm.cap_top = false
 		cm.cap_bottom = false
 		var plume := MeshInstance3D.new()
@@ -243,21 +252,32 @@ func _build_drive_visuals() -> void:
 		add_child(plume)
 		var glow := Sprite3D.new()
 		glow.texture = ShipBuilder.glow_texture()
-		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.75, 0.85, 1.0), 1.6)
-		glow.position = d.pos + Vector3(0, 0, r * 0.2)
-		glow.pixel_size = r * 2.4 / 128.0
+		glow.material_override = ShipBuilder.glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
+		glow.position = d.pos + Vector3(0, 0, r * 0.16)
+		glow.pixel_size = r * 2.6 / 128.0
 		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(glow)
-		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di]])
+		# Long-range horizontal anamorphic blue flare streak at high throttle.
+		var flare_mat := ShipBuilder.glow_sprite_material(Color(0.38, 0.68, 1.0), 1.6)
+		flare_mat.billboard_keep_scale = true
+		var flare := MeshInstance3D.new()
+		flare.mesh = _flare_mesh
+		flare.material_override = flare_mat
+		flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		flare.position = d.pos + Vector3(0, 0, r * 0.25)
+		flare.visible = false
+		add_child(flare)
+		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat])
 	_drive_light = OmniLight3D.new()
-	_drive_light.light_color = Color(0.7, 0.8, 1.0)
-	_drive_light.omni_range = length * 1.5
-	_drive_light.omni_attenuation = 1.5
+	_drive_light.light_color = Color(0.68, 0.84, 1.0)
+	_drive_light.omni_range = length * 1.8
+	_drive_light.omni_attenuation = 1.4
 	_drive_light.light_energy = 0.0
 	_drive_light.shadow_enabled = false
 	if def.drives.size() > 0:
 		_drive_light.position = def.drives[0].pos + Vector3(0, 0, total_r * 3.0)
 	add_child(_drive_light)
+	_rcs_fx = RcsFx.new(self)
 
 
 # --- Queries ----------------------------------------------------------------
@@ -510,6 +530,7 @@ func _update_rotation(dt: float) -> void:
 	if dw.length() > max_dw:
 		dw = dw.normalized() * max_dw
 	ang_vel += dw
+	_ang_accel_local = global_basis.inverse() * (dw / maxf(dt, 1e-4))
 	if ang_vel.length_squared() > 1e-12:
 		global_basis = (Basis(ang_vel.normalized(), ang_vel.length() * dt) * global_basis).orthonormalized()
 
@@ -926,6 +947,7 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		else:
 			pl[0].queue_free()
 			pl[1].queue_free()
+			pl[5].queue_free()
 	_plumes = kept_plumes
 	if not _plumes.is_empty():
 		_drive_light.position.x = _plumes[0][3].x
@@ -1045,33 +1067,51 @@ func _section_extent(mask: int) -> float:
 
 # --- Visuals ----------------------------------------------------------------
 
-## Drive plumes, glows and light follow the smoothed throttle. Nodes are only
-## touched when it changes, and a coasting drive's light (energy <= 0.06) is
-## switched off rather than left in the renderer's light list.
-func _update_visuals(_dt: float) -> void:
+## Drive plumes, glows, anamorphic flare, light and cold-gas RCS plumes.
+## Drive nodes are only touched when throttle or drive damage changes.
+func _update_visuals(dt: float) -> void:
+	if _rcs_fx != null:
+		_rcs_fx.step(dt, _ang_accel_local, ctl_rcs)
 	var t := _throttle_vis
-	if t == _vis_throttle:
+	var drive_dmg := clampf(1.0 - module_eff("drive"), 0.0, 1.0)
+	if t == _vis_throttle and absf(drive_dmg - _vis_drive_dmg) < 0.01:
 		return
 	_vis_throttle = t
+	_vis_drive_dmg = drive_dmg
 	var lit := t > 0.01
 	if lit != _vis_lit:
 		_vis_lit = lit
 		for p in _plumes:
 			p[0].visible = lit
 			p[1].visible = lit
+			if not lit:
+				p[5].visible = false
 		_drive_light.visible = lit
 	if not lit:
 		return
+	var flare_t := clampf((t - 0.16) / 0.84, 0.0, 1.0)
+	var show_flare := flare_t > 0.01
 	for p in _plumes:
 		var plume: MeshInstance3D = p[0]
 		var glow: Sprite3D = p[1]
 		var r: float = p[2]
 		var dp: Vector3 = p[3]
-		var plen := r * (6.0 + 22.0 * t)
+		var flare: MeshInstance3D = p[5]
+		var flare_mat: StandardMaterial3D = p[6]
+		var plen := r * (7.0 + 26.0 * t)
 		plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1.0, plen, 1.0)), dp + Vector3(0, 0, plen * 0.5 + r * 0.1))
-		glow.modulate = Color(1, 1, 1, clampf(0.4 + t, 0.0, 1.0))
-	_plume_mat.set_shader_parameter(&"intensity", clampf(0.25 + t * 0.6, 0.0, 0.9))
-	_drive_light.light_energy = t * 6.0
+		glow.modulate = Color(1.0, 1.0, 1.0, clampf(0.45 + t * 0.85, 0.0, 1.0))
+		flare.visible = show_flare
+		if show_flare:
+			var fw := r * (14.0 + 24.0 * flare_t)
+			var fh := r * (0.24 + 0.26 * flare_t)
+			flare.scale = Vector3(fw, fh, 1.0)
+			var fe := pow(flare_t, 1.15) * (4.6 - drive_dmg * 1.5)
+			flare_mat.albedo_color = Color(0.36 * fe, 0.70 * fe, 1.0 * fe, 1.0)
+	_plume_mat.set_shader_parameter(&"intensity", clampf(0.32 + t * 0.68, 0.0, 1.05))
+	_plume_mat.set_shader_parameter(&"throttle", t)
+	_plume_mat.set_shader_parameter(&"damage", drive_dmg)
+	_drive_light.light_energy = t * 7.5 * (1.0 - drive_dmg * 0.35)
 
 
 func _log(text: String, severity: int) -> void:

@@ -39,6 +39,8 @@ static var _next_uid := 0
 var _jink := Vector3.ZERO
 var _jink_t := 0.0
 var _spoofed := false
+var _ignited := false
+var _coast_puff_done := false
 var lost_lock := 0.0   # seconds left coasting after the target's ECM broke the lock
 var _plume: MeshInstance3D
 var _wake_head: MeshInstance3D
@@ -93,6 +95,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 		sm.set_shader_parameter("edge_color", Color(1.0, 0.72, 0.25))
 		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
 		sm.set_shader_parameter("tail_mix", 1.0)
+		sm.set_shader_parameter("pinch_strength", 0.22)
 		_plume_mat = sm
 		var wm := QuadMesh.new()
 		wm.size = Vector2.ONE
@@ -123,6 +126,10 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_wake_head.visible = false
 	_wake_head.set_instance_shader_parameter(&"drift", _wake_drift)
 	add_child(_wake_head)
+	# Cold-launch pressurized gas puff out of the torpedo tube.
+	var rel_v := vel - shooter.velocity
+	var launch_dir := rel_v.normalized() if rel_v.length_squared() > 1.0 else shooter.forward()
+	battle.effects.torpedo_launch_puff(pos, shooter.velocity, launch_dir)
 
 
 func step(dt: float) -> void:
@@ -145,8 +152,14 @@ func step(dt: float) -> void:
 		var up := Vector3.UP if absf(look.normalized().y) < 0.95 else Vector3.RIGHT
 		global_basis = Basis.looking_at(look.normalized(), up)
 	var burning := a != Vector3.ZERO
+	if not _ignited and not burning and not _coast_puff_done and age >= IGNITION * 0.5:
+		_coast_puff_done = true
+		battle.effects.torpedo_coast_puff(position, velocity, global_basis.y)
 	if burning != _plume.visible:
 		_plume.visible = burning
+		if burning and not _ignited:
+			_ignited = true
+			battle.effects.torpedo_ignition(position, velocity, global_basis.z)
 	_lay_wake(burning, dt)
 	if age > ARM:
 		_check_hits()
