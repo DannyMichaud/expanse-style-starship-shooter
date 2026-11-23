@@ -39,6 +39,7 @@ var _status_due := 0.0
 # world-marker labels avoid them.
 var _occupied: Dictionary = {}   # CanvasItem -> Array[Rect2]
 var menus: HudMenus
+var _crew_ui: HudCrew
 var _vignette: ColorRect
 var _g_amount := 0.0
 var _damage_flash := 0.0
@@ -64,6 +65,7 @@ func setup(p_battle: Node) -> void:
 	menus = HudMenus.new()
 	add_child(menus)
 	menus.setup(self)
+	_crew_ui = HudCrew.new()
 
 
 func _now() -> float:
@@ -569,58 +571,7 @@ func _draw_ship_panel(pl: Ship) -> void:
 
 
 func _draw_crew_panel(pl: Ship) -> void:
-	var n := pl.crew.size()
-	var row := 19.0 if n <= 8 else 16.0
-	var shown_mods: Array[ShipModule] = []
-	var pdc_ok := 0
-	var pdc_n := 0
-	for m in pl.modules:
-		if m.type == "pdc":
-			pdc_n += 1
-			if m.functional():
-				pdc_ok += 1
-		else:
-			shown_mods.append(m)
-	var mod_rows := int(ceil((shown_mods.size() + 1) / 2.0))
-	var h := 38.0 + n * row + 30.0 + mod_rows * 14.0 + 10.0
-	var r := Rect2(size.x - 316, size.y - 16 - h, 300, h)
-	_panel(r)
-	var x := r.position.x + 10
-	var y := r.position.y + 20
-	_txt(Vector2(x, y), "CREW", 14, DIM)
-	y += 18
-	for c in pl.crew:
-		var st := c.status_text()
-		var col := STATE_COLORS[0]
-		match st:
-			"WOUNDED":
-				col = STATE_COLORS[1]
-			"BLACKOUT":
-				col = Color(0.6, 0.6, 1.0)
-			"CRITICAL":
-				col = STATE_COLORS[2]
-			"KIA":
-				col = STATE_COLORS[3]
-		var role_s: String = ShipDefs.ROLE_TITLE[c.base_role]
-		if c.role != c.base_role and Ship.STATIONS.has(c.role):
-			role_s = "→ " + ShipDefs.ROLE_TITLE[c.role]
-		_txt(Vector2(x, y), c.title(), 13, _hit_flash(col, c.last_hit))
-		_txt(Vector2(x + 128, y), role_s, 12, DIM)
-		_txt(Vector2(x + 200, y), st, 11, col, HORIZONTAL_ALIGNMENT_RIGHT, 80)
-		if not c.dead():
-			_bar(Rect2(x, y + 3, 280, 2), c.g_stress / CrewMember.BLACKOUT_STRESS, Color(0.6, 0.6, 1.0, 0.8))
-		y += row
-	y += 8
-	_txt(Vector2(x, y), "MODULES", 14, DIM)
-	y += 6
-	var col_w := 140.0
-	var i := 0
-	for m in shown_mods:
-		_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), _fit(m.display_name, col_w - 6.0, 11), 11, _hit_flash(STATE_COLORS[m.state()], m.last_hit))
-		i += 1
-	var pf := float(pdc_ok) / maxf(pdc_n, 1)
-	var pc := STATE_COLORS[0] if pf > 0.99 else (STATE_COLORS[1] if pf > 0.6 else (STATE_COLORS[2] if pf > 0.0 else STATE_COLORS[3]))
-	_txt(Vector2(x + (i % 2) * col_w, y + 14 + (i / 2) * 14), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 11, pc)
+	_crew_ui.draw_crew_panel(self, pl)
 
 
 func _draw_target_panel(pl: Ship) -> void:
@@ -696,12 +647,7 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true) -> void:
 
 
 func _draw_xray(pl: Ship) -> void:
-	var w := minf(760.0, size.x - 700.0)
-	var r := Rect2((size.x - w) * 0.5, size.y - 380, w, 250)
-	_panel(r)
-	_txt(r.position + Vector2(12, 20), "X-RAY — %s   (Tab to close)" % pl.ship_name.to_upper(), 14, DIM)
-	_schematic(pl, Rect2(r.position + Vector2(12, 28), Vector2(w - 24, 105)), "side")
-	_schematic(pl, Rect2(r.position + Vector2(12, 136), Vector2(w - 24, 105)), "top")
+	_crew_ui.draw_xray(self, pl)
 
 
 func _draw_radar(pl: Ship) -> void:
