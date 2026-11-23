@@ -1,8 +1,8 @@
 class_name HudCrew
 extends RefCounted
 ## Realistic Expanse Crew & Life-Support HUD panel + Living X-Ray Internal
-## Schematic. Safely guards optional CrewMember / CrewSystem properties so it
-## runs cleanly both standalone and alongside CrewSystem.
+## Schematic. Direct typed CrewMember / CrewSystem access with zero reflection
+## or per-redraw closure allocations.
 
 const COL_OK := Color(0.35, 0.88, 0.50)
 const COL_SUIT := Color(0.38, 0.86, 1.0)
@@ -39,115 +39,80 @@ const ROLE_TAG := {
 	"crew": "DC",
 }
 
-
-# --- Safe optional property accessors -----------------------------------------
-
-static func _get_crew_sys(pl: Ship) -> Variant:
-	if pl != null and "crew_sys" in pl:
-		return pl.get("crew_sys")
-	return null
-
-
-static func _c_prop(c: CrewMember, prop: StringName, fallback: Variant) -> Variant:
-	if c != null and prop in c:
-		var v: Variant = c.get(prop)
-		if v != null:
-			return v
-	return fallback
+# Reusable scratch buffers & small caches.
+var _cached_ship: Ship = null
+var _title_cache: Dictionary = {}       # CrewMember -> String
+var _short_sec_cache: Dictionary = {}   # raw section name -> short name
+var _shown_mods: Array[ShipModule] = []
+var _unbuckled_pts := PackedVector2Array()
+var _corner_pts := PackedVector2Array()
+var _hatch_pts := PackedVector2Array()
+var _dot_pts := PackedVector2Array()
+var _sec_rects: Dictionary = {}
+var _xray_placed: Array[Rect2] = []
 
 
-static func _c_origin_code(c: CrewMember, pl: Ship) -> String:
-	if c.has_method("origin_code"):
-		return str(c.call("origin_code"))
-	var orig: String = str(_c_prop(c, &"origin", ""))
-	if orig != "":
-		return orig.left(1).to_upper()
-	return "M" if pl.faction == ShipDefs.FACTION_MCRN else "E"
+func _init() -> void:
+	_unbuckled_pts.resize(5)
+	_corner_pts.resize(8)
 
 
-static func _c_buckled(c: CrewMember) -> bool:
-	return bool(_c_prop(c, &"buckled", true))
-
-
-static func _c_pinned(c: CrewMember) -> bool:
-	return bool(_c_prop(c, &"pinned", false))
-
-
-static func _c_bleeding(c: CrewMember) -> float:
-	return float(_c_prop(c, &"bleeding", 0.0))
-
-
-static func _c_suit(c: CrewMember) -> float:
-	return float(_c_prop(c, &"suit_integrity", 1.0))
-
-
-static func _c_oxygen(c: CrewMember) -> float:
-	return float(_c_prop(c, &"oxygen", 1.0))
-
-
-static func _c_in_vacuum(c: CrewMember, pl: Ship, cs: Variant) -> bool:
-	if "in_vacuum" in c:
-		return bool(c.get("in_vacuum"))
-	if cs != null and "section_pressure" in cs:
-		var sp: PackedFloat32Array = cs.get("section_pressure")
-		var si := pl.structure.section_at(c.pos)
-		if si >= 0 and si < sp.size():
-			return sp[si] < 0.35
-	return false
-
-
-static func _c_task(c: CrewMember) -> String:
-	return str(_c_prop(c, &"task", "station"))
-
-
-static func _c_task_label(c: CrewMember) -> String:
-	return str(_c_prop(c, &"task_label", ""))
-
-
-static func _c_dest_pos(c: CrewMember) -> Vector3:
-	return Vector3(_c_prop(c, &"dest_pos", c.pos))
-
-
-static func _is_braced(pl: Ship, cs: Variant) -> bool:
-	if cs != null and "brace_order" in cs:
-		return bool(cs.get("brace_order"))
-	return bool(pl.get_meta("brace_order", false))
-
-
-static func _short_section_name(raw: String) -> String:
+func _short_section_name(raw: String) -> String:
+	var cached: Variant = _short_sec_cache.get(raw)
+	if cached != null:
+		return cached
 	var u := raw.to_upper().strip_edges()
+	var out: String
 	if u.begins_with("ENGINEERING"):
-		return "ENG"
-	if u.begins_with("COMMAND"):
-		return "CMD"
-	if u.begins_with("MISSILE"):
-		return "BOW"
-	if u.begins_with("DRIVE POD"):
-		return u.replace("DRIVE ", "")
-	if u.length() > 7:
-		return u.left(7).strip_edges()
-	return u if u != "" else "HULL"
+		out = "ENG"
+	elif u.begins_with("COMMAND"):
+		out = "CMD"
+	elif u.begins_with("MISSILE"):
+		out = "BOW"
+	elif u.begins_with("DRIVE POD"):
+		out = u.replace("DRIVE ", "")
+	elif u.length() > 7:
+		out = u.left(7).strip_edges()
+	else:
+		out = u if u != "" else "HULL"
+	if _short_sec_cache.size() < 128:
+		_short_sec_cache[raw] = out
+	return out
 
 
-static func _section_name(pl: Ship, cs: Variant, si: int) -> String:
-	if cs != null and cs.has_method("section_name"):
-		return str(cs.call("section_name", si))
+static func _section_name(pl: Ship, cs: CrewSystem, si: int) -> String:
+	if cs != null:
+		return cs.section_name(si)
 	if pl.structure != null and si >= 0 and si < pl.structure.layout.sections.size():
 		return str(pl.structure.layout.sections[si].name)
 	return "Hull"
 
 
+func _crew_title(c: CrewMember) -> String:
+	var cached: Variant = _title_cache.get(c)
+	if cached != null:
+		return cached
+	var t := c.title()
+	_title_cache[c] = t
+	return t
+
+
 # --- Crew & Life-Support HUD Panel --------------------------------------------
 
 func draw_crew_panel(hud: Hud, pl: Ship) -> void:
+	if pl != _cached_ship:
+		_cached_ship = pl
+		_title_cache.clear()
 	var ci: CanvasItem = hud._ci
-	var cs: Variant = _get_crew_sys(pl)
+	var cs: CrewSystem = pl.crew_sys
 	var now: float = hud._now()
 	var pulse := 0.5 + 0.5 * sin(now * 6.0)
 	var fast_pulse := 0.5 + 0.5 * sin(now * 11.0)
+	var g_load := pl.g_load
 
-	# Gather crew & life-support aggregates
-	var n := pl.crew.size()
+	# Single-pass gather of crew & life-support aggregates.
+	var crew := pl.crew
+	var n := crew.size()
 	var cap_n := 0
 	var alive_n := 0
 	var unbuckled_n := 0
@@ -155,45 +120,40 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	var bleeding_n := 0
 	var suit_breach_n := 0
 	var max_tox := 0.0
-	for c in pl.crew:
-		if not c.dead():
+	for c in crew:
+		if c.hp > 0.0:
 			alive_n += 1
-			if c.capable():
+			if c.hp > CrewMember.INCAP_HP and not c.unconscious:
 				cap_n += 1
-			if not _c_buckled(c):
+			if not c.buckled:
 				unbuckled_n += 1
-			if _c_pinned(c):
+			if c.pinned:
 				pinned_n += 1
-			if _c_bleeding(c) > 0.05:
+			if c.bleeding > CrewMember.BLEED_THRESHOLD:
 				bleeding_n += 1
-			if _c_suit(c) < 0.99 or _c_oxygen(c) < 0.75:
+			if c.suit_integrity < 0.99:
 				suit_breach_n += 1
-			max_tox = maxf(max_tox, c.toxicity)
-	if cs != null and cs.has_method("unbuckled_count"):
-		unbuckled_n = int(cs.call("unbuckled_count"))
-	if cs != null and cs.has_method("pinned_count"):
-		pinned_n = int(cs.call("pinned_count"))
-	if cs != null and cs.has_method("bleeding_count"):
-		bleeding_n = int(cs.call("bleeding_count"))
-	if cs != null and cs.has_method("suit_breach_count"):
-		suit_breach_n = int(cs.call("suit_breach_count"))
-	var brace_on := _is_braced(pl, cs)
+			if c.toxicity > max_tox:
+				max_tox = c.toxicity
+	var brace_on := cs.brace_order if cs != null else bool(pl.get_meta("brace_order", false))
 
-	# Atmosphere summary across attached structural sections
+	# Atmosphere summary across attached structural sections.
 	var avg_p := 1.0
 	var worst_p := 1.0
 	var worst_si := -1
 	var total_breaches := 0
-	if cs != null and "section_pressure" in cs:
-		var sp: PackedFloat32Array = cs.get("section_pressure")
-		var sb: PackedInt32Array = cs.get("section_breaches") if "section_breaches" in cs else PackedInt32Array()
+	if cs != null:
+		var sp := cs.section_pressure
+		var sb := cs.section_breaches
 		var p_sum := 0.0
 		var p_cnt := 0
+		var st := pl.structure
+		var sb_n := sb.size()
 		for si in sp.size():
-			if pl.structure != null and not pl.structure.has_section(si):
+			if st != null and not st.has_section(si):
 				continue
 			var pr := sp[si]
-			var br := sb[si] if si < sb.size() else 0
+			var br := sb[si] if si < sb_n else 0
 			p_sum += pr
 			p_cnt += 1
 			total_breaches += br
@@ -218,19 +178,18 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 		atmo_col = COL_SUIT
 		atmo_alert = true
 	elif avg_p < 0.92:
-		atmo_text = "ATMO %d%%" % int(round(avg_p * 100.0))
 		atmo_col = COL_WARN
 
-	# Tactical warning banner (highest-priority active crew hazard)
+	# Tactical warning banner (highest-priority active crew hazard).
 	var warn_text := ""
 	var warn_col := COL_WARN
 	if pl.alive and not pl.derelict:
 		if pinned_n > 0:
-			warn_text = "! %d PINNED AT %.1fg — CUT THRUST OR BRACE [B]" % [pinned_n, pl.g_load]
+			warn_text = "! %d PINNED AT %.1fg — CUT THRUST OR BRACE [B]" % [pinned_n, g_load]
 			warn_col = COL_BLEED.lerp(COL_WARN, 0.3 * fast_pulse)
-		elif unbuckled_n > 0 and (pl.g_load >= 1.8 or (pl.incoming > 0 and not brace_on)):
+		elif unbuckled_n > 0 and (g_load >= 1.8 or (pl.incoming > 0 and not brace_on)):
 			warn_text = "! UNBUCKLED CREW (%d) — CUT THRUST OR BRACE [B]" % unbuckled_n
-			warn_col = COL_BLEED if pl.g_load >= 3.0 else COL_WARN
+			warn_col = COL_BLEED if g_load >= 3.0 else COL_WARN
 		elif max_tox >= 0.65:
 			warn_text = "! JUICE TOXICITY %d%% — STROKE RISK — CUT [J]" % int(round(max_tox * 100.0))
 			warn_col = COL_TOXIC
@@ -241,8 +200,8 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 			warn_text = "! %d CREW BLEEDING — TRIAGE IN PROGRESS" % bleeding_n
 			warn_col = COL_BLEED
 
-	# Collect modules for bottom footer
-	var shown_mods: Array[ShipModule] = []
+	# Collect modules for bottom footer.
+	_shown_mods.clear()
 	var pdc_ok := 0
 	var pdc_n := 0
 	for m in pl.modules:
@@ -251,10 +210,10 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 			if m.functional():
 				pdc_ok += 1
 		else:
-			shown_mods.append(m)
-	var mod_rows := int(ceil((shown_mods.size() + 1) / 2.0))
+			_shown_mods.append(m)
+	var mod_rows := int(ceil((_shown_mods.size() + 1) / 2.0))
 
-	# Dynamic geometry: guaranteed never to overlap Target panel (y=430) or Radar (y=262)
+	# Dynamic geometry: guaranteed never to overlap Target panel (y=430) or Radar (y=262).
 	var panel_w := minf(348.0, maxf(300.0, hud.size.x * 0.23))
 	var has_target := pl.target != null and pl.target.alive
 	var top_limit := 442.0 if has_target else 274.0
@@ -291,7 +250,7 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	if alive_n > cap_n:
 		hud._txt(Vector2(x + 76.0, y), "(%d down)" % (alive_n - cap_n), 10, COL_WARN)
 
-	var atmo_w := minf(iw * 0.56, hud.font.get_string_size(atmo_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 12.0)
+	var atmo_w := minf(iw * 0.56, hud._str_width(atmo_text, 11) + 12.0)
 	var atmo_rect := Rect2(x + iw - atmo_w, y - 12.0, atmo_w, 15.0)
 	ci.draw_rect(atmo_rect, Color(atmo_col, 0.22 if atmo_alert else 0.12))
 	ci.draw_rect(atmo_rect, Color(atmo_col, 0.75 if atmo_alert else 0.4), false, 1.0)
@@ -312,7 +271,7 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 
 	var deck_x := x + brace_w + 8.0
 	if unbuckled_n > 0:
-		var ucol := COL_BLEED if pl.g_load >= 3.0 else COL_WARN
+		var ucol := COL_BLEED if g_load >= 3.0 else COL_WARN
 		hud._txt(Vector2(deck_x, y - 1.0), "%d ON DECK" % unbuckled_n, 10, ucol)
 	else:
 		hud._txt(Vector2(deck_x, y - 1.0), "ALL STRAPPED", 10, Color(COL_OK, 0.78))
@@ -348,38 +307,48 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 
 	var name_fs := 12 if row_h >= 19.5 else 11
 	var task_fs := 11 if row_h >= 19.5 else 10
-	var compact := row_h < 18.0
+	var ty_off := 11.5 if row_h < 18.0 else 12.5
+	var bh := 2.5 if row_h >= 20.0 else 2.0
+	var bx := x_name
+	var bw := iw - (x_name - x)
+	var gap := 3.0
+	var w_hp := bw * 0.36
+	var w_g := bw * 0.32
+	var w_tx := bw - w_hp - w_g - gap * 2.0
+	var third_x := bx + w_hp + w_g + gap * 2.0
+	var inv_blackout := 1.0 / CrewMember.BLACKOUT_STRESS
 
 	y += 2.0
 	for idx in n:
-		var c: CrewMember = pl.crew[idx]
-		var st := _crew_status_badge(c, pl, cs)
+		var c: CrewMember = crew[idx]
+		var dead := c.hp <= 0.0
+		var st := _crew_status_badge(c)
 		var scol := _status_color(st)
-		var buckled := _c_buckled(c)
-		var pinned := _c_pinned(c)
-		var bleed := _c_bleeding(c)
-		var suit := _c_suit(c)
-		var oxy := _c_oxygen(c)
-		var in_vac := _c_in_vacuum(c, pl, cs)
+		var buckled := c.buckled
+		var pinned := c.pinned
+		var bleed := c.bleeding
+		var suit := c.suit_integrity
+		var oxy := c.oxygen
+		var in_vac := c.in_vacuum
 
 		var row_rect := Rect2(x - 2.0, y, iw + 4.0, row_h - 1.0)
-		if c.dead():
+		if dead:
 			ci.draw_rect(row_rect, Color(0.28, 0.05, 0.05, 0.22))
 		elif bleed > 0.05:
 			ci.draw_rect(row_rect, Color(COL_BLEED, 0.08 + 0.08 * pulse))
 		elif oxy < 0.7 or suit < 0.99:
 			ci.draw_rect(row_rect, Color(COL_HYPOXIA, 0.08 + 0.07 * pulse))
-		elif not buckled and (pinned or pl.g_load >= 2.2):
+		elif not buckled and (pinned or g_load >= 2.2):
 			ci.draw_rect(row_rect, Color(COL_WARN, 0.10 + 0.07 * fast_pulse))
 		elif idx % 2 == 1:
 			ci.draw_rect(row_rect, Color(1.0, 1.0, 1.0, 0.025))
 
-		var ty := y + (11.5 if compact else 12.5)
+		var ty := y + ty_off
 
 		# 1. Origin badge (E / M / B)
-		var oc := _c_origin_code(c, pl)
+		var oc := c.origin_code()
 		var ocol: Color = ORIGIN_COLORS.get(oc, Hud.DIM)
-		if c.dead():
+		if dead:
 			ocol = Color(ocol, 0.35)
 		var ob := Rect2(x_orig, ty - 10.0, 13.0, 12.0)
 		ci.draw_rect(ob, Color(ocol, 0.18))
@@ -388,18 +357,18 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 
 		# 2. Rank & Surname
 		var name_col := Hud.TEXT if st == "OK" or st == "SUITED" else scol
-		if c.dead():
+		if dead:
 			name_col = Color(0.58, 0.32, 0.32)
-		hud._txt(Vector2(x_name, ty), hud._fit(c.title(), col_name_w - 2.0, name_fs), name_fs, hud._hit_flash(name_col, c.last_hit))
+		hud._txt(Vector2(x_name, ty), hud._fit(_crew_title(c), col_name_w - 2.0, name_fs), name_fs, hud._hit_flash(name_col, c.last_hit))
 
 		# 3. Current station OR active task
-		var task_str := _format_task(c, pl)
-		var task_col := _task_color(c, pl)
+		var task_str := _format_task(c)
+		var task_col := _task_color(c)
 		hud._txt(Vector2(x_task, ty), hud._fit(task_str, col_task_w - 2.0, task_fs), task_fs, task_col)
 
 		# 4. Couch & Suit mini-indicators
-		if not c.dead():
-			_draw_couch_icon(ci, Vector2(x_icon + 5.0, ty - 4.0), buckled, pinned, brace_on, pl.g_load, fast_pulse)
+		if not dead:
+			_draw_couch_icon(ci, Vector2(x_icon + 5.0, ty - 4.0), buckled, pinned, brace_on, g_load, fast_pulse)
 			_draw_suit_icon(ci, Vector2(x_icon + 19.0, ty - 4.0), suit, oxy, in_vac, fast_pulse)
 
 		# 5. Status badge
@@ -410,27 +379,18 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 		hud._txt(Vector2(x_stat, ty - 1.0), st, 9, scol, HORIZONTAL_ALIGNMENT_CENTER, col_stat_w)
 
 		# 6. Micro-bars (HP | G-Stress | Juice Toxicity or O2)
-		if not c.dead():
+		if not dead:
 			var by := y + row_h - 3.5
-			var bh := 2.5 if row_h >= 20.0 else 2.0
-			var bx := x_name
-			var bw := iw - (x_name - x)
-			var gap := 3.0
-			var w_hp := bw * 0.36
-			var w_g := bw * 0.32
-			var w_tx := bw - w_hp - w_g - gap * 2.0
-
-			var hp_f := clampf(c.hp / 100.0, 0.0, 1.0)
+			var hp_f := clampf(c.hp * 0.01, 0.0, 1.0)
 			var hp_c := COL_OK if hp_f > 0.72 else (COL_WARN if hp_f > 0.35 else COL_CRIT)
 			if bleed > 0.05:
 				hp_c = hp_c.lerp(COL_BLEED, 0.45 + 0.45 * pulse)
 			hud._bar(Rect2(bx, by, w_hp, bh), hp_f, hp_c)
 
-			var g_f := clampf(c.g_stress / CrewMember.BLACKOUT_STRESS, 0.0, 1.0)
+			var g_f := clampf(c.g_stress * inv_blackout, 0.0, 1.0)
 			var g_c := COL_BLACKOUT.lerp(COL_TOXIC, clampf((g_f - 0.5) * 2.0, 0.0, 1.0))
 			hud._bar(Rect2(bx + w_hp + gap, by, w_g, bh), g_f, g_c)
 
-			var third_x := bx + w_hp + w_g + gap * 2.0
 			if oxy < 0.94 or suit < 0.99:
 				var o2_c := COL_HYPOXIA if oxy > 0.45 else COL_BLEED.lerp(COL_HYPOXIA, 0.4 * fast_pulse)
 				hud._bar(Rect2(third_x, by, w_tx, bh), oxy, o2_c)
@@ -449,17 +409,17 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	y += 4.0
 	var col_w := iw * 0.5
 	var mi := 0
-	for m in shown_mods:
-		var mx := x + (mi % 2) * col_w
-		var my := y + 12.0 + (mi / 2) * mod_row_h
+	for m in _shown_mods:
+		var mx := x + (mi & 1) * col_w
+		var my := y + 12.0 + (mi >> 1) * mod_row_h
 		hud._txt(Vector2(mx, my), hud._fit(m.display_name, col_w - 6.0, 11), 11, hud._hit_flash(Hud.STATE_COLORS[m.state()], m.last_hit))
 		mi += 1
 	var pf := float(pdc_ok) / maxf(pdc_n, 1)
 	var pc: Color = Hud.STATE_COLORS[0] if pf > 0.99 else (Hud.STATE_COLORS[1] if pf > 0.6 else (Hud.STATE_COLORS[2] if pf > 0.0 else Hud.STATE_COLORS[3]))
-	hud._txt(Vector2(x + (mi % 2) * col_w, y + 12.0 + (mi / 2) * mod_row_h), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 11, pc)
+	hud._txt(Vector2(x + (mi & 1) * col_w, y + 12.0 + (mi >> 1) * mod_row_h), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 11, pc)
 
 
-static func _crew_status_badge(c: CrewMember, pl: Ship, cs: Variant) -> String:
+static func _crew_status_badge(c: CrewMember) -> String:
 	var raw := c.status_text()
 	match raw:
 		"KIA":
@@ -476,11 +436,11 @@ static func _crew_status_badge(c: CrewMember, pl: Ship, cs: Variant) -> String:
 			return "WOUND"
 		"SUITED":
 			return "SUITED"
-	if _c_oxygen(c) < 0.70:
+	if c.oxygen < 0.70:
 		return "HYPOXIA"
-	if _c_bleeding(c) > 0.05:
+	if c.bleeding > 0.05:
 		return "BLEED"
-	if _c_in_vacuum(c, pl, cs):
+	if c.in_vacuum:
 		return "SUITED"
 	return "OK"
 
@@ -504,14 +464,14 @@ static func _status_color(st: String) -> Color:
 	return COL_OK
 
 
-static func _format_task(c: CrewMember, _pl: Ship) -> String:
-	if c.dead():
+static func _format_task(c: CrewMember) -> String:
+	if c.hp <= 0.0:
 		return "—"
 	if c.unconscious:
 		return "Unconscious"
-	var task := _c_task(c)
-	var lbl := _c_task_label(c)
+	var task := c.task
 	if task != "" and task != "station":
+		var lbl := c.task_label
 		if lbl != "":
 			if lbl.begins_with("To "):
 				return "→ " + lbl.substr(3)
@@ -538,15 +498,14 @@ static func _format_task(c: CrewMember, _pl: Ship) -> String:
 	return str(STATION_SHORT.get(c.base_role, ShipDefs.ROLE_TITLE.get(c.base_role, c.base_role)))
 
 
-static func _task_color(c: CrewMember, _pl: Ship) -> Color:
-	if c.dead():
+static func _task_color(c: CrewMember) -> Color:
+	if c.hp <= 0.0:
 		return Color(Hud.DIM, 0.4)
 	if c.unconscious:
 		return Color(COL_BLACKOUT, 0.85)
-	if _c_pinned(c):
+	if c.pinned:
 		return COL_BLEED
-	var task := _c_task(c)
-	match task:
+	match c.task:
 		"triage", "patch_suit":
 			return COL_TRIAGE
 		"seal":
@@ -562,44 +521,49 @@ static func _task_color(c: CrewMember, _pl: Ship) -> Color:
 	return Hud.DIM
 
 
-static func _draw_couch_icon(ci: CanvasItem, ctr: Vector2, buckled: bool, pinned: bool, brace_on: bool, g_load: float, pulse: float) -> void:
+func _draw_couch_icon(ci: CanvasItem, ctr: Vector2, buckled: bool, pinned: bool, brace_on: bool, g_load: float, pulse: float) -> void:
 	if buckled:
 		var col := COL_BRACE if brace_on else Color(COL_OK, 0.72)
-		# Mini crash-couch harness bracket
-		ci.draw_rect(Rect2(ctr - Vector2(3.5, 3.5), Vector2(7.0, 7.0)), Color(col, 0.22))
-		ci.draw_rect(Rect2(ctr - Vector2(3.5, 3.5), Vector2(7.0, 7.0)), col, false, 1.0)
-		ci.draw_line(ctr + Vector2(-2.0, -1.5), ctr + Vector2(2.0, 1.5), col, 1.1)
-		ci.draw_line(ctr + Vector2(2.0, -1.5), ctr + Vector2(-2.0, 1.5), col, 1.1)
+		var r := Rect2(ctr.x - 3.5, ctr.y - 3.5, 7.0, 7.0)
+		ci.draw_rect(r, Color(col, 0.22))
+		ci.draw_rect(r, col, false, 1.0)
+		ci.draw_line(Vector2(ctr.x - 2.0, ctr.y - 1.5), Vector2(ctr.x + 2.0, ctr.y + 1.5), col, 1.1)
+		ci.draw_line(Vector2(ctr.x + 2.0, ctr.y - 1.5), Vector2(ctr.x - 2.0, ctr.y + 1.5), col, 1.1)
 	else:
 		var col := COL_BLEED if (pinned or g_load >= 3.0) else COL_WARN
-		col = col.lerp(Color.WHITE, 0.35 * pulse) if (pinned or g_load >= 2.0) else col
-		# Unbuckled diamond (floating/mag-booting on deck)
-		var pts := PackedVector2Array([
-			ctr + Vector2(0, -4.0), ctr + Vector2(4.0, 0),
-			ctr + Vector2(0, 4.0), ctr + Vector2(-4.0, 0), ctr + Vector2(0, -4.0),
-		])
+		if pinned or g_load >= 2.0:
+			col = col.lerp(Color.WHITE, 0.35 * pulse)
+		var pts := _unbuckled_pts
+		pts[0] = Vector2(ctr.x, ctr.y - 4.0)
+		pts[1] = Vector2(ctr.x + 4.0, ctr.y)
+		pts[2] = Vector2(ctr.x, ctr.y + 4.0)
+		pts[3] = Vector2(ctr.x - 4.0, ctr.y)
+		pts[4] = pts[0]
 		ci.draw_polyline(pts, col, 1.3)
 
 
 static func _draw_suit_icon(ci: CanvasItem, ctr: Vector2, suit: float, oxy: float, in_vac: bool, pulse: float) -> void:
 	if suit < 0.99 or oxy < 0.80:
 		var col := COL_BLEED.lerp(COL_HYPOXIA, 0.45 * pulse)
-		ci.draw_arc(ctr, 3.8, 0, TAU, 12, col, 1.4)
-		ci.draw_line(ctr + Vector2(-3.2, -3.2), ctr + Vector2(3.2, 3.2), COL_BLEED, 1.4)
+		ci.draw_arc(ctr, 3.8, 0, TAU, 10, col, 1.4)
+		ci.draw_line(Vector2(ctr.x - 3.2, ctr.y - 3.2), Vector2(ctr.x + 3.2, ctr.y + 3.2), COL_BLEED, 1.4)
 	elif in_vac:
 		ci.draw_circle(ctr, 3.5, Color(COL_SUIT, 0.28))
-		ci.draw_arc(ctr, 3.5, 0, TAU, 12, COL_SUIT, 1.2)
+		ci.draw_arc(ctr, 3.5, 0, TAU, 10, COL_SUIT, 1.2)
 	else:
-		ci.draw_arc(ctr, 3.0, 0, TAU, 10, Color(Hud.DIM, 0.35), 1.0)
+		ci.draw_arc(ctr, 3.0, 0, TAU, 8, Color(Hud.DIM, 0.35), 1.0)
 
 
-static func _draw_corner_ticks(ci: CanvasItem, r: Rect2, col: Color) -> void:
+func _draw_corner_ticks(ci: CanvasItem, r: Rect2, col: Color) -> void:
 	var s := 7.0
-	ci.draw_line(r.position, r.position + Vector2(s, 0), col, 1.5)
-	ci.draw_line(r.position, r.position + Vector2(0, s), col, 1.5)
+	var p := r.position
 	var br := r.end
-	ci.draw_line(br, br - Vector2(s, 0), col, 1.5)
-	ci.draw_line(br, br - Vector2(0, s), col, 1.5)
+	var c := _corner_pts
+	c[0] = p; c[1] = Vector2(p.x + s, p.y)
+	c[2] = p; c[3] = Vector2(p.x, p.y + s)
+	c[4] = br; c[5] = Vector2(br.x - s, br.y)
+	c[6] = br; c[7] = Vector2(br.x, br.y - s)
+	ci.draw_multiline(c, col, 1.5)
 
 
 # --- Living X-Ray Internal Schematic ------------------------------------------
@@ -620,7 +584,7 @@ func draw_xray(hud: Hud, pl: Ship) -> void:
 	var lx := r.end.x - 314.0
 	ci.draw_circle(Vector2(lx, y - 4.0), 3.0, COL_OK)
 	hud._txt(Vector2(lx + 6.0, y), "BUCKLED", 10, Hud.DIM)
-	ci.draw_arc(Vector2(lx + 64.0, y - 4.0), 4.5, 0, TAU, 12, COL_WARN, 1.2)
+	ci.draw_arc(Vector2(lx + 64.0, y - 4.0), 4.5, 0, TAU, 10, COL_WARN, 1.2)
 	hud._txt(Vector2(lx + 72.0, y), "ON DECK", 10, Hud.DIM)
 	ci.draw_line(Vector2(lx + 126.0, y - 4.0), Vector2(lx + 140.0, y - 4.0), COL_TRANSIT, 1.4)
 	hud._txt(Vector2(lx + 144.0, y), "TRANSIT", 10, Hud.DIM)
@@ -633,43 +597,59 @@ func draw_xray(hud: Hud, pl: Ship) -> void:
 	var side_r := Rect2(r.position.x + 12.0, r.position.y + 26.0, w - 24.0, view_h)
 	var top_r := Rect2(r.position.x + 12.0, r.position.y + 30.0 + view_h, w - 24.0, view_h)
 	ci.draw_line(Vector2(r.position.x + 12.0, top_r.position.y - 2.0), Vector2(r.end.x - 12.0, top_r.position.y - 2.0), Color(Hud.PANEL_BORDER, 0.35), 1.0)
-	_draw_xray_view(hud, pl, side_r, "side", true)
-	_draw_xray_view(hud, pl, top_r, "top", false)
+	_draw_xray_view(hud, pl, side_r, true, true)
+	_draw_xray_view(hud, pl, top_r, false, false)
 
 
-func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, view: String, show_sec_labels: bool) -> void:
+func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels: bool) -> void:
 	var ci: CanvasItem = hud._ci
-	var cs: Variant = _get_crew_sys(s)
+	var cs: CrewSystem = s.crew_sys
 	var now: float = hud._now()
+	var btime: float = hud.battle.time
 	var pulse := 0.5 + 0.5 * sin(now * 6.5)
 
-	hud._txt(r.position + Vector2(2.0, 11.0), "SIDE" if view == "side" else "TOP", 10, Color(Hud.DIM, 0.7))
+	hud._txt(r.position + Vector2(2.0, 11.0), "SIDE" if is_side else "TOP", 10, Color(Hud.DIM, 0.7))
 
 	var L := s.length * 1.15
-	var ax := 1 if view == "side" else 0
 	var hmax := 1.0
-	for b in s.hull_boxes:
-		hmax = maxf(hmax, maxf(absf(b.position[ax]), absf(b.end[ax])))
+	var hull_boxes := s.hull_boxes
+	if is_side:
+		for b in hull_boxes:
+			hmax = maxf(hmax, maxf(absf(b.position.y), absf(b.end.y)))
+	else:
+		for b in hull_boxes:
+			hmax = maxf(hmax, maxf(absf(b.position.x), absf(b.end.x)))
 	var sc := minf(r.size.x / L, r.size.y / (hmax * 2.35))
-	var ctr := r.position + Vector2(r.size.x * 0.5, r.size.y * 0.52)
-	var f := func(v: Vector3) -> Vector2:
-		return ctr + Vector2(v.z * sc, -v[ax] * sc)
+	var cx := r.position.x + r.size.x * 0.5
+	var cy := r.position.y + r.size.y * 0.52
 
-	var sp: PackedFloat32Array = cs.get("section_pressure") if (cs != null and "section_pressure" in cs) else PackedFloat32Array()
-	var sb: PackedInt32Array = cs.get("section_breaches") if (cs != null and "section_breaches" in cs) else PackedInt32Array()
+	var sp := cs.section_pressure if cs != null else PackedFloat32Array()
+	var sb := cs.section_breaches if cs != null else PackedInt32Array()
+	var sp_n := sp.size()
+	var sb_n := sb.size()
+	var box_sec := s._box_sec
+	var box_sec_n := box_sec.size()
 
-	# 1. Hull boxes shaded by per-section atmospheric pressure
-	var sec_rects: Dictionary = {}   # si -> merged Rect2
-	for bi in s.hull_boxes.size():
-		var b: AABB = s.hull_boxes[bi]
-		var a: Vector2 = f.call(b.position)
-		var c: Vector2 = f.call(b.end)
-		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
-		var si: int = s._box_sec[bi] if bi < s._box_sec.size() else 0
-		sec_rects[si] = rr if not sec_rects.has(si) else sec_rects[si].merge(rr)
+	# 1. Hull boxes shaded by per-section atmospheric pressure.
+	_sec_rects.clear()
+	for bi in hull_boxes.size():
+		var b: AABB = hull_boxes[bi]
+		var bp := b.position
+		var be := b.end
+		var ax0 := cx + bp.z * sc
+		var ay0 := cy - (bp.y if is_side else bp.x) * sc
+		var ax1 := cx + be.z * sc
+		var ay1 := cy - (be.y if is_side else be.x) * sc
+		var rr := Rect2(minf(ax0, ax1), minf(ay0, ay1), absf(ax1 - ax0), absf(ay1 - ay0))
+		var si: int = box_sec[bi] if bi < box_sec_n else 0
+		if show_sec_labels:
+			if _sec_rects.has(si):
+				_sec_rects[si] = (_sec_rects[si] as Rect2).merge(rr)
+			else:
+				_sec_rects[si] = rr
 
-		var pr := sp[si] if si >= 0 and si < sp.size() else 1.0
-		var br := sb[si] if si >= 0 and si < sb.size() else 0
+		var pr := sp[si] if si >= 0 and si < sp_n else 1.0
+		var br := sb[si] if si >= 0 and si < sb_n else 0
 		if pr < 0.98 or br > 0:
 			var loss := 1.0 - clampf(pr, 0.0, 1.0)
 			var fill_col := Color(0.95, 0.22, 0.20, 0.14 + 0.16 * loss + (0.08 * pulse if br > 0 else 0.0)) if br > 0 else Color(0.22, 0.58, 0.88, 0.12 + 0.18 * loss)
@@ -681,146 +661,172 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, view: String, show_sec_labels:
 			ci.draw_rect(rr, Color(0.48, 0.66, 0.84, 0.11))
 			ci.draw_rect(rr, Color(0.50, 0.68, 0.85, 0.36), false, 1.0)
 
-	# 2. Internal modules
+	# 2. Internal modules.
 	for m in s.modules:
-		var a: Vector2 = f.call(m.aabb.position)
-		var c: Vector2 = f.call(m.aabb.end)
-		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
-		rr = rr.grow_individual(0, 0, maxf(0.0, 2.0 - rr.size.x), maxf(0.0, 2.0 - rr.size.y))
+		var mp := m.aabb.position
+		var me := m.aabb.end
+		var ax0 := cx + mp.z * sc
+		var ay0 := cy - (mp.y if is_side else mp.x) * sc
+		var ax1 := cx + me.z * sc
+		var ay1 := cy - (me.y if is_side else me.x) * sc
+		var rw := maxf(2.0, absf(ax1 - ax0))
+		var rh := maxf(2.0, absf(ay1 - ay0))
+		var rr := Rect2(minf(ax0, ax1), minf(ay0, ay1), rw, rh)
 		var col: Color = Hud.STATE_COLORS[m.state()]
 		ci.draw_rect(rr, Color(col, 0.40))
 		ci.draw_rect(rr, Color(col, 0.88), false, 1.0)
-		var since: float = hud.battle.time - m.last_hit
+		var since := btime - m.last_hit
 		if since < 2.5:
-			var hpulse := (1.0 - since / 2.5) * (0.6 + 0.4 * sin(since * 18.0))
+			var hpulse := (1.0 - since * 0.4) * (0.6 + 0.4 * sin(since * 18.0))
 			ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, hpulse), false, 2.0)
 
-	# 3. Weakened structural joints
+	# 3. Weakened structural joints.
 	for j in s.structure.joints:
 		if j.hp >= j.max_hp:
 			continue
-		var a: Vector2 = f.call(j.region.position)
-		var c: Vector2 = f.call(j.region.end)
-		var rr := Rect2(Vector2(minf(a.x, c.x), minf(a.y, c.y)), (c - a).abs())
+		var jp := j.region.position
+		var je := j.region.end
+		var ax0 := cx + jp.z * sc
+		var ay0 := cy - (jp.y if is_side else jp.x) * sc
+		var ax1 := cx + je.z * sc
+		var ay1 := cy - (je.y if is_side else je.x) * sc
+		var rr := Rect2(minf(ax0, ax1), minf(ay0, ay1), absf(ax1 - ax0), absf(ay1 - ay0))
 		var fr := j.frac()
 		var col: Color = Hud.STATE_COLORS[0 if fr > 0.75 else (1 if fr > 0.35 else 2)]
 		ci.draw_rect(rr, Color(col, 0.85), false, 1.5)
-		if hud.battle.time - j.last_hit < 2.5:
-			ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, 1.0 - (hud.battle.time - j.last_hit) / 2.5), false, 1.5)
+		var jsince := btime - j.last_hit
+		if jsince < 2.5:
+			ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, 1.0 - jsince * 0.4), false, 1.5)
 
-	# 4. Section atmospheric labels (on SIDE view, only for breached/depressurized sections)
-	var placed: Array[Rect2] = []
+	# 4. Section atmospheric labels (on SIDE view, only for breached/depressurized sections).
+	_xray_placed.clear()
 	if show_sec_labels:
-		for si in sec_rects:
-			var srect: Rect2 = sec_rects[si]
-			var pr := sp[si] if si >= 0 and si < sp.size() else 1.0
-			var br := sb[si] if si >= 0 and si < sb.size() else 0
+		for si in _sec_rects:
+			var srect: Rect2 = _sec_rects[si]
+			var pr := sp[si] if si >= 0 and si < sp_n else 1.0
+			var br := sb[si] if si >= 0 and si < sb_n else 0
 			if pr >= 0.98 and br == 0:
 				continue
 			var sn := _short_section_name(_section_name(s, cs, si))
 			var txt := "%s VAC" % sn if pr < 0.08 else ("%s %d%%" % [sn, int(round(pr * 100.0))])
 			var lcol := COL_BLEED if br > 0 else (COL_SUIT if pr < 0.15 else COL_WARN)
-			var tw := hud.font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+			var tw := hud._str_width(txt, 9)
 			var lp := Vector2(clampf(srect.get_center().x - tw * 0.5, r.position.x + 28.0, r.end.x - tw - 4.0), maxf(r.position.y + 11.0, srect.position.y - 3.0))
-			var lr := Rect2(lp - Vector2(2, 9), Vector2(tw + 4, 11))
-			if hud._claim_rect(placed, lr):
+			var lr := Rect2(lp.x - 2.0, lp.y - 9.0, tw + 4.0, 11.0)
+			if hud._claim_rect(_xray_placed, lr):
 				ci.draw_rect(lr, Color(0.02, 0.04, 0.07, 0.82))
 				hud._txt(lp, txt, 9, lcol)
 
-	# 5. Live crew transit vectors, status pulses, and decluttered role/task labels
+	# 5. Live crew transit vectors, status pulses, and decluttered role/task labels.
+	var r_x0 := r.position.x + 2.0
+	var r_x1 := r.end.x - 2.0
+	var r_y0 := r.position.y + 10.0
+	var r_y1 := r.end.y - 2.0
 	for c in s.crew:
-		var p: Vector2 = f.call(c.pos)
-		var dp: Vector2 = f.call(_c_dest_pos(c))
-		var st := _crew_status_badge(c, s, cs)
+		var cp := c.pos
+		var p := Vector2(cx + cp.z * sc, cy - (cp.y if is_side else cp.x) * sc)
+		var cdp := c.dest_pos
+		var dp := Vector2(cx + cdp.z * sc, cy - (cdp.y if is_side else cdp.x) * sc)
+		var dead := c.hp <= 0.0
+		var st := _crew_status_badge(c)
 		var col := _status_color(st)
-		var buckled := _c_buckled(c)
-		var pinned := _c_pinned(c)
-		var bleed := _c_bleeding(c)
-		var oxy := _c_oxygen(c)
-		var suit := _c_suit(c)
 
 		# Dotted movement vector from pos -> dest_pos
-		if not c.dead() and p.distance_to(dp) > 3.5:
-			var vcol := _task_color(c, s)
+		if not dead and p.distance_squared_to(dp) > 12.25:
+			var vcol := _task_color(c)
 			_draw_dotted_vector(ci, p, dp, Color(vcol, 0.85), now)
 			ci.draw_arc(dp, 3.0, 0, TAU, 10, Color(vcol, 0.75), 1.0)
 
 		# Bleeding red pulse
-		if not c.dead() and bleed > 0.05:
+		if not dead and c.bleeding > 0.05:
 			var br := 5.5 + 3.5 * pulse
-			ci.draw_arc(p, br, 0, TAU, 16, Color(COL_BLEED, 0.85 - 0.35 * pulse), 1.6)
+			ci.draw_arc(p, br, 0, TAU, 14, Color(COL_BLEED, 0.85 - 0.35 * pulse), 1.6)
 
 		# Hypoxia / suit-breach cyan pulse
-		if not c.dead() and (oxy < 0.75 or suit < 0.99):
+		if not dead and (c.oxygen < 0.75 or c.suit_integrity < 0.99):
 			var hr := 6.0 + 3.0 * (1.0 - pulse)
-			ci.draw_arc(p, hr, 0, TAU, 16, Color(COL_HYPOXIA, 0.85), 1.5)
+			ci.draw_arc(p, hr, 0, TAU, 14, Color(COL_HYPOXIA, 0.85), 1.5)
 
 		# Unbuckled ring indicator
-		if not c.dead() and not buckled:
-			var ucol := COL_BLEED if (pinned or s.g_load >= 3.0) else COL_WARN
-			ci.draw_arc(p, 5.5, 0, TAU, 14, Color(ucol, 0.88), 1.3)
+		if not dead and not c.buckled:
+			var ucol := COL_BLEED if (c.pinned or s.g_load >= 3.0) else COL_WARN
+			ci.draw_arc(p, 5.5, 0, TAU, 12, Color(ucol, 0.88), 1.3)
 
 		# Crew marker
-		if c.dead():
-			ci.draw_line(p + Vector2(-3, -3), p + Vector2(3, 3), COL_KIA, 1.6)
-			ci.draw_line(p + Vector2(3, -3), p + Vector2(-3, 3), COL_KIA, 1.6)
+		if dead:
+			ci.draw_line(Vector2(p.x - 3.0, p.y - 3.0), Vector2(p.x + 3.0, p.y + 3.0), COL_KIA, 1.6)
+			ci.draw_line(Vector2(p.x + 3.0, p.y - 3.0), Vector2(p.x - 3.0, p.y + 3.0), COL_KIA, 1.6)
 		else:
 			ci.draw_circle(p, 3.2, col)
-			ci.draw_arc(p, 3.2, 0, TAU, 12, Color(0.02, 0.04, 0.07, 0.9), 0.9)
+			ci.draw_arc(p, 3.2, 0, TAU, 10, Color(0.02, 0.04, 0.07, 0.9), 0.9)
 
-		if hud.battle.time - c.last_hit < 2.5:
-			ci.draw_arc(p, 6.5, 0, TAU, 12, Color(1, 1, 1, 1.0 - (hud.battle.time - c.last_hit) / 2.5), 1.5)
+		var csince := btime - c.last_hit
+		if csince < 2.5:
+			ci.draw_arc(p, 6.5, 0, TAU, 10, Color(1, 1, 1, 1.0 - csince * 0.4), 1.5)
 
 		# Tiny role / active-task label (prioritized on SIDE view; distressed/moving on both)
-		var task := _c_task(c)
-		var show_lbl := show_sec_labels or (not c.dead() and (task != "station" or st in ["BLEED", "HYPOXIA", "BLACKOUT", "CRIT"]))
-		if show_lbl:
+		var task := c.task
+		var urgent := st == "BLEED" or st == "HYPOXIA" or st == "BLACKOUT" or st == "CRIT"
+		if show_sec_labels or (not dead and (task != "station" or urgent)):
 			var tag: String = ROLE_TAG.get(c.base_role, "CRW")
 			var ltxt := tag
 			var lcol := Color(Hud.TEXT, 0.72)
-			if c.dead():
+			if dead:
 				ltxt = "%s KIA" % tag
 				lcol = Color(COL_KIA, 0.8)
-			elif st in ["BLEED", "HYPOXIA", "BLACKOUT", "CRIT"]:
+			elif urgent:
 				ltxt = "%s %s" % [tag, st]
 				lcol = col
 			elif task != "" and task != "station":
-				ltxt = "%s %s" % [tag, _format_task(c, s)]
-				lcol = _task_color(c, s)
+				ltxt = "%s %s" % [tag, _format_task(c)]
+				lcol = _task_color(c)
 			elif c.role != c.base_role and Ship.STATIONS.has(c.role):
 				ltxt = "%s→%s" % [tag, ROLE_TAG.get(c.role, c.role.to_upper())]
 				lcol = COL_TRANSIT
 			ltxt = hud._fit(ltxt, 92.0, 9)
-			var tw := hud.font.get_string_size(ltxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-			for off in [Vector2(7, -5), Vector2(7, 10), Vector2(-tw - 7, -5), Vector2(-tw - 7, 10), Vector2(-tw * 0.5, -9), Vector2(-tw * 0.5, 14)]:
-				var lp: Vector2 = p + off
-				if lp.x < r.position.x + 2.0 or lp.x + tw > r.end.x - 2.0 or lp.y < r.position.y + 10.0 or lp.y > r.end.y - 2.0:
+			var tw := hud._str_width(ltxt, 9)
+			for oi in 6:
+				var ox: float
+				var oy: float
+				match oi:
+					0: ox = 7.0; oy = -5.0
+					1: ox = 7.0; oy = 10.0
+					2: ox = -tw - 7.0; oy = -5.0
+					3: ox = -tw - 7.0; oy = 10.0
+					4: ox = -tw * 0.5; oy = -9.0
+					_: ox = -tw * 0.5; oy = 14.0
+				var lpx := p.x + ox
+				var lpy := p.y + oy
+				if lpx < r_x0 or lpx + tw > r_x1 or lpy < r_y0 or lpy > r_y1:
 					continue
-				var lr := Rect2(lp - Vector2(1, 8), Vector2(tw + 2, 10))
-				if hud._claim_rect(placed, lr):
+				var lr := Rect2(lpx - 1.0, lpy - 8.0, tw + 2.0, 10.0)
+				if hud._claim_rect(_xray_placed, lr):
 					ci.draw_rect(lr, Color(0.02, 0.04, 0.07, 0.65))
-					hud._txt(lp, ltxt, 9, lcol)
+					hud._txt(Vector2(lpx, lpy), ltxt, 9, lcol)
 					break
 
 
-## Diagonal vacuum hatching clipped cleanly to `rect`.
-static func _draw_hatch(ci: CanvasItem, rect: Rect2, col: Color, step: float) -> void:
-	if rect.size.x < 3.0 or rect.size.y < 3.0:
-		return
+## Diagonal vacuum hatching clipped cleanly to `rect` (single batched draw_multiline).
+func _draw_hatch(ci: CanvasItem, rect: Rect2, col: Color, step: float) -> void:
 	var w := rect.size.x
 	var h := rect.size.y
+	if w < 3.0 or h < 3.0:
+		return
+	var rx := rect.position.x
+	var ry := rect.position.y
 	var d := step * 0.5
-	while d < w + h:
-		var x0 := rect.position.x + maxf(0.0, d - h)
-		var y0 := rect.position.y + minf(h, d)
-		var x1 := rect.position.x + minf(w, d)
-		var y1 := rect.position.y + maxf(0.0, d - w)
-		ci.draw_line(Vector2(x0, y0), Vector2(x1, y1), col, 1.0)
+	var lim := w + h
+	_hatch_pts.clear()
+	while d < lim:
+		_hatch_pts.append(Vector2(rx + maxf(0.0, d - h), ry + minf(h, d)))
+		_hatch_pts.append(Vector2(rx + minf(w, d), ry + maxf(0.0, d - w)))
 		d += step
+	if _hatch_pts.size() >= 2:
+		ci.draw_multiline(_hatch_pts, col, 1.0)
 
 
-## Animated dotted movement vector from `a` to `b`.
-static func _draw_dotted_vector(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, now: float) -> void:
+## Animated dotted movement vector from `a` to `b` (single batched draw_multiline).
+func _draw_dotted_vector(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, now: float) -> void:
 	var seg := b - a
 	var dist := seg.length()
 	if dist < 2.0:
@@ -828,9 +834,12 @@ static func _draw_dotted_vector(ci: CanvasItem, a: Vector2, b: Vector2, col: Col
 	var dir := seg / dist
 	var dash := 3.5
 	var period := 7.0
-	var offset := fmod(now * 18.0, period)
-	var t := offset
+	var t := fmod(now * 18.0, period)
+	_dot_pts.clear()
 	while t < dist:
 		var t1 := minf(t + dash, dist)
-		ci.draw_line(a + dir * t, a + dir * t1, col, 1.3)
+		_dot_pts.append(a + dir * t)
+		_dot_pts.append(a + dir * t1)
 		t += period
+	if _dot_pts.size() >= 2:
+		ci.draw_multiline(_dot_pts, col, 1.3)
