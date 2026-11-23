@@ -235,13 +235,13 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 			mod_row_h = maxf(11.0, mod_row_h - (h - max_h) / float(mod_rows))
 			h = header_h + banner_h + n * row_h + mod_hdr_h + mod_rows * mod_row_h + pad_bot
 
+	var pal: Dictionary = HudTactical.palette(pl)
 	var r := Rect2(hud.size.x - 16.0 - panel_w, hud.size.y - 16.0 - h, panel_w, h)
 	hud._panel(r)
-	_draw_corner_ticks(ci, r, Color(0.45, 0.72, 0.95, 0.65))
 
-	var x := r.position.x + 10.0
-	var iw := panel_w - 20.0
-	var y := r.position.y + 17.0
+	var x := r.position.x + 12.0
+	var iw := panel_w - 24.0
+	var y := r.position.y + 18.0
 
 	# --- Header Row 1: CREW standing + Atmosphere summary pill ---
 	var crew_col := COL_OK if cap_n == n else (COL_WARN if cap_n > n / 2 else COL_BLEED)
@@ -281,7 +281,7 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	hud._txt(Vector2(x + iw - 74.0, y - 1.0), "TOX %d%%" % tox_pct, 10, tox_col, HORIZONTAL_ALIGNMENT_RIGHT, 74.0)
 
 	y += 6.0
-	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(Hud.PANEL_BORDER, 0.5), 1.0)
+	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.65), 1.0)
 
 	# --- Optional Tactical Warning Banner ---
 	if warn_text != "":
@@ -402,7 +402,7 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 
 	# --- Modules Footer ---
 	y += 4.0
-	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(Hud.PANEL_BORDER, 0.45), 1.0)
+	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.60), 1.0)
 	y += 14.0
 	hud._txt(Vector2(x, y), "MODULES", 12, Hud.DIM)
 	hud._txt(Vector2(x + iw - 120.0, y), "HP · G-STR · TOX/O2", 9, Color(Hud.DIM, 0.7), HORIZONTAL_ALIGNMENT_RIGHT, 120.0)
@@ -570,33 +570,31 @@ func _draw_corner_ticks(ci: CanvasItem, r: Rect2, col: Color) -> void:
 
 func draw_xray(hud: Hud, pl: Ship) -> void:
 	var ci: CanvasItem = hud._ci
+	var pal: Dictionary = HudTactical.palette(pl)
 	var w := minf(760.0, maxf(460.0, hud.size.x - 736.0))
-	var h := 272.0
-	var r := Rect2((hud.size.x - w) * 0.5, hud.size.y - 384.0, w, h)
-	hud._panel(r)
-	_draw_corner_ticks(ci, r, Color(0.45, 0.78, 1.0, 0.7))
+	var h := 276.0
+	var r := Rect2((hud.size.x - w) * 0.5, hud.size.y - 388.0, w, h)
+	hud._panel(r, "X-RAY // %s  [TAB]" % pl.ship_name, pal.cyan)
+	CicTheme.draw_scanline_grid(ci, Rect2(r.position.x + 2.0, r.position.y + 20.0, r.size.x - 4.0, r.size.y - 22.0), pal, 0.03)
 
-	var x := r.position.x + 12.0
-	var y := r.position.y + 18.0
-	hud._txt(Vector2(x, y), "X-RAY — %s  [Tab]" % pl.ship_name.to_upper(), 13, Hud.TEXT)
-
+	var y := r.position.y + 13.5
 	# Compact tactical legend on top-right of X-Ray header
-	var lx := r.end.x - 314.0
-	ci.draw_circle(Vector2(lx, y - 4.0), 3.0, COL_OK)
-	hud._txt(Vector2(lx + 6.0, y), "BUCKLED", 10, Hud.DIM)
-	ci.draw_arc(Vector2(lx + 64.0, y - 4.0), 4.5, 0, TAU, 10, COL_WARN, 1.2)
-	hud._txt(Vector2(lx + 72.0, y), "ON DECK", 10, Hud.DIM)
-	ci.draw_line(Vector2(lx + 126.0, y - 4.0), Vector2(lx + 140.0, y - 4.0), COL_TRANSIT, 1.4)
-	hud._txt(Vector2(lx + 144.0, y), "TRANSIT", 10, Hud.DIM)
-	var vr := Rect2(lx + 196.0, y - 9.0, 12.0, 9.0)
+	var lx := r.end.x - 324.0
+	ci.draw_circle(Vector2(lx, y - 3.5), 3.0, COL_OK)
+	hud._txt(Vector2(lx + 6.0, y), "BUCKLED", 9, Hud.DIM)
+	ci.draw_arc(Vector2(lx + 60.0, y - 3.5), 4.0, 0, TAU, 10, COL_WARN, 1.2)
+	hud._txt(Vector2(lx + 68.0, y), "ON DECK", 9, Hud.DIM)
+	ci.draw_line(Vector2(lx + 120.0, y - 3.5), Vector2(lx + 134.0, y - 3.5), COL_TRANSIT, 1.4)
+	hud._txt(Vector2(lx + 138.0, y), "TRANSIT", 9, Hud.DIM)
+	var vr := Rect2(lx + 188.0, y - 8.0, 11.0, 8.0)
 	ci.draw_rect(vr, Color(COL_BLEED, 0.25))
 	ci.draw_line(vr.position, vr.end, Color(COL_SUIT, 0.8), 1.0)
-	hud._txt(Vector2(lx + 212.0, y), "VAC / BREACH", 10, Hud.DIM)
+	hud._txt(Vector2(lx + 203.0, y), "VAC / BREACH", 9, Hud.DIM)
 
-	var view_h := (h - 38.0) * 0.5
-	var side_r := Rect2(r.position.x + 12.0, r.position.y + 26.0, w - 24.0, view_h)
-	var top_r := Rect2(r.position.x + 12.0, r.position.y + 30.0 + view_h, w - 24.0, view_h)
-	ci.draw_line(Vector2(r.position.x + 12.0, top_r.position.y - 2.0), Vector2(r.end.x - 12.0, top_r.position.y - 2.0), Color(Hud.PANEL_BORDER, 0.35), 1.0)
+	var view_h := (h - 34.0) * 0.5
+	var side_r := Rect2(r.position.x + 12.0, r.position.y + 24.0, w - 24.0, view_h)
+	var top_r := Rect2(r.position.x + 12.0, r.position.y + 28.0 + view_h, w - 24.0, view_h)
+	ci.draw_line(Vector2(r.position.x + 12.0, top_r.position.y - 2.0), Vector2(r.end.x - 12.0, top_r.position.y - 2.0), Color(pal.border, 0.50), 1.0)
 	_draw_xray_view(hud, pl, side_r, true, true)
 	_draw_xray_view(hud, pl, top_r, false, false)
 

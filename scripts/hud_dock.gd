@@ -391,14 +391,25 @@ func _draw_drive_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Player
 	ci.draw_colored_polygon(_caret, Color(1.0, 0.95, 0.72, 0.96))
 	ci.draw_line(Vector2(sx_pos, gy + 1.0), Vector2(sx_pos, gy + gh - 1.0), Color(1.0, 0.96, 0.76, 0.85), 1.4)
 
-	# Micro band labels beneath gauge (0g / SAFE / JUICE / G-LOC).
+	# Micro band labels beneath gauge (0g / SAFE / JUICE / G-LOC), zero overlap at 1280p & low-G ships.
 	var sy_lbl := gy + gh + 10.5
-	hud._txt(Vector2(x, sy_lbl), "0g", 8, Color(Hud.DIM, 0.72))
-	if w_safe > 42.0:
-		hud._txt(Vector2(x + w_safe * 0.5 - 12.0, sy_lbl), "SAFE", 8, Color(COL_SAFE, 0.80))
-	if w_jce > 36.0:
-		hud._txt(Vector2(x + w_safe + w_jce * 0.5 - 14.0, sy_lbl), "JUICE" if pl.juice else "HIGH", 8, Color(jce_band_col, 0.80))
-	hud._txt(Vector2(x, sy_lbl), "G-LOC", 8, Color(COL_DANGER, 0.82), HORIZONTAL_ALIGNMENT_RIGHT, w)
+	var show_gloc := w_dng >= 18.0
+	var gloc_left := x + w - 30.0
+	hud._txt(Vector2(x, sy_lbl), "0g", 8, Color(Hud.DIM, 0.74))
+	var safe_right := x + 15.0
+	if w_safe >= 44.0:
+		var sx_lbl := maxf(x + 17.0, x + w_safe * 0.5 - 11.0)
+		if not show_gloc or sx_lbl + 24.0 < gloc_left:
+			hud._txt(Vector2(sx_lbl, sy_lbl), "SAFE", 8, Color(COL_SAFE, 0.82))
+			safe_right = sx_lbl + 24.0
+	if w_jce >= 34.0:
+		var jlbl := "JUICE" if pl.juice else "HIGH"
+		var jw := 28.0 if pl.juice else 24.0
+		var jx_lbl := clampf(x + w_safe + w_jce * 0.5 - jw * 0.5, safe_right + 4.0, (gloc_left - jw - 4.0) if show_gloc else (x + w - jw))
+		if jx_lbl >= safe_right + 3.0 and (not show_gloc or jx_lbl + jw <= gloc_left - 3.0):
+			hud._txt(Vector2(jx_lbl, sy_lbl), jlbl, 8, Color(jce_band_col, 0.82))
+	if show_gloc:
+		hud._txt(Vector2(x, sy_lbl), "G-LOC", 8, Color(COL_DANGER, 0.84), HORIZONTAL_ALIGNMENT_RIGHT, w)
 
 	# Row 3: Compact Maneuver Keybind Pills: [W] BURN | [S] MATCH | [1-4] G | [~] CRS | [N] JINK
 	var py := zr.end.y - 18.0
@@ -480,25 +491,22 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		rg_badge = state_raw[0]
 		rg_col = state_raw[1]
 
-	# Multi-railgun split bar when ship carries > 1 railgun, single sleek bar otherwise.
+	# Multi-railgun segmented military bar(s) via CicTheme.draw_segmented_bar.
 	var n_rg := pl.railguns.size()
+	var bar_bg := Color(0.05, 0.07, 0.10, 0.88)
 	if n_rg <= 1:
 		var br := Rect2(bar_x, row1_y + 3.0, bar_w, 10.0)
-		ci.draw_rect(br, Color(0.05, 0.08, 0.12, 0.90))
-		if rg != null and rg_charge > 0.005:
-			ci.draw_rect(Rect2(br.position.x + 1.0, br.position.y + 1.0, (br.size.x - 2.0) * rg_charge, br.size.y - 2.0), rg_col)
-		ci.draw_rect(br, Color(rg_col, 0.55), false, 1.0)
+		CicTheme.draw_segmented_bar(ci, br, rg_charge if rg != null else 0.0, 10, rg_col, bar_bg)
+		ci.draw_rect(br, Color(rg_col, 0.45), false, 1.0)
 	else:
-		var seg_gap := 3.0
+		var seg_gap := 4.0
 		var seg_w := (bar_w - seg_gap * float(n_rg - 1)) / float(n_rg)
 		for i in n_rg:
 			var r_i: Railgun = pl.railguns[i]
 			var br := Rect2(bar_x + float(i) * (seg_w + seg_gap), row1_y + 3.0, seg_w, 10.0)
 			var sc := COL_CYAN if r_i.ready_to_fire() else (COL_DANGER if not r_i.module.functional() else COL_WARN)
-			ci.draw_rect(br, Color(0.05, 0.08, 0.12, 0.90))
-			if r_i.charge > 0.005:
-				ci.draw_rect(Rect2(br.position.x + 1.0, br.position.y + 1.0, (br.size.x - 2.0) * clampf(r_i.charge, 0.0, 1.0), br.size.y - 2.0), sc)
-			ci.draw_rect(br, Color(sc, 0.55), false, 1.0)
+			CicTheme.draw_segmented_bar(ci, br, clampf(r_i.charge, 0.0, 1.0), 5, sc, bar_bg)
+			ci.draw_rect(br, Color(sc, 0.45), false, 1.0)
 
 	var badge_r := Rect2(x + w - badge_w, row1_y, badge_w, 16.0)
 	var badge_alpha := 0.24
@@ -706,27 +714,36 @@ func _resolve_rail_state(pl: Ship, ctl: PlayerController, rg: Railgun, fc_st: Di
 	return ["READY", COL_CYAN]
 
 
-# --- Micro Drawing Primitives -------------------------------------------------
+# --- Physical CIC Keycap & Switch Primitives (CicTheme-aligned) ---------------
 
 func _draw_keycap(hud: Hud, ci: CanvasItem, r: Rect2, key: String, active: bool, col: Color) -> void:
-	ci.draw_rect(r, Color(col, 0.28) if active else COL_PILL_BG)
-	ci.draw_rect(r, Color(col, 0.85) if active else COL_PILL_BORDER, false, 1.0)
-	hud._txt(Vector2(r.position.x, r.position.y + r.size.y - 4.0), key, 9, col.lightened(0.2) if active else Hud.TEXT, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
+	ci.draw_rect(Rect2(r.position.x, r.position.y + 1.5, r.size.x, r.size.y), Color(0.0, 0.0, 0.0, 0.55))
+	ci.draw_rect(r, Color(col, 0.30) if active else COL_PILL_BG)
+	ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0),
+		Color(col.lightened(0.25), 0.65) if active else Color(COL_PILL_BORDER, 0.45), 1.0)
+	ci.draw_rect(r, Color(col, 0.90) if active else COL_PILL_BORDER, false, 1.1 if active else 1.0)
+	hud._txt(Vector2(r.position.x, r.position.y + r.size.y - 4.0), key, 9, Color.WHITE if active else Hud.TEXT, HORIZONTAL_ALIGNMENT_CENTER, r.size.x)
 
 
 func _draw_pill(hud: Hud, ci: CanvasItem, r: Rect2, key: String, label: String, active: bool, col: Color, compact: bool) -> void:
-	ci.draw_rect(r, Color(col, 0.24) if active else COL_PILL_BG)
-	ci.draw_rect(r, Color(col, 0.85) if active else COL_PILL_BORDER, false, 1.0)
+	ci.draw_rect(Rect2(r.position.x, r.position.y + 1.2, r.size.x, r.size.y), Color(0.0, 0.0, 0.0, 0.48))
+	ci.draw_rect(r, Color(col, 0.26) if active else COL_PILL_BG)
+	ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0),
+		Color(col.lightened(0.22), 0.62) if active else Color(COL_PILL_BORDER, 0.32), 1.0)
+	ci.draw_rect(r, Color(col, 0.88) if active else COL_PILL_BORDER, false, 1.0)
 	var text := key if label.is_empty() else ("%s %s" % [key, label])
 	var fs := 8 if compact else 9
-	var tc := col.lightened(0.18) if active else COL_MUTED
+	var tc := col.lightened(0.22) if active else COL_MUTED
 	hud._txt(Vector2(r.position.x + 2.0, r.position.y + r.size.y - 4.0), hud._fit(text, r.size.x - 4.0, fs), fs, tc, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 4.0)
 
 
 func _draw_sys_pill(hud: Hud, ci: CanvasItem, r: Rect2, key: String, label: String, active: bool, col: Color) -> void:
-	ci.draw_rect(r, Color(col, 0.26) if active else COL_PILL_BG)
-	ci.draw_rect(r, Color(col, 0.88) if active else COL_PILL_BORDER, false, 1.0)
+	ci.draw_rect(Rect2(r.position.x, r.position.y + 1.4, r.size.x, r.size.y), Color(0.0, 0.0, 0.0, 0.50))
+	ci.draw_rect(r, Color(col, 0.28) if active else COL_PILL_BG)
+	ci.draw_rect(r, Color(col, 0.90) if active else COL_PILL_BORDER, false, 1.1 if active else 1.0)
 	if active:
-		ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0), col, 1.6)
-	hud._txt(Vector2(r.position.x + 1.0, r.position.y + 9.5), key, 8, col.lightened(0.25) if active else Color(0.95, 0.78, 0.44, 0.85), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 2.0)
-	hud._txt(Vector2(r.position.x + 1.0, r.end.y - 3.0), hud._fit(label, r.size.x - 2.0, 8), 8, Color(1.0, 1.0, 1.0, 0.96) if active else COL_MUTED, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 2.0)
+		ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0), col.lightened(0.25), 1.8)
+	else:
+		ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0), Color(COL_PILL_BORDER, 0.30), 1.0)
+	hud._txt(Vector2(r.position.x + 1.0, r.position.y + 9.5), key, 8, Color.WHITE if active else Color(0.95, 0.78, 0.44, 0.85), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 2.0)
+	hud._txt(Vector2(r.position.x + 1.0, r.end.y - 3.0), hud._fit(label, r.size.x - 2.0, 8), 8, Color(1.0, 1.0, 1.0, 0.98) if active else COL_MUTED, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 2.0)
