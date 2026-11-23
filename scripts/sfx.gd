@@ -18,14 +18,16 @@ const PEAK := 0.84  # -1.5 dBFS
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
-	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "pdc_single": -10.0,
+	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
+	"ui_lock": -12.0, "ui_warn": -10.5, "pdc_single": -10.0,
 	"rcs_burst": -11.0, "hull_groan": -9.5, "torp_ping": -12.0,
 	"rail_pen": 1.0, "rail_ricochet": -2.0, "pdc_hull_hit": -10.5,
 }
 ## Max plays per kind per second, to keep dense fights from turning to mud.
 const RATE_LIMIT := {
 	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
-	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "pdc_single": 30,
+	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "ui_toggle": 16,
+	"ui_lock": 12, "ui_warn": 8, "pdc_single": 30,
 	"rcs_burst": 10, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
@@ -222,6 +224,9 @@ static func _ensure_streams() -> void:
 	_streams["hull_hit"] = _to_stream(_gen_hull_hit())
 	_streams["hit_confirm"] = _to_stream(_gen_hit_confirm())
 	_streams["ui_click"] = _to_stream(_gen_ui_click())
+	_streams["ui_toggle"] = _to_stream(_gen_ui_toggle())
+	_streams["ui_lock"] = _to_stream(_gen_ui_lock())
+	_streams["ui_warn"] = _to_stream(_gen_ui_warn())
 	_streams["alarm_loop"] = _to_stream(_gen_alarm(), true)
 	_streams["drive_loop"] = _to_stream(_gen_drive(), true)
 	_streams["rcs_burst"] = _to_stream(_gen_rcs_burst())
@@ -486,6 +491,59 @@ static func _gen_ui_click() -> PackedFloat32Array:
 	for i in b.size():
 		var t := float(i) / RATE
 		b[i] = sin(TAU * 1800.0 * t) * exp(-t * 140.0) + randf_range(-1.0, 1.0) * exp(-t * 400.0) * 0.3
+	return b
+
+
+## Crisp tactile holographic console chirp (mode toggles: PDC, Cruise, Jink, Subsystem).
+static func _gen_ui_toggle() -> PackedFloat32Array:
+	var b: PackedFloat32Array = _buf(0.075)
+	var ph: float = 0.0
+	for i in b.size():
+		var t: float = float(i) / RATE
+		var f: float = 1040.0 + 480.0 * (1.0 - exp(-t * 85.0))
+		ph += TAU * f / RATE
+		var att: float = 1.0 - exp(-t * 2400.0)
+		var env: float = att * exp(-t * 54.0)
+		var tone: float = (sin(ph) * 0.72 + sin(ph * 2.0) * 0.22) * env
+		var tick: float = sin(TAU * 3100.0 * t) * exp(-t * 340.0) * 0.30
+		b[i] = tone + tick
+	return b
+
+
+## Tight dual-pulse tactical lock confirmation tone (target acquired / railgun solution lock).
+static func _gen_ui_lock() -> PackedFloat32Array:
+	var b: PackedFloat32Array = _buf(0.165)
+	for i in b.size():
+		var t: float = float(i) / RATE
+		var v: float = 0.0
+		var att1: float = 1.0 - exp(-t * 2200.0)
+		v += (sin(TAU * 1240.0 * t) * 0.70 + sin(TAU * 2480.0 * t) * 0.22) * att1 * exp(-t * 58.0)
+		if t >= 0.055:
+			var u: float = t - 0.055
+			var att2: float = 1.0 - exp(-u * 2400.0)
+			v += (sin(TAU * 1660.0 * u) * 0.78 + sin(TAU * 3320.0 * u) * 0.20) * att2 * exp(-u * 42.0)
+		b[i] = v
+	return b
+
+
+## Crisp low-pitched naval caution chime (G-LOC / blocked fire / low ammo).
+static func _gen_ui_warn() -> PackedFloat32Array:
+	var b: PackedFloat32Array = _buf(0.24)
+	var lp: float = 0.0
+	var a_lp: float = _lp_coef(1800.0)
+	for i in b.size():
+		var t: float = float(i) / RATE
+		var v: float = 0.0
+		var att1: float = 1.0 - exp(-t * 900.0)
+		var p1: float = (sin(TAU * 520.0 * t) * 0.68 + sin(TAU * 260.0 * t) * 0.34 + sin(TAU * 780.0 * t) * 0.16)
+		v += p1 * att1 * exp(-t * 26.0)
+		if t >= 0.092:
+			var u: float = t - 0.092
+			var att2: float = 1.0 - exp(-u * 900.0)
+			var p2: float = (sin(TAU * 415.0 * u) * 0.72 + sin(TAU * 207.5 * u) * 0.36 + sin(TAU * 622.5 * u) * 0.14)
+			v += p2 * att2 * exp(-u * 20.0)
+		lp += a_lp * (tanh(v * 1.25) - lp)
+		b[i] = lp
 	return b
 
 

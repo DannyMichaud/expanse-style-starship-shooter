@@ -1,43 +1,69 @@
 extends Control
-## Main menu: ship selection with a live 3D preview above Earth, class
-## details, controls reference and launch.
+## Main menu: Expanse CIC Ship Selection & Briefing Terminal with a live 3D
+## orbital preview above Earth, dynamic MCRN K-19 / UNN SolCom faction theming,
+## vessel capability telemetry, controls reference, settings and launch.
 
 const SUN_DIR := Vector3(0.6, 0.35, -0.72)
 
-const COL_BG := Color(0.03, 0.04, 0.06, 0.82)
-const COL_BORDER := Color(0.45, 0.55, 0.65, 0.35)
-const COL_TEXT := Color(0.86, 0.9, 0.94)
-const COL_DIM := Color(0.55, 0.6, 0.66)
-const COL_ACCENT := Color(0.95, 0.72, 0.35)
-
-
 var _ship_root: Node3D
 var _cam: Camera3D
-var _orbit := 0.0
-var _cam_dist := 100.0
-var _cam_target := Vector3.ZERO
-var _details: RichTextLabel
-var _class_title: Label
-var _faction_label: Label
+var _orbit: float = 0.0
+var _cam_dist: float = 100.0
+var _cam_target: Vector3 = Vector3.ZERO
+var _faction: String = "MCRN"
+var _pal: Dictionary = {}
+var _cur_def: Dictionary = {}
+var _ready_done: bool = false
+
+var _backdrop_hud: Control
+var _left_panel: PanelContainer
+var _right_panel: PanelContainer
 var _controls_panel: PanelContainer
 var _settings_panel: PanelContainer
-var _ship_buttons: Dictionary = {}
-var _shot_timer := -1.0
+
+var _eyebrow_label: Label
+var _title_label: Label
+var _sub_label: Label
+var _blurb_label: Label
+var _last_res_label: Label
+var _size_label: Label
+var _launch_btn: Button
+var _observe_btn: Button
+var _separators: Array[ColorRect] = []
+var _modal_titles: Array[Label] = []
+
+var _faction_label: Label
+var _role_badge_panel: PanelContainer
+var _role_badge_label: Label
+var _class_title: Label
+var _hulls_label: Label
+var _bars_canvas: Control
+var _doctrine_panel: PanelContainer
+var _doctrine_label: Label
+var _details: RichTextLabel
+
+var _ship_buttons: Dictionary = {}     # id -> Button
+var _ship_chevrons: Dictionary = {}    # id -> Label
+var _ship_role_tags: Dictionary = {}   # id -> PanelContainer
+var _fleet_buttons: Array[Button] = []
+var _shot_timer: float = -1.0
 var _sfx: Sfx
 
 
 func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	theme = _make_theme()
+	_pal = CicTheme.palette_for(_faction)
+	theme = CicTheme.make_ui_theme(_faction)
 	_sfx = Sfx.new()
 	add_child(_sfx)
 	_build_preview()
 	_build_ui()
 	_connect_clicks(self)
-	var ids := ShipDefs.all_ids()
+	var ids: Array = ShipDefs.all_ids()
 	if not ids.has(Game.selected_class):
-		Game.selected_class = ids[0]
+		Game.selected_class = String(ids[0])
 	_select(Game.selected_class)
+	_ready_done = true
 	if Game.autotest_restart_pending:
 		Game.autotest_restart_pending = false
 		Game.call_deferred("start_battle")
@@ -57,10 +83,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 func _process(delta: float) -> void:
 	_orbit += delta * 0.12
 	if _cam:
-		var elev := 0.45 + sin(_orbit * 0.7) * 0.08
+		var elev: float = 0.45 + sin(_orbit * 0.7) * 0.08
 		var dir := Vector3(sin(_orbit + 0.9) * cos(elev), sin(elev), cos(_orbit + 0.9) * cos(elev))
 		_cam.position = _cam_target + dir * _cam_dist
 		_cam.look_at(_cam_target, Vector3.UP)
+	if _backdrop_hud:
+		_backdrop_hud.queue_redraw()
 	if _shot_timer > 0.0:
 		_shot_timer -= delta
 		if _shot_timer <= 0.0:
@@ -83,7 +111,7 @@ func _build_preview() -> void:
 	svc.add_child(vp)
 
 	# The menu's narrow FOV magnifies the Earth past what a baked map resolves.
-	var sky := SpaceSky.create(vp, SUN_DIR, Vector3(0.15, -1.0, 0.25), 1.12, false)
+	var sky: Sky = SpaceSky.create(vp, SUN_DIR, Vector3(0.15, -1.0, 0.25), 1.12, false)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -129,67 +157,33 @@ func _show_ship(def: Dictionary) -> void:
 		c.queue_free()
 	var ship := Node3D.new()
 	_ship_root.add_child(ship)
+	var geo: Dictionary = ShipBuilder.get_geometry(def)
 	var mi := MeshInstance3D.new()
-	mi.mesh = ShipBuilder.get_geometry(def).mesh
+	mi.mesh = geo["mesh"]
 	ship.add_child(mi)
-	for p in def.pdcs:
-		ship.add_child(TurretRig.new("pdc", def.faction, p.pos, p.normal, p.scale).yaw)
-	for r in def.railguns:
-		if r.kind == "turret":
-			ship.add_child(TurretRig.new("rail", def.faction, r.pos, r.normal, r.scale).yaw)
+	for p in def["pdcs"]:
+		ship.add_child(TurretRig.new("pdc", String(def["faction"]), p["pos"], p["normal"], float(p["scale"])).yaw)
+	for r in def["railguns"]:
+		if String(r["kind"]) == "turret":
+			ship.add_child(TurretRig.new("rail", String(def["faction"]), r["pos"], r["normal"], float(r["scale"])).yaw)
 	# Idle drive glow at the nozzles.
-	for d in def.drives:
+	for d in def["drives"]:
 		var s := Sprite3D.new()
 		s.texture = ShipBuilder.glow_texture()
 		s.material_override = ShipBuilder.glow_sprite_material(Color(0.6, 0.75, 1.0), 1.2)
-		s.pixel_size = float(d.radius) * 3.0 / 128.0
-		s.position = d.pos
+		s.pixel_size = float(d["radius"]) * 3.0 / 128.0
+		s.position = d["pos"]
 		ship.add_child(s)
-	var geo := ShipBuilder.get_geometry(def)
-	_cam_dist = maxf(geo.radius * 4.6, 40.0)
+	var radius: float = float(geo["radius"])
+	_cam_dist = maxf(radius * 4.6, 40.0)
 	_cam_target = Vector3.ZERO
-	_cam.v_offset = geo.radius * 0.25
+	_cam.v_offset = radius * 0.22
 	_cam.far = _cam_dist * 20.0
 
 
-# --- UI -----------------------------------------------------------------------
+# --- UI Construction ----------------------------------------------------------
 
-func _make_theme() -> Theme:
-	var t := Theme.new()
-	t.default_font_size = 15
-	t.set_color("font_color", "Label", COL_TEXT)
-	var btn := StyleBoxFlat.new()
-	btn.bg_color = Color(0.08, 0.1, 0.13, 0.85)
-	btn.border_color = COL_BORDER
-	btn.set_border_width_all(1)
-	btn.set_content_margin_all(8)
-	var hov := btn.duplicate() as StyleBoxFlat
-	hov.bg_color = Color(0.14, 0.17, 0.22, 0.95)
-	hov.border_color = Color(0.7, 0.78, 0.86, 0.7)
-	var prs := btn.duplicate() as StyleBoxFlat
-	prs.bg_color = Color(0.2, 0.16, 0.08, 0.95)
-	prs.border_color = COL_ACCENT
-	t.set_stylebox("normal", "Button", btn)
-	t.set_stylebox("hover", "Button", hov)
-	t.set_stylebox("pressed", "Button", prs)
-	t.set_stylebox("hover_pressed", "Button", prs)
-	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
-	t.set_color("font_color", "Button", COL_TEXT)
-	t.set_color("font_hover_color", "Button", Color.WHITE)
-	t.set_color("font_pressed_color", "Button", COL_ACCENT)
-	return t
-
-
-func _panel_style(border := COL_BORDER) -> StyleBoxFlat:
-	var s := StyleBoxFlat.new()
-	s.bg_color = COL_BG
-	s.border_color = border
-	s.set_border_width_all(1)
-	s.set_content_margin_all(18)
-	return s
-
-
-func _label(text: String, size := 15, color := COL_TEXT) -> Label:
+func _label(text: String, size := 14, color := Color(0.92, 0.94, 0.96)) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
@@ -197,25 +191,45 @@ func _label(text: String, size := 15, color := COL_TEXT) -> Label:
 	return l
 
 
-func _build_ui() -> void:
-	# Left column: title, ship list, scenario, buttons.
-	var left := PanelContainer.new()
-	left.add_theme_stylebox_override("panel", _panel_style())
-	left.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	left.offset_left = 24
-	left.offset_top = 24
-	left.offset_bottom = -24
-	left.offset_right = 24 + 400
-	add_child(left)
-	var lv := VBoxContainer.new()
-	lv.add_theme_constant_override("separation", 8)
-	left.add_child(lv)
+func _separator() -> ColorRect:
+	var r := ColorRect.new()
+	r.color = _pal["border"]
+	r.custom_minimum_size = Vector2(0, 1)
+	_separators.append(r)
+	return r
 
-	var title := _label("FLIP & BURN", 44, Color(0.96, 0.95, 0.92))
-	lv.add_child(title)
-	var sub := _label("Battle Above Earth — an Expanse-inspired fleet combat prototype", 13, COL_DIM)
-	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lv.add_child(sub)
+
+func _attach_frame(pc: PanelContainer, draw_fn: Callable) -> void:
+	pc.draw.connect(draw_fn.bind(pc))
+
+
+func _build_ui() -> void:
+	# Diegetic top bar, optical reticle framing & bottom-center vessel placard.
+	_backdrop_hud = Control.new()
+	_backdrop_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_backdrop_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_backdrop_hud.draw.connect(_draw_backdrop_hud)
+	add_child(_backdrop_hud)
+
+	# --- Left column: CIC Fleet Command Terminal ---
+	_left_panel = PanelContainer.new()
+	_left_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+	_left_panel.offset_left = 20
+	_left_panel.offset_top = 48
+	_left_panel.offset_bottom = -20
+	_left_panel.offset_right = 20 + 398
+	add_child(_left_panel)
+
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 7)
+	_left_panel.add_child(lv)
+
+	_eyebrow_label = _label("PRE-ENGAGEMENT TERMINAL // SOL-03", 10, _pal["accent"])
+	lv.add_child(_eyebrow_label)
+	_title_label = _label("FLIP & BURN", 36, _pal["text"])
+	lv.add_child(_title_label)
+	_sub_label = _label("BATTLE ABOVE EARTH  ·  NEWTONIAN FLEET COMBAT", 11, _pal["text_dim"])
+	lv.add_child(_sub_label)
 	lv.add_child(_separator())
 
 	var scroll := ScrollContainer.new()
@@ -224,37 +238,54 @@ func _build_ui() -> void:
 	lv.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	list.add_theme_constant_override("separation", 6)
+	list.add_theme_constant_override("separation", 5)
 	scroll.add_child(list)
+
 	var group := ButtonGroup.new()
 	for fac in [ShipDefs.FACTION_MCRN, ShipDefs.FACTION_UNN]:
+		var fpal: Dictionary = CicTheme.palette_for(fac)
 		var info: Dictionary = ShipDefs.FACTION_INFO[fac]
-		var head := _label(String(info.name).to_upper(), 12, info.hud_color)
-		head.add_theme_constant_override("line_spacing", 0)
+		var fac_accent: Color = fpal["accent"]
+		var count: int = 0
+		for cid in ShipDefs.all_ids():
+			if String(ShipDefs.get_def(cid)["faction"]) == fac:
+				count += 1
+		var hdr := HBoxContainer.new()
+		hdr.add_theme_constant_override("separation", 6)
+		var bar := ColorRect.new()
+		bar.color = fac_accent
+		bar.custom_minimum_size = Vector2(3, 14)
+		hdr.add_child(bar)
+		var head: Label = _label(String(info["name"]).to_upper(), 11, fpal["accent_hi"])
+		head.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hdr.add_child(head)
+		var cnt: Label = _label("%02d" % count, 10, fpal["text_dim"])
+		hdr.add_child(cnt)
 		var hm := MarginContainer.new()
 		hm.add_theme_constant_override("margin_top", 6)
-		hm.add_child(head)
+		hm.add_theme_constant_override("margin_bottom", 2)
+		hm.add_child(hdr)
 		list.add_child(hm)
 		for id in ShipDefs.all_ids():
-			var def := ShipDefs.get_def(id)
-			if def.faction != fac:
+			var def: Dictionary = ShipDefs.get_def(id)
+			if String(def["faction"]) != fac:
 				continue
-			list.add_child(_ship_button(def, group, info.hud_color))
+			list.add_child(_ship_button(def, group, fpal))
 
 	lv.add_child(_separator())
-	var blurb := _label("The MCRN fleet is making a run on Earth. The UNN home fleet moves to intercept in high orbit. Pick a ship and join the line.", 13, COL_DIM)
-	blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lv.add_child(blurb)
+	_blurb_label = _label("The MCRN fleet is making a run on Earth. The UNN home fleet moves to intercept in high orbit.", 12, _pal["text_dim"])
+	_blurb_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lv.add_child(_blurb_label)
 	if not Game.last_result.is_empty():
-		var lr := _label("LAST BATTLE — %s: %s" % [Game.last_result.get("title", ""), Game.last_result.get("summary", "")], 12, COL_ACCENT)
-		lr.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		lv.add_child(lr)
+		_last_res_label = _label("LAST AAR — %s: %s" % [Game.last_result.get("title", ""), Game.last_result.get("summary", "")], 11, _pal["accent_hi"])
+		_last_res_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lv.add_child(_last_res_label)
 
 	var size_row := HBoxContainer.new()
 	size_row.add_theme_constant_override("separation", 6)
-	var size_lbl := _label("FLEETS", 12, COL_DIM)
-	size_lbl.custom_minimum_size = Vector2(52, 0)
-	size_row.add_child(size_lbl)
+	_size_label = _label("FLEETS", 11, _pal["text_dim"])
+	_size_label.custom_minimum_size = Vector2(54, 0)
+	size_row.add_child(_size_label)
 	var size_group := ButtonGroup.new()
 	for n in [1, 2, 3]:
 		var sb := Button.new()
@@ -263,115 +294,189 @@ func _build_ui() -> void:
 		sb.button_group = size_group
 		sb.button_pressed = Game.squadrons == n
 		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sb.pressed.connect(func(): Game.squadrons = n)
+		sb.add_theme_font_size_override("font_size", 12)
+		var sq_n: int = n
+		sb.pressed.connect(func():
+			Game.squadrons = sq_n
+			if _ready_done:
+				_sfx.play("ui_toggle")
+			if _backdrop_hud:
+				_backdrop_hud.queue_redraw())
 		size_row.add_child(sb)
+		_fleet_buttons.append(sb)
 	lv.add_child(size_row)
 
 	var launch_row := HBoxContainer.new()
 	launch_row.add_theme_constant_override("separation", 8)
 	lv.add_child(launch_row)
-	var launch := Button.new()
-	launch.text = "LAUNCH"
-	launch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	launch.custom_minimum_size = Vector2(0, 52)
-	launch.add_theme_font_size_override("font_size", 22)
-	var ls := _panel_style(COL_ACCENT)
-	ls.bg_color = Color(0.35, 0.2, 0.06, 0.9)
-	ls.set_content_margin_all(8)
-	launch.add_theme_stylebox_override("normal", ls)
-	var lh := ls.duplicate() as StyleBoxFlat
-	lh.bg_color = Color(0.5, 0.3, 0.08, 0.95)
-	launch.add_theme_stylebox_override("hover", lh)
-	launch.add_theme_color_override("font_color", Color(1.0, 0.9, 0.7))
-	launch.pressed.connect(func():
+	_launch_btn = Button.new()
+	_launch_btn.text = "▸  LAUNCH SORTIE"
+	_launch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_launch_btn.custom_minimum_size = Vector2(0, 48)
+	_launch_btn.add_theme_font_size_override("font_size", 18)
+	_launch_btn.pressed.connect(func():
+		_sfx.play("ui_lock")
 		Game.observer = false
 		Game.start_battle())
-	launch_row.add_child(launch)
-	var watch := Button.new()
-	watch.text = "OBSERVE"
-	watch.tooltip_text = "Watch an all-AI battle; the camera follows the heaviest fighting"
-	watch.custom_minimum_size = Vector2(120, 52)
-	watch.pressed.connect(func():
+	launch_row.add_child(_launch_btn)
+	_observe_btn = Button.new()
+	_observe_btn.text = "OBSERVE"
+	_observe_btn.tooltip_text = "Watch an all-AI battle; the camera follows the heaviest fighting"
+	_observe_btn.custom_minimum_size = Vector2(114, 48)
+	_observe_btn.add_theme_font_size_override("font_size", 13)
+	_observe_btn.pressed.connect(func():
+		_sfx.play("ui_toggle")
 		Game.observer = true
 		Game.start_battle())
-	launch_row.add_child(watch)
+	launch_row.add_child(_observe_btn)
+
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	lv.add_child(row)
 	var ctl := Button.new()
 	ctl.text = "CONTROLS"
 	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ctl.pressed.connect(func(): _toggle_overlay(_controls_panel))
+	ctl.add_theme_font_size_override("font_size", 12)
+	ctl.pressed.connect(func():
+		_sfx.play("ui_toggle")
+		_toggle_overlay(_controls_panel))
 	row.add_child(ctl)
 	var st := Button.new()
 	st.text = "SETTINGS"
 	st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	st.pressed.connect(func(): _toggle_overlay(_settings_panel))
+	st.add_theme_font_size_override("font_size", 12)
+	st.pressed.connect(func():
+		_sfx.play("ui_toggle")
+		_toggle_overlay(_settings_panel))
 	row.add_child(st)
 	var quit := Button.new()
 	quit.text = "QUIT"
 	quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	quit.add_theme_font_size_override("font_size", 12)
 	quit.pressed.connect(func(): get_tree().quit())
 	row.add_child(quit)
 
-	# Right column: class details.
-	var right := PanelContainer.new()
-	right.add_theme_stylebox_override("panel", _panel_style())
-	right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	right.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	right.offset_right = -24
-	right.offset_left = -24 - 420
-	right.offset_top = 24
-	add_child(right)
+	_attach_frame(_left_panel, _draw_left_frame)
+
+	# --- Right column: Tactical Vessel Dossier & Capability Telemetry ---
+	_right_panel = PanelContainer.new()
+	_right_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_right_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_right_panel.offset_right = -20
+	_right_panel.offset_left = -20 - 424
+	_right_panel.offset_top = 48
+	add_child(_right_panel)
+
 	var rv := VBoxContainer.new()
-	rv.add_theme_constant_override("separation", 6)
-	right.add_child(rv)
-	_faction_label = _label("", 12, COL_DIM)
-	rv.add_child(_faction_label)
-	_class_title = _label("", 24)
+	rv.add_theme_constant_override("separation", 7)
+	_right_panel.add_child(rv)
+
+	var top_meta := HBoxContainer.new()
+	top_meta.add_theme_constant_override("separation", 8)
+	_faction_label = _label("", 11, _pal["accent"])
+	_faction_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_meta.add_child(_faction_label)
+	_role_badge_panel = PanelContainer.new()
+	_role_badge_label = _label("", 10, Color.WHITE)
+	_role_badge_panel.add_child(_role_badge_label)
+	top_meta.add_child(_role_badge_panel)
+	rv.add_child(top_meta)
+
+	_class_title = _label("", 24, _pal["text"])
 	_class_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rv.add_child(_class_title)
+
+	_hulls_label = _label("", 11, _pal["text_dim"])
+	_hulls_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rv.add_child(_hulls_label)
 	rv.add_child(_separator())
+
+	# Segmented capability gauges (Accel, Armor, PDC, ECM)
+	_bars_canvas = Control.new()
+	_bars_canvas.custom_minimum_size = Vector2(0, 102)
+	_bars_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bars_canvas.draw.connect(_draw_capability_bars)
+	rv.add_child(_bars_canvas)
+	rv.add_child(_separator())
+
+	# Tactical doctrine callout
+	_doctrine_panel = PanelContainer.new()
+	_doctrine_label = _label("", 12, _pal["accent_hi"])
+	_doctrine_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_doctrine_panel.add_child(_doctrine_label)
+	rv.add_child(_doctrine_panel)
+
 	_details = RichTextLabel.new()
 	_details.bbcode_enabled = true
 	_details.fit_content = true
 	_details.scroll_active = false
-	_details.add_theme_font_size_override("normal_font_size", 14)
-	_details.add_theme_font_size_override("bold_font_size", 14)
-	_details.add_theme_color_override("default_color", COL_TEXT)
+	_details.add_theme_font_size_override("normal_font_size", 13)
+	_details.add_theme_font_size_override("bold_font_size", 13)
 	rv.add_child(_details)
 
-	# Controls and settings overlays.
-	var cv := _overlay("CONTROLS")
-	_controls_panel = cv.get_parent()
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 24)
-	grid.add_theme_constant_override("v_separation", 4)
-	cv.add_child(grid)
-	for c in ControlsRef.rows():
-		grid.add_child(_label(c[0], 14, COL_ACCENT))
-		grid.add_child(_label(c[1], 14))
+	_attach_frame(_right_panel, _draw_right_frame)
+
+	# --- Controls and Settings Modals ---
+	var cv: VBoxContainer = _overlay("FLIGHT & FIRE CONTROL REFERENCE", "CIC KEYBOARD MATRIX")
+	_controls_panel = cv.get_parent() as PanelContainer
+	_attach_frame(_controls_panel, _draw_controls_frame)
+	_populate_controls(cv)
 	_overlay_close(cv)
-	var sv := _overlay("SETTINGS")
-	_settings_panel = sv.get_parent()
+
+	var sv: VBoxContainer = _overlay("SYSTEM CONFIGURATION", "LIVE TERMINAL PARAMS")
+	_settings_panel = sv.get_parent() as PanelContainer
+	_attach_frame(_settings_panel, _draw_settings_frame)
 	sv.add_child(SettingsPanel.new())
 	_overlay_close(sv)
 
 
-## Centred modal panel with a title; returns the content box. Hidden by default.
-func _overlay(title: String) -> VBoxContainer:
+func _populate_controls(cv: VBoxContainer) -> void:
+	# Arrange FLIGHT in left column and WEAPONS + INFO in right column so the
+	# full reference placard fits comfortably inside 1600x900 with zero clipping.
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 28)
+	cv.add_child(cols)
+	var left_col := VBoxContainer.new()
+	left_col.add_theme_constant_override("separation", 6)
+	cols.add_child(left_col)
+	var right_col := VBoxContainer.new()
+	right_col.add_theme_constant_override("separation", 10)
+	cols.add_child(right_col)
+
+	var sections: Array = ControlsRef.SECTIONS
+	for si in sections.size():
+		var sec: Array = sections[si]
+		var target_col: VBoxContainer = left_col if si == 0 else right_col
+		var sh := _label(String(sec[0]), 12, _pal["accent_hi"])
+		_modal_titles.append(sh)
+		target_col.add_child(sh)
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.add_theme_constant_override("h_separation", 16)
+		grid.add_theme_constant_override("v_separation", 4)
+		target_col.add_child(grid)
+		var rows: Array = sec[1]
+		for r in rows:
+			var k_lbl: Label = _label(String(r[0]), 12, _pal["accent"])
+			k_lbl.custom_minimum_size = Vector2(126, 0)
+			grid.add_child(k_lbl)
+			var d_lbl: Label = _label(String(r[1]), 12, _pal["text"])
+			d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			d_lbl.custom_minimum_size = Vector2(310, 0)
+			grid.add_child(d_lbl)
+
+
+func _overlay(title: String, _sub: String) -> VBoxContainer:
 	var pc := PanelContainer.new()
-	var ps := _panel_style(COL_ACCENT)
-	ps.bg_color = Color(0.03, 0.04, 0.06, 0.96)
-	pc.add_theme_stylebox_override("panel", ps)
 	pc.set_anchors_preset(Control.PRESET_CENTER)
 	pc.visible = false
 	add_child(pc)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
+	v.add_theme_constant_override("separation", 10)
 	pc.add_child(v)
-	v.add_child(_label(title, 18, COL_ACCENT))
+	var tl: Label = _label(title, 18, _pal["accent_hi"])
+	_modal_titles.append(tl)
+	v.add_child(tl)
 	v.add_child(_separator())
 	pc.resized.connect(func():
 		pc.offset_left = -pc.size.x * 0.5
@@ -383,121 +488,394 @@ func _overlay(title: String) -> VBoxContainer:
 
 func _overlay_close(v: VBoxContainer) -> void:
 	var close := Button.new()
-	close.text = "CLOSE"
-	var pc: Control = v.get_parent()
-	close.pressed.connect(func(): pc.visible = false)
+	close.text = "CLOSE TERMINAL  [ESC]"
+	close.custom_minimum_size = Vector2(0, 36)
+	var pc: Control = v.get_parent() as Control
+	close.pressed.connect(func():
+		_sfx.play("ui_toggle")
+		pc.visible = false)
 	v.add_child(close)
 
 
-## Shows `panel` and hides the other overlay.
 func _toggle_overlay(panel: Control) -> void:
-	var show := not panel.visible
+	var show_it: bool = not panel.visible
 	_controls_panel.visible = false
 	_settings_panel.visible = false
-	panel.visible = show
+	panel.visible = show_it
 
 
-func _separator() -> Control:
-	var r := ColorRect.new()
-	r.color = COL_BORDER
-	r.custom_minimum_size = Vector2(0, 1)
-	return r
-
-
-func _ship_button(def: Dictionary, group: ButtonGroup, fcol: Color) -> Button:
+func _ship_button(def: Dictionary, group: ButtonGroup, fpal: Dictionary) -> Button:
+	var fcol: Color = fpal["accent"]
+	var fhi: Color = fpal["accent_hi"]
 	var b := Button.new()
 	b.toggle_mode = true
 	b.button_group = group
-	b.custom_minimum_size = Vector2(0, 54)
-	var sel := StyleBoxFlat.new()
-	sel.bg_color = Color(fcol.r * 0.25, fcol.g * 0.25, fcol.b * 0.25, 0.9)
-	sel.border_color = fcol
-	sel.set_border_width_all(1)
-	sel.border_width_left = 4
-	sel.set_content_margin_all(8)
+	b.custom_minimum_size = Vector2(0, 52)
+
+	var norm: StyleBoxFlat = CicTheme.make_button_style(fpal, "normal")
+	norm.bg_color = Color(fpal["bg_elev"].r, fpal["bg_elev"].g, fpal["bg_elev"].b, 0.78)
+	norm.border_color = Color(fcol.r, fcol.g, fcol.b, 0.36)
+	norm.border_width_left = 3
+	norm.set_content_margin_all(6)
+
+	var hov: StyleBoxFlat = CicTheme.make_button_style(fpal, "hover")
+	hov.border_width_left = 4
+	hov.set_content_margin_all(6)
+
+	var sel: StyleBoxFlat = CicTheme.make_button_style(fpal, "pressed")
+	sel.bg_color = Color(fcol.r * 0.24, fcol.g * 0.24, fcol.b * 0.24, 0.94)
+	sel.border_color = fhi
+	sel.border_width_left = 5
+	sel.set_content_margin_all(6)
+
+	b.add_theme_stylebox_override("normal", norm)
+	b.add_theme_stylebox_override("hover", hov)
 	b.add_theme_stylebox_override("pressed", sel)
 	b.add_theme_stylebox_override("hover_pressed", sel)
+
 	var m := MarginContainer.new()
 	m.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	m.add_theme_constant_override("margin_left", 12)
-	m.add_theme_constant_override("margin_top", 6)
-	m.add_theme_constant_override("margin_right", 10)
+	m.add_theme_constant_override("margin_left", 11)
+	m.add_theme_constant_override("margin_top", 5)
+	m.add_theme_constant_override("margin_right", 9)
+	m.add_theme_constant_override("margin_bottom", 4)
 	m.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(m)
+
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 0)
+	v.add_theme_constant_override("separation", 2)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	m.add_child(v)
-	var n := _label(String(def.class_name).to_upper(), 14)
-	n.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	v.add_child(n)
-	var r := _label("%s  ·  %d m  ·  %.0f g" % [ShipDefs.ROLE_LABEL.get(def.role, def.role), int(def.length), def.max_g], 12, fcol)
-	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	v.add_child(r)
-	b.pressed.connect(_select.bind(def.id))
-	_ship_buttons[def.id] = b
+
+	var top_r := HBoxContainer.new()
+	top_r.add_theme_constant_override("separation", 6)
+	top_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(top_r)
+
+	var chev: Label = _label("▸", 13, fhi)
+	chev.visible = false
+	chev.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_r.add_child(chev)
+	_ship_chevrons[String(def["id"])] = chev
+
+	var n_lbl: Label = _label(String(def["class_name"]).to_upper(), 13, fpal["text"])
+	n_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	n_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_r.add_child(n_lbl)
+
+	var role_pc := PanelContainer.new()
+	role_pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	role_pc.add_theme_stylebox_override("panel", CicTheme.make_tag_style(fpal, fcol))
+	var role_lbl: Label = _label(String(ShipDefs.ROLE_LABEL.get(def["role"], def["role"])), 9, fhi)
+	role_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	role_pc.add_child(role_lbl)
+	top_r.add_child(role_pc)
+	_ship_role_tags[String(def["id"])] = role_pc
+
+	var rails: int = (def["railguns"] as Array).size()
+	var pdcs: int = (def["pdcs"] as Array).size()
+	var torps: int = int(def["torpedoes"])
+	var arm_str: String = ("%d RAIL  ·  " % rails) if rails > 0 else ""
+	var stats_txt: String = "%d m  ·  %.0f g  ·  %s%d PDC  ·  %d TORP" % [int(def["length"]), float(def["max_g"]), arm_str, pdcs, torps]
+	var r_lbl: Label = _label(stats_txt, 11, fpal["text_dim"])
+	r_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(r_lbl)
+
+	var ship_id: String = String(def["id"])
+	b.pressed.connect(func():
+		if _ready_done:
+			_sfx.play("ui_toggle")
+		_select(ship_id))
+	_ship_buttons[ship_id] = b
 	return b
 
 
 func _connect_clicks(n: Node) -> void:
 	for c in n.get_children():
-		if c is BaseButton:
-			c.pressed.connect(func(): _sfx.play("ui_click"))
+		if c is BaseButton and not _ship_buttons.values().has(c) and not _fleet_buttons.has(c) and c != _launch_btn and c != _observe_btn:
+			(c as BaseButton).pressed.connect(func(): _sfx.play("ui_click"))
 		_connect_clicks(c)
+
+
+# --- Live Dynamic Faction Theming & Selection ---------------------------------
+
+func _apply_faction_theme(faction: String) -> void:
+	_faction = CicTheme.normalize_faction(faction)
+	_pal = CicTheme.palette_for(_faction)
+	theme = CicTheme.make_ui_theme(_faction)
+
+	var accent: Color = _pal["accent"]
+	var accent_hi: Color = _pal["accent_hi"]
+	var border: Color = _pal["border"]
+	var text_col: Color = _pal["text"]
+	var text_dim: Color = _pal["text_dim"]
+
+	# Left & Right main CIC console panels (extra top margin for 20px CIC header strip)
+	var lp_sb: StyleBoxFlat = CicTheme.make_panel_style(_pal, false, false, 16)
+	lp_sb.content_margin_top = 34.0
+	_left_panel.add_theme_stylebox_override("panel", lp_sb)
+
+	var rp_sb: StyleBoxFlat = CicTheme.make_panel_style(_pal, false, false, 16)
+	rp_sb.content_margin_top = 34.0
+	_right_panel.add_theme_stylebox_override("panel", rp_sb)
+
+	# Modal overlays
+	var mp_sb: StyleBoxFlat = CicTheme.make_panel_style(_pal, true, true, 22)
+	mp_sb.content_margin_top = 38.0
+	_controls_panel.add_theme_stylebox_override("panel", mp_sb)
+	_settings_panel.add_theme_stylebox_override("panel", mp_sb.duplicate() as StyleBoxFlat)
+
+	# Hero Launch button in active faction accent
+	_launch_btn.add_theme_stylebox_override("normal", CicTheme.make_accent_button_style(_pal, "normal"))
+	_launch_btn.add_theme_stylebox_override("hover", CicTheme.make_accent_button_style(_pal, "hover"))
+	_launch_btn.add_theme_stylebox_override("pressed", CicTheme.make_accent_button_style(_pal, "pressed"))
+	_launch_btn.add_theme_color_override("font_color", Color.WHITE)
+	_launch_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+
+	# Doctrine callout box
+	var doc_sb := StyleBoxFlat.new()
+	doc_sb.bg_color = Color(accent.r * 0.14, accent.g * 0.14, accent.b * 0.14, 0.72)
+	doc_sb.border_color = accent
+	doc_sb.set_border_width_all(1)
+	doc_sb.border_width_left = 3
+	doc_sb.content_margin_left = 10.0
+	doc_sb.content_margin_right = 10.0
+	doc_sb.content_margin_top = 7.0
+	doc_sb.content_margin_bottom = 7.0
+	_doctrine_panel.add_theme_stylebox_override("panel", doc_sb)
+	_doctrine_label.add_theme_color_override("font_color", accent_hi)
+
+	# Dynamic typography & dividers
+	_eyebrow_label.text = "TACTICAL COMMAND  ·  PRE-ENGAGEMENT"
+	_eyebrow_label.add_theme_color_override("font_color", accent)
+	_title_label.add_theme_color_override("font_color", text_col)
+	_sub_label.add_theme_color_override("font_color", text_dim)
+	_blurb_label.add_theme_color_override("font_color", text_dim)
+	_size_label.add_theme_color_override("font_color", text_dim)
+	_class_title.add_theme_color_override("font_color", text_col)
+	_hulls_label.add_theme_color_override("font_color", text_dim)
+	_details.add_theme_color_override("default_color", text_col)
+	if _last_res_label:
+		_last_res_label.add_theme_color_override("font_color", accent_hi)
+
+	for sep in _separators:
+		sep.color = border
+	for mt in _modal_titles:
+		mt.add_theme_color_override("font_color", accent_hi)
+
+	_left_panel.queue_redraw()
+	_right_panel.queue_redraw()
+	_controls_panel.queue_redraw()
+	_settings_panel.queue_redraw()
+	_bars_canvas.queue_redraw()
+	_backdrop_hud.queue_redraw()
 
 
 func _select(id: String) -> void:
 	Game.selected_class = id
-	var def := ShipDefs.get_def(id)
+	var def: Dictionary = ShipDefs.get_def(id)
+	_cur_def = def
 	if _ship_buttons.has(id):
-		_ship_buttons[id].set_pressed_no_signal(true)
-	var info: Dictionary = ShipDefs.FACTION_INFO[def.faction]
-	_faction_label.text = String(info.name).to_upper()
-	_faction_label.add_theme_color_override("font_color", info.hud_color)
-	_class_title.text = String(def.class_name).to_upper()
+		(_ship_buttons[id] as Button).set_pressed_no_signal(true)
+	for cid in _ship_chevrons:
+		(_ship_chevrons[cid] as Label).visible = (cid == id)
+
+	var fac: String = String(def["faction"])
+	_apply_faction_theme(fac)
+
+	var info: Dictionary = ShipDefs.FACTION_INFO[fac]
+	var accent: Color = _pal["accent"]
+	var accent_hi: Color = _pal["accent_hi"]
+	var text_dim: Color = _pal["text_dim"]
+
+	_faction_label.text = String(info["name"]).to_upper()
+	_faction_label.add_theme_color_override("font_color", accent)
+	var role_txt: String = String(ShipDefs.ROLE_LABEL.get(def["role"], def["role"]))
+	_role_badge_label.text = role_txt
+	_role_badge_label.add_theme_color_override("font_color", accent_hi)
+	_role_badge_panel.add_theme_stylebox_override("panel", CicTheme.make_tag_style(_pal, accent))
+
+	_class_title.text = String(def["class_name"]).to_upper()
+	_hulls_label.text = "HULLS //  " + "  ·  ".join(PackedStringArray(def["names"]))
+	_doctrine_label.text = ShipDefs.role_hint(def)
 	_show_ship(def)
 
-	var keel := 0
-	var turret := 0
-	for r in def.railguns:
-		if r.kind == "keel":
+	var keel: int = 0
+	var turret: int = 0
+	for r in def["railguns"]:
+		if String(r["kind"]) == "keel":
 			keel += 1
 		else:
 			turret += 1
-	var rail_txt := []
+	var rail_txt: PackedStringArray = []
 	if keel > 0:
 		rail_txt.append("%d keel" % keel)
 	if turret > 0:
 		rail_txt.append("%d turret" % turret)
-	if def.railguns.size() > 0:
-		rail_txt.append("%d km" % roundi(def.railguns[0].range / 1000.0))
-	var hc: String = (info.hud_color as Color).to_html(false)
-	var t := ""
-	t += "[color=#8c96a0]EXAMPLES[/color]\n%s\n\n" % ", ".join(PackedStringArray(def.names))
-	t += "%s\n\n" % def.description
-	t += "[color=#%s]%s[/color]\n\n" % [hc, ShipDefs.role_hint(def)]
-	t += "[color=#8c96a0]SPECIFICATIONS[/color]\n"
+	if (def["railguns"] as Array).size() > 0:
+		rail_txt.append("%d km" % roundi(float(def["railguns"][0]["range"]) / 1000.0))
+
+	var dim_hex: String = text_dim.to_html(false)
+	var hi_hex: String = accent_hi.to_html(false)
+	var tech_note: String = "K-19 Fire Control (+25% rail, +30% torp)" if _faction == "MCRN" else "SolCom FleetNet (heavy hull mass)"
+
+	var t: String = ""
+	t += "%s\n\n" % String(def["description"])
+	t += "[color=#%s]ORDNANCE & SPECIFICATIONS[/color]\n" % hi_hex
 	t += "[table=2]"
-	for row in [
-		["Length", "%d m" % int(def.length)],
+	var rows: Array = [
+		["Length", "%d m" % int(def["length"])],
 		["Mass", "%s t" % _thousands(int(def.get("mass_t", 0)))],
-		["Max acceleration", "%.0f g" % def.max_g],
-		["Armor", "%d mm" % int(def.armor)],
-		["Key crew", "%d" % def.crew.size()],
-		["Railguns", "%d (%s)" % [def.railguns.size(), ", ".join(PackedStringArray(rail_txt))] if def.railguns.size() > 0 else "none"],
-		["PDCs", "%d" % def.pdcs.size()],
-		["ECM suite", "%d%%" % roundi(100.0 * def.get("ecm", 0.5))],
-		["Torpedo tubes", "%d  ·  %d torpedoes" % [def.tubes.size(), def.torpedoes]],
-	]:
-		t += "[cell][color=#aab4be]%s[/color]   [/cell][cell][b]%s[/b][/cell]" % row
+		["Key crew", "%d stations" % (def["crew"] as Array).size()],
+		["Railguns", "%d (%s)" % [(def["railguns"] as Array).size(), ", ".join(rail_txt)] if (def["railguns"] as Array).size() > 0 else "None"],
+		["Torpedoes", "%d tubes  ·  %d birds" % [(def["tubes"] as Array).size(), int(def["torpedoes"])]],
+		["Fleet tech", tech_note],
+	]
+	for row in rows:
+		t += "[cell][color=#%s]%s[/color]    [/cell][cell][b]%s[/b][/cell]" % [dim_hex, String(row[0]), String(row[1])]
 	t += "[/table]"
 	_details.text = t
+	_bars_canvas.queue_redraw()
+	_right_panel.queue_redraw()
+	_backdrop_hud.queue_redraw()
 
 
 func _thousands(n: int) -> String:
-	var s := str(n)
-	var out := ""
+	var s: String = str(n)
+	var out: String = ""
 	while s.length() > 3:
 		out = "," + s.substr(s.length() - 3) + out
 		s = s.substr(0, s.length() - 3)
 	return s + out
+
+
+# --- Custom Immediate-Mode CIC Chrome Drawing ---------------------------------
+
+func _draw_left_frame(ov: Control) -> void:
+	CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
+		String(_pal["callsign"]) + " // FLEET TERMINAL", String(_pal["os_ver"]), _pal["good"])
+
+
+func _draw_right_frame(ov: Control) -> void:
+	var role_txt: String = String(ShipDefs.ROLE_LABEL.get(_cur_def.get("role", ""), "VESSEL")) if not _cur_def.is_empty() else "VESSEL"
+	CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
+		"VESSEL DOSSIER // TELEMETRY", role_txt, _pal["accent"])
+
+
+func _draw_controls_frame(ov: Control) -> void:
+	CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
+		String(_pal["callsign"]) + " // FLIGHT & WEAPONS", "KEY MATRIX", _pal["accent_hi"])
+
+
+func _draw_settings_frame(ov: Control) -> void:
+	CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
+		String(_pal["callsign"]) + " // SYSTEM CONFIG", "LIVE PARAMS", _pal["good"])
+
+
+func _draw_capability_bars() -> void:
+	if _cur_def.is_empty():
+		return
+	var ci: CanvasItem = _bars_canvas
+	var w: float = _bars_canvas.size.x
+	var font: Font = ThemeDB.fallback_font
+	var accent: Color = _pal["accent"]
+	var accent_hi: Color = _pal["accent_hi"]
+	var text_dim: Color = _pal["text_dim"]
+	var cyan: Color = _pal["cyan"]
+	var bg_seg := Color(_pal["bg_deep"].r + 0.05, _pal["bg_deep"].g + 0.06, _pal["bg_deep"].b + 0.08, 0.85)
+
+	var max_g: float = float(_cur_def.get("max_g", 8.0))
+	var armor: float = float(_cur_def.get("armor", 100.0))
+	var pdc_cnt: float = float((_cur_def["pdcs"] as Array).size())
+	var ecm_val: float = float(_cur_def.get("ecm", 0.5))
+
+	var metrics: Array = [
+		["ACCELERATION", "%.0f G" % max_g, clampf(max_g / 12.0, 0.05, 1.0), accent_hi],
+		["ARMOR PLATE", "%d MM" % int(armor), clampf(armor / 160.0, 0.05, 1.0), accent],
+		["POINT DEFENSE", "%d PDC" % int(pdc_cnt), clampf(pdc_cnt / 21.0, 0.05, 1.0), cyan],
+		["ECM SUITE", "%d%%" % roundi(ecm_val * 100.0), clampf(ecm_val, 0.05, 1.0), _pal["good"]],
+	]
+
+	var row_h: float = 25.0
+	for i in metrics.size():
+		var m: Array = metrics[i]
+		var y: float = float(i) * row_h
+		var lbl: String = String(m[0])
+		var val: String = String(m[1])
+		var frac: float = float(m[2])
+		var col: Color = m[3]
+		ci.draw_string(font, Vector2(0.0, y + 10.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, text_dim)
+		var vw: float = font.get_string_size(val, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+		ci.draw_string(font, Vector2(w - vw, y + 10.0), val, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, accent_hi)
+		CicTheme.draw_segmented_bar(ci, Rect2(0.0, y + 14.0, w, 6.0), frac, 20, col, bg_seg)
+
+
+func _draw_backdrop_hud() -> void:
+	var ci: CanvasItem = _backdrop_hud
+	var sz: Vector2 = _backdrop_hud.size
+	if sz.x < 100.0 or sz.y < 100.0:
+		return
+	var font: Font = ThemeDB.fallback_font
+	var bg_deep: Color = _pal["bg_deep"]
+	var accent: Color = _pal["accent"]
+	var accent_hi: Color = _pal["accent_hi"]
+	var border: Color = _pal["border"]
+	var text_col: Color = _pal["text"]
+	var text_dim: Color = _pal["text_dim"]
+	var good: Color = _pal["good"]
+
+	# 1. Top full-width diegetic CIC telemetry header bar
+	var bar_h: float = 34.0
+	ci.draw_rect(Rect2(0.0, 0.0, sz.x, bar_h), Color(bg_deep.r, bg_deep.g, bg_deep.b, 0.88))
+	ci.draw_rect(Rect2(0.0, 0.0, 4.0, bar_h), accent)
+	ci.draw_line(Vector2(0.0, bar_h), Vector2(sz.x, bar_h), Color(border.r, border.g, border.b, 0.7), 1.0)
+	ci.draw_line(Vector2(0.0, bar_h - 1.0), Vector2(260.0, bar_h - 1.0), Color(accent.r, accent.g, accent.b, 0.75), 1.5)
+
+	var base_y: float = (bar_h + font.get_ascent(11) - font.get_descent(11)) * 0.5
+	var led := Vector2(18.0, bar_h * 0.5)
+	ci.draw_circle(led, 5.0, Color(good.r, good.g, good.b, 0.28))
+	ci.draw_circle(led, 2.5, good)
+
+	var os_txt: String = "%s   |   %s" % [String(_pal["os_tag"]), String(_pal["os_ver"])]
+	ci.draw_string(font, Vector2(30.0, base_y), os_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, accent_hi)
+
+	var center_txt: String = "THEATRE: HIGH EARTH ORBIT  //  ALT 35,786 KM  //  SOL-03"
+	var cw: float = font.get_string_size(center_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	ci.draw_string(font, Vector2((sz.x - cw) * 0.5, base_y), center_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, text_dim)
+
+	var per_side: int = Game.squadrons * 5
+	var right_txt: String = "ENGAGEMENT: %d VS %d   |   OPTICAL FEED // LIVE" % [per_side, per_side]
+	var rw: float = font.get_string_size(right_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+	ci.draw_string(font, Vector2(sz.x - rw - 20.0, base_y), right_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, text_col)
+
+	# 2. Subtle center viewport optical brackets framing the 3D ship showcase
+	var vx0: float = 438.0
+	var vx1: float = sz.x - 462.0
+	var vy0: float = 56.0
+	var vy1: float = sz.y - 84.0
+	if vx1 - vx0 > 240.0 and vy1 - vy0 > 180.0:
+		var tick_col := Color(accent.r, accent.g, accent.b, 0.26)
+		var arm: float = 16.0
+		# Four restrained optical corner reticles
+		ci.draw_line(Vector2(vx0, vy0 + arm), Vector2(vx0, vy0), tick_col, 1.2)
+		ci.draw_line(Vector2(vx0, vy0), Vector2(vx0 + arm, vy0), tick_col, 1.2)
+		ci.draw_line(Vector2(vx1 - arm, vy0), Vector2(vx1, vy0), tick_col, 1.2)
+		ci.draw_line(Vector2(vx1, vy0), Vector2(vx1, vy0 + arm), tick_col, 1.2)
+		ci.draw_line(Vector2(vx0, vy1 - arm), Vector2(vx0, vy1), tick_col, 1.2)
+		ci.draw_line(Vector2(vx0, vy1), Vector2(vx0 + arm, vy1), tick_col, 1.2)
+		ci.draw_line(Vector2(vx1 - arm, vy1), Vector2(vx1, vy1), tick_col, 1.2)
+		ci.draw_line(Vector2(vx1, vy1), Vector2(vx1, vy1 - arm), tick_col, 1.2)
+
+		# 3. Bottom-center live optical telemetry placard
+		if not _cur_def.is_empty():
+			var pw: float = minf(440.0, vx1 - vx0 - 20.0)
+			var ph: float = 48.0
+			var pr := Rect2((vx0 + vx1 - pw) * 0.5, sz.y - ph - 20.0, pw, ph)
+			CicTheme.draw_cic_panel(ci, pr, _pal, "OPTICAL FEED // ORBITAL LOCK", good)
+			var az_deg: int = int(fposmod(rad_to_deg(_orbit + 0.9), 360.0))
+			var el_deg: int = roundi(rad_to_deg(0.45 + sin(_orbit * 0.7) * 0.08))
+			var cls_name: String = String(_cur_def["class_name"]).to_upper()
+			var info_line: String = "%s   ·   AZM %03d°  ELV +%02d°  RNG %d M" % [cls_name, az_deg, el_deg, roundi(_cam_dist)]
+			var iw: float = font.get_string_size(info_line, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+			ci.draw_string(font, Vector2(pr.position.x + (pw - iw) * 0.5, pr.position.y + 37.0),
+				info_line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, text_col)
