@@ -76,6 +76,7 @@ var modules: Array[ShipModule] = []
 var mod: Dictionary = {}
 var magazines: Array[ShipModule] = []
 var crew: Array[CrewMember] = []
+var crew_sys: CrewSystem
 var stations: Dictionary = {"pilot": null, "gunner": null, "captain": null}
 var station_pos: Dictionary = {}
 var _replace_timers: Dictionary = {}
@@ -184,13 +185,14 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	names.shuffle()
 	var i := 0
 	for cd in def.crew:
-		var c := CrewMember.new(names[i % names.size()], cd.role, _spread_crew_pos(cd.pos, i))
+		var c := CrewMember.new(names[i % names.size()], cd.role, _spread_crew_pos(cd.pos, i), faction)
 		crew.append(c)
 		if stations.has(cd.role) and stations[cd.role] == null:
 			stations[cd.role] = c
 			station_pos[cd.role] = c.pos
 		i += 1
 	_crew_total = crew.size()
+	crew_sys = CrewSystem.new(self)
 
 	for rd in def.railguns:
 		var r := Railgun.new()
@@ -284,8 +286,10 @@ func module_eff(id: String) -> float:
 	return mod[id].efficiency() if mod.has(id) else 1.0
 
 
-## 1.0 = qualified crew, 0.65 = substitute, 0.0 = unmanned.
+## 0.0 = unmanned / in transit, ~0.6..1.15 = manned (scaled by skill, condition & command).
 func station_factor(station: String) -> float:
+	if crew_sys != null:
+		return crew_sys.station_factor(station)
 	var c: CrewMember = stations.get(station)
 	if c == null or not c.capable():
 		return 0.0
@@ -299,7 +303,7 @@ func thrust_factor() -> float:
 	var pilot := station_factor("pilot")
 	if pilot <= 0.0:
 		return 0.0
-	return drive_capability() * (1.0 if pilot >= 1.0 else 0.8)
+	return drive_capability() * clampf(0.75 + 0.25 * pilot, 0.7, 1.05)
 
 
 ## Thrust the hardware could deliver, ignoring whether anyone is at the helm
@@ -310,7 +314,8 @@ func drive_capability() -> float:
 	var p := power()
 	if p <= 0.0:
 		return 0.0
-	return module_eff("drive") * minf(1.0, p * 1.2) * thrust_left
+	var eng := (0.92 + 0.08 * crew_sys.engineer_factor()) if crew_sys != null else 1.0
+	return module_eff("drive") * minf(1.0, p * 1.2) * thrust_left * eng
 
 
 func max_accel_now() -> float:
@@ -322,12 +327,13 @@ func turn_alpha() -> float:
 		return 0.0
 	var rcs := (module_eff("rcs_fore") + module_eff("rcs_aft")) * 0.5
 	var pilot := station_factor("pilot")
-	var pf := 0.3 if pilot <= 0.0 else (1.0 if pilot >= 1.0 else 0.75)
+	var pf := 0.3 if pilot <= 0.0 else clampf(0.65 + 0.35 * pilot, 0.6, 1.08)
 	return ang_accel * rcs * pf
 
 
 func sensor_quality() -> float:
-	return maxf(0.25, module_eff("sensors") * (0.6 + 0.4 * module_eff("cic")))
+	var gun := 0.92 + 0.08 * clampf(station_factor("gunner"), 0.0, 1.2)
+	return maxf(0.25, module_eff("sensors") * (0.6 + 0.4 * module_eff("cic")) * gun)
 
 
 ## Electronic warfare strength against incoming torpedo seekers (0..~1):
@@ -634,134 +640,15 @@ func queue_torpedoes(tgt: Ship, count: int, at_time: float) -> int:
 # --- Crew -------------------------------------------------------------------
 
 func _update_crew(dt: float) -> void:
-	var any_capable := false
-	max_g_stress = 0.0
-	for c in crew:
-		if c.dead():
-			continue
-		var ev := c.update_g(g_load, juice, dt)
-		max_g_stress = maxf(max_g_stress, c.g_stress)
-		if ev == "blackout" and (is_player or c.role == "pilot"):
-			_log("%s: %s blacked out (%.1f g)" % [ship_name, c.title(), g_load], 1)
-		elif ev == "g_killed":
-			_log("%s: %s killed by g-force trauma" % [ship_name, c.title()], 2)
-		elif ev == "g_incapacitated":
-			_log("%s: %s suffered a g-induced stroke" % [ship_name, c.title()], 2)
-		if c.hp > CrewMember.INCAP_HP:
-			any_capable = true
-	if not any_capable and not derelict:
-		_put_out_of_action("crew", "%s is dead in space — no crew left standing" % ship_name)
+	crew_sys.update_crew(dt)
 
 
 func _update_stations(dt: float) -> void:
-	for st in STATIONS:
-		var c: CrewMember = stations[st]
-		if c != null and c.capable():
-			_replace_timers.erase(st)
-			continue
-		var orig: CrewMember = null
-		for m in crew:
-			if m.base_role == st and m.capable() and (m.role == st or not stations.has(m.role)):
-				orig = m
-				break
-		if orig != null:
-			_assign(st, orig)
-			_replace_timers.erase(st)
-			continue
-		if not _replace_timers.has(st):
-			_replace_timers[st] = REPLACE_DELAY
-			continue
-		_replace_timers[st] -= dt
-		if _replace_timers[st] <= 0.0:
-			var sub := _find_substitute(st)
-			if sub != null:
-				_assign(st, sub)
-				_log("%s: %s takes over as %s" % [ship_name, sub.title(), ShipDefs.ROLE_TITLE[st]], 0)
-				_replace_timers.erase(st)
-			else:
-				_replace_timers[st] = REPLACE_DELAY
-
-
-func _find_substitute(st: String) -> CrewMember:
-	var best: CrewMember = null
-	var best_score := -1
-	for m in crew:
-		if not m.capable():
-			continue
-		if stations.has(m.role) and stations[m.role] == m:
-			# Only pull from a less important station.
-			if STATIONS.find(m.role) <= STATIONS.find(st):
-				continue
-		var score := 1
-		if m.base_role == "crew":
-			score = 4
-		elif m.base_role == "engineer":
-			score = 3 if _count_role("engineer") > 1 else 2
-		if score > best_score:
-			best = m
-			best_score = score
-	return best
-
-
-func _count_role(r: String) -> int:
-	var n := 0
-	for m in crew:
-		if m.base_role == r and m.capable():
-			n += 1
-	return n
-
-
-func _assign(st: String, c: CrewMember) -> void:
-	if stations.has(c.role) and stations[c.role] == c and c.role != st:
-		stations[c.role] = null
-	c.role = st
-	stations[st] = c
-	c.pos = station_pos.get(st, c.home_pos)
+	crew_sys.update_stations(dt)
 
 
 func _update_repairs(dt: float) -> void:
-	_repair_timer -= dt
-	if _repair_timer > 0.0:
-		return
-	var step_t := REPAIR_PERIOD
-	_repair_timer += step_t
-	_update_condition()
-	_check_out_of_action()
-	if g_load > 3.5 or derelict:
-		return
-	var crews: Array[CrewMember] = []
-	for c in crew:
-		if c.capable() and (c.base_role == "engineer" or c.base_role == "crew") and not (stations.has(c.role) and stations[c.role] == c):
-			crews.append(c)
-	if crews.is_empty():
-		return
-	# Damage-control jobs, most urgent first: components, and joints the hull
-	# is coming apart at (ShipStructure: slow work, and never made whole).
-	var jobs: Array = []   # [priority, ShipModule or ShipStructure.Joint]
-	for m in modules:
-		if m.hp < m.repair_limit() - 0.01:
-			jobs.append([REPAIR_PRIORITY.get(m.type, 8), m])
-	for j in structure.joints:
-		if j.needs_repair():
-			jobs.append([BRACE_PRIORITY[0 if j.frac() < 0.25 else 1], j])
-	if jobs.is_empty():
-		return
-	jobs.sort_custom(func(a, b): return a[0] < b[0])
-	for i in crews.size():
-		var job: Variant = jobs[i % jobs.size()][1]
-		var skill := (1.0 if crews[i].base_role == "engineer" else 0.7) * float(def.tech.repair)
-		if job is ShipStructure.Joint:
-			job.brace(skill * job.max_hp * ShipStructure.REPAIR_RATE * step_t)
-			continue
-		var m: ShipModule = job
-		var rate := skill * (m.max_hp * 0.012 + 1.5) * m.repair_speed()
-		var restored := m.repair(rate * step_t)
-		if m.type == "reactor" and reactor_scrammed and m.functional():
-			reactor_scrammed = false
-			_log("%s: reactor restarted — power restored" % ship_name, 1)
-		if restored and m.type in ["drive", "reactor", "railgun", "rcs", "sensors", "cic"] \
-				and (is_player or m.type == "drive"):
-			_log("%s: %s back online (field repair)" % [ship_name, m.display_name], 0)
+	crew_sys.update_repairs(dt)
 
 
 ## A ship with crew aboard is out of the fight for good once it has no power
@@ -909,29 +796,16 @@ func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) ->
 		report.append("%s heavily damaged" % m.display_name)
 
 
-func damage_crew(c: CrewMember, amount: float, source: Ship, report: Array) -> void:
-	if not c.dead():
-		c.last_hit = battle.time
-	var r := c.wound(amount)
-	if r == "killed":
-		report.append("%s KIA" % c.title())
-		if is_player or (source != null and source.is_player):
-			_log("%s: %s (%s) killed" % [ship_name, c.title(), ShipDefs.ROLE_TITLE[c.base_role]], 2)
-	elif r == "incapacitated":
-		report.append("%s incapacitated" % c.title())
-		if is_player:
-			_log("%s: %s (%s) incapacitated" % [ship_name, c.title(), ShipDefs.ROLE_TITLE[c.base_role]], 2)
+func damage_crew(c: CrewMember, amount: float, source: Ship, report: Array, is_spall := false) -> void:
+	crew_sys.on_crew_hit(c, amount, source, report, is_spall)
 
 
 func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 	var sev := 1 if not is_player else 2
 	match m.type:
 		"reactor":
-			var eng := false
-			for c in crew:
-				if c.base_role == "engineer" and c.capable():
-					eng = true
-			if eng and randf() < 0.7:
+			var scram_p := crew_sys.reactor_scram_chance() if crew_sys != null else 0.7
+			if scram_p > 0.0 and randf() < scram_p:
 				reactor_scrammed = true
 				_log("%s: reactor SCRAM — emergency shutdown, drive and railguns offline" % ship_name, 2)
 			else:
@@ -968,11 +842,14 @@ func destroy(kind: String, source: Ship) -> void:
 	if not alive:
 		return
 	alive = false
-	for c in crew:
-		if kind == "reactor":
-			c.hp = 0.0
-		else:
-			c.wound(randf_range(30.0, 120.0))
+	if crew_sys != null:
+		crew_sys.on_destroy(kind)
+	else:
+		for c in crew:
+			if kind == "reactor":
+				c.hp = 0.0
+			else:
+				c.wound(randf_range(30.0, 120.0))
 	torp_queue.clear()
 	ang_vel += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * (4.0 / length)
 	_throttle_vis = 0.0
@@ -1014,21 +891,7 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		if not m.detached:
 			kept_mags.append(m)
 	magazines = kept_mags
-	var kept_crew: Array[CrewMember] = []
-	var crew_lost := PackedInt32Array()   # per piece
-	crew_lost.resize(groups.size())
-	for c in crew:
-		var gi := piece[structure.section_at(c.pos)]
-		if gi < 0:
-			kept_crew.append(c)
-		else:
-			crew_lost[gi] += 1
-	crew = kept_crew
-	for st in STATIONS:
-		if stations[st] != null and not crew.has(stations[st]):
-			stations[st] = null
-		if station_pos.has(st) and piece[structure.section_at(station_pos[st])] >= 0:
-			station_pos.erase(st)   # whoever takes over runs it from where they are
+	var crew_lost := crew_sys.on_break_away(piece, groups.size(), torn)
 	var kept_rails: Array[Railgun] = []
 	for r in railguns:
 		var gi := piece[lay.module_section[r.module.id]]

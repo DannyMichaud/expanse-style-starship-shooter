@@ -41,6 +41,8 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 			report.append("Non-penetration")
 		return report
 	var remaining := pen - eff_armor
+	if ship.crew_sys != null:
+		ship.crew_sys.on_penetration(p, dmg, false)
 	_surface(ship, p, 1.5 + ship.length * 0.005, dmg * 0.4, source, report)
 	for it in _path_items(ship, p, dir):
 		if remaining <= 0.0:
@@ -185,6 +187,8 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship) -> Array:
 	var report: Array = []
 	var shield := clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
+	if ship.crew_sys != null:
+		ship.crew_sys.on_penetration(local_p, dmg * shield, true)
 	for m in ship.modules:
 		var d := Ship.aabb_distance(m.aabb, local_p)
 		if d < radius:
@@ -196,7 +200,7 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 		var d := maxf(0.0, c.pos.distance_to(local_p) - ship.crew_radius)
 		if d < radius:
 			var f := 1.0 - d / radius
-			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report)
+			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report, true)
 	ship.structure.blast(local_p, radius, dmg, report)
 	return report
 
@@ -226,7 +230,7 @@ static func _spall_ray(ship: Ship, o: Vector3, d: Vector3, length: float, dmg: f
 			best_c = c
 			best_m = null
 	if best_c != null:
-		ship.damage_crew(best_c, dmg * 1.6, source, report)
+		ship.damage_crew(best_c, dmg * 1.6, source, report, true)
 	elif best_m != null:
 		ship.damage_module(best_m, dmg, source, report)
 
