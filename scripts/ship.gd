@@ -96,6 +96,7 @@ var torpedoes_max := 0
 var torpedoes_left := 0
 var torp_queue: Array = []       # [{"target": Ship, "at": float}]
 var target: Ship = null
+var target_subsystem: String = "auto"   # player subsystem priority: "auto", "reactor", "drive", "weapons", "cic"
 enum PdcMode { NET_AUTO, FULL_AUTO, DEFENSIVE, MANUAL }
 const PDC_MODE_LABEL := ["NET AUTO", "FULL AUTO", "DEFENSIVE", "MANUAL"]
 var pdc_mode: int = PdcMode.NET_AUTO
@@ -369,6 +370,62 @@ func aim_point() -> Vector3:
 	return position if _aim_offset == Vector3.ZERO else position + global_basis * _aim_offset
 
 
+## Best functional module matching a subsystem priority category
+## ("reactor", "drive", "weapons", "cic"), or null if "auto" or none functional.
+func subsystem_module(subsys: String) -> ShipModule:
+	if subsys == "auto" or subsys.is_empty():
+		return null
+	if subsys == "reactor":
+		return _mod_reactor if (_mod_reactor != null and _mod_reactor.functional()) else null
+	if subsys == "drive":
+		return _mod_drive if (_mod_drive != null and _mod_drive.functional()) else null
+	var best: ShipModule = null
+	var best_score: float = -1.0
+	if subsys == "weapons":
+		for m: ShipModule in modules:
+			if not m.functional():
+				continue
+			var pri: float = 0.0
+			if m.type == "railgun":
+				pri = 3.0
+			elif m.type == "magazine":
+				pri = 2.0 if torpedoes_left > 0 else 0.5
+			elif m.type == "pdc":
+				pri = 1.0
+			else:
+				continue
+			var score: float = pri + (1.0 - m.frac()) * 0.4
+			if score > best_score:
+				best_score = score
+				best = m
+	elif subsys == "cic":
+		for m: ShipModule in modules:
+			if not m.functional():
+				continue
+			var pri: float = 0.0
+			if m.type == "cic":
+				pri = 2.0
+			elif m.type == "sensors":
+				pri = 1.0
+			else:
+				continue
+			var score: float = pri + (1.0 - m.frac()) * 0.4
+			if score > best_score:
+				best_score = score
+				best = m
+	return best
+
+
+## World-space aim point for a targeted subsystem category. Falls back to
+## hull center (aim_point()) when "auto", sensors degraded, or destroyed.
+func aim_point_for(subsys: String, sensor_qual: float = 1.0) -> Vector3:
+	if subsys != "auto" and sensor_qual > 0.35:
+		var m: ShipModule = subsystem_module(subsys)
+		if m != null:
+			return position + global_basis * m.aabb.get_center()
+	return aim_point()
+
+
 func is_out() -> bool:
 	return not alive or derelict
 
@@ -552,6 +609,10 @@ func release_pdc_claims() -> void:
 ## mount, so their fire concentrates, re-picked every PDC_AIM_HOLD s or as
 ## soon as what's there is knocked out.
 func pdc_aim(target: Ship) -> Vector3:
+	if target_subsystem != "auto" and sensor_quality() > 0.35:
+		var sm: ShipModule = target.subsystem_module(target_subsystem)
+		if sm != null:
+			return target.position + target.global_basis * sm.aabb.get_center()
 	var e: Array = _pdc_aims.get(target, [])
 	if e.is_empty() or battle.time >= e[3] or _still_working(e[1]) != e[2]:
 		if _pdc_aims.size() >= 8:
