@@ -146,7 +146,11 @@ func setup(p_battle: Node) -> void:
 	if battle != null and battle.controller != null:
 		battle.controller.test_mode = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	_enter_chapter(0)
+	var start_ch := 0
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--tutorial-chapter="):
+			start_ch = clampi(int(a.substr(19)), 0, CHAPTERS.size() - 1)
+	_enter_chapter(start_ch)
 
 
 func _exit_tree() -> void:

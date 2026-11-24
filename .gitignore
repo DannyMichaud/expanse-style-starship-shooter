@@ -2,6 +2,7 @@
 .godot/
 .nomedia
 dist/
+promo/
 
 # Godot-specific ignores
 .import/
