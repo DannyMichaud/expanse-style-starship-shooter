@@ -8,6 +8,7 @@ const MAX_SQUADRONS := 24
 
 var selected_class: String = "corvette"
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own
+var observer_wide := false  # panoramic wide-battle camera framing both fleets at once
 var tutorial := false    # interactive CIC tutorial with live Demo AI walkthrough
 var brawl := false       # close-quarters frigate/corvette/destroyer knife-fight mode
 var squadrons := 1       # battle size: each squadron adds five ships to either fleet
@@ -67,6 +68,9 @@ func _parse_args() -> void:
 			autotest_player_ai = false
 		elif a == "--observer":
 			observer = true
+		elif a == "--observer-wide":
+			observer = true
+			observer_wide = true
 		elif a == "--brawl":
 			brawl = true
 		elif a == "--tutorial":

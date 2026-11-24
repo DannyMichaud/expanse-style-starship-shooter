@@ -637,6 +637,21 @@ func set_observer(on: bool) -> void:
 ## Continuous sounds follow the player's ship state (the watched ship's when
 ## observing, minus alarms/heartbeat).
 func _update_audio(dt: float) -> void:
+	if Game.observer_wide:
+		var firing_all := 0
+		for s in ships:
+			if s.alive and not s.derelict:
+				for p in s.pdcs:
+					if p.firing:
+						firing_all += 1
+		sfx.set_pdc_firing(firing_all >= 6, clampf(float(firing_all) / 45.0, 0.15, 0.6))
+		sfx.set_alarm(false)
+		sfx.set_drive(0.0)
+		sfx.set_rcs(0.0)
+		sfx.set_rail_charge(0.0)
+		sfx.set_vent(0.0)
+		sfx.set_heartbeat(0.0)
+		return
 	var pl: Ship = controller.view_ship() if observer else player
 	if pl == null or not pl.alive:
 		sfx.set_pdc_firing(false)
@@ -741,6 +756,8 @@ func _mark_breach(s: Ship, duration: float) -> void:
 func play_sound(kind: String, pos: Vector3, own := false) -> void:
 	if own:
 		sfx.play(kind)
+	elif Game.observer_wide and director != null:
+		sfx.play_at(kind, pos, director.wide_focus, 45000.0)
 	elif camera != null:
 		sfx.play_at(kind, pos, camera.global_position)
 

@@ -195,6 +195,8 @@ func add_log(text: String, severity: int, fac: int, is_player_ship: bool) -> voi
 
 
 func hit_report(text: String, color: Color) -> void:
+	if Game.observer_wide:
+		return
 	var now := _now()
 	var tl: TextLine = null
 	var w := float(text.length() * 8)
@@ -551,6 +553,8 @@ func _paint(layer: CanvasItem, painter: Callable, section: StringName) -> void:
 
 
 func _draw_world(pl: Ship) -> void:
+	if Game.observer_wide:
+		return
 	var cam: Camera3D = battle.camera
 	_draw_markers(cam, pl)
 	_draw_torpedoes(cam, pl)
@@ -566,12 +570,18 @@ func _draw_world(pl: Ship) -> void:
 
 
 func _draw_status(pl: Ship) -> void:
+	if Game.observer_wide:
+		return
 	_draw_ship_panel(pl)
 	_draw_crew_panel(pl)
 	_draw_target_panel(pl)
 
 
 func _draw_overlay(pl: Ship) -> void:
+	if Game.observer_wide:
+		_draw_radar(pl)
+		_draw_top(pl)
+		return
 	_draw_radar(pl)
 	_draw_log()
 	_draw_top(pl)
@@ -1613,6 +1623,8 @@ func _draw_tactical(pl: Ship) -> void:
 
 
 func _draw_log() -> void:
+	if Game.observer_wide:
+		return
 	var now := _now()
 	var y := 300.0
 	if battle != null and battle.tutorial != null:
@@ -1654,11 +1666,21 @@ func _draw_top(pl: Ship) -> void:
 		_top_manual = is_man
 		var phase := "CLOSING" if fc.phase == "approach" else "ENGAGED"
 		var line := "%s  •  T+%s" % [phase, battle._fmt_time(battle.time)]
-		if is_obs:
+		if Game.observer_wide:
+			var n_m := 0
+			var n_u := 0
+			for s: Ship in battle.ships:
+				if is_instance_valid(s) and not s.is_out():
+					if s.faction_id == 0:
+						n_m += 1
+					else:
+						n_u += 1
+			line = "WIDE FLEET VIEW  •  MCRN %d vs UNN %d  •  %s" % [n_m, n_u, line]
+		elif is_obs:
 			line = "OBSERVER — %s %s  •  %s" % ["LOCKED ON" if is_man else "FOLLOWING", pl.ship_name, line]
 		elif pl != battle.player:
 			line = "SPECTATING %s  •  %s" % [pl.ship_name, line]
-		if ord != "":
+		if ord != "" and not Game.observer_wide:
 			line += "  •  FLEET ORDER: " + ord
 		_top_line = line
 		_top_tl = TextLine.new()
@@ -1672,6 +1694,8 @@ func _draw_top(pl: Ship) -> void:
 		_top_tl.draw(_ci_rid, Vector2(cx - _top_line_w * 0.5, 24.0 - _top_tl.get_line_ascent()), TEXT)
 	else:
 		_txt(Vector2(cx - 420.0, 24.0), _top_line, 15, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 840.0)
+	if Game.observer_wide:
+		return
 	var now := _now()
 	if now - _flash_time < 2.5:
 		var fa := clampf(2.5 - (now - _flash_time), 0.0, 1.0)
@@ -1746,6 +1770,8 @@ func _draw_intro() -> void:
 
 func _draw_hits() -> void:
 	if show_tactical or _hits.is_empty():
+		return
+	if Game.observer_wide:
 		return
 	var now := _now()
 	var y := size.y * 0.5 + 88.0

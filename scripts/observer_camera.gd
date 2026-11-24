@@ -67,6 +67,8 @@ var _linger_pos := Vector3.ZERO
 var _linger_vel := Vector3.ZERO
 var _linger_dist := 450.0
 var _linger_subject: Ship = null
+var wide_focus := Vector3.ZERO
+var _wide_init := false
 
 # Reusable scratch buffers for single-pass scene framing & spatial scene picking.
 var _scene_pos := PackedVector3Array()
@@ -374,6 +376,9 @@ func _opponent(s: Ship) -> Ship:
 
 ## Places `cam` for this frame (called every rendered frame).
 func update_camera(cam: Camera3D, dt: float) -> void:
+	if Game.observer_wide:
+		_update_wide_camera(cam, dt)
+		return
 	_update_director(dt)
 	if subject == null:
 		return
@@ -505,3 +510,71 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	cam.fov = _fov
 	var cam_b := (Basis.looking_at(look, Vector3.UP) * Basis(Vector3.FORWARD, micro_roll)).orthonormalized()
 	cam.global_transform = Transform3D(cam_b, focus - look * _dist)
+
+
+## Panoramic fleet-scale camera framing both opposing fleets and the killzone between them.
+func _update_wide_camera(cam: Camera3D, dt: float) -> void:
+	var c0 := Vector3.ZERO
+	var c1 := Vector3.ZERO
+	var n0 := 0
+	var n1 := 0
+	for s: Ship in battle.ships:
+		if not is_instance_valid(s) or s.is_out():
+			continue
+		var p := _pos(s)
+		if s.faction_id == 0:
+			c0 += p
+			n0 += 1
+		else:
+			c1 += p
+			n1 += 1
+	if n0 == 0 and n1 == 0:
+		return
+	if n0 > 0:
+		c0 /= float(n0)
+	else:
+		c0 = c1 / float(n1)
+	if n1 > 0:
+		c1 /= float(n1)
+	else:
+		c1 = c0
+	var r0_sq := 0.0
+	var r1_sq := 0.0
+	for s: Ship in battle.ships:
+		if not is_instance_valid(s) or s.is_out():
+			continue
+		var p := _pos(s)
+		if s.faction_id == 0:
+			r0_sq += p.distance_squared_to(c0)
+		else:
+			r1_sq += p.distance_squared_to(c1)
+	var r0 := sqrt(r0_sq / maxf(float(n0), 1.0))
+	var r1 := sqrt(r1_sq / maxf(float(n1), 1.0))
+	var focus_want := (c0 + c1) * 0.5
+	var diff := c1 - c0
+	var sep := diff.length()
+	var axis := diff / sep if sep > 10.0 else Vector3.FORWARD
+	var yaw_side := 1.18
+	var span := sep * sin(yaw_side) + (r0 + r1) * 1.15
+	var dist_want := clampf(span * 0.62, 6500.0, 27000.0)
+	if not _wide_init or dt <= 0.0:
+		wide_focus = focus_want
+		_dist = dist_want
+		_dir = axis
+		_wide_init = true
+	else:
+		var k := 1.0 - exp(-dt * 1.1)
+		wide_focus = wide_focus.lerp(focus_want, k)
+		_dist = lerpf(_dist, dist_want, k)
+		if axis.dot(_dir) < 0.0:
+			axis = -axis
+		_dir = _dir.slerp(axis, k).normalized()
+	_float_t += dt
+	var sweep := sin(_float_t * 0.055) * 0.20
+	var heading := atan2(_dir.x, _dir.z) + yaw_side + sweep
+	var elev := clampf(asin(clampf(_dir.y, -1.0, 1.0)) - 0.24 + sin(_float_t * 0.04) * 0.03, -0.8, 0.8)
+	var cos_e := cos(elev)
+	var look := Vector3(sin(heading) * cos_e, sin(elev), cos(heading) * cos_e)
+	cam.fov = 50.0
+	var cam_b := Basis.looking_at(look, Vector3.UP).orthonormalized()
+	cam.global_transform = Transform3D(cam_b, wide_focus - look * _dist)
