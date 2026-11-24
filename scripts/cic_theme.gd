@@ -204,6 +204,39 @@ static func make_accent_button_style(pal: Dictionary, state: String = "normal") 
 	return sb
 
 
+static func make_tutorial_button_style(pal: Dictionary, state: String = "normal") -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	var bg_deep: Color = pal["bg_deep"]
+	var cyan: Color = pal["cyan"]
+	var hi: Color = cyan.lightened(0.25)
+	_apply_chamfer(sb, pal, 0.70)
+	sb.set_content_margin_all(9)
+	sb.content_margin_left = 14.0
+	sb.content_margin_right = 14.0
+	sb.set_border_width_all(1)
+	sb.border_width_left = 4
+	match state:
+		"hover":
+			sb.bg_color = bg_deep.lerp(cyan, 0.34)
+			sb.bg_color.a = 0.98
+			sb.border_color = hi
+			sb.shadow_color = Color(cyan.r, cyan.g, cyan.b, 0.32)
+			sb.shadow_size = 9
+		"pressed":
+			sb.bg_color = bg_deep.lerp(cyan, 0.46)
+			sb.bg_color.a = 1.0
+			sb.border_color = Color.WHITE
+			sb.shadow_color = Color(hi.r, hi.g, hi.b, 0.38)
+			sb.shadow_size = 7
+		_:
+			sb.bg_color = bg_deep.lerp(cyan, 0.18)
+			sb.bg_color.a = 0.94
+			sb.border_color = Color(cyan.r, cyan.g, cyan.b, 0.85)
+			sb.shadow_color = Color(cyan.r, cyan.g, cyan.b, 0.18)
+			sb.shadow_size = 6
+	return sb
+
+
 static func make_tag_style(pal: Dictionary, tint: Color) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(tint.r * 0.22, tint.g * 0.22, tint.b * 0.22, 0.85)
@@ -231,7 +264,7 @@ static func make_ui_theme(faction: String) -> Theme:
 	var text_dim: Color = pal["text_dim"]
 
 	var t := Theme.new()
-	t.default_font_size = 14
+	t.default_font_size = 15
 
 	# PanelContainer
 	t.set_stylebox("panel", "PanelContainer", make_panel_style(pal, false, false, 16))
@@ -404,7 +437,7 @@ static func draw_cic_panel(ci: CanvasItem, r: Rect2, pal: Dictionary, header := 
 
 	# Optional micro header strip + status LED
 	if header != "" or status_col.a > 0.01:
-		var hh: float = minf(19.0, r.size.y * 0.45)
+		var hh: float = minf(22.0, r.size.y * 0.45)
 		var hx0: float = r.position.x + 2.0
 		var hx1: float = r.end.x - 2.0
 		var hy: float = r.position.y + hh
@@ -414,15 +447,15 @@ static func draw_cic_panel(ci: CanvasItem, r: Rect2, pal: Dictionary, header := 
 		var tx: float = r.position.x + maxf(ch_maj + 4.0, 9.0)
 		if status_col.a > 0.01:
 			var led_pos := Vector2(tx + 3.0, r.position.y + hh * 0.5 + 0.5)
-			ci.draw_circle(led_pos, 4.5, Color(status_col.r, status_col.g, status_col.b, 0.28))
-			ci.draw_circle(led_pos, 2.3, status_col)
-			tx += 11.0
+			ci.draw_circle(led_pos, 4.8, Color(status_col.r, status_col.g, status_col.b, 0.28))
+			ci.draw_circle(led_pos, 2.5, status_col)
+			tx += 12.0
 		if header != "":
 			var font: Font = ThemeDB.fallback_font
-			var fsize: int = 10
+			var fsize: int = 11
 			var base_y: float = r.position.y + (hh + font.get_ascent(fsize) - font.get_descent(fsize)) * 0.5
 			ci.draw_string(font, Vector2(tx, base_y), header.to_upper(), HORIZONTAL_ALIGNMENT_LEFT,
-				maxf(0.0, r.end.x - tx - 22.0), fsize, accent_hi)
+				maxf(0.0, r.end.x - tx - 24.0), fsize, accent_hi)
 		# Micro telemetry hash ticks at right of header
 		var rx: float = r.end.x - maxf(ch_min + 5.0, 9.0)
 		for k in 3:
@@ -469,8 +502,8 @@ static func draw_cic_frame_overlay(ci: CanvasItem, r: Rect2, pal: Dictionary, he
 	# Optional top micro-telemetry strip
 	if header_left != "" or header_right != "":
 		var font: Font = ThemeDB.fallback_font
-		var fsize: int = 10
-		var hh: float = 20.0
+		var fsize: int = 11
+		var hh: float = 23.0
 		ci.draw_rect(Rect2(r.position.x + ch_maj * 0.65, r.position.y + 1.0,
 			maxf(0.0, r.size.x - ch_maj * 0.65 - ch_min * 0.65), hh - 1.0),
 			Color(accent.r, accent.g, accent.b, 0.10))
@@ -481,9 +514,9 @@ static func draw_cic_frame_overlay(ci: CanvasItem, r: Rect2, pal: Dictionary, he
 		var tx: float = r.position.x + maxf(ch_maj + 6.0, 12.0)
 		if status_col.a > 0.01:
 			var lp := Vector2(tx + 3.0, r.position.y + hh * 0.5)
-			ci.draw_circle(lp, 4.5, Color(status_col.r, status_col.g, status_col.b, 0.28))
-			ci.draw_circle(lp, 2.3, status_col)
-			tx += 11.0
+			ci.draw_circle(lp, 4.8, Color(status_col.r, status_col.g, status_col.b, 0.28))
+			ci.draw_circle(lp, 2.5, status_col)
+			tx += 12.0
 		if header_left != "":
 			ci.draw_string(font, Vector2(tx, base_y), header_left.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, accent_hi)
 		if header_right != "":
@@ -502,11 +535,11 @@ static func draw_cic_frame_overlay(ci: CanvasItem, r: Rect2, pal: Dictionary, he
 
 
 ## Crisp illuminated physical CIC keycap badge ([W], [V], [1-4]), returns rendered width.
-static func draw_keycap(ci: CanvasItem, font: Font, pos: Vector2, key_text: String, active: bool, pal: Dictionary, fsize := 10) -> float:
+static func draw_keycap(ci: CanvasItem, font: Font, pos: Vector2, key_text: String, active: bool, pal: Dictionary, fsize := 11) -> float:
 	var label: String = key_text.to_upper()
 	var tw: float = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x
-	var h: float = float(fsize) + 7.0
-	var w: float = maxf(tw + 11.0, h)
+	var h: float = float(fsize) + 9.0
+	var w: float = maxf(tw + 14.0, h + 4.0)
 	var r := Rect2(pos, Vector2(w, h))
 
 	var accent: Color = pal["accent"]

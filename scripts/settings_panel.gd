@@ -75,7 +75,8 @@ func _toggle(title: String, get_fn: Callable, set_fn: Callable) -> void:
 	b.toggle_mode = true
 	b.button_pressed = on
 	b.text = "ON" if on else "OFF"
-	b.custom_minimum_size = Vector2(80, 0)
+	b.custom_minimum_size = Vector2(96, 36)
+	b.add_theme_font_size_override("font_size", 14)
 	b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	add_child(b)
 	add_child(Control.new())

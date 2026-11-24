@@ -116,7 +116,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 		var dy: float = ev.relative.y * (-1.0 if Settings.invert_y else 1.0)
 		aim_basis = (aim_basis * Basis(Vector3.UP, -ev.relative.x * sens) * Basis(Vector3.RIGHT, -dy * sens)).orthonormalized()
 		return
-	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended:
+	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended and not test_mode:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
 	if flight_assist.handle_input(ev, self, ship, battle.hud):

@@ -16,6 +16,8 @@ var _dim: ColorRect
 var _pause_title: Label
 var _pause_sub: Label
 var _pause_resume_btn: Button
+var _pause_tut_btn: Button
+var _pause_tut_restart_btn: Button
 
 var _settings_title: Label
 
@@ -88,6 +90,21 @@ func _sync_faction() -> void:
 		_apply_faction_theme(cur)
 	if _pause_sub != null:
 		_pause_sub.text = _player_callsign_line()
+	_sync_tutorial_buttons()
+
+
+func _sync_tutorial_buttons() -> void:
+	if _pause_tut_btn == null:
+		return
+	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
+	if tut != null:
+		_pause_tut_btn.text = "▶  TAKE MANUAL CONTROL  [F2]" if tut.demo_ai_active else "◈  RESUME DEMO AI  [F2]"
+		if _pause_tut_restart_btn != null:
+			_pause_tut_restart_btn.visible = true
+	else:
+		_pause_tut_btn.text = "▶  INTERACTIVE CIC TUTORIAL"
+		if _pause_tut_restart_btn != null:
+			_pause_tut_restart_btn.visible = false
 
 
 func show_end(title: String, summary: String) -> void:
@@ -147,6 +164,12 @@ func _apply_faction_theme(faction: String) -> void:
 		primary_btn.add_theme_stylebox_override("pressed", CicTheme.make_accent_button_style(_pal, "pressed"))
 		primary_btn.add_theme_color_override("font_color", Color.WHITE)
 		primary_btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	if _pause_tut_btn != null:
+		_pause_tut_btn.add_theme_stylebox_override("normal", CicTheme.make_tutorial_button_style(_pal, "normal"))
+		_pause_tut_btn.add_theme_stylebox_override("hover", CicTheme.make_tutorial_button_style(_pal, "hover"))
+		_pause_tut_btn.add_theme_stylebox_override("pressed", CicTheme.make_tutorial_button_style(_pal, "pressed"))
+		_pause_tut_btn.add_theme_color_override("font_color", Color.WHITE)
+		_pause_tut_btn.add_theme_color_override("font_hover_color", Color.WHITE)
 
 	for sep in _separators:
 		sep.color = border
@@ -184,7 +207,7 @@ func _make_panel(title: String, min_w := 340.0) -> Array:
 	var l := Label.new()
 	l.text = title
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.add_theme_font_size_override("font_size", 24)
+	l.add_theme_font_size_override("font_size", 26)
 	vb.add_child(l)
 	pc.resized.connect(func():
 		pc.offset_left = -pc.size.x * 0.5
@@ -199,26 +222,33 @@ func _make_panel(title: String, min_w := 340.0) -> Array:
 func _button(vb: VBoxContainer, text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(300, 42)
-	b.add_theme_font_size_override("font_size", 14)
+	b.custom_minimum_size = Vector2(368, 48)
+	b.add_theme_font_size_override("font_size", 15)
 	b.pressed.connect(cb)
 	vb.add_child(b)
 	return b
 
 
 func _build_pause_panel() -> void:
-	var p: Array = _make_panel("PAUSED", 360.0)
+	var p: Array = _make_panel("PAUSED", 424.0)
 	pause_panel = p[0] as PanelContainer
 	var vb: VBoxContainer = p[1] as VBoxContainer
 	_pause_title = p[2] as Label
 
 	_pause_sub = Label.new()
 	_pause_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_pause_sub.add_theme_font_size_override("font_size", 11)
+	_pause_sub.add_theme_font_size_override("font_size", 13)
 	vb.add_child(_pause_sub)
 	vb.add_child(_separator())
 
 	_pause_resume_btn = _button(vb, "▸  RESUME ENGAGEMENT", _resume)
+	_pause_tut_btn = _button(vb, "▶  INTERACTIVE CIC TUTORIAL", _on_pause_tutorial)
+	_pause_tut_restart_btn = _button(vb, "↺  RESTART TUTORIAL (CH. 1)", func():
+		var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
+		if tut != null:
+			tut.restart_tutorial()
+		_resume())
+	_pause_tut_restart_btn.visible = false
 	# The help overlay is HUD drawing, beneath these panels: swap the menu out
 	# while it's up; _process brings the menu back when help closes.
 	_button(vb, "CONTROLS REFERENCE  [F1]", func():
@@ -229,10 +259,26 @@ func _build_pause_panel() -> void:
 		settings_panel.visible = true)
 	_button(vb, "RETURN TO FLEET TERMINAL", func(): Game.return_to_menu())
 	_button(vb, "QUIT TO DESKTOP", func(): get_tree().quit())
+	_sync_tutorial_buttons()
 
 	_attach_frame(pause_panel, func(ov: Control):
 		CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
 			String(_pal["os_tag"]), "TAC-HOLD", _pal["warn"]))
+
+
+func _on_pause_tutorial() -> void:
+	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
+	if tut != null:
+		get_tree().paused = false
+		pause_panel.visible = false
+		settings_panel.visible = false
+		tut.toggle_demo_ai()
+		return
+	Game.tutorial = true
+	Game.observer = false
+	Game.selected_class = "corvette"
+	Game.squadrons = 1
+	Game.start_battle()
 
 
 func _build_settings_panel() -> void:
@@ -316,7 +362,11 @@ func _resume() -> void:
 	get_tree().paused = false
 	pause_panel.visible = false
 	settings_panel.visible = false
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
+	if tut != null and tut.demo_ai_active:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _unhandled_input(ev: InputEvent) -> void:

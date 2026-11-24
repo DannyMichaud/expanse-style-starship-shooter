@@ -176,12 +176,12 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 				elif rail_tof > 0.0:
 					tag = "TOF %.1fs%s" % [rail_tof, mode_sfx]
 				if not tag.is_empty():
-					var tw := float(tag.length()) * 6.0 + 10.0
-					var near_reticle := absf(p.x - aim_p.x) < 135.0 and absf(p.y - aim_p.y) < 42.0
-					var tr := Rect2(aim_p.x - tw * 0.5, aim_p.y - 45.0, tw, 15.0) if near_reticle else Rect2(p.x + rad + 5.0, p.y - 7.5, tw, 15.0)
-					ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.78))
-					ci.draw_rect(tr, Color(tag_col, 0.58), false, 1.0)
-					hud._txt_sh_raw(Vector2(tr.position.x + 5.0, tr.position.y + 11.0), tag, 10, tag_col)
+					var tw := float(tag.length()) * 7.2 + 12.0
+					var near_reticle := absf(p.x - aim_p.x) < 150.0 and absf(p.y - aim_p.y) < 48.0
+					var tr := Rect2(aim_p.x - tw * 0.5, aim_p.y - 52.0, tw, 18.0) if near_reticle else Rect2(p.x + rad + 6.0, p.y - 9.0, tw, 18.0)
+					ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.80))
+					ci.draw_rect(tr, Color(tag_col, 0.65), false, 1.0)
+					hud._txt_sh_raw(Vector2(tr.position.x + 6.0, tr.position.y + 13.5), tag, 12, tag_col)
 
 	# 4a. Subtle 3D world subsystem targeting pip when zoomed (RMB) or within 18 km.
 	if tgt != null and not tgt.is_out() and (ctl.zoom or rail_dist < 18000.0):
@@ -640,66 +640,66 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Sh
 
 func _draw_reticle_wings(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railgun,
 		_ctl: PlayerController, info: Dictionary, pal: Dictionary, now: float, rail_in_range := true) -> void:
-	var spread := 54.0 if pl.railguns.size() > 1 else 46.0
+	var spread := 60.0 if pl.railguns.size() > 1 else 52.0
 	var lx := p.x - spread
 	var rx := p.x + spread
 	var ty := p.y - 3.0
-	var bg_col := Color(0.015, 0.024, 0.038, 0.72)
-	var bd_col := Color(pal.border, 0.68)
-	var acc_col := Color(pal.accent, 0.80)
+	var bg_col := Color(0.015, 0.024, 0.038, 0.76)
+	var bd_col := Color(pal.border, 0.72)
+	var acc_col := Color(pal.accent, 0.85)
 
 	# High-contrast dark CIC backing pill behind left wing (legible over Earth's sunlit limb).
-	var lw := 76.0
-	var lrect := Rect2(lx - lw, ty - 12.0, lw, 29.0)
+	var lw := 88.0
+	var lrect := Rect2(lx - lw, ty - 14.0, lw, 34.0)
 	ci.draw_rect(lrect, bg_col)
 	ci.draw_rect(lrect, bd_col, false, 1.0)
-	ci.draw_line(Vector2(lrect.end.x - 1.0, lrect.position.y + 1.0), Vector2(lrect.end.x - 1.0, lrect.end.y - 1.0), acc_col, 2.0)
+	ci.draw_line(Vector2(lrect.end.x - 1.0, lrect.position.y + 1.0), Vector2(lrect.end.x - 1.0, lrect.end.y - 1.0), acc_col, 2.2)
 
 	# Left wing: G-load / Float state + railgun charge/range status.
 	var g_txt := "FLOAT" if pl.g_load < 0.05 else "%.1f g" % pl.g_load
-	var g_col := Color(0.62, 0.80, 0.90, 0.92) if pl.g_load < 0.05 else (Color(0.55, 0.94, 0.62, 0.96) if pl.g_load <= 5.0 else (Color(1.0, 0.80, 0.30, 0.98) if pl.g_load <= 9.0 else Color(1.0, 0.34, 0.28, 1.0)))
+	var g_col := Color(0.62, 0.80, 0.90, 0.94) if pl.g_load < 0.05 else (Color(0.55, 0.94, 0.62, 0.98) if pl.g_load <= 5.0 else (Color(1.0, 0.80, 0.30, 0.98) if pl.g_load <= 9.0 else Color(1.0, 0.34, 0.28, 1.0)))
 	if pl.g_load < 0.05:
-		hud._txt_sh(Vector2(lrect.position.x + 2.0, ty), g_txt, 11, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 8.0)
+		hud._txt_sh(Vector2(lrect.position.x + 2.0, ty + 1.0), g_txt, 13, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
 	else:
-		hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty), g_txt, 11, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 8.0)
+		hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty + 1.0), g_txt, 13, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
 	if rg != null:
 		var rg_txt := ""
-		var rg_col := Color(0.55, 0.94, 1.0, 0.96)
+		var rg_col := Color(0.55, 0.94, 1.0, 0.98)
 		var is_dyn := false
 		if not rg.module.functional():
 			rg_txt = "RG OUT"
-			rg_col = Color(0.98, 0.32, 0.26, 0.94)
+			rg_col = Color(0.98, 0.32, 0.26, 0.96)
 		elif rg.slew_locked():
 			rg_txt = "RG LOCK"
 			rg_col = Color(1.0, 0.50, 0.24, 0.96)
 		elif rg.charge < 1.0:
 			rg_txt = "RG %d%%" % int(rg.charge * 100.0)
-			rg_col = Color(0.98, 0.78, 0.32, 0.94)
+			rg_col = Color(0.98, 0.78, 0.32, 0.96)
 			is_dyn = true
 		elif not rg.aim_clear():
 			rg_txt = "MASKED"
-			rg_col = Color(1.0, 0.62, 0.26, 0.94)
+			rg_col = Color(1.0, 0.62, 0.26, 0.96)
 		elif info.has_tgt and not rail_in_range:
 			rg_txt = "OUT RNG"
-			rg_col = Color(0.96, 0.68, 0.28, 0.94)
+			rg_col = Color(0.96, 0.68, 0.28, 0.96)
 		else:
 			rg_txt = "RG RDY"
 		if is_dyn:
-			hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty + 13.0), rg_txt, 10, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 8.0)
+			hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty + 15.5), rg_txt, 11, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
 		else:
-			hud._txt_sh(Vector2(lrect.position.x + 2.0, ty + 13.0), rg_txt, 10, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 8.0)
+			hud._txt_sh(Vector2(lrect.position.x + 2.0, ty + 15.5), rg_txt, 11, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
 
 	# Right wing: Closing speed + compact Flip-and-Burn braking distance / cue.
 	if info.has_tgt:
 		var cls: float = info.closing
-		var cls_col := Color(pal.accent, 0.96)
+		var cls_col := Color(pal.accent, 0.98)
 		if info.flip_warn:
 			cls_col = Color(1.0, 0.68, 0.22, 1.0)
 		elif cls < -20.0:
-			cls_col = Color(0.72, 0.82, 0.90, 0.90)
+			cls_col = Color(0.72, 0.82, 0.90, 0.92)
 		var line1 := "CLS %+d m/s" % int(cls)
 		var line2 := ""
-		var l2_col := Color(0.82, 0.90, 0.96, 0.92)
+		var l2_col := Color(0.82, 0.90, 0.96, 0.94)
 		if cls > 25.0 and float(info.brake_dist) > 1.0:
 			var bd: float = info.brake_dist
 			var btxt := ("BRK %.1fkm" % (bd / 1000.0)) if bd >= 1000.0 else ("BRK %dm" % int(bd))
@@ -714,15 +714,15 @@ func _draw_reticle_wings(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg:
 				line2 = btxt
 		elif cls < -25.0:
 			line2 = "OPENING"
-			l2_col = Color(0.66, 0.76, 0.84, 0.84)
-		var rw := maxf(94.0, float(maxi(line1.length(), line2.length())) * 6.8 + 14.0)
-		var rrect := Rect2(rx, ty - 12.0, rw, 29.0)
+			l2_col = Color(0.66, 0.76, 0.84, 0.86)
+		var rw := maxf(108.0, float(maxi(line1.length(), line2.length())) * 7.6 + 16.0)
+		var rrect := Rect2(rx, ty - 14.0, rw, 34.0)
 		ci.draw_rect(rrect, bg_col)
 		ci.draw_rect(rrect, bd_col, false, 1.0)
-		ci.draw_line(Vector2(rrect.position.x + 1.0, rrect.position.y + 1.0), Vector2(rrect.position.x + 1.0, rrect.end.y - 1.0), acc_col, 2.0)
-		hud._txt_sh_raw(Vector2(rrect.position.x + 7.0, ty), line1, 11, cls_col)
+		ci.draw_line(Vector2(rrect.position.x + 1.0, rrect.position.y + 1.0), Vector2(rrect.position.x + 1.0, rrect.end.y - 1.0), acc_col, 2.2)
+		hud._txt_sh_raw(Vector2(rrect.position.x + 8.0, ty + 1.0), line1, 13, cls_col)
 		if line2 != "":
-			hud._txt_sh_raw(Vector2(rrect.position.x + 7.0, ty + 13.0), line2, 10, l2_col)
+			hud._txt_sh_raw(Vector2(rrect.position.x + 8.0, ty + 15.5), line2, 11, l2_col)
 
 
 ## Stacked high-contrast action pills beneath reticle: Free Look, Match-V status,
@@ -733,12 +733,12 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 	var battle: Node = hud.battle
 	if pl != battle.player or battle.player_autopilot:
 		return
-	var sub_y := p.y + 34.0
+	var sub_y := p.y + 38.0
 
 	# 0. Free-Look active pill when holding C.
 	if ctl.free_look:
 		_draw_sub_pill(hud, ci, p.x, sub_y, "FREE LOOK · [C]", pal.accent_hi, false)
-		sub_y += 19.0
+		sub_y += 23.0
 
 	# 1. Match-Velocity Status Pill when holding S or FlightAssist match active.
 	var match_st: String = str(fa.get(&"match_state")) if fa != null else "IDLE"
@@ -772,7 +772,7 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 			_:
 				m_txt = match_st
 		_draw_sub_pill(hud, ci, p.x, sub_y, m_txt, m_col, true)
-		sub_y += 19.0
+		sub_y += 23.0
 
 	# 2. Railgun Fire-Block / Arming Cue when player holds LMB (or FireControl armed).
 	var mouse_ok := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or ctl.test_mode
@@ -837,7 +837,7 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 					cue_col = Color(1.0, 0.88, 0.34, 0.98)
 		if not cue_txt.is_empty():
 			_draw_sub_pill(hud, ci, p.x, sub_y, cue_txt, cue_col, is_dyn)
-			sub_y += 19.0
+			sub_y += 23.0
 
 	# 3. Manual PDC arc indicator pill.
 	if pl.pdc_mode == Ship.PdcMode.MANUAL:
@@ -848,14 +848,14 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 
 
 func _draw_sub_pill(hud: Control, ci: CanvasItem, cx: float, y: float, text: String, col: Color, dynamic: bool) -> void:
-	var mw := maxf(88.0, float(text.length()) * 6.3 + 14.0)
-	var pr := Rect2(cx - mw * 0.5, y, mw, 16.0)
-	ci.draw_rect(pr, Color(0.015, 0.024, 0.038, 0.74))
-	ci.draw_rect(pr, Color(col, 0.72), false, 1.0)
+	var mw := maxf(104.0, float(text.length()) * 7.4 + 18.0)
+	var pr := Rect2(cx - mw * 0.5, y, mw, 20.0)
+	ci.draw_rect(pr, Color(0.015, 0.024, 0.038, 0.78))
+	ci.draw_rect(pr, Color(col, 0.78), false, 1.1)
 	if dynamic:
-		hud._txt_sh_raw(Vector2(pr.position.x, y + 12.0), text, 10, col, HORIZONTAL_ALIGNMENT_CENTER, mw)
+		hud._txt_sh_raw(Vector2(pr.position.x, y + 14.5), text, 12, col, HORIZONTAL_ALIGNMENT_CENTER, mw)
 	else:
-		hud._txt_sh(Vector2(pr.position.x, y + 12.0), text, 10, col, HORIZONTAL_ALIGNMENT_CENTER, mw)
+		hud._txt_sh(Vector2(pr.position.x, y + 14.5), text, 12, col, HORIZONTAL_ALIGNMENT_CENTER, mw)
 
 
 func _draw_dashed_line(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, width: float, dash: float, gap: float) -> void:

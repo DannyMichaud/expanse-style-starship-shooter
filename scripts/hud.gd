@@ -233,6 +233,19 @@ func show_end(title: String, summary: String) -> void:
 
 # --- Input ----------------------------------------------------------------------
 
+func _input(ev: InputEvent) -> void:
+	if dock == null or battle == null or get_tree().paused:
+		return
+	if ev is InputEventMouseMotion:
+		dock.set_hover_pos((ev as InputEventMouseMotion).position)
+		return
+	if ev is InputEventMouseButton:
+		var mb: InputEventMouseButton = ev
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
+			if dock.handle_click(self, mb.position):
+				get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("help"):
 		show_help = not show_help
@@ -723,19 +736,19 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			lw += _km2_w_13 if dist_km >= 10.0 else _km1_w_13
 			if sh.derelict:
 				lw += _derelict_w_13
-		# Keep labels on screen and clear of the center reticle charge ring & TOF pill.
-		var in_ret_zone := is_t and absf(px - half_scr.x) < 160.0 and absf(py - half_scr.y) < 90.0
-		var clear_r := maxf(r, 34.0) if (is_t and p.distance_squared_to(half_scr) < 4900.0) else r
-		var lx := clampf(px - r, 6.0, sx - maxf(lw, 224.0) - 6.0)
-		var ly_top := maxf(py - clear_r - 8.0, 22.0)
+		# Keep labels on screen and clear of the center reticle charge ring, wings & TOF pill.
+		var in_ret_zone := is_t and absf(px - half_scr.x) < 185.0 and absf(py - half_scr.y) < 105.0
+		var clear_r := maxf(r, 38.0) if (is_t and p.distance_squared_to(half_scr) < 5600.0) else r
+		var lx := clampf(px - r, 6.0, sx - maxf(lw, 248.0) - 6.0)
+		var ly_top := maxf(py - clear_r - 10.0, 24.0)
 		if in_ret_zone:
-			ly_top = maxf(minf(ly_top, half_scr.y - 62.0), 22.0)
-		var ly_bot := minf(py + clear_r + (22.0 if is_t else 15.0), sy - 6.0)
+			ly_top = maxf(minf(ly_top, half_scr.y - 76.0), 24.0)
+		var ly_bot := minf(py + clear_r + (24.0 if is_t else 16.0), sy - 6.0)
 		if in_ret_zone:
-			ly_bot = minf(maxf(ly_bot, half_scr.y + 46.0), sy - 6.0)
+			ly_bot = minf(maxf(ly_bot, half_scr.y + 62.0), sy - 6.0)
 		var lr := Rect2(lx, ly_bot - fs, lw, fs + 3)
 		if is_t:
-			lr = lr.merge(Rect2(lx, ly_top - 14.0, 224.0, 18.0))
+			lr = lr.merge(Rect2(lx, ly_top - 16.0, 248.0, 21.0))
 		if not _claim_rect(_label_rects, lr):
 			continue
 		labels_drawn += 1
@@ -769,15 +782,15 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			elif dist_m <= 55000.0:
 				band = "TORP"
 				bcol = Color(1.0, 0.78, 0.30)
-			var hdr_w := float(hdr.length()) * 7.2 + 8.0
-			var hr := Rect2(lx - 3.0, ly_top - 13.0, hdr_w + 38.0, 16.0)
-			_ci.draw_rect(hr, Color(0.015, 0.024, 0.038, 0.68))
-			_ci.draw_rect(hr, Color(col, 0.55), false, 1.0)
-			_txt_sh_raw(Vector2(lx, ly_top - 1.0), hdr, 12, col)
-			var br_tag := Rect2(lx + hdr_w, ly_top - 12.0, 32.0, 14.0)
-			_ci.draw_rect(br_tag, Color(bcol, 0.24))
-			_ci.draw_rect(br_tag, Color(bcol, 0.80), false, 1.0)
-			_txt(Vector2(br_tag.position.x, ly_top - 1.5), band, 9, bcol, HORIZONTAL_ALIGNMENT_CENTER, 32.0)
+			var hdr_w := float(hdr.length()) * 7.8 + 10.0
+			var hr := Rect2(lx - 4.0, ly_top - 15.0, hdr_w + 42.0, 19.0)
+			_ci.draw_rect(hr, Color(0.015, 0.024, 0.038, 0.74))
+			_ci.draw_rect(hr, Color(col, 0.60), false, 1.0)
+			_txt_sh_raw(Vector2(lx, ly_top - 1.0), hdr, 13, col)
+			var br_tag := Rect2(lx + hdr_w, ly_top - 13.5, 36.0, 16.0)
+			_ci.draw_rect(br_tag, Color(bcol, 0.26))
+			_ci.draw_rect(br_tag, Color(bcol, 0.85), false, 1.0)
+			_txt(Vector2(br_tag.position.x, ly_top - 1.5), band, 10, bcol, HORIZONTAL_ALIGNMENT_CENTER, 36.0)
 
 	if not _brk_0.is_empty():
 		_ci.draw_multiline(_brk_0, col0, 1.2)
@@ -966,34 +979,37 @@ func _draw_order_marker(cam: Camera3D, pl: Ship) -> void:
 
 
 func _draw_sys_stat(x: float, y: float, label: String, v: float) -> void:
-	var c: Color = STATE_COLORS[0] if v > 0.85 else (STATE_COLORS[1] if v > 0.6 else (STATE_COLORS[2] if v > 0.0 else STATE_COLORS[3]))
-	_txt(Vector2(x, y), "%s %d%%" % [label, int(v * 100.0)], 12, c)
+	var vc := clampf(v, 0.0, 1.0)
+	var c: Color = STATE_COLORS[0] if vc > 0.85 else (STATE_COLORS[1] if vc > 0.6 else (STATE_COLORS[2] if vc > 0.0 else STATE_COLORS[3]))
+	_txt(Vector2(x, y), "%s %d%%" % [label, int(round(vc * 100.0))], 12, c)
 
 
 func _draw_ship_panel(pl: Ship) -> void:
 	var ctl: PlayerController = battle.controller
-	var r := Rect2(16, size.y - 250, 340, 234)
+	var extra_rg := maxi(0, pl.railguns.size() - 1) * 19.0
+	var ph := 256.0 + extra_rg
+	var r := Rect2(16, size.y - 16.0 - ph, 340, ph)
 	_panel(r)
-	var x := r.position.x + 12
-	var y := r.position.y + 22
+	var x := r.position.x + 13
+	var y := r.position.y + 24
 	var fc: Color = _fac_colors[pl.faction_id]
-	_txt(Vector2(x, y), pl.ship_name.to_upper(), 17, fc)
-	_txt(Vector2(x, y + 16), pl.def.class_name, 12, DIM)
-	y += 40
+	_txt(Vector2(x, y), pl.ship_name.to_upper(), 19, fc)
+	_txt(Vector2(x, y + 18), pl.def.class_name, 13, DIM)
+	y += 44
 	var has_ref := pl.target != null and not pl.target.is_out()
 	var vrel := (pl.velocity - pl.target.velocity).length() if has_ref else pl.velocity.length()
-	_txt_raw(Vector2(x, y), "VEL %s  %d m/s" % ["REL TGT" if has_ref else "ABS", int(vrel)], 14)
-	y += 20
+	_txt_raw(Vector2(x, y), "VEL %s  %d m/s" % ["REL TGT" if has_ref else "ABS", int(vrel)], 15)
+	y += 22
 	var gc := Color(0.5, 0.9, 0.5)
 	if pl.g_load > 5.0:
 		gc = Color(1.0, 0.8, 0.3)
 	if pl.g_load > 9.0:
 		gc = Color(1.0, 0.35, 0.3)
-	_txt(Vector2(x, y), "ACCEL %.1f g" % pl.g_load, 14, gc)
-	CicTheme.draw_segmented_bar(_ci, Rect2(x + 110, y - 10, 100, 8), pl.g_load / maxf(pl.def.max_g, 0.1), 10, gc)
+	_txt(Vector2(x, y), "ACCEL %.1f g" % pl.g_load, 15, gc)
+	CicTheme.draw_segmented_bar(_ci, Rect2(x + 114, y - 11, 100, 10), pl.g_load / maxf(pl.def.max_g, 0.1), 10, gc)
 	if pl == battle.player:
-		_txt(Vector2(x + 220, y), "SET %.1f g" % ctl.throttle_g, 14, TEXT)
-	y += 20
+		_txt(Vector2(x + 222, y), "SET %.1f g" % ctl.throttle_g, 15, TEXT)
+	y += 22
 	_txt(Vector2(x, y), "JUICE %s" % ("ON" if pl.juice else "OFF"), 14, Color(0.5, 1.0, 0.8) if pl.juice else DIM)
 	var pdc_txt := "PDC FULL AUTO"
 	var pdc_col := TEXT
@@ -1016,16 +1032,16 @@ func _draw_ship_panel(pl: Ship) -> void:
 		Ship.PdcMode.MANUAL:
 			pdc_txt = "PDC MANUAL"
 			pdc_col = Color(0.35, 0.95, 1.0)
-	_txt(Vector2(x + 86, y), pdc_txt, 13, pdc_col)
+	_txt(Vector2(x + 88, y), _fit(pdc_txt, 174.0, 14), 14, pdc_col)
 	if pl == battle.player and battle.player_autopilot:
-		_txt(Vector2(x + 266, y), "AUTO", 13, Color(0.4, 0.9, 1.0))
-	y += 22
+		_txt(Vector2(x + 266, y), "AUTO", 14, Color(0.4, 0.9, 1.0))
+	y += 24
 	_draw_sys_stat(x, y, "DRV", pl.module_eff("drive") * pl.thrust_left if pl.mod.drive.functional() else 0.0)
 	_draw_sys_stat(x + 64.0, y, "PWR", pl.power())
 	_draw_sys_stat(x + 128.0, y, "RCS", (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) * 0.5)
 	_draw_sys_stat(x + 192.0, y, "SNS", pl.module_eff("sensors"))
 	_draw_sys_stat(x + 256.0, y, "ECM", pl.ecm_strength() / maxf(float(pl.def.get("ecm", 0.5)), 0.01))
-	y += 22
+	y += 24
 	for ri in pl.railguns.size():
 		var rg: Railgun = pl.railguns[ri]
 		var lab := "RAIL" if rg.kind == "keel" else "TUR%d" % (ri + 1)
@@ -1035,19 +1051,19 @@ func _draw_ship_panel(pl: Ship) -> void:
 		if rg.slew_locked() and func_ok:
 			st = "THRUST LOCK"
 		var c := Color(0.5, 0.85, 1.0) if rdy else (STATE_COLORS[3] if not func_ok else Color(0.9, 0.7, 0.3))
-		_txt(Vector2(x, y), lab, 13, c)
-		CicTheme.draw_segmented_bar(_ci, Rect2(x + 50, y - 9, 120, 8), rg.charge, 10, c)
-		_txt(Vector2(x + 180, y), st, 13, c)
-		y += 17
+		_txt(Vector2(x, y), lab, 14, c)
+		CicTheme.draw_segmented_bar(_ci, Rect2(x + 52, y - 10, 120, 10), rg.charge, 10, c)
+		_txt(Vector2(x + 182, y), st, 14, c)
+		y += 19
 	var pdc_ok := pl.functional_pdc_count()
 	var ammo := 0
 	for p in pl.pdcs:
 		ammo += p.ammo
-	_txt(Vector2(x, y), "TORPEDOES %d/%d   PDCs %d/%d  (%d rds)" % [pl.torpedoes_left, pl.torpedoes_max, pdc_ok, pl.pdcs.size(), ammo], 13, TEXT)
-	y += 20
-	_txt(Vector2(x, y), "COND", 13, TEXT)
+	_txt(Vector2(x, y), "TORPEDOES %d/%d   PDCs %d/%d (%d rds)" % [pl.torpedoes_left, pl.torpedoes_max, pdc_ok, pl.pdcs.size(), ammo], 14, TEXT)
+	y += 22
+	_txt(Vector2(x, y), "COND", 14, TEXT)
 	var hf := pl.condition()
-	CicTheme.draw_segmented_bar(_ci, Rect2(x + 50, y - 9, 260, 9), hf, 16, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
+	CicTheme.draw_segmented_bar(_ci, Rect2(x + 52, y - 10, 260, 11), hf, 16, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
 
 
 func _draw_crew_panel(pl: Ship) -> void:
@@ -1058,27 +1074,27 @@ func _draw_target_panel(pl: Ship) -> void:
 	var t := pl.target
 	if t == null or not t.alive:
 		return
-	var r := Rect2(size.x - 316, 270, 300, 166)
+	var r := Rect2(size.x - 340, 268, 324, 182)
 	_panel(r)
 	var col := _side_color(t.faction_id, pl)
-	var x := r.position.x + 12.0
-	var iw := 276.0
+	var x := r.position.x + 13.0
+	var iw := 298.0
 	var rel := t.position - pl.position
 	var d := rel.length()
 	var closing := -((t.velocity - pl.velocity).dot(rel) / maxf(d, 1.0))
 
 	# Header Row 1: Target Name + Distance.
-	_txt(Vector2(x, r.position.y + 18.0), _fit(t.ship_name.to_upper(), 202.0, 15), 15, col)
-	_txt_raw(Vector2(x, r.position.y + 18.0), "%.1f km" % (d * 0.001), 14, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	_txt(Vector2(x, r.position.y + 21.0), _fit(t.ship_name.to_upper(), 218.0, 17), 17, col)
+	_txt_raw(Vector2(x, r.position.y + 21.0), "%.1f km" % (d * 0.001), 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, iw)
 
 	# Header Row 2: Class + Closing Speed.
-	_txt(Vector2(x, r.position.y + 33.0), _fit(t.def.class_name, 162.0, 11), 11, DIM)
+	_txt(Vector2(x, r.position.y + 38.0), _fit(t.def.class_name, 178.0, 13), 13, DIM)
 	var cls_col := Color(1.0, 0.72, 0.30) if closing > 150.0 else (Color(0.65, 0.85, 1.0) if closing >= -20.0 else DIM)
-	_txt_raw(Vector2(x, r.position.y + 33.0), "CLS %+d m/s" % int(closing), 11, cls_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	_txt_raw(Vector2(x, r.position.y + 38.0), "CLS %+d m/s" % int(closing), 13, cls_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
 
 	# Condition Bar (segmented military bar).
 	var hf := t.condition()
-	CicTheme.draw_segmented_bar(_ci, Rect2(x, r.position.y + 39.0, iw, 5.0), hf, 16, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
+	CicTheme.draw_segmented_bar(_ci, Rect2(x, r.position.y + 45.0, iw, 7.0), hf, 16, STATE_COLORS[0] if hf > 0.6 else (STATE_COLORS[1] if hf > 0.3 else STATE_COLORS[3]))
 
 	# Compact Combat Intel Row: Active Weapons (RG / PDC) + Targeted Subsystem.
 	var rg_ok := 0
@@ -1090,7 +1106,7 @@ func _draw_target_panel(pl: Ship) -> void:
 	var pdc_tot := t.pdcs.size()
 	var wpn_txt := ("RG %d/%d · PDC %d/%d" % [rg_ok, rg_tot, pdc_ok, pdc_tot]) if rg_tot > 0 else ("PDC %d/%d · TRP %d" % [pdc_ok, pdc_tot, t.torpedoes_left])
 	var wpn_col := TEXT if (rg_ok > 0 or pdc_ok > 0) else STATE_COLORS[3]
-	_txt_raw(Vector2(x, r.position.y + 56.0), wpn_txt, 10, wpn_col)
+	_txt_raw(Vector2(x, r.position.y + 66.0), wpn_txt, 12, wpn_col)
 
 	var sub_txt := "AIM: AUTO"
 	var sub_col := DIM
@@ -1133,10 +1149,10 @@ func _draw_target_panel(pl: Ship) -> void:
 		else:
 			sub_txt = "AIM: %s OUT" % sub.to_upper()
 			sub_col = STATE_COLORS[3]
-	_txt_raw(Vector2(x, r.position.y + 56.0), sub_txt, 10, sub_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	_txt_raw(Vector2(x, r.position.y + 66.0), sub_txt, 12, sub_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
 
 	# Sensor-derived damage schematic with pulsing highlight on targeted subsystem or hull area.
-	_schematic(t, Rect2(x, r.position.y + 63.0, iw, 95.0), "side", pl.sensor_quality() > 0.5, target_mod, target_local)
+	_schematic(t, Rect2(x, r.position.y + 74.0, iw, 98.0), "side", pl.sensor_quality() > 0.5, target_mod, target_local)
 
 
 func _best_subsys_module(t: Ship, sub: String) -> ShipModule:
@@ -1282,10 +1298,10 @@ func _draw_radar(pl: Ship) -> void:
 	var rng := 60000.0
 	var rng_sq := rng * rng
 	var sc := R / rng
-	var rlbl := Rect2(ctr.x - R, ctr.y + R + 4.0, 84.0, 15.0)
-	_ci.draw_rect(rlbl, Color(pal.bg_deep, 0.80))
-	_ci.draw_rect(rlbl, Color(bd, 0.55), false, 1.0)
-	_txt_sh(Vector2(ctr.x - R + 5.0, ctr.y + R + 15.5), "RADAR 60 km", 11, pal.text)
+	var rlbl := Rect2(ctr.x - R, ctr.y + R + 4.0, 96.0, 18.0)
+	_ci.draw_rect(rlbl, Color(pal.bg_deep, 0.84))
+	_ci.draw_rect(rlbl, Color(bd, 0.60), false, 1.0)
+	_txt_sh(Vector2(ctr.x - R + 6.0, ctr.y + R + 17.0), "RADAR 60 km", 12, pal.text)
 
 	var vs_pos := pl.position
 	var b := pl.global_basis
@@ -1419,7 +1435,7 @@ func _draw_tactical(pl: Ship) -> void:
 	_ci.draw_rect(r.grow(-2.0), Color(pal.bg_deep, 0.96))
 	CicTheme.draw_cic_panel(_ci, r, pal, "TACTICAL // %s FLEET FRAME · GRID %d KM" % [pl.faction, int(grid_km)], pal.cyan)
 	CicTheme.draw_scanline_grid(_ci, Rect2(r.position.x + 2.0, r.position.y + 20.0, r.size.x - 4.0, r.size.y - 22.0), pal, 0.035)
-	_txt(Vector2(r.position.x + 14.0, r.position.y + 13.5), "[M] CLOSE", 10, DIM, HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 36.0)
+	_txt(Vector2(r.position.x + 14.0, r.position.y + 15.0), "[M] CLOSE", 11, DIM, HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 52.0)
 	var g := grid_km * 1000.0 * sc
 	var kmax := int(sz * 0.5 / g)
 	var k := -kmax
@@ -1576,11 +1592,14 @@ func _draw_tactical(pl: Ship) -> void:
 func _draw_log() -> void:
 	var now := _now()
 	var y := 300.0
+	if battle != null and battle.tutorial != null:
+		y = 92.0 if battle.tutorial.card_collapsed else 344.0
+	var max_y := size.y - 290.0
 	var shown := 0
 	for i in range(_log.size() - 1, -1, -1):
 		var e: Array = _log[i]
 		var age: float = now - e[2]
-		if age > 16.0 or shown >= 9:
+		if age > 16.0 or shown >= 9 or y > max_y:
 			break
 		var a := clampf(1.0 - (age - 12.0) * 0.25, 0.0, 1.0)
 		var c: Color = e[1]
@@ -1592,7 +1611,7 @@ func _draw_log() -> void:
 		else:
 			_txt_sh(Vector2(16.0, y), e[0], 13, Color(c, a))
 		_occupy(Rect2(16.0, y - 13.0, float(e[3]), 16.0))
-		y += 17.0
+		y += 18.0
 		shown += 1
 
 
@@ -1620,22 +1639,22 @@ func _draw_top(pl: Ship) -> void:
 			line += "  •  FLEET ORDER: " + ord
 		_top_line = line
 		_top_tl = TextLine.new()
-		_top_tl.add_string(line, font, 14)
+		_top_tl.add_string(line, font, 15)
 		_top_line_w = _top_tl.get_line_width()
 	# Dark backing strip keeps the line readable against the bright limb of Earth.
-	var strip := Rect2(cx - _top_line_w * 0.5 - 12.0, 5.0, _top_line_w + 24.0, 24.0)
+	var strip := Rect2(cx - _top_line_w * 0.5 - 14.0, 5.0, _top_line_w + 28.0, 27.0)
 	_occupy(strip)
-	_ci.draw_rect(strip, Color(0, 0, 0, 0.45))
-	if _top_tl != null and _top_line_w <= 800.0:
-		_top_tl.draw(_ci_rid, Vector2(cx - _top_line_w * 0.5, 22.0 - _top_tl.get_line_ascent()), TEXT)
+	_ci.draw_rect(strip, Color(0, 0, 0, 0.50))
+	if _top_tl != null and _top_line_w <= 840.0:
+		_top_tl.draw(_ci_rid, Vector2(cx - _top_line_w * 0.5, 24.0 - _top_tl.get_line_ascent()), TEXT)
 	else:
-		_txt(Vector2(cx - 400.0, 22.0), _top_line, 14, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 800.0)
+		_txt(Vector2(cx - 420.0, 24.0), _top_line, 15, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 840.0)
 	var now := _now()
 	if now - _flash_time < 2.5:
 		var fa := clampf(2.5 - (now - _flash_time), 0.0, 1.0)
-		var fw := minf(_str_width(_flash_text, 16) + 24.0, 620.0)
-		_ci.draw_rect(Rect2(cx - fw * 0.5, 53.0, fw, 24.0), Color(0.015, 0.024, 0.038, 0.68 * fa))
-		_txt_sh(Vector2(cx - 300.0, 70.0), _flash_text, 16, Color(0.65, 0.94, 1.0, fa), HORIZONTAL_ALIGNMENT_CENTER, 600.0)
+		var fw := minf(_str_width(_flash_text, 18) + 28.0, 720.0)
+		_ci.draw_rect(Rect2(cx - fw * 0.5, 56.0, fw, 28.0), Color(0.015, 0.024, 0.038, 0.74 * fa))
+		_txt_sh(Vector2(cx - 350.0, 76.0), _flash_text, 18, Color(0.65, 0.94, 1.0, fa), HORIZONTAL_ALIGNMENT_CENTER, 700.0)
 	var blink := int(now * 3.0) % 2 == 0
 	if pl.alive and pl.incoming > 0:
 		var tmin := pl.min_impact_eta()
@@ -1748,39 +1767,72 @@ func _append_dashed(buf: PackedVector2Array, a: Vector2, b: Vector2, dash: float
 
 func _draw_help() -> void:
 	var pal: Dictionary = HudTactical.palette(_cur_ship)
-	_ci.draw_rect(Rect2(Vector2.ZERO, size), Color(0.008, 0.014, 0.024, 0.62))
-	var key_w := 178.0
-	var w := clampf(size.x - 48.0, 720.0, 800.0)
-	var n_rows := 0
-	for sec in ControlsRef.SECTIONS:
-		n_rows += sec[1].size()
-	var n_secs := ControlsRef.SECTIONS.size()
-	var row_h := 19.0
-	var sec_h := 24.0
-	var sec_gap := 8.0
-	var h := 44.0 + float(n_secs) * sec_h + float(n_secs - 1) * sec_gap + float(n_rows) * row_h + 14.0
+	_ci.draw_rect(Rect2(Vector2.ZERO, size), Color(0.008, 0.014, 0.024, 0.72))
+	var two_col := size.x >= 1120.0
+	var w := clampf(size.x - 64.0, 960.0, 1360.0) if two_col else clampf(size.x - 40.0, 720.0, 880.0)
+	var row_h := 29.0
+	var sec_h := 28.0
+	var sec_gap := 14.0
+	var sections: Array = ControlsRef.SECTIONS
+	var h: float
+	if two_col:
+		var left_h := sec_h + float(sections[0][1].size()) * row_h
+		var right_h := 0.0
+		for si in range(1, sections.size()):
+			if si > 1:
+				right_h += sec_gap
+			right_h += sec_h + float(sections[si][1].size()) * row_h
+		h = 54.0 + maxf(left_h, right_h) + 38.0
+	else:
+		var tot_h := 0.0
+		for si in sections.size():
+			if si > 0:
+				tot_h += sec_gap
+			tot_h += sec_h + float(sections[si][1].size()) * row_h
+		h = 54.0 + tot_h + 38.0
 	var r := Rect2((size.x - w) * 0.5, (size.y - h) * 0.5, w, h)
 	_occupy(r)
-	_ci.draw_rect(r.grow(-2.0), Color(pal.bg_deep, 0.95))
+	_ci.draw_rect(r.grow(-2.0), Color(pal.bg_deep, 0.96))
 	CicTheme.draw_cic_panel(_ci, r, pal, "CIC FLIGHT & FIRE-CONTROL REFERENCE", pal.accent_hi)
-	CicTheme.draw_scanline_grid(_ci, Rect2(r.position.x + 2.0, r.position.y + 20.0, r.size.x - 4.0, r.size.y - 22.0), pal, 0.03)
-	_txt(Vector2(r.position.x + 20.0, r.position.y + 13.5), str(pal.os_tag) + "   [F1 CLOSE]", 10, DIM, HORIZONTAL_ALIGNMENT_RIGHT, w - 42.0)
+	CicTheme.draw_scanline_grid(_ci, Rect2(r.position.x + 2.0, r.position.y + 23.0, r.size.x - 4.0, r.size.y - 25.0), pal, 0.035)
+	_txt(Vector2(r.position.x + 20.0, r.position.y + 15.5), str(pal.os_tag) + "   [F1 CLOSE]", 11, DIM, HORIZONTAL_ALIGNMENT_RIGHT, w - 60.0)
 
-	var desc_w := w - 52.0 - key_w
-	var y := r.position.y + 42.0
-	for si in n_secs:
-		var sec: Array = ControlsRef.SECTIONS[si]
-		if si > 0:
-			y += sec_gap
-		_txt(Vector2(r.position.x + 20.0, y), sec[0], 13, pal.accent_hi)
-		_ci.draw_line(Vector2(r.position.x + 20.0, y + 4.0), Vector2(r.end.x - 20.0, y + 4.0), Color(pal.border, 0.45), 1.0)
-		y += sec_h
+	var pad_x := 22.0
+	var col_gap := 30.0
+	var col_w := ((w - pad_x * 2.0 - col_gap) * 0.5) if two_col else (w - pad_x * 2.0)
+	var key_w := 178.0
+	var desc_w := col_w - key_w - 10.0
+
+	var left_y := r.position.y + 48.0
+	var right_y := r.position.y + 48.0
+	if two_col:
+		var mid_x := r.position.x + pad_x + col_w + col_gap * 0.5
+		_ci.draw_line(Vector2(mid_x, r.position.y + 38.0), Vector2(mid_x, r.end.y - 42.0), Color(pal.border, 0.45), 1.0)
+
+	for si in sections.size():
+		var sec: Array = sections[si]
+		var on_right := two_col and si > 0
+		var cx := (r.position.x + pad_x + col_w + col_gap) if on_right else (r.position.x + pad_x)
+		var cy := right_y if on_right else left_y
+		if (on_right and si > 1) or (not two_col and si > 0):
+			cy += sec_gap
+		_txt(Vector2(cx, cy), _fit(String(sec[0]), col_w, 13), 13, pal.accent_hi)
+		_ci.draw_line(Vector2(cx, cy + 5.0), Vector2(cx + col_w, cy + 5.0), Color(pal.border, 0.52), 1.0)
+		cy += sec_h
 		for row in sec[1]:
-			var kr := Rect2(r.position.x + 24.0, y - 13.0, key_w - 14.0, 16.0)
-			_ci.draw_rect(Rect2(kr.position.x, kr.position.y + 1.4, kr.size.x, kr.size.y), Color(0.0, 0.0, 0.0, 0.55))
-			_ci.draw_rect(kr, Color(pal.bg_deep.r + 0.025, pal.bg_deep.g + 0.028, pal.bg_deep.b + 0.032, 0.92))
-			_ci.draw_line(Vector2(kr.position.x + 1.0, kr.position.y + 1.0), Vector2(kr.end.x - 1.0, kr.position.y + 1.0), Color(pal.accent, 0.35), 1.0)
-			_ci.draw_rect(kr, Color(pal.border, 0.65), false, 1.0)
-			_txt(Vector2(kr.position.x + 6.0, y), _fit(row[0], kr.size.x - 10.0, 12), 12, pal.accent_hi)
-			_txt(Vector2(r.position.x + 24.0 + key_w, y), _fit(row[1], desc_w, 13), 13, pal.text)
-			y += row_h
+			var kstr: String = String(row[0])
+			var dstr: String = String(row[1])
+			CicTheme.draw_keycap(_ci, font, Vector2(cx, cy - 16.0), kstr, false, pal, 11)
+			_txt(Vector2(cx + key_w, cy), _fit(dstr, desc_w, 14), 14, pal.text)
+			cy += row_h
+		if on_right:
+			right_y = cy
+		else:
+			left_y = cy
+
+	# Bottom footer bar with tutorial & close cues
+	var fy := r.end.y - 34.0
+	_ci.draw_line(Vector2(r.position.x + pad_x, fy), Vector2(r.end.x - pad_x, fy), Color(pal.border, 0.50), 1.0)
+	var foot_l := "TIP: Open [ESC] Pause Menu anytime to launch the 12-Lesson Interactive CIC Tutorial!"
+	_txt(Vector2(r.position.x + pad_x, fy + 21.0), foot_l, 13, pal.cyan)
+	_txt(Vector2(r.position.x + pad_x, fy + 21.0), "[F1] or [ESC] CLOSE", 13, pal.accent_hi, HORIZONTAL_ALIGNMENT_RIGHT, w - pad_x * 2.0)

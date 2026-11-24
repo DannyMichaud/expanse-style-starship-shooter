@@ -1436,6 +1436,8 @@ func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: S
 
 
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
+	if is_player and battle.tutorial != null and battle.tutorial.chapter_idx < 11:
+		amount = minf(amount, maxf(0.0, m.hp - m.max_hp * 0.45))
 	var was := m.state()
 	m.last_hit = battle.time
 	if m.take_damage(amount):
@@ -1446,6 +1448,8 @@ func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) ->
 
 
 func damage_crew(c: CrewMember, amount: float, source: Ship, report: Array, is_spall := false) -> void:
+	if is_player and battle.tutorial != null and battle.tutorial.chapter_idx < 11:
+		amount = minf(amount, maxf(0.0, c.hp - 50.0))
 	crew_sys.on_crew_hit(c, amount, source, report, is_spall)
 
 

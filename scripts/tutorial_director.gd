@@ -116,6 +116,8 @@ const HOLD_ACTIONS := [
 
 var battle: Node
 var demo_ai_active: bool = true
+var demo_paused: bool = false
+var card_collapsed: bool = false
 var chapter_idx: int = 0
 var chapter_t: float = 0.0
 var completed: bool = false
@@ -126,6 +128,15 @@ var _flags: Dictionary = {}                # per-chapter one-shot event flags
 var _aim_ref_dir: Vector3 = Vector3.BACK
 var _demo_wave_torps: Array[Torpedo] = []
 var _panel_font: Font
+# Interactive clickable tutorial card geometry & hover tracking.
+var _hover_pos := Vector2(-9999.0, -9999.0)
+var _card_rect := Rect2()
+var _btn_collapse := Rect2()
+var _btn_prev := Rect2()
+var _btn_pause := Rect2()
+var _btn_next := Rect2()
+var _btn_mode := Rect2()
+var _seg_rects: Array[Rect2] = []
 
 
 func setup(p_battle: Node) -> void:
@@ -146,13 +157,90 @@ func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
 
 
+func _input(ev: InputEvent) -> void:
+	if battle == null or get_tree().paused:
+		return
+	if ev is InputEventMouseMotion:
+		_hover_pos = (ev as InputEventMouseMotion).position
+		return
+	if ev is InputEventMouseButton:
+		var mb: InputEventMouseButton = ev
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
+			var mp: Vector2 = mb.position
+			if _handle_card_click(mp):
+				get_viewport().set_input_as_handled()
+				return
+	if not demo_ai_active:
+		_highlight_manual_key(ev)
+
+
+func _handle_card_click(mp: Vector2) -> bool:
+	if not _card_rect.has_point(mp):
+		return false
+	if _btn_collapse.has_point(mp):
+		card_collapsed = not card_collapsed
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -3.0, 1.05 if not card_collapsed else 0.92)
+		return true
+	if card_collapsed:
+		card_collapsed = false
+		if battle.sfx != null:
+			battle.sfx.play("ui_toggle", -3.0, 1.05)
+		return true
+	if _btn_prev.has_point(mp):
+		_enter_chapter((chapter_idx - 1 + CHAPTERS.size()) % CHAPTERS.size())
+		return true
+	if _btn_next.has_point(mp):
+		_enter_chapter((chapter_idx + 1) % CHAPTERS.size())
+		return true
+	if _btn_pause.has_point(mp):
+		_toggle_demo_pause()
+		return true
+	if _btn_mode.has_point(mp):
+		toggle_demo_ai()
+		return true
+	for i in _seg_rects.size():
+		if _seg_rects[i].has_point(mp):
+			_enter_chapter(i)
+			return true
+	return true   # consume stray clicks inside the card so they don't pass through
+
+
+func _highlight_manual_key(ev: InputEvent) -> void:
+	if not ev.is_pressed():
+		return
+	var map: Dictionary = {
+		"thrust": "W", "flip_burn": "S (HOLD)", "strafe_left": "A/D", "strafe_right": "A/D",
+		"strafe_up": "R/F", "strafe_down": "R/F", "roll_left": "Q/E", "roll_right": "Q/E",
+		"free_look": "C", "cam_in": "WHEEL", "cam_out": "WHEEL",
+		"throttle_preset_1": "1-4", "throttle_preset_2": "1-4", "throttle_preset_3": "1-4",
+		"throttle_preset_4": "4", "cruise_burn": "` / 5", "throttle_up": "SHIFT", "cut_throttle": "X",
+		"evasive_jink": "N", "juice": "J", "brace_crew": "B",
+		"cycle_target": "T", "nearest_target": "Y", "threat_target": "I", "aim_target": "MMB",
+		"cycle_subsystem": "U", "zoom": "RMB (HOLD)", "rail_mode": "L", "fire_railgun": "LMB (HOLD)",
+		"torpedo_salvo_size": "K", "launch_torpedo": "SPACE", "torpedo_salvo": "G",
+		"pdc_mode": "V", "pdc_vip": "H", "fire_pdc": "Z",
+		"tactical": "M", "toggle_xray": "TAB", "help": "F1",
+		"fleet_autopilot": "P", "observer_cam": "O",
+	}
+	for act in map:
+		if ev.is_action_pressed(act):
+			_pulse_key(String(map[act]), 0.9)
+			if act == "throttle_preset_4":
+				_pulse_key("1-4", 0.9)
+			return
+
+
 func _unhandled_input(ev: InputEvent) -> void:
 	if battle == null or get_tree().paused:
 		return
 	if ev is InputEventKey and ev.pressed and not ev.echo:
 		var kev: InputEventKey = ev
 		if kev.physical_keycode == KEY_F2:
-			_toggle_demo_ai()
+			toggle_demo_ai()
+			get_viewport().set_input_as_handled()
+		elif kev.physical_keycode == KEY_F3:
+			_toggle_demo_pause()
 			get_viewport().set_input_as_handled()
 		elif kev.physical_keycode == KEY_RIGHT or kev.physical_keycode == KEY_PAGEDOWN:
 			_enter_chapter((chapter_idx + 1) % CHAPTERS.size())
@@ -162,8 +250,33 @@ func _unhandled_input(ev: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
-func _toggle_demo_ai() -> void:
+func _toggle_demo_pause() -> void:
+	if not demo_ai_active:
+		toggle_demo_ai()
+		return
+	demo_paused = not demo_paused
+	if demo_paused:
+		_release_all_holds()
+		action_status = "DEMO PAUSED — read at your own pace or click [PLAY] / [TAKE CONTROL]"
+	else:
+		action_status = "DEMO RESUMED — continuing: %s" % String(CHAPTERS[chapter_idx].title)
+	if battle.sfx != null:
+		battle.sfx.play("ui_toggle", -2.5, 0.92 if demo_paused else 1.06)
+
+
+func restart_tutorial() -> void:
+	demo_paused = false
+	card_collapsed = false
+	if not demo_ai_active:
+		demo_ai_active = true
+		battle.controller.test_mode = true
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_enter_chapter(0)
+
+
+func toggle_demo_ai() -> void:
 	demo_ai_active = not demo_ai_active
+	demo_paused = false
 	_release_all_holds()
 	if battle.sfx != null:
 		battle.sfx.play("ui_toggle", -1.5, 1.08 if not demo_ai_active else 0.94)
@@ -226,7 +339,7 @@ func step(dt: float) -> void:
 	if battle == null or battle.player == null:
 		return
 	var pl: Ship = battle.player
-	if not demo_ai_active:
+	if not demo_ai_active or demo_paused:
 		return
 	if pl.is_out():
 		_release_all_holds()
@@ -757,65 +870,158 @@ func draw_hud(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	var dim_col: Color = pal["text_dim"]
 	var cyan_col: Color = pal["cyan"]
 	var good_col: Color = pal["good"]
+	var warn_col: Color = pal["warn"]
+	var bg_deep: Color = pal["bg_deep"]
+	var border_col: Color = pal["border"]
 
 	var ch: Dictionary = CHAPTERS[chapter_idx]
-	var w: float = minf(446.0, hud.size.x * 0.36)
-	var h: float = 218.0
+	var w: float = clampf(hud.size.x * 0.36, 480.0, 548.0)
+	var mode_tag := "PAUSED" if (demo_ai_active and demo_paused) else ("DEMO AI" if demo_ai_active else "MANUAL")
+	var status_col := warn_col if (demo_ai_active and demo_paused) else (cyan_col if demo_ai_active else good_col)
+	var header_txt := "CIC TRAINING // %s  [%02d/%02d]" % [mode_tag, chapter_idx + 1, CHAPTERS.size()]
+	var mouse_vis := Input.mouse_mode == Input.MOUSE_MODE_VISIBLE
+
+	if card_collapsed:
+		var cr := Rect2(16.0, 42.0, minf(w, 400.0), 34.0)
+		_card_rect = cr
+		_btn_collapse = Rect2(cr.end.x - 92.0, cr.position.y + 4.0, 86.0, 26.0)
+		_btn_prev = Rect2(); _btn_pause = Rect2(); _btn_next = Rect2(); _btn_mode = Rect2()
+		_seg_rects.clear()
+		hud._occupy(cr)
+		CicTheme.draw_cic_panel(ci, cr, pal, header_txt, status_col)
+		var exp_hov := mouse_vis and _btn_collapse.has_point(_hover_pos)
+		ci.draw_rect(_btn_collapse, Color(cyan_col, 0.30 if exp_hov else 0.16))
+		ci.draw_rect(_btn_collapse, Color(cyan_col, 0.90 if exp_hov else 0.60), false, 1.0)
+		hud._txt(Vector2(_btn_collapse.position.x, _btn_collapse.position.y + 17.5), "+ EXPAND", 11, Color.WHITE if exp_hov else cyan_col, HORIZONTAL_ALIGNMENT_CENTER, _btn_collapse.size.x)
+		return
+
+	var h: float = 282.0
 	var r := Rect2(16.0, 42.0, w, h)
+	_card_rect = r
 	hud._occupy(r)
 
-	var mode_tag := "DEMO AI" if demo_ai_active else "MANUAL"
-	var status_col := cyan_col if demo_ai_active else good_col
-	var header_txt := "CIC TRAINING // %s  [%02d/%02d]" % [mode_tag, chapter_idx + 1, CHAPTERS.size()]
 	CicTheme.draw_cic_panel(ci, r, pal, header_txt, status_col)
-	CicTheme.draw_scanline_grid(ci, Rect2(r.position.x + 2.0, r.position.y + 22.0, r.size.x - 4.0, r.size.y - 24.0), pal, 0.03)
+	CicTheme.draw_scanline_grid(ci, Rect2(r.position.x + 2.0, r.position.y + 23.0, r.size.x - 4.0, r.size.y - 25.0), pal, 0.03)
 
-	var x := r.position.x + 14.0
-	var y := r.position.y + 42.0
-	var inner_w := r.size.x - 28.0
+	# Collapse button in top-right of header bar (clear of CicTheme /// ticks)
+	_btn_collapse = Rect2(r.end.x - 48.0, r.position.y + 3.0, 22.0, 16.0)
+	var col_hov := mouse_vis and _btn_collapse.has_point(_hover_pos)
+	ci.draw_rect(_btn_collapse, Color(accent, 0.28 if col_hov else 0.10))
+	ci.draw_rect(_btn_collapse, Color(accent_hi if col_hov else border_col, 0.85), false, 1.0)
+	hud._txt(Vector2(_btn_collapse.position.x, _btn_collapse.position.y + 12.5), "−", 12, Color.WHITE if col_hov else dim_col, HORIZONTAL_ALIGNMENT_CENTER, _btn_collapse.size.x)
 
-	# Segmented tutorial progress bar (12 chapters) + smooth chapter timer bar.
-	var prog_r := Rect2(x, r.position.y + 26.0, inner_w, 5.0)
+	var x := r.position.x + 15.0
+	var inner_w := r.size.x - 30.0
 	var chap_frac := clampf(chapter_t / maxf(float(ch.duration), 0.1), 0.0, 1.0)
-	var total_frac := (float(chapter_idx) + (chap_frac if demo_ai_active else 1.0)) / float(CHAPTERS.size())
-	CicTheme.draw_segmented_bar(ci, prog_r, total_frac, CHAPTERS.size(), accent_hi if demo_ai_active else good_col)
 
-	# Chapter Title
-	y = r.position.y + 52.0
-	hud._txt(Vector2(x, y), String(ch.title), 15, accent_hi)
+	# Interactive clickable 12-chapter segmented progress bar (jump to any lesson!)
+	var n_ch := CHAPTERS.size()
+	if _seg_rects.size() != n_ch:
+		_seg_rects.resize(n_ch)
+	var seg_y := r.position.y + 30.0
+	var seg_h := 13.0
+	var seg_gap := 3.0
+	var seg_w := (inner_w - seg_gap * float(n_ch - 1)) / float(n_ch)
+	var hov_ch := -1
+	for i in n_ch:
+		var sr := Rect2(x + float(i) * (seg_w + seg_gap), seg_y, seg_w, seg_h)
+		_seg_rects[i] = sr
+		var is_hov := mouse_vis and sr.has_point(_hover_pos)
+		if is_hov:
+			hov_ch = i
+		var seg_bg := Color(bg_deep.r + 0.05, bg_deep.g + 0.06, bg_deep.b + 0.08, 0.90)
+		ci.draw_rect(sr, seg_bg)
+		if i < chapter_idx:
+			ci.draw_rect(sr, Color(status_col, 0.85))
+		elif i == chapter_idx:
+			var fw := sr.size.x * (chap_frac if demo_ai_active else 1.0)
+			if fw > 1.0:
+				ci.draw_rect(Rect2(sr.position.x, sr.position.y, fw, sr.size.y), accent_hi if demo_ai_active else good_col)
+			ci.draw_rect(sr, Color.WHITE, false, 1.3)
+		if is_hov:
+			ci.draw_rect(sr, Color(1.0, 1.0, 1.0, 0.35))
+			ci.draw_rect(sr, Color.WHITE, false, 1.4)
+		elif i != chapter_idx:
+			ci.draw_rect(sr, Color(border_col, 0.55), false, 1.0)
 
-	# Illuminated live keycap strip (active keys glow bright when Demo AI triggers them!)
-	y += 10.0
+	# Chapter Title (or hover preview of target lesson!)
+	var y := r.position.y + 66.0
+	if hov_ch >= 0 and hov_ch != chapter_idx:
+		var hch: Dictionary = CHAPTERS[hov_ch]
+		var jump_txt := "JUMP TO %02d · %s" % [hov_ch + 1, String(hch.title)]
+		hud._txt(Vector2(x, y), hud._fit(jump_txt, inner_w, 17), 17, Color.WHITE)
+	else:
+		hud._txt(Vector2(x, y), hud._fit(String(ch.title), inner_w, 18), 18, accent_hi)
+
+	# Illuminated physical keycap strip (glows for both Demo AI and human pilot!)
+	y += 12.0
 	var kx := x
 	var now := _now()
 	var keys: Array = ch.keys
 	for k in keys:
 		var ks: String = String(k)
 		var is_lit: bool = float(_active_keys.get(ks, 0.0)) > now
-		var kw: float = CicTheme.draw_keycap(ci, _panel_font, Vector2(kx, y), ks, is_lit, pal, 10)
-		kx += kw + 6.0
+		var kw: float = CicTheme.draw_keycap(ci, _panel_font, Vector2(kx, y), ks, is_lit, pal, 13)
+		kx += kw + 8.0
 
-	# Concise 2-line mechanic explanation
-	y += 38.0
-	hud._txt(Vector2(x, y), hud._fit(String(ch.desc1), inner_w, 12), 12, text_col)
-	y += 17.0
-	hud._txt(Vector2(x, y), hud._fit(String(ch.desc2), inner_w, 12), 12, Color(text_col, 0.86))
+	# Clear, high-contrast 2-line mechanic explanation
+	y += 45.0
+	hud._txt(Vector2(x, y), hud._fit(String(ch.desc1), inner_w, 14), 14, text_col)
+	y += 20.0
+	hud._txt(Vector2(x, y), hud._fit(String(ch.desc2), inner_w, 14), 14, Color(text_col, 0.88))
 
 	# Live Demo AI / Pilot telemetry strip
 	y += 14.0
-	var live_r := Rect2(x, y, inner_w, 26.0)
-	ci.draw_rect(live_r, Color(status_col.r * 0.14, status_col.g * 0.14, status_col.b * 0.14, 0.82))
-	ci.draw_rect(Rect2(live_r.position.x, live_r.position.y, 3.0, live_r.size.y), status_col)
-	ci.draw_rect(live_r, Color(status_col, 0.45), false, 1.0)
+	var live_r := Rect2(x, y, inner_w, 32.0)
+	ci.draw_rect(live_r, Color(status_col.r * 0.14, status_col.g * 0.14, status_col.b * 0.14, 0.86))
+	ci.draw_rect(Rect2(live_r.position.x, live_r.position.y, 3.5, live_r.size.y), status_col)
+	ci.draw_rect(live_r, Color(status_col, 0.55), false, 1.0)
 	var pulse := 0.65 + 0.35 * sin(now * 6.0)
-	ci.draw_circle(Vector2(live_r.position.x + 12.0, live_r.position.y + 13.0), 3.0, Color(status_col, pulse))
-	hud._txt_raw(Vector2(live_r.position.x + 22.0, live_r.position.y + 17.0), hud._fit(action_status, inner_w - 28.0, 11), 11, Color.WHITE if demo_ai_active else good_col)
+	ci.draw_circle(Vector2(live_r.position.x + 13.0, live_r.position.y + 16.0), 3.6, Color(status_col, pulse))
+	hud._txt_raw(Vector2(live_r.position.x + 25.0, live_r.position.y + 21.0), hud._fit(action_status, inner_w - 32.0, 13), 13, Color.WHITE if demo_ai_active else good_col)
 
 	# Chapter sub-progress hairline inside live strip
 	if demo_ai_active:
-		ci.draw_rect(Rect2(live_r.position.x + 3.0, live_r.end.y - 2.0, (live_r.size.x - 3.0) * chap_frac, 2.0), Color(accent, 0.75))
+		ci.draw_rect(Rect2(live_r.position.x + 3.5, live_r.end.y - 2.5, (live_r.size.x - 3.5) * chap_frac, 2.5), Color(accent_hi, 0.82))
 
-	# Interactive Watcher Controls footer
-	y = r.end.y - 11.0
-	var foot := "[←/→] PREV/NEXT   •   [F2] %s   •   [ESC] MENU" % ("TAKE CONTROL" if demo_ai_active else "DEMO AI")
-	hud._txt(Vector2(x, y), foot, 10, dim_col)
+	# Interactive Clickable Control Bar: [◂ PREV] [❚❚ PAUSE] [NEXT ▸] [▶ TAKE CONTROL F2]
+	var by := r.end.y - 44.0
+	var bh := 32.0
+	var bgap := 6.0
+	var w_prev := 74.0
+	var w_pause := 86.0
+	var w_next := 74.0
+	var w_mode := maxf(140.0, inner_w - w_prev - w_pause - w_next - bgap * 3.0)
+	var bx := x
+
+	_btn_prev = Rect2(bx, by, w_prev, bh)
+	bx += w_prev + bgap
+	_btn_pause = Rect2(bx, by, w_pause, bh)
+	bx += w_pause + bgap
+	_btn_next = Rect2(bx, by, w_next, bh)
+	bx += w_next + bgap
+	_btn_mode = Rect2(bx, by, w_mode, bh)
+
+	_draw_card_btn(hud, ci, _btn_prev, "◂ PREV", pal, border_col, false, mouse_vis and _btn_prev.has_point(_hover_pos))
+	var pause_lbl := "▶ PLAY" if demo_paused else "❚❚ PAUSE"
+	_draw_card_btn(hud, ci, _btn_pause, pause_lbl, pal, warn_col if demo_paused else border_col, demo_paused, mouse_vis and _btn_pause.has_point(_hover_pos))
+	_draw_card_btn(hud, ci, _btn_next, "NEXT ▸", pal, border_col, false, mouse_vis and _btn_next.has_point(_hover_pos))
+	var mode_lbl := "▶ TAKE CONTROL [F2]" if demo_ai_active else "◈ WATCH DEMO AI [F2]"
+	var mode_col := good_col if demo_ai_active else cyan_col
+	_draw_card_btn(hud, ci, _btn_mode, mode_lbl, pal, mode_col, true, mouse_vis and _btn_mode.has_point(_hover_pos))
+
+
+func _draw_card_btn(hud: Hud, ci: CanvasItem, r: Rect2, label: String, pal: Dictionary, col: Color, primary: bool, hovered: bool) -> void:
+	var bg_deep: Color = pal["bg_deep"]
+	ci.draw_rect(Rect2(r.position.x, r.position.y + 1.5, r.size.x, r.size.y), Color(0.0, 0.0, 0.0, 0.55))
+	var fill: Color
+	if primary:
+		fill = Color(col, 0.44 if hovered else 0.28)
+	else:
+		fill = Color(pal["accent"], 0.26) if hovered else Color(bg_deep.r + 0.035, bg_deep.g + 0.04, bg_deep.b + 0.05, 0.92)
+	ci.draw_rect(r, fill)
+	var edge: Color = col.lightened(0.25) if (primary or hovered) else col
+	ci.draw_line(Vector2(r.position.x + 1.0, r.position.y + 1.0), Vector2(r.end.x - 1.0, r.position.y + 1.0), Color(edge, 0.72 if (primary or hovered) else 0.35), 1.2)
+	ci.draw_rect(r, Color(edge, 0.96 if (primary or hovered) else 0.65), false, 1.3 if (primary or hovered) else 1.0)
+	var tc: Color = Color.WHITE if (primary or hovered) else pal["text"]
+	hud._txt(Vector2(r.position.x + 3.0, r.position.y + r.size.y * 0.5 + 4.5), hud._fit(label, r.size.x - 6.0, 12), 12, tc, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 6.0)
