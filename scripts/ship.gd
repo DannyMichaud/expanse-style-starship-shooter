@@ -71,6 +71,12 @@ var ctl_steer := false
 var ctl_face := Vector3.FORWARD   # desired world forward
 var ctl_up := Vector3.UP          # desired world up
 var juice := false
+# Multiplayer authoritative identity & squadron metadata (0/"" in single-player).
+var net_id: int = 0
+var net_remote: bool = false
+var owner_peer_id: int = 0
+var squadron_idx: int = 0
+var squadron_name: String = ""
 
 # --- Class stats
 var max_accel: float

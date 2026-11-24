@@ -172,6 +172,8 @@ static func _cell_hash(cx: int, cy: int, cz: int) -> int:
 func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 	_add(p, v, PDC_LIFE, KIND_PDC, shooter, PDC.PEN, PDC.DMG, torp)
 	stats.pdc_fired += 1
+	if battle != null and battle.net_sync != null and Net.is_server():
+		battle.net_sync.server_record_pdc_visual(p, v, shooter.velocity)
 
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
@@ -184,6 +186,54 @@ func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: floa
 	rail_age.append(0.0)
 	rail_uid.append(tid)
 	stats.rail_fired += 1
+	if battle != null and battle.net_sync != null and Net.is_server():
+		battle.net_sync.server_on_rail_fired(shooter, 0, p, v)
+
+
+## Client-side visual-only GPU tracer (zero collision or damage simulation).
+func spawn_visual_only(p: Vector3, v: Vector3, shooter_vel: Vector3, k: int, life: float) -> void:
+	var t_launch: float = battle.time
+	pos.append(p)
+	vel.append(v)
+	v_step.append(0.0)
+	t0.append(t_launch)
+	expire.append(t_launch + life)
+	kind.append(k)
+	fac.append(0)
+	pen.append(0.0)
+	dmg.append(0.0)
+	src.append(null)
+	aim.append(-1)
+	trail.append(-1)
+	slot.append(_tracers[k].open(Transform3D(Basis(v, v - shooter_vel, Vector3.ZERO), p), Color(t_launch, 1.0, 0.0, 0.0)))
+
+
+## Client-side tracer lifetime expiry without running any hit detection.
+func step_visual_only() -> void:
+	var n := pos.size()
+	if n == 0:
+		return
+	var now: float = battle.time
+	var alive_n := n
+	var i := 0
+	while i < alive_n:
+		if now >= expire[i]:
+			alive_n -= 1
+			_swap_slot(i, alive_n)
+		else:
+			i += 1
+	if alive_n != n:
+		_shrink_all(alive_n)
+
+
+## Clears all active rounds and releases all GPU tracer slots (round resets).
+func clear_all() -> void:
+	var n := pos.size()
+	for i in n:
+		if slot[i] >= 0:
+			_tracers[kind[i]].close(slot[i])
+	_shrink_all(0)
+	rail_pos.resize(0); rail_vel.resize(0); rail_fac.resize(0); rail_age.resize(0); rail_uid.resize(0)
 
 
 func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float, p_dmg: float, torp: Torpedo) -> void:

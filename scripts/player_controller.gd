@@ -59,10 +59,14 @@ func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
 ## The ship the camera and HUD readouts are on: the director's subject when
 ## observing, else your ship, else (once it is lost) a spectated survivor.
 func view_ship() -> Ship:
+	if battle.ships.is_empty():
+		return ship
 	if battle.observer:
 		if battle.director.subject != null:
 			return battle.director.subject
 		return ship if ship != null else battle.ships[0]
+	if ship == null:
+		return battle.ships[0]
 	if ship.alive:
 		return ship
 	if spectate == null or not spectate.alive:
@@ -130,16 +134,29 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if fire_control.handle_input(ev, self, ship, battle):
 		return
 	if ev.is_action_pressed("pdc_mode"):
-		_cycle_pdc_mode()
+		if Net.is_client():
+			Net.send_action_to_server("pdc_mode")
+		else:
+			_cycle_pdc_mode()
 	elif ev.is_action_pressed("pdc_vip"):
-		_command_pdc_vip()
+		if Net.is_client():
+			var ally_id := _crosshair_ally_net_id()
+			Net.send_action_to_server("pdc_vip", ally_id)
+		else:
+			_command_pdc_vip()
 	elif ev.is_action_pressed("juice"):
-		ship.juice = not ship.juice
-		if battle.sfx != null:
-			battle.sfx.play("ui_toggle", -2.0, 1.06 if ship.juice else 0.92)
-		battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
+		if Net.is_client():
+			Net.send_action_to_server("juice")
+		else:
+			ship.juice = not ship.juice
+			if battle.sfx != null:
+				battle.sfx.play("ui_toggle", -2.0, 1.06 if ship.juice else 0.92)
+			battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
 	elif ev.is_action_pressed("brace_crew"):
-		_toggle_brace()
+		if Net.is_client():
+			Net.send_action_to_server("brace_crew")
+		else:
+			_toggle_brace()
 	elif ev.is_action_pressed("fleet_autopilot"):
 		battle.player_autopilot = not battle.player_autopilot
 		if battle.sfx != null:
@@ -183,6 +200,11 @@ func control(dt: float) -> void:
 	var roll := Input.get_action_strength("roll_right") - Input.get_action_strength("roll_left")
 	if roll != 0.0:
 		aim_basis = (aim_basis * Basis(Vector3.FORWARD, roll * 0.9 * dt)).orthonormalized()
+	if Net.is_client():
+		# Thin client front-end: keep local throttle ramp responsive; server runs physics & weapons.
+		if ship.alive and not ship.derelict:
+			flight_assist._update_throttle_ramp(dt, self, ship, FlightAssist._ship_max_g(ship))
+		return
 	if not ship.alive or ship.derelict:
 		ship.pdc_manual_fire = false
 		flight_assist.reset()
@@ -222,6 +244,27 @@ func _cycle_pdc_mode() -> void:
 		Ship.PdcMode.MANUAL:
 			msg = "PDCs: MANUAL — aim with crosshair, fire with Z or LMB"
 	battle.hud.flash(msg)
+
+
+func _crosshair_ally_net_id() -> int:
+	if ship == null:
+		return 0
+	var aim := -aim_basis.z
+	var best_id := 0
+	var best_a := 0.16
+	var cam_p := camera.global_position if camera != null else ship.position
+	for s in battle.ships:
+		var sh: Ship = s
+		if sh == ship or sh.faction_id != ship.faction_id or sh.is_out():
+			continue
+		var rel := sh.position - cam_p
+		if rel.length_squared() < 1.0:
+			continue
+		var a := aim.angle_to(rel.normalized())
+		if a < best_a:
+			best_a = a
+			best_id = sh.net_id
+	return best_id
 
 
 func _command_pdc_vip() -> void:
@@ -434,6 +477,8 @@ func update_camera(dt: float) -> void:
 		battle.director.update_camera(camera, dt)
 		return
 	var vs := view_ship()
+	if vs == null:
+		return
 	if vs != _last_vs:
 		_last_vs = vs
 		_g_smooth = vs.g_load if vs != null else 0.0

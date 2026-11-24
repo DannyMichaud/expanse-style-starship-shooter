@@ -96,10 +96,19 @@ func _sync_faction() -> void:
 func _sync_tutorial_buttons() -> void:
 	if _pause_tut_btn == null:
 		return
+	if Net.is_multiplayer():
+		_pause_tut_btn.text = "▸  SQUADRON COMMAND ROSTER  [F4]"
+		_pause_tut_btn.visible = hud != null and hud.battle != null and hud.battle.net_sync != null and hud.battle.net_sync.is_fleet_mode()
+		if _pause_tut_restart_btn != null:
+			_pause_tut_restart_btn.text = "◂  RETURN ALL TO MP LOBBY"
+			_pause_tut_restart_btn.visible = Net.is_server()
+		return
 	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
+	_pause_tut_btn.visible = true
 	if tut != null:
 		_pause_tut_btn.text = "▶  TAKE MANUAL CONTROL  [F2]" if tut.demo_ai_active else "◈  RESUME DEMO AI  [F2]"
 		if _pause_tut_restart_btn != null:
+			_pause_tut_restart_btn.text = "↺  RESTART TUTORIAL (CH. 1)"
 			_pause_tut_restart_btn.visible = true
 	else:
 		_pause_tut_btn.text = "▶  INTERACTIVE CIC TUTORIAL"
@@ -244,6 +253,9 @@ func _build_pause_panel() -> void:
 	_pause_resume_btn = _button(vb, "▸  RESUME ENGAGEMENT", _resume)
 	_pause_tut_btn = _button(vb, "▶  INTERACTIVE CIC TUTORIAL", _on_pause_tutorial)
 	_pause_tut_restart_btn = _button(vb, "↺  RESTART TUTORIAL (CH. 1)", func():
+		if Net.is_multiplayer() and Net.is_server():
+			Net.return_all_to_lobby()
+			return
 		var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
 		if tut != null:
 			tut.restart_tutorial()
@@ -257,7 +269,10 @@ func _build_pause_panel() -> void:
 	_button(vb, "SYSTEM SETTINGS", func():
 		pause_panel.visible = false
 		settings_panel.visible = true)
-	_button(vb, "RETURN TO FLEET TERMINAL", func(): Game.return_to_menu())
+	_button(vb, "RETURN TO FLEET TERMINAL", func():
+		if Net.is_multiplayer():
+			Net.disconnect_net()
+		Game.return_to_menu())
 	_button(vb, "QUIT TO DESKTOP", func(): get_tree().quit())
 	_sync_tutorial_buttons()
 
@@ -267,6 +282,11 @@ func _build_pause_panel() -> void:
 
 
 func _on_pause_tutorial() -> void:
+	if Net.is_multiplayer():
+		_resume()
+		if hud != null and hud.mp_hud != null:
+			hud.mp_hud.toggle_squadrons(hud)
+		return
 	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
 	if tut != null:
 		get_tree().paused = false
@@ -337,10 +357,16 @@ func _build_end_panel() -> void:
 	vb.add_child(btn_row)
 
 	_end_primary_btn = Button.new()
-	_end_primary_btn.text = "▸  RETURN TO TERMINAL"
+	_end_primary_btn.text = "▸  RETURN TO LOBBY" if (Net.is_multiplayer() and Net.is_server()) else "▸  RETURN TO TERMINAL"
 	_end_primary_btn.custom_minimum_size = Vector2(240, 44)
 	_end_primary_btn.add_theme_font_size_override("font_size", 14)
-	_end_primary_btn.pressed.connect(func(): Game.return_to_menu())
+	_end_primary_btn.pressed.connect(func():
+		if Net.is_multiplayer():
+			if Net.is_server():
+				Net.return_all_to_lobby()
+				return
+			Net.disconnect_net()
+		Game.return_to_menu())
 	btn_row.add_child(_end_primary_btn)
 
 	var keep := Button.new()
@@ -378,11 +404,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 		hud.show_help = false   # back to the pause menu
 	elif settings_panel.visible:
 		_close_settings()
-	elif get_tree().paused:
+	elif pause_panel.visible or get_tree().paused:
 		_resume()
 	else:
 		_sync_faction()
-		get_tree().paused = true
+		if not Net.is_multiplayer():
+			get_tree().paused = true
 		pause_panel.visible = true
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	get_viewport().set_input_as_handled()

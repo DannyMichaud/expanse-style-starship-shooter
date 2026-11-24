@@ -72,6 +72,9 @@ func _ready() -> void:
 	if Game.autotest_restart_pending:
 		Game.autotest_restart_pending = false
 		Game.call_deferred("start_battle")
+	if Net.cli_menu_shot:
+		get_tree().call_deferred("change_scene_to_file", Net.MP_LOBBY_SCENE)
+		return
 	if Game.autotest_menu_shot:
 		_shot_timer = 2.5
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")
@@ -355,6 +358,17 @@ func _build_ui() -> void:
 	_tut_sub_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tv.add_child(_tut_sub_lbl)
 	lv.add_child(_tut_btn)
+
+	var mp_btn := Button.new()
+	mp_btn.text = "◈  MULTIPLAYER  ·  75v50 FLEET & SKIRMISH"
+	mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_btn.custom_minimum_size = Vector2(0, 44)
+	mp_btn.add_theme_font_size_override("font_size", 14)
+	mp_btn.tooltip_text = "Host or join a local authoritative multiplayer server: 75v50 Squadrons & Reserves or Player-Only Point-Buy First-to-X"
+	mp_btn.pressed.connect(func():
+		_sfx.play("ui_lock")
+		get_tree().change_scene_to_file(Net.MP_LOBBY_SCENE))
+	lv.add_child(mp_btn)
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)

@@ -59,6 +59,7 @@ var menus: HudMenus
 var _crew_ui: HudCrew
 var tactical: HudTactical
 var dock: HudDock
+var mp_hud: HudMp
 var _cur_ship: Ship = null
 var _last_player_kills := 0
 var _last_player_ship: Ship = null
@@ -143,6 +144,7 @@ func setup(p_battle: Node) -> void:
 	_overlay = _add_layer(_draw_overlay, &"frame.hud.overlay")
 	tactical = HudTactical.new()
 	dock = HudDock.new()
+	mp_hud = HudMp.new()
 	menus = HudMenus.new()
 	add_child(menus)
 	menus.setup(self)
@@ -234,15 +236,22 @@ func show_end(title: String, summary: String) -> void:
 # --- Input ----------------------------------------------------------------------
 
 func _input(ev: InputEvent) -> void:
-	if dock == null or battle == null or get_tree().paused:
+	if battle == null or get_tree().paused:
 		return
 	if ev is InputEventMouseMotion:
-		dock.set_hover_pos((ev as InputEventMouseMotion).position)
+		var mp: Vector2 = (ev as InputEventMouseMotion).position
+		if mp_hud != null:
+			mp_hud.set_hover_pos(mp)
+		if dock != null:
+			dock.set_hover_pos(mp)
 		return
 	if ev is InputEventMouseButton:
 		var mb: InputEventMouseButton = ev
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
-			if dock.handle_click(self, mb.position):
+			if mp_hud != null and mp_hud.handle_click(self, mb.position):
+				get_viewport().set_input_as_handled()
+				return
+			if dock != null and dock.handle_click(self, mb.position):
 				get_viewport().set_input_as_handled()
 
 
@@ -253,6 +262,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 		show_xray = not show_xray
 	elif ev.is_action_pressed("tactical"):
 		show_tactical = not show_tactical
+	elif ev.is_action_pressed("mp_squadrons") and mp_hud != null and Net.is_multiplayer():
+		mp_hud.toggle_squadrons(self)
+		get_viewport().set_input_as_handled()
 
 
 func damage_flash(amount: float, world_push_dir := Vector3.ZERO) -> void:
@@ -567,6 +579,8 @@ func _draw_overlay(pl: Ship) -> void:
 		_draw_help()
 	if battle.tutorial != null:
 		battle.tutorial.draw_hud(self, _ci, pl)
+	if mp_hud != null and Net.is_multiplayer():
+		mp_hud.draw_overlay(self, _ci, pl)
 
 
 ## Marker color for a ship of faction `fac` as seen from `pl`: friend/enemy
@@ -1495,6 +1509,8 @@ func _draw_tactical(pl: Ship) -> void:
 					_txt(Vector2(vp.x - 10.0, vp.y - vr - 3.0), "VIP", 9, Color(1.0, 0.86, 0.34, 0.95))
 	if not _tac_net_lines.is_empty():
 		_ci.draw_multiline(_tac_net_lines, Color(0.32, 0.90, 1.0, 0.34), 1.1)
+	if mp_hud != null and Net.is_multiplayer():
+		mp_hud.draw_tactical_beacons(self, _ci, r, ctr, sc, inv, ctr_w, pl_fac)
 	_txt(Vector2(r.position.x + 14.0, r.end.y - 10.0), "--- PDC DATALINK   ○ CMD   ○ VIP", 10, Color(0.50, 0.86, 0.96, 0.78))
 
 	for tier in [_tac_t0, _tac_t1, _tac_t2, _tac_t3]:

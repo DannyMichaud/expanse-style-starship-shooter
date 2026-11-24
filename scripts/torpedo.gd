@@ -140,6 +140,57 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	battle.effects.torpedo_launch_puff(pos, shooter.velocity, launch_dir)
 
 
+## Lightweight client-side visual torpedo (no guidance/damage simulation).
+func setup_visual_remote(p_battle: Node, p_uid: int, p_fac: int, pos: Vector3, vel: Vector3) -> void:
+	battle = p_battle
+	uid = p_uid
+	faction_id = p_fac
+	position = pos
+	prev_position = pos
+	sim_pos = pos
+	velocity = vel
+	if _body_mesh == null:
+		var cm := CapsuleMesh.new()
+		cm.radius = 0.55
+		cm.height = BODY_LENGTH
+		cm.radial_segments = 8
+		cm.rings = 2
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.25, 0.25, 0.27)
+		m.metallic = 0.7
+		cm.material = m
+		_body_mesh = cm
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.45
+		pm.bottom_radius = 2.4
+		pm.height = 1.0
+		pm.radial_segments = 8
+		pm.cap_top = false
+		pm.cap_bottom = false
+		_plume_mesh = pm
+		var sm := ShaderMaterial.new()
+		sm.shader = preload("res://shaders/plume.gdshader")
+		sm.set_shader_parameter("intensity", 1.6)
+		sm.set_shader_parameter("core_color", Color(1.0, 0.96, 0.8))
+		sm.set_shader_parameter("edge_color", Color(1.0, 0.72, 0.25))
+		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
+		sm.set_shader_parameter("tail_mix", 1.0)
+		sm.set_shader_parameter("pinch_strength", 0.22)
+		_plume_mat = sm
+	var body := MeshInstance3D.new()
+	body.mesh = _body_mesh
+	body.rotation.x = PI * 0.5
+	add_child(body)
+	_plume = MeshInstance3D.new()
+	_plume.mesh = _plume_mesh
+	_plume.material_override = _plume_mat
+	_plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, PLUME_LENGTH, 1)),
+		Vector3(0, 0, BODY_LENGTH * 0.5 + PLUME_LENGTH * 0.5))
+	add_child(_plume)
+	_plume.visible = true
+
+
 func step(dt: float) -> void:
 	if not alive:
 		return

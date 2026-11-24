@@ -69,6 +69,7 @@ var _render_lod: Script = null
 var _separated_time := 0.0
 var autotest: AutotestDriver = null   # test harness, only with --autotest
 var tutorial: TutorialDirector = null   # live Demo AI walkthrough, only when Game.tutorial
+var net_sync: NetBattleSync = null      # authoritative multiplayer sync, only when Net.is_multiplayer()
 # Hull-conducted audio state (RCS bursts, bulkhead groans, CIC pings, breach vents).
 var _audio_ship: Ship = null
 var _audio_prev_w := Vector3.ZERO
@@ -123,7 +124,15 @@ func _ready() -> void:
 	sfx.name = "Sfx"
 	add_child(sfx)
 	commanders = [FleetCommander.new(self, "MCRN"), FleetCommander.new(self, "UNN")]
-	_spawn_fleets()
+	if Net.is_multiplayer():
+		net_sync = NetBattleSync.new()
+		net_sync.name = "NetSync"
+		add_child(net_sync)
+		net_sync.setup(self)
+		if Net.is_server():
+			net_sync.server_spawn_fleets()
+	else:
+		_spawn_fleets()
 	camera = Camera3D.new()
 	camera.near = 0.5
 	camera.far = 400000.0
@@ -142,7 +151,7 @@ func _ready() -> void:
 	fill.basis = Basis(Vector3.UP, deg_to_rad(-20.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0))
 	camera.add_child(fill)
 	director = ObserverCamera.new(self)
-	observer = player == null
+	observer = (player == null) and not Net.is_client()
 	controller = PlayerController.new()
 	controller.name = "PlayerController"
 	add_child(controller)
@@ -166,12 +175,12 @@ func _ready() -> void:
 		autotest.name = "Autotest"
 		add_child(autotest)
 		autotest.setup(self)
-	elif not Game.tutorial:
+	elif not Game.tutorial and not Net.is_dedicated_server():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	var n := ships.size() / 2
 	if Game.tutorial:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
-	else:
+	elif not Net.is_multiplayer():
 		log_event("Battle stations. The MCRN fleet (%d ships) is burning for Earth; the UNN home fleet (%d ships) moves to intercept." % [n, n], 4, null)
 
 
@@ -368,6 +377,10 @@ func _process(_dt: float) -> void:
 
 
 func _physics_process(dt: float) -> void:
+	if net_sync != null and Net.is_client():
+		controller.control(dt)
+		net_sync.client_step(dt)
+		return
 	time += dt
 	var t0 := Prof.begin()
 	index.rebuild(ships, time)
@@ -377,10 +390,15 @@ func _physics_process(dt: float) -> void:
 	if tutorial != null:
 		tutorial.step(dt)
 	controller.control(dt)
+	if net_sync != null and Net.is_server():
+		net_sync.server_pre_ai_step(dt)
 	pt = Prof.end(&"cmd", pt)
 	_ai_list.clear()
 	for s in ships:
-		if s.is_player and not player_autopilot:
+		if net_sync != null and Net.is_server():
+			if net_sync.is_ship_human_controlled(s):
+				continue
+		elif s.is_player and not player_autopilot:
 			continue
 		if not s.is_out():
 			_ai_list.append(s)
@@ -471,7 +489,10 @@ func _physics_process(dt: float) -> void:
 	effects.step(dt)
 	pt = Prof.end(&"fx", pt)
 	_update_audio(dt)
-	_check_end()
+	if net_sync != null and Net.is_server():
+		net_sync.server_post_tick(dt)
+	else:
+		_check_end()
 	Prof.end(&"tick", t0)
 	if autotest:
 		autotest.tick()
@@ -761,11 +782,16 @@ func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
 		fac = ship.faction_id
 	if hud:
 		hud.add_log(text, severity, fac, ship != null and ship.is_player)
+	if net_sync != null and Net.is_server():
+		net_sync.server_on_log(text, severity, ship, fac)
 	if Game.autotest:
 		print("[%6.1f] %s" % [time, text])
 
 
 func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
+	if net_sync != null and Net.is_server():
+		var hnorm := (target.position - shooter.position).normalized() if (shooter != null and is_instance_valid(shooter)) else Vector3.UP
+		net_sync.server_on_kinetic_hit(target, shooter, report, is_rail, target.global_position, hnorm)
 	var bounced := report.has("Ricochet") or report.has("Non-penetration")
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
@@ -814,6 +840,8 @@ func _sev(t: String) -> int:
 
 
 func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
+	if net_sync != null and Net.is_server():
+		net_sync.server_on_torpedo_hit(t, target, report)
 	stats.torps_hit[t.faction_id] += 1
 	target.torp_hits_taken += 1
 	_mark_breach(target, 25.0)
@@ -844,6 +872,8 @@ func on_torpedo_spoofed(t: Torpedo) -> void:
 
 
 func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
+	if net_sync != null and Net.is_server():
+		net_sync.server_on_ship_destroyed(s, source, kind)
 	var by := " by %s" % source.ship_name if source != null else ""
 	if kind == "reactor":
 		effects.explosion(s.global_position, s.length * 1.4, Color(1.0, 0.95, 0.85), true, 3.0)

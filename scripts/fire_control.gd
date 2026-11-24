@@ -198,10 +198,16 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 		cycle_salvo_size(ship, hud)
 		return true
 	if InputMap.has_action("launch_torpedo") and ev.is_action_pressed("launch_torpedo"):
-		launch_single(ship, hud)
+		if Net.is_client():
+			Net.send_action_to_server("launch_torpedo")
+		else:
+			launch_single(ship, hud)
 		return true
 	if InputMap.has_action("torpedo_salvo") and ev.is_action_pressed("torpedo_salvo"):
-		launch_salvo(ship, hud)
+		if Net.is_client():
+			Net.send_action_to_server("torpedo_salvo")
+		else:
+			launch_salvo(ship, hud)
 		return true
 	if InputMap.has_action("threat_target") and ev.is_action_pressed("threat_target"):
 		lock_highest_threat(ship, battle, hud)
