@@ -199,6 +199,48 @@ func _process(dt: float) -> void:
 		RenderLod.update(battle, dt)
 
 
+func clear_all() -> void:
+	for it in _items:
+		var n: Node = it[0] if (it is Array and not it.is_empty()) else null
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+	_items.clear()
+	_rail_trails.clear()
+	_rail_flashes.clear()
+	_arc_guns.clear()
+	_hit_arcs.clear()
+	_pdc_heat.clear()
+	for k in _breach_fx:
+		var bf: Dictionary = _breach_fx[k]
+		var g: Node = bf.get("glow")
+		if g != null and is_instance_valid(g):
+			g.queue_free()
+	_breach_fx.clear()
+	for v in _vents:
+		var vn: Node = v[0]
+		if vn != null and is_instance_valid(vn):
+			vn.queue_free()
+	_vents.clear()
+	for k in _scars:
+		var mmi: Node = (_scars[k] as Dictionary).get("mmi")
+		if mmi != null and is_instance_valid(mmi):
+			mmi.queue_free()
+	_scars.clear()
+	_hot_scars.clear()
+	for fr in _fragments:
+		if fr != null and is_instance_valid(fr):
+			fr.queue_free()
+	_fragments.clear()
+	_light_reqs.clear()
+	_light_scored.clear()
+	for l in _light_pool:
+		if l != null and is_instance_valid(l):
+			l.visible = false
+	if _trail_mesh != null:
+		_trail_mesh.clear_surfaces()
+		_trail_open = false
+
+
 func _exit_tree() -> void:
 	RenderLod.cleanup()
 	_items.clear()

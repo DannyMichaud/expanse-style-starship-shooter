@@ -59,11 +59,20 @@ var cli_test_kill_wave := -1.0  # test hook (server): destroy 5 UNN AI ships at 
 var cli_test_force_round := -1.0 # test hook (server): destroy UNN ships at t each round to verify First-to-X
 var cli_round_wait := 5.5       # seconds between rounds (overridable for fast automated tests)
 var cli_hud_shot_at := -1.0     # capture live MP battle HUD + F4 squadron roster screenshot at battle time t
+var cli_host_play := false      # host as listen-server player (peer 1 flies a ship!) instead of dedicated
+var cli_late_join_delay := 0.0  # client waits N seconds before connecting (tests live mid-battle late join)
+var cli_test_adversarial := false # client sends malformed inputs & illegal takeovers to verify server rejects them
+var cli_kill_peer_at := -1.0    # server destroys a connected client's ship at t to test death->F4 takeover recovery
+var cli_return_lobby_at := -1.0 # server returns all players to lobby at t (tests full Match1->Lobby->Match2 cycle)
+var cli_slot_race := 0          # client tries to claim this exact lobby slot_id on join (tests contention race)
+var _return_lobby_done := false
 
 var _ping_timer: float = 0.0
 var _peer_ping_sent: Dictionary = {}      # seq -> ticks_msec
 var _ping_seq: int = 0
 var _auto_start_cd: float = -1.0
+var _connect_elapsed: float = 0.0
+const CONNECT_TIMEOUT_SEC := 7.0
 
 
 func _ready() -> void:
@@ -136,16 +145,29 @@ func _parse_net_args() -> void:
 			cli_round_wait = maxf(0.5, float(a.substr(16)))
 		elif a.begins_with("--mp-hud-shot="):
 			cli_hud_shot_at = float(a.substr(14))
+		elif a == "--mp-host-play":
+			cli_host_play = true
+		elif a.begins_with("--mp-late-join-delay="):
+			cli_late_join_delay = maxf(0.0, float(a.substr(21)))
+		elif a == "--mp-test-adversarial":
+			cli_test_adversarial = true
+		elif a.begins_with("--mp-kill-peer-at="):
+			cli_kill_peer_at = float(a.substr(18))
+		elif a.begins_with("--mp-return-lobby-at="):
+			cli_return_lobby_at = float(a.substr(21))
+		elif a.begins_with("--mp-slot-race="):
+			cli_slot_race = int(a.substr(15))
 	squadron_slots = MpConfig.build_fleet_roster(lobby_cfg)
 
 
 func _boot_cli_server() -> void:
-	var err := host_server(host_port, local_name, true)
+	var err := host_server(host_port, local_name, not cli_host_play)
 	if err != OK:
 		printerr("[net] failed to start dedicated server on port %d: %s" % [host_port, error_string(err)])
 		get_tree().quit(1)
 		return
-	print("[net] dedicated server listening on UDP port %d (mode=%s, first_to=%d, budget=%d)" % [
+	print("[net] %s server listening on UDP port %d (mode=%s, first_to=%d, budget=%d)" % [
+		"listen" if cli_host_play else "dedicated",
 		host_port,
 		"PLAYER_ONLY" if int(lobby_cfg.mode) == MpConfig.Mode.PLAYER_ONLY else "FLEET_75v50",
 		int(lobby_cfg.first_to),
@@ -156,6 +178,11 @@ func _boot_cli_server() -> void:
 
 
 func _boot_cli_client() -> void:
+	if cli_late_join_delay > 0.0:
+		var delay := cli_late_join_delay
+		cli_late_join_delay = 0.0
+		get_tree().create_timer(delay).timeout.connect(_boot_cli_client)
+		return
 	var host := cli_connect
 	var port := host_port
 	if host.contains(":"):
@@ -186,7 +213,7 @@ func is_client() -> bool:
 
 
 func is_dedicated_server() -> bool:
-	return role == Role.SERVER and (cli_server or DisplayServer.get_name() == "headless")
+	return role == Role.SERVER and not cli_host_play and (cli_server or DisplayServer.get_name() == "headless")
 
 
 func local_player_info() -> Dictionary:
@@ -204,18 +231,27 @@ func _process(dt: float) -> void:
 				kept.append(item)
 		_delayed_pkts = kept
 
-	if role == Role.CLIENT and multiplayer.has_multiplayer_peer() and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
-		_ping_timer -= dt
-		if _ping_timer <= 0.0:
-			_ping_timer = 1.0
-			_ping_seq += 1
-			_peer_ping_sent[_ping_seq] = Time.get_ticks_msec()
-			if _peer_ping_sent.size() > 32:
-				_peer_ping_sent.clear()
-			var pseq := _ping_seq
-			send_with_sim(func():
-				if role == Role.CLIENT and multiplayer.has_multiplayer_peer():
-					_rpc_ping.rpc_id(1, pseq), false)
+	if role == Role.CLIENT and multiplayer.has_multiplayer_peer():
+		var cstat := multiplayer.multiplayer_peer.get_connection_status()
+		if cstat == MultiplayerPeer.CONNECTION_CONNECTING:
+			_connect_elapsed += dt
+			if _connect_elapsed >= CONNECT_TIMEOUT_SEC:
+				_connect_elapsed = 0.0
+				_on_connection_failed()
+				return
+		elif cstat == MultiplayerPeer.CONNECTION_CONNECTED:
+			_connect_elapsed = 0.0
+			_ping_timer -= dt
+			if _ping_timer <= 0.0:
+				_ping_timer = 1.0
+				_ping_seq += 1
+				_peer_ping_sent[_ping_seq] = Time.get_ticks_msec()
+				if _peer_ping_sent.size() > 32:
+					_peer_ping_sent.clear()
+				var pseq := _ping_seq
+				send_with_sim(func():
+					if role == Role.CLIENT and multiplayer.has_multiplayer_peer():
+						_rpc_ping.rpc_id(1, pseq), false)
 
 	if role == Role.SERVER and match_phase == MatchPhase.LOBBY and cli_auto_start > 0:
 		var human_n := _human_player_count()
@@ -307,6 +343,10 @@ func join_server(ip: String, port: int = MpConfig.DEFAULT_PORT, callsign := "Pil
 	multiplayer.multiplayer_peer = peer
 	role = Role.CLIENT
 	match_phase = MatchPhase.LOBBY
+	_connect_elapsed = 0.0
+	var srv_pp := peer.get_peer(1)
+	if srv_pp != null:
+		srv_pp.set_timeout(16, 4000, 8000)
 	players.clear()
 	chat_history.clear()
 	connection_changed.emit(false, "Connecting to %s:%d..." % [host_address, port])
@@ -333,6 +373,11 @@ func _on_peer_connected(id: int) -> void:
 	if role != Role.SERVER:
 		return
 	print("[net] peer %d connected" % id)
+	var ep := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if ep != null:
+		var pp := ep.get_peer(id)
+		if pp != null:
+			pp.set_timeout(16, 4000, 8000)
 	# Player will send _rpc_hello with their callsign; register a placeholder immediately.
 	if not players.has(id):
 		_register_player_server(id, "Pilot-%d" % id, false)
@@ -357,22 +402,42 @@ func _on_peer_disconnected(id: int) -> void:
 
 func _on_connected_to_server() -> void:
 	local_peer_id = multiplayer.get_unique_id()
+	_connect_elapsed = 0.0
+	var ep := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if ep != null:
+		var pp := ep.get_peer(1)
+		if pp != null:
+			pp.set_timeout(16, 4000, 8000)
 	print("[net] connected to server as peer %d" % local_peer_id)
 	connection_changed.emit(true, "Connected to %s:%d" % [host_address, host_port])
 	_rpc_hello.rpc_id(1, local_name, cli_team, cli_ship, cli_auto_ready)
+	if cli_slot_race > 0:
+		request_claim_slot(cli_slot_race)
 
 
 func _on_connection_failed() -> void:
 	print("[net] connection failed to %s:%d" % [host_address, host_port])
 	disconnect_net()
 	connection_changed.emit(false, "Connection failed")
+	if cli_test_seconds > 0.0:
+		if cli_log_path != "":
+			var f := FileAccess.open(cli_log_path, FileAccess.WRITE)
+			if f != null:
+				f.store_string(JSON.stringify({"event": "connection_failed", "name": local_name}))
+				f.close()
+		get_tree().quit(0)
 
 
 func _on_server_disconnected() -> void:
 	print("[net] server disconnected")
 	var was_in_battle := match_phase != MatchPhase.LOBBY
+	if cli_test_seconds > 0.0 and active_sync != null and active_sync.has_method(&"_write_mp_log"):
+		active_sync.call(&"_write_mp_log", "server_disconnected")
 	disconnect_net()
 	connection_changed.emit(false, "Disconnected from server")
+	if cli_test_seconds > 0.0:
+		get_tree().quit(0)
+		return
 	if was_in_battle:
 		Game.return_to_menu()
 
@@ -810,6 +875,8 @@ func _rpc_enter_battle(cfg: Dictionary, p_players: Dictionary, p_slots: Array, r
 func _rpc_return_lobby() -> void:
 	if role == Role.CLIENT:
 		_return_lobby_local()
+		if cli_auto_ready:
+			request_set_ready(true)
 
 
 @rpc("any_peer", "call_remote", "unreliable")

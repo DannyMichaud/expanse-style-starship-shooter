@@ -427,12 +427,12 @@ func _physics_process(dt: float) -> void:
 		WorkerThreadPool.wait_for_group_task_completion(body_gid)
 		for s in ships:
 			s.transform = Transform3D(s.sim_basis, s.sim_pos)
-			if s.alive and not s.is_player:
+			if s.alive and not s.is_player and s.owner_peer_id == 0:
 				_wpn_list.append(s)
 	else:
 		for s in ships:
 			s.step_body(dt)
-			if s.alive and not s.is_player:
+			if s.alive and not s.is_player and s.owner_peer_id == 0:
 				_wpn_list.append(s)
 	t_sh = Prof.end(&"sh.body", t_sh)
 	_snapshot_weapons_state()
@@ -442,12 +442,13 @@ func _physics_process(dt: float) -> void:
 		_wpn_dt = dt
 		_wpn_chunks = mini(PARALLEL_CHUNKS, wpn_n)
 		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, -1, true, "ShipWeapons")
-		if player != null and player.alive:
-			player.step_weapons_parallel(dt, false)
+		for s in ships:
+			if s.alive and (s.is_player or s.owner_peer_id > 0):
+				s.step_weapons_parallel(dt, false)
 		WorkerThreadPool.wait_for_group_task_completion(wpn_gid)
 		t_sh = Prof.end(&"sh.wpn_par", t_sh)
 		for s in ships:
-			s.commit_weapons_and_visuals(dt, not s.is_player)
+			s.commit_weapons_and_visuals(dt, not s.is_player and s.owner_peer_id == 0)
 		Prof.end(&"sh.commit", t_sh)
 	else:
 		for s in ships:

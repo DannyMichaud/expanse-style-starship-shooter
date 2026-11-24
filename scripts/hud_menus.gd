@@ -316,9 +316,15 @@ func _build_settings_panel() -> void:
 			String(_pal["os_tag"]), "LIVE PARAMS", _pal["good"]))
 
 
+func is_any_open() -> bool:
+	return (pause_panel != null and pause_panel.visible) \
+		or (settings_panel != null and settings_panel.visible) \
+		or (end_panel != null and end_panel.visible)
+
+
 func _close_settings() -> void:
 	settings_panel.visible = false
-	pause_panel.visible = get_tree().paused
+	pause_panel.visible = get_tree().paused or Net.is_multiplayer()
 
 
 func _build_end_panel() -> void:

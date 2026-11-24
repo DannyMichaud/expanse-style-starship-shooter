@@ -56,6 +56,8 @@ func _ready() -> void:
 	Net.lobby_updated.connect(_refresh_ui)
 	Net.connection_changed.connect(_on_conn_changed)
 	Net.chat_received.connect(_on_chat_received)
+	for entry in Net.chat_history:
+		_on_chat_received(String(entry.get("sender", "")), int(entry.get("fac", -1)), String(entry.get("text", "")))
 	if Net.cli_menu_shot:
 		if not Net.is_multiplayer():
 			Net.host_server(Net.host_port, "Cmdr. Holden", false)
@@ -447,7 +449,9 @@ func _on_chat_submit(txt: String) -> void:
 
 func _on_chat_received(sender: String, fac: int, text: String) -> void:
 	var col := "#88d8ff" if fac == 1 else ("#ff9452" if fac == 0 else "#a8c0d4")
-	_chat_log.append_text("[color=%s][b]%s:[/b][/color] %s\n" % [col, sender, text])
+	var safe_sender := sender.replace("[", "[lb]")
+	var safe_text := text.replace("[", "[lb]")
+	_chat_log.append_text("[color=%s][b]%s:[/b][/color] %s\n" % [col, safe_sender, safe_text])
 
 
 func _go_back() -> void:

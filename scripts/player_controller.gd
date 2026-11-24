@@ -69,11 +69,11 @@ func view_ship() -> Ship:
 		return battle.ships[0]
 	if ship.alive:
 		return ship
-	if spectate == null or not spectate.alive:
+	if spectate == null or not is_instance_valid(spectate) or not spectate.alive:
 		spectate = null
 		# Prefer a surviving friendly, then anything still flying.
 		for s in battle.ships:
-			if s.alive and s != ship and (spectate == null or (s.faction_id == ship.faction_id and spectate.faction_id != ship.faction_id)):
+			if is_instance_valid(s) and s.alive and s != ship and (spectate == null or (s.faction_id == ship.faction_id and spectate.faction_id != ship.faction_id)):
 				spectate = s
 	return spectate if spectate != null else ship
 
@@ -120,7 +120,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 		var dy: float = ev.relative.y * (-1.0 if Settings.invert_y else 1.0)
 		aim_basis = (aim_basis * Basis(Vector3.UP, -ev.relative.x * sens) * Basis(Vector3.RIGHT, -dy * sens)).orthonormalized()
 		return
-	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended and not test_mode:
+	var ui_blocking: bool = battle.hud != null and (
+		battle.hud.show_help or battle.hud.show_tactical
+		or (battle.hud.mp_hud != null and battle.hud.mp_hud.show_squadrons)
+		or (battle.hud.menus != null and battle.hud.menus.is_any_open())
+	)
+	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended and not test_mode and not ui_blocking:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
 	if flight_assist.handle_input(ev, self, ship, battle.hud):

@@ -50,8 +50,11 @@ var _round_over_timer: float = -1.0
 var _round_winner: int = -1
 
 # Client state: snapshot interpolation buffer & clock estimation.
+var _sync_epoch: int = 0                  # monotonic battle/round generation (rejects stale UDP packets!)
 var _snap_buf: Array[Dictionary] = []
 var _pending_snaps: Dictionary = {}       # seq (int) -> partial chunk reassembly dict
+var _last_ship_states: Dictionary = {}    # net_id -> latest ship state array (fallback on chunk loss)
+var _last_torp_states: Dictionary = {}    # uid -> latest torp state array
 var _render_time: float = 0.0
 var _has_clock: bool = false
 var _last_snap_recv_ms: int = 0
@@ -62,6 +65,8 @@ var _input_seq: int = 0
 var _ack_input_seq: int = 0
 var _local_ship_net_id: int = 0
 var _snaps_received: int = 0
+var _partial_snaps_committed: int = 0
+var _stale_epoch_dropped: int = 0
 var _details_received: int = 0
 var _events_received: int = 0
 var _pdc_batches_received: int = 0
@@ -74,13 +79,18 @@ var _server_match_state: String = "IDLE"
 var _server_match_dv: float = 0.0
 var _server_match_eta: float = 0.0
 
-# Automated multiplayer verification timers.
+# Automated multiplayer verification timers & scripted input overrides.
 var _mp_test_elapsed: float = 0.0
 var _mp_takeover_done: bool = false
 var _mp_disc_done: bool = false
 var _mp_kill_wave_done: bool = false
+var _mp_kill_peer_done: bool = false
 var _mp_forced_round: int = 0
 var _mp_hud_shot_stage: int = 0
+var _mp_test_fire_rail: bool = false
+var _mp_test_flip: bool = false
+var _mp_test_actions_stage: int = 0
+var _mp_adv_done: bool = false
 var _mp_log_accum: float = 0.0
 var _mp_log_rows: Array[Dictionary] = []
 
@@ -121,6 +131,9 @@ func round_banner_text() -> String:
 # --- Server: Authoritative Fleet Spawning & Reserves -------------------------
 
 func server_spawn_fleets() -> void:
+	_sync_epoch = (_sync_epoch + 1) & 0xFFFF
+	if _sync_epoch == 0:
+		_sync_epoch = 1
 	_ships_by_id.clear()
 	pilots.clear()
 	peer_ships.clear()
@@ -319,6 +332,7 @@ func on_client_battle_ready(peer_id: int) -> void:
 		roster.append(_ship_spawn_dict(s))
 	var my_ship: Ship = peer_ships.get(peer_id)
 	var data := {
+		"epoch": _sync_epoch,
 		"battle_time": battle.time,
 		"ships": roster,
 		"your_ship_id": my_ship.net_id if my_ship != null else 0,
@@ -586,8 +600,12 @@ func _clear_arena_entities() -> void:
 	battle._ship_breach_count.clear()
 	if battle.controller != null:
 		battle.controller.ship = null
+		battle.controller.spectate = null
+		battle.controller._last_vs = null
 	battle.director = ObserverCamera.new(battle)
 	battle.index = ShipIndex.new()
+	_last_ship_states.clear()
+	_last_torp_states.clear()
 	for s in battle.ships:
 		if is_instance_valid(s):
 			s.queue_free()
@@ -597,9 +615,17 @@ func _clear_arena_entities() -> void:
 		if is_instance_valid(t):
 			t.queue_free()
 	battle.torpedoes.clear()
+	for dt_node in battle._dead_torp_nodes:
+		if dt_node != null and is_instance_valid(dt_node):
+			dt_node.queue_free()
+	battle._dead_torp_nodes.clear()
+	battle._dead_torp_times.clear()
+	battle._dead_torp_head = 0
 	_torps_by_uid.clear()
 	if battle.projectiles != null:
 		battle.projectiles.clear_all()
+	if battle.effects != null:
+		battle.effects.clear_all()
 
 
 # --- Server Event Forwarding (called by Battle / Railgun / PDC) --------------
@@ -750,6 +776,7 @@ func _broadcast_snapshot() -> void:
 
 func _begin_snap_chunk(chunk_idx: int, total_chunks: int) -> StreamPeerBuffer:
 	var buf := StreamPeerBuffer.new()
+	buf.put_u16(_sync_epoch)
 	buf.put_float(battle.time)
 	buf.put_u32(_snap_seq)
 	buf.put_u16(active_alive[0])
@@ -771,6 +798,7 @@ func _send_all_peer_details() -> void:
 		var s: Ship = peer_ships.get(pid)
 		var pilot: ServerPlayerPilot = pilots.get(pid)
 		var buf := StreamPeerBuffer.new()
+		buf.put_u16(_sync_epoch)
 		buf.put_u32(pilot.last_input_seq if pilot != null else 0)
 		buf.put_u16(s.net_id if (s != null and is_instance_valid(s)) else 0)
 		if s == null or not is_instance_valid(s):
@@ -863,13 +891,17 @@ func _flush_pdc_batch() -> void:
 # --- Server: Receiving Client Inputs & Actions -------------------------------
 
 func on_client_input(peer_id: int, pkt: PackedByteArray) -> void:
-	if not Net.is_server() or pkt.size() < 34:
+	if not Net.is_server() or pkt.size() < 26:
 		return
 	var pilot: ServerPlayerPilot = pilots.get(peer_id)
 	if pilot == null:
 		return
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = pkt
+	var ep: int = buf.get_u16()
+	if ep != _sync_epoch:
+		_stale_epoch_dropped += 1
+		return
 	var seq: int = buf.get_u32()
 	var qx: float = float(buf.get_16()) / 32767.0
 	var qy: float = float(buf.get_16()) / 32767.0
@@ -946,10 +978,11 @@ func client_step(dt: float) -> void:
 func _send_client_input_frame() -> void:
 	var ctl: PlayerController = battle.controller
 	var pl: Ship = battle.player
-	if ctl == null:
+	if ctl == null or _sync_epoch == 0:
 		return
 	_input_seq += 1
 	var buf := StreamPeerBuffer.new()
+	buf.put_u16(_sync_epoch)
 	buf.put_u32(_input_seq)
 	var q := ctl.aim_basis.get_rotation_quaternion().normalized()
 	buf.put_16(clampi(roundi(q.x * 32767.0), -32767, 32767))
@@ -963,11 +996,11 @@ func _send_client_input_frame() -> void:
 	var fc := ctl.fire_control
 	var flags := 0
 	if Input.is_action_pressed("thrust"): flags |= 1
-	if Input.is_action_pressed("flip_burn"): flags |= 2
+	if Input.is_action_pressed("flip_burn") or _mp_test_flip: flags |= 2
 	if ctl.free_look: flags |= 4
 	if fa.cruise_burn: flags |= 8
 	if fa.evasive_jink: flags |= 16
-	if mouse_ok and Input.is_action_pressed("fire_railgun"): flags |= 32
+	if (mouse_ok and Input.is_action_pressed("fire_railgun")) or _mp_test_fire_rail: flags |= 32
 	if mouse_ok and Input.is_action_pressed("fire_pdc"): flags |= 64
 	if ctl.zoom: flags |= 128
 	if battle.player_autopilot: flags |= 256
@@ -995,10 +1028,14 @@ func _send_client_input_frame() -> void:
 
 
 func on_world_snapshot(pkt: PackedByteArray) -> void:
-	if not Net.is_client() or pkt.size() < 23:
+	if not Net.is_client() or pkt.size() < 25:
 		return
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = pkt
+	var ep: int = buf.get_u16()
+	if _sync_epoch == 0 or ep != _sync_epoch:
+		_stale_epoch_dropped += 1
+		return
 	var s_time: float = buf.get_float()
 	var seq: int = buf.get_u32()
 	active_alive[0] = buf.get_u16()
@@ -1044,7 +1081,9 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 		var tgt_id := buf.get_u16()
 		var kills := buf.get_u8()
 		var torps := buf.get_u8()
-		ship_states[nid] = [fl, owner, p, v, q, gl, dg, cond, tgt_id, kills, torps]
+		var st := [fl, owner, p, v, q, gl, dg, cond, tgt_id, kills, torps]
+		ship_states[nid] = st
+		_last_ship_states[nid] = st
 
 	var n_torps := buf.get_u16() if buf.get_available_bytes() >= 2 else 0
 	var torp_states: Dictionary = entry.torps
@@ -1056,27 +1095,43 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 		var tgt_id := buf.get_u16()
 		var tp := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
 		var tv := Vector3(buf.get_float(), buf.get_float(), buf.get_float())
-		torp_states[uid] = [tf, tgt_id, tp, tv]
+		var ts := [tf, tgt_id, tp, tv]
+		torp_states[uid] = ts
+		_last_torp_states[uid] = ts
+
+	if total_chunks > 1:
+		# Loss-resilient partial flush: if an older seq is >= 2 ticks behind, commit its arrived chunks
+		# merged with last-known states for missing ships so 1 dropped chunk never stalls 125 ships!
+		var older_seqs: Array = []
+		for k in _pending_snaps:
+			if int(k) + 2 <= seq:
+				older_seqs.append(int(k))
+		older_seqs.sort()
+		for ok in older_seqs:
+			var pentry: Dictionary = _pending_snaps[ok]
+			_pending_snaps.erase(ok)
+			if not pentry.ships.is_empty():
+				for nid in _last_ship_states:
+					if not pentry.ships.has(nid):
+						pentry.ships[nid] = _last_ship_states[nid]
+				_partial_snaps_committed += 1
+				_commit_assembled_snapshot(float(pentry.t), int(pentry.seq), pentry.ships, pentry.torps)
 
 	if entry.got.size() < total_chunks:
 		return
 	if total_chunks > 1:
 		_pending_snaps.erase(seq)
-		# Prune stale incomplete snapshots older than 4 ticks.
-		var stale: Array = []
-		for k in _pending_snaps:
-			if int(k) + 4 < seq:
-				stale.append(k)
-		for k in stale:
-			_pending_snaps.erase(k)
+	_commit_assembled_snapshot(s_time, seq, ship_states, torp_states)
 
+
+func _commit_assembled_snapshot(s_time: float, seq: int, ship_states: Dictionary, torp_states: Dictionary) -> void:
 	# Adaptive jitter estimation -> smoothly tunes interpolation buffer delay!
 	var now_ms := Time.get_ticks_msec()
 	if _last_snap_recv_ms > 0:
 		var dt_recv := float(now_ms - _last_snap_recv_ms) * 0.001
 		var jit := absf(dt_recv - SNAP_INTERVAL)
 		_jitter_est = lerpf(_jitter_est, jit, 0.12)
-		_interp_delay = clampf(SNAP_INTERVAL * 2.0 + _jitter_est * 2.2, 0.095, 0.28)
+		_interp_delay = clampf(SNAP_INTERVAL * 2.0 + _jitter_est * 2.2, 0.095, 0.30)
 	_last_snap_recv_ms = now_ms
 
 	_snaps_received += 1
@@ -1256,10 +1311,14 @@ func _spawn_client_torpedo(uid: int, fac: int, pos: Vector3, vel: Vector3) -> To
 
 
 func on_peer_detail(pkt: PackedByteArray) -> void:
-	if not Net.is_client() or pkt.size() < 6:
+	if not Net.is_client() or pkt.size() < 8:
 		return
 	var buf := StreamPeerBuffer.new()
 	buf.data_array = pkt
+	var ep: int = buf.get_u16()
+	if _sync_epoch == 0 or ep != _sync_epoch:
+		_stale_epoch_dropped += 1
+		return
 	_ack_input_seq = buf.get_u32()
 	var my_nid := buf.get_u16()
 	_details_received += 1
@@ -1363,6 +1422,7 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			_snap_buf.clear()
 			_pending_snaps.clear()
 			_has_clock = false
+			_sync_epoch = int(data.get("epoch", _sync_epoch + 1))
 			battle.time = float(data.get("battle_time", 0.0))
 			var res: Array = data.get("reserves", [0, 0])
 			reserves_left = [int(res[0]), int(res[1])]
@@ -1376,6 +1436,8 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			var yid: int = int(data.get("your_ship_id", 0))
 			if yid > 0 and _ships_by_id.has(yid):
 				_bind_client_local_ship(_ships_by_id[yid])
+			else:
+				battle.observer = true
 		"reserve_wave":
 			var res: Array = data.get("reserves", reserves_left)
 			reserves_left = [int(res[0]), int(res[1])]
@@ -1421,7 +1483,10 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			var tgt: Ship = _ships_by_id.get(tid)
 			var src: Ship = _ships_by_id.get(sid)
 			if battle.effects != null:
-				battle.effects.sparks(hp, hn, 14 if is_rail else 4)
+				if bounced:
+					battle.effects.ricochet(hp, hn, hn, tgt.velocity if tgt != null else Vector3.ZERO, is_rail)
+				else:
+					battle.effects.spark(hp)
 			if src != null and src == battle.player and is_rail and battle.hud != null:
 				battle.hud.hit_report("HIT %s: %s" % [tgt.ship_name if tgt else "?", rep], Color(0.75, 0.8, 0.85) if bounced else Color(1.0, 0.85, 0.4))
 				battle.sfx.play("hit_confirm", -4.5 if bounced else 0.5, 0.72 if bounced else 1.08)
@@ -1443,7 +1508,7 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			var tgt: Ship = _ships_by_id.get(tid)
 			var src: Ship = _ships_by_id.get(sid)
 			if battle.effects != null:
-				battle.effects.explosion(hp, Effects.WARHEAD_SIZE, Effects.WARHEAD_COLOR, true, 1.8)
+				battle.effects.warhead(hp)
 			battle.play_sound("hull_hit", hp, tgt == battle.player)
 			if src != null and src == battle.player and battle.hud != null:
 				battle.hud.hit_report("TORPEDO HIT %s: %s" % [tgt.ship_name if tgt else "?", rep], Color(1.0, 0.85, 0.4))
@@ -1589,6 +1654,20 @@ func _step_mp_test_harness(dt: float) -> void:
 					if killed >= MpConfig.SQUADRON_SIZE:
 						break
 			print("[mp-test] server depleted %d UNN AI ships at t=%.1f to trigger reserve squadron wave" % [killed, battle.time])
+		if not _mp_kill_peer_done and Net.cli_kill_peer_at > 0.0 and battle.time >= Net.cli_kill_peer_at:
+			_mp_kill_peer_done = true
+			for pid in peer_ships:
+				if pid != 1:
+					var ps: Ship = peer_ships[pid]
+					if ps != null and is_instance_valid(ps) and not ps.is_out():
+						print("[mp-test] server destroying peer %d ship %s at t=%.1f" % [pid, ps.ship_name, battle.time])
+						ps.destroy("Test peer ship destruction", null)
+						break
+		if not Net._return_lobby_done and Net.cli_return_lobby_at > 0.0 and battle.time >= Net.cli_return_lobby_at:
+			Net._return_lobby_done = true
+			print("[mp-test] server returning all players to lobby at t=%.1f for Match #2!" % battle.time)
+			Net.return_all_to_lobby()
+			return
 		if Net.cli_test_force_round > 0.0 and not is_fleet_mode() and not battle.ended and _round_over_timer <= 0.0:
 			if _mp_forced_round < Net.round_num and battle.time >= Net.cli_test_force_round:
 				_mp_forced_round = Net.round_num
@@ -1596,18 +1675,51 @@ func _step_mp_test_harness(dt: float) -> void:
 					if s.faction_id == 1 and not s.is_out():
 						s.destroy("Test round elimination", null)
 				print("[mp-test] server eliminated UNN in round %d at t=%.1f" % [Net.round_num, battle.time])
-	# Client automated scripted inputs (burn, strafe, lock nearest, fire railgun & torpedo).
-	if Net.is_client() and battle.player != null and battle.player.alive and battle.controller != null:
+	# Client automated scripted inputs: exercises EVERY real player control path!
+	_mp_test_fire_rail = false
+	_mp_test_flip = false
+	if Net.is_client() and battle.player != null and battle.controller != null:
 		battle.controller.test_mode = true
 		var pl: Ship = battle.player
-		var tgt := _nearest_enemy_for(pl)
-		if tgt != null:
-			pl.target = tgt
-			var dir := (tgt.position - pl.position).normalized()
-			var up := Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT
-			battle.controller.aim_basis = Basis.looking_at(dir, up)
-		battle.controller.throttle_g = 4.0
-		battle.controller.flight_assist.cruise_burn = (_mp_test_elapsed > 1.0 and _mp_test_elapsed < 6.0)
+		if pl.alive:
+			var tgt := _nearest_enemy_for(pl)
+			if tgt != null:
+				pl.target = tgt
+				var dir := (tgt.position - pl.position).normalized()
+				var up := Vector3.UP if absf(dir.y) < 0.95 else Vector3.RIGHT
+				battle.controller.aim_basis = Basis.looking_at(dir, up)
+			battle.controller.throttle_g = minf(6.0, float(pl.def.max_g))
+			battle.controller.flight_assist.cruise_burn = (_mp_test_elapsed > 1.0 and _mp_test_elapsed < 4.5)
+			battle.controller.flight_assist.evasive_jink = (_mp_test_elapsed > 2.5 and _mp_test_elapsed < 4.0)
+			_mp_test_flip = (_mp_test_elapsed > 4.5 and _mp_test_elapsed < 6.0)
+			_mp_test_fire_rail = (_mp_test_elapsed > 2.0 and _mp_test_elapsed < 9.0)
+			# Exercise discrete reliable actions over the wire!
+			if _mp_test_actions_stage == 0 and _mp_test_elapsed >= 2.2:
+				_mp_test_actions_stage = 1
+				Net.send_action_to_server("launch_torpedo")
+				Net.send_action_to_server("brace_crew")
+			elif _mp_test_actions_stage == 1 and _mp_test_elapsed >= 3.6:
+				_mp_test_actions_stage = 2
+				Net.send_action_to_server("pdc_mode")
+				Net.send_action_to_server("juice")
+			elif _mp_test_actions_stage == 2 and _mp_test_elapsed >= 5.0:
+				_mp_test_actions_stage = 3
+				Net.send_action_to_server("torpedo_salvo")
+			# Adversarial security/robustness probes (malformed input + illegal ship takeovers!)
+			if Net.cli_test_adversarial and not _mp_adv_done and _mp_test_elapsed >= 4.0:
+				_mp_adv_done = true
+				# 1. Truncated / garbage binary input packet (must be ignored safely!)
+				Net.send_input_to_server(PackedByteArray([1, 2, 3, 4]))
+				# 2. Invalid net_id takeover (must be rejected!)
+				handle_take_ship(Net.local_peer_id, 99999)
+				# 3. Enemy ship takeover attempt (must be rejected!)
+				if tgt != null:
+					handle_take_ship(Net.local_peer_id, tgt.net_id)
+				# 4. Another human player's ship takeover attempt (must be rejected!)
+				for s in battle.ships:
+					if s != pl and s.faction_id == pl.faction_id and s.owner_peer_id > 0:
+						handle_take_ship(Net.local_peer_id, s.net_id)
+						break
 		if not _mp_takeover_done and Net.cli_takeover_at > 0.0 and _mp_test_elapsed >= Net.cli_takeover_at:
 			_mp_takeover_done = true
 			for s in battle.ships:
@@ -1650,6 +1762,9 @@ func _nearest_enemy_for(pl: Ship) -> Ship:
 func _record_sync_sample() -> void:
 	var ships_snap: Dictionary = {}
 	for s in battle.ships:
+		var rshots := 0
+		for rg in s.railguns:
+			rshots += rg.shots
 		ships_snap[str(s.net_id)] = {
 			"name": s.ship_name,
 			"fac": s.faction_id,
@@ -1658,27 +1773,41 @@ func _record_sync_sample() -> void:
 			"p": [snappedf(s.position.x, 0.1), snappedf(s.position.y, 0.1), snappedf(s.position.z, 0.1)],
 			"v": [snappedf(s.velocity.x, 0.1), snappedf(s.velocity.y, 0.1), snappedf(s.velocity.z, 0.1)],
 			"cond": snappedf(s.condition(), 0.01),
+			"torps": s.torpedoes_left,
+			"juice": s.juice,
+			"pdc_mode": s.pdc_mode,
+			"brace": s.crew_sys.brace_order if s.crew_sys != null else false,
+			"rail_shots": rshots,
 		}
+	var pl: Ship = battle.player
 	_mp_log_rows.append({
 		"wall_s": snappedf(_mp_test_elapsed, 0.01),
 		"battle_t": snappedf(battle.time, 0.01),
+		"epoch": _sync_epoch,
 		"role": "SERVER" if Net.is_server() else "CLIENT",
 		"name": Net.local_name,
 		"peer_id": Net.local_peer_id,
 		"ping_ms": Net.ping_ms,
 		"interp_delay": snappedf(_interp_delay, 0.001),
 		"snaps_rx": _snaps_received,
+		"partial_snaps": _partial_snaps_committed,
+		"stale_dropped": _stale_epoch_dropped,
 		"details_rx": _details_received,
 		"events_rx": _events_received,
 		"pdc_batches_rx": _pdc_batches_received,
 		"ack_seq": _ack_input_seq,
+		"max_jump": snappedf(_max_pos_jump, 0.1),
 		"local_ship_id": _local_ship_net_id,
+		"local_alive": pl.alive if (pl != null and is_instance_valid(pl)) else false,
+		"match_state": _server_match_state,
 		"active_alive": active_alive.duplicate(),
 		"reserves": reserves_left.duplicate(),
 		"round": Net.round_num,
 		"scores": Net.scores.duplicate(),
+		"phase": Net.match_phase,
 		"n_ships": battle.ships.size(),
 		"n_torps": battle.torpedoes.size(),
+		"torps_launched": battle.stats.get("torps_launched", [0, 0]).duplicate(),
 		"ships": ships_snap,
 	})
 
