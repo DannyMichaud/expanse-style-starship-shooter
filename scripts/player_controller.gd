@@ -140,17 +140,23 @@ func _unhandled_input(ev: InputEvent) -> void:
 		return
 	if ev.is_action_pressed("pdc_mode"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_toggle", -3.0, 1.04)
 			Net.send_action_to_server("pdc_mode")
 		else:
 			_cycle_pdc_mode()
 	elif ev.is_action_pressed("pdc_vip"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_lock", -3.0, 1.02)
 			var ally_id := _crosshair_ally_net_id()
 			Net.send_action_to_server("pdc_vip", ally_id)
 		else:
 			_command_pdc_vip()
 	elif ev.is_action_pressed("juice"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_toggle", -2.0, 1.0)
 			Net.send_action_to_server("juice")
 		else:
 			ship.juice = not ship.juice
@@ -159,6 +165,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 			battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
 	elif ev.is_action_pressed("brace_crew"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_toggle", -2.0, 0.96)
 			Net.send_action_to_server("brace_crew")
 		else:
 			_toggle_brace()

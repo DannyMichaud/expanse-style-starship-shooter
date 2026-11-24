@@ -199,12 +199,16 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 		return true
 	if InputMap.has_action("launch_torpedo") and ev.is_action_pressed("launch_torpedo"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_lock", -3.0, 1.08)
 			Net.send_action_to_server("launch_torpedo")
 		else:
 			launch_single(ship, hud)
 		return true
 	if InputMap.has_action("torpedo_salvo") and ev.is_action_pressed("torpedo_salvo"):
 		if Net.is_client():
+			if battle.sfx != null:
+				battle.sfx.play("ui_lock", -2.0, 0.94)
 			Net.send_action_to_server("torpedo_salvo")
 		else:
 			launch_salvo(ship, hud)

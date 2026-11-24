@@ -18,13 +18,14 @@ extends Node
 ##   - Smoothly interpolates ships & torpedoes from a jitter-adaptive snapshot
 ##     interpolation buffer (cubic Hermite position + quaternion slerp).
 
-const SNAP_INTERVAL := 0.05       # 20 Hz world snapshot broadcast
+const SNAP_INTERVAL := 0.04       # 25 Hz world snapshot broadcast (snappier + smoother)
 const INPUT_INTERVAL := 1.0 / 30.0 # 30 Hz client input upload
 const MAX_SNAP_BUF := 32
 const MAX_PDC_BATCH := 96
 const SHIPS_PER_CHUNK := 24       # 24 * 46 + header <= 1130 bytes (< 1392 UDP MTU!)
 const TORPS_PER_CHUNK := 36       # 36 * 31 + header <= 1140 bytes (< 1392 UDP MTU!)
 const PDC_PER_CHUNK := 32         # 32 * 36 + 2 = 1154 bytes (< 1392 UDP MTU!)
+const TORP_RETIRE_GRACE := 0.16   # prevents torpedo flicker when 1 UDP chunk drops
 const ROUND_OVER_WAIT := 5.5
 
 var battle: Node
@@ -49,17 +50,21 @@ var _pdc_batch: Array = []                # [pos: Vector3, vel: Vector3, svel: V
 var _round_over_timer: float = -1.0
 var _round_winner: int = -1
 
-# Client state: snapshot interpolation buffer & clock estimation.
+# Client state: continuous PLL clock, snapshot interpolation buffer & fluidity telemetry.
 var _sync_epoch: int = 0                  # monotonic battle/round generation (rejects stale UDP packets!)
 var _snap_buf: Array[Dictionary] = []
 var _pending_snaps: Dictionary = {}       # seq (int) -> partial chunk reassembly dict
-var _last_ship_states: Dictionary = {}    # net_id -> latest ship state array (fallback on chunk loss)
+var _last_ship_states: Dictionary = {}    # net_id -> latest ship state array (dead-reckoned fallback)
+var _last_ship_t: Dictionary = {}         # net_id -> server timestamp of latest state
 var _last_torp_states: Dictionary = {}    # uid -> latest torp state array
+var _torp_last_seen: Dictionary = {}      # uid -> render_time last present in snapshot
+var _torp_retired_uids: Dictionary = {}   # uid -> true (tracks accidental flicker respawns)
 var _render_time: float = 0.0
+var _prev_render_time: float = -1.0
+var _clock_offset: float = 0.0            # PLL estimate of (server_time - local_monotonic_sec)
 var _has_clock: bool = false
-var _last_snap_recv_ms: int = 0
-var _jitter_est: float = 0.015
-var _interp_delay: float = 0.11
+var _jitter_est: float = 0.010
+var _interp_delay: float = 0.075
 var _input_accum: float = 0.0
 var _input_seq: int = 0
 var _ack_input_seq: int = 0
@@ -79,6 +84,19 @@ var _server_match_state: String = "IDLE"
 var _server_match_dv: float = 0.0
 var _server_match_eta: float = 0.0
 
+# Fluidity telemetry (per-tick motion smoothness, clock continuity, frame pacing, torpedo flickers).
+var _fl_prev_p: Dictionary = {}           # net_id -> p[k-1]
+var _fl_prev_dp: Dictionary = {}          # net_id -> (p[k-1] - p[k-2])
+var _fl_pl_jerks: PackedFloat32Array = PackedFloat32Array()
+var _fl_all_jerks: PackedFloat32Array = PackedFloat32Array()
+var _fl_rt_steps: PackedFloat32Array = PackedFloat32Array()
+var _fl_frame_ms: PackedFloat32Array = PackedFloat32Array()
+var _fl_clock_freezes: int = 0
+var _fl_clock_snaps: int = 0
+var _fl_torp_flickers: int = 0
+var _fl_extrap_ticks: int = 0
+var _fl_total_ticks: int = 0
+
 # Automated multiplayer verification timers & scripted input overrides.
 var _mp_test_elapsed: float = 0.0
 var _mp_takeover_done: bool = false
@@ -93,6 +111,12 @@ var _mp_test_actions_stage: int = 0
 var _mp_adv_done: bool = false
 var _mp_log_accum: float = 0.0
 var _mp_log_rows: Array[Dictionary] = []
+
+
+func _process(dt: float) -> void:
+	if Net.is_client() and Net.cli_test_seconds > 0.0 and _has_clock and _mp_test_elapsed > 1.0:
+		if _fl_frame_ms.size() < 12000:
+			_fl_frame_ms.append(dt * 1000.0)
 
 
 func setup(p_battle: Node) -> void:
@@ -605,7 +629,13 @@ func _clear_arena_entities() -> void:
 	battle.director = ObserverCamera.new(battle)
 	battle.index = ShipIndex.new()
 	_last_ship_states.clear()
+	_last_ship_t.clear()
 	_last_torp_states.clear()
+	_torp_last_seen.clear()
+	_torp_retired_uids.clear()
+	_fl_prev_p.clear()
+	_fl_prev_dp.clear()
+	_prev_render_time = -1.0
 	for s in battle.ships:
 		if is_instance_valid(s):
 			s.queue_free()
@@ -944,16 +974,26 @@ func client_step(dt: float) -> void:
 		_input_accum -= INPUT_INTERVAL
 		_send_client_input_frame()
 
-	# 2. Advance smoothed render clock and interpolate ships & torpedoes.
+	# 2. Advance continuous PLL render clock and interpolate ships & torpedoes.
 	if _has_clock:
-		var target_rt := _last_server_time - _interp_delay
-		_render_time += dt
+		var est_srv := float(Time.get_ticks_usec()) * 1e-6 + _clock_offset
+		var target_rt := maxf(0.0, est_srv - _interp_delay)
 		var drift := target_rt - _render_time
-		if absf(drift) > 0.65:
+		if absf(drift) > 0.55:
 			_render_time = target_rt
+			_fl_clock_snaps += 1
 		else:
-			_render_time += drift * minf(1.0, dt * 6.0)
-		battle.time = maxf(battle.time, _render_time)
+			# Bounded gentle clock rate slew (+/-5% max) -> ZERO 20Hz sawtooth pulsation!
+			var rate := clampf(1.0 + drift * 1.6, 0.95, 1.05)
+			_render_time += dt * rate
+		if _prev_render_time >= 0.0 and Net.cli_test_seconds > 0.0 and _mp_test_elapsed > 1.0:
+			var drt := _render_time - _prev_render_time
+			if drt <= 0.0:
+				_fl_clock_freezes += 1
+			if _fl_rt_steps.size() < 8000:
+				_fl_rt_steps.append(drt)
+		_prev_render_time = _render_time
+		battle.time = _render_time
 		_apply_interpolated_world(dt)
 
 	# 3. Step visual-only GPU tracers, effects, and audio.
@@ -1084,6 +1124,7 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 		var st := [fl, owner, p, v, q, gl, dg, cond, tgt_id, kills, torps]
 		ship_states[nid] = st
 		_last_ship_states[nid] = st
+		_last_ship_t[nid] = s_time
 
 	var n_torps := buf.get_u16() if buf.get_available_bytes() >= 2 else 0
 	var torp_states: Dictionary = entry.torps
@@ -1100,8 +1141,9 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 		_last_torp_states[uid] = ts
 
 	if total_chunks > 1:
-		# Loss-resilient partial flush: if an older seq is >= 2 ticks behind, commit its arrived chunks
-		# merged with last-known states for missing ships so 1 dropped chunk never stalls 125 ships!
+		# Loss-resilient partial flush: commit arrived chunks ONLY (no fake/stale positions!);
+		# _apply_interpolated_world brackets each ship independently across its real snapshots
+		# in _snap_buf, so a dropped chunk causes ZERO rubber-banding!
 		var older_seqs: Array = []
 		for k in _pending_snaps:
 			if int(k) + 2 <= seq:
@@ -1110,10 +1152,7 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 		for ok in older_seqs:
 			var pentry: Dictionary = _pending_snaps[ok]
 			_pending_snaps.erase(ok)
-			if not pentry.ships.is_empty():
-				for nid in _last_ship_states:
-					if not pentry.ships.has(nid):
-						pentry.ships[nid] = _last_ship_states[nid]
+			if not pentry.ships.is_empty() or not pentry.torps.is_empty():
 				_partial_snaps_committed += 1
 				_commit_assembled_snapshot(float(pentry.t), int(pentry.seq), pentry.ships, pentry.torps)
 
@@ -1125,23 +1164,30 @@ func on_world_snapshot(pkt: PackedByteArray) -> void:
 
 
 func _commit_assembled_snapshot(s_time: float, seq: int, ship_states: Dictionary, torp_states: Dictionary) -> void:
-	# Adaptive jitter estimation -> smoothly tunes interpolation buffer delay!
-	var now_ms := Time.get_ticks_msec()
-	if _last_snap_recv_ms > 0:
-		var dt_recv := float(now_ms - _last_snap_recv_ms) * 0.001
-		var jit := absf(dt_recv - SNAP_INTERVAL)
-		_jitter_est = lerpf(_jitter_est, jit, 0.12)
-		_interp_delay = clampf(SNAP_INTERVAL * 2.0 + _jitter_est * 2.2, 0.095, 0.30)
-	_last_snap_recv_ms = now_ms
-
+	# Continuous PLL server-clock offset + pure one-way jitter estimator (unaffected by packet loss!).
+	var now_s := float(Time.get_ticks_usec()) * 1e-6
+	var sample_off := s_time - now_s
 	_snaps_received += 1
-	if not _has_clock or s_time < _last_server_time - 2.0:
+	if not _has_clock or s_time < _last_server_time - 2.0 or absf(sample_off - _clock_offset) > 1.2:
 		_has_clock = true
+		_clock_offset = sample_off
 		_last_server_time = s_time
+		_jitter_est = 0.010
+		_interp_delay = clampf(SNAP_INTERVAL * 1.6 + _jitter_est * 2.5, 0.068, 0.28)
 		_render_time = maxf(0.0, s_time - _interp_delay)
+		_prev_render_time = -1.0
 		_snap_buf.clear()
-	elif s_time > _last_server_time:
-		_last_server_time = s_time
+	else:
+		var err := sample_off - _clock_offset
+		# Track minimum-delay envelope gently -> rock-steady clock under +/-50ms jitter!
+		var alpha_clk := 0.10 if err > 0.0 else 0.025
+		_clock_offset += err * alpha_clk
+		var jit := absf(err)
+		_jitter_est = lerpf(_jitter_est, jit, 0.10 if jit > _jitter_est else 0.04)
+		var want_delay := clampf(SNAP_INTERVAL * 1.6 + _jitter_est * 2.6, 0.068, 0.28)
+		_interp_delay = lerpf(_interp_delay, want_delay, 0.08)
+		if s_time > _last_server_time:
+			_last_server_time = s_time
 
 	# Keep _snap_buf ordered by server time (handles UDP out-of-order arrivals under jitter).
 	var snap := {"t": s_time, "seq": seq, "ships": ship_states, "torps": torp_states}
@@ -1160,39 +1206,60 @@ func _apply_interpolated_world(dt: float) -> void:
 	var n_buf := _snap_buf.size()
 	if n_buf == 0:
 		return
-	var s0: Dictionary = _snap_buf[0]
-	var s1: Dictionary = _snap_buf[n_buf - 1]
-	var alpha := 1.0
-	var extrap := 0.0
+	var base_i0 := 0
+	var base_i1 := n_buf - 1
+	var extrap_base := 0.0
 	if n_buf >= 2:
-		if _render_time <= float(s0.t):
-			s1 = s0
-			alpha = 0.0
-		elif _render_time >= float(s1.t):
-			s0 = s1
-			extrap = clampf(_render_time - float(s1.t), 0.0, 0.25)
-			alpha = 1.0
+		if _render_time <= float(_snap_buf[0].t):
+			base_i0 = 0
+			base_i1 = 0
+		elif _render_time >= float(_snap_buf[n_buf - 1].t):
+			base_i0 = n_buf - 1
+			base_i1 = n_buf - 1
+			extrap_base = clampf(_render_time - float(_snap_buf[n_buf - 1].t), 0.0, 0.25)
 		else:
 			for i in range(n_buf - 1):
-				var a: Dictionary = _snap_buf[i]
-				var b: Dictionary = _snap_buf[i + 1]
-				if float(a.t) <= _render_time and _render_time <= float(b.t):
-					s0 = a
-					s1 = b
-					var span := maxf(float(b.t) - float(a.t), 0.0001)
-					alpha = clampf((_render_time - float(a.t)) / span, 0.0, 1.0)
+				if float(_snap_buf[i].t) <= _render_time and _render_time <= float(_snap_buf[i + 1].t):
+					base_i0 = i
+					base_i1 = i + 1
 					break
 
-	var span_s := maxf(float(s1.t) - float(s0.t), 0.001)
-	var ships0: Dictionary = s0.ships
-	var ships1: Dictionary = s1.ships
 	var local_pl: Ship = battle.player
+	var track_fl := Net.cli_test_seconds > 0.0 and _mp_test_elapsed > 1.5
+	if track_fl:
+		_fl_total_ticks += 1
+		if extrap_base > 0.0:
+			_fl_extrap_ticks += 1
 
-	for nid in ships1:
-		var s: Ship = _ships_by_id.get(nid)
+	# Per-ship exact snapshot bracketing: if a partial chunk dropped ship nid at base_i0 or
+	# base_i1, cleanly scan outward to its real neighboring snapshots -> ZERO rubber-banding!
+	for nid in _ships_by_id:
+		var s: Ship = _ships_by_id[nid]
 		if s == null or not is_instance_valid(s):
 			continue
-		var d1: Array = ships1[nid]
+		var i0 := base_i0
+		while i0 >= 0 and not (_snap_buf[i0].ships as Dictionary).has(nid):
+			i0 -= 1
+		var i1 := base_i1
+		while i1 < n_buf and not (_snap_buf[i1].ships as Dictionary).has(nid):
+			i1 += 1
+		if i0 < 0 and i1 >= n_buf:
+			continue
+		var sn0: Dictionary
+		var sn1: Dictionary
+		if i0 < 0:
+			sn0 = _snap_buf[i1]
+			sn1 = sn0
+		elif i1 >= n_buf:
+			sn0 = _snap_buf[i0]
+			sn1 = sn0
+		else:
+			sn0 = _snap_buf[i0]
+			sn1 = _snap_buf[i1]
+
+		var t0: float = float(sn0.t)
+		var t1: float = float(sn1.t)
+		var d1: Array = (sn1.ships as Dictionary)[nid]
 		var fl: int = int(d1[0])
 		s.alive = (fl & 1) != 0
 		s.derelict = (fl & 2) != 0
@@ -1218,28 +1285,36 @@ func _apply_interpolated_world(dt: float) -> void:
 		var interp_p: Vector3
 		var interp_v: Vector3
 		var interp_q: Quaternion
-		if ships0.has(nid) and s0 != s1:
-			var d0: Array = ships0[nid]
+		var est_ang_vel := Vector3.ZERO
+		var est_accel := (-Basis(q1).z) * (s.drive_g * 9.81)
+		if sn0 != sn1 and t1 > t0 + 0.0001:
+			var d0: Array = (sn0.ships as Dictionary)[nid]
 			var p0: Vector3 = d0[2]
 			var v0: Vector3 = d0[3]
 			var q0: Quaternion = d0[4]
-			# Cubic Hermite spline for smooth Newtonian curves under high G!
-			var t := alpha
+			var span_s := t1 - t0
+			var t := clampf((_render_time - t0) / span_s, 0.0, 1.0)
 			var t2 := t * t
 			var t3 := t2 * t
-			var h00 := 2.0 * t3 - 3.0 * t2 + 1.0
-			var h10 := t3 - 2.0 * t2 + t
-			var h01 := -2.0 * t3 + 3.0 * t2
-			var h11 := t3 - t2
-			interp_p = h00 * p0 + h10 * (v0 * span_s) + h01 * p1 + h11 * (v1 * span_s)
+			interp_p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * (v0 * span_s) + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * (v1 * span_s)
 			interp_v = v0.lerp(v1, t)
 			interp_q = q0.slerp(q1, t)
+			var dq := q1 * q0.inverse()
+			if dq.w < 0.0:
+				dq = -dq
+			var sin_half := sqrt(maxf(0.0, 1.0 - dq.w * dq.w))
+			if sin_half > 1e-4:
+				var ang := 2.0 * atan2(sin_half, dq.w)
+				est_ang_vel = Vector3(dq.x, dq.y, dq.z) * (ang / (sin_half * span_s))
+			est_accel = (v1 - v0) / span_s
 		else:
-			interp_p = p1 + v1 * extrap
+			var ship_extrap := clampf(_render_time - t1, 0.0, 0.25)
+			interp_p = p1 + v1 * ship_extrap
 			interp_v = v1
 			interp_q = q1
 
 		var prev_p := s.position
+		var prev_w := s.ang_vel
 		var jump := prev_p.distance_to(interp_p)
 		if _snaps_received > 3 and jump < 8000.0:
 			_max_pos_jump = maxf(_max_pos_jump, jump)
@@ -1251,11 +1326,33 @@ func _apply_interpolated_world(dt: float) -> void:
 		s.global_basis = b
 		s.sim_basis = b
 		s.sim_inv_basis = b.transposed()
-		s.accel = (-b.z) * (s.drive_g * 9.81)
+		s.accel = s.accel.lerp(est_accel, minf(1.0, dt * 10.0))
+		s.ang_vel = s.ang_vel.lerp(est_ang_vel, minf(1.0, dt * 10.0))
+		if dt > 0.001:
+			s._ang_accel_local = b.transposed() * ((s.ang_vel - prev_w) / dt)
 		s._throttle_vis = lerpf(s._throttle_vis, clampf(s.drive_g / maxf(float(s.def.max_g), 1.0), 0.0, 1.0), minf(1.0, dt * 8.0))
 		s._update_visuals(dt)
 
-	# Interpolate active torpedoes & retire missing ones.
+		# Record per-tick Newtonian smoothness (second-difference jerk minus expected a*dt^2).
+		if track_fl and s.alive:
+			if _fl_prev_p.has(nid):
+				var dp: Vector3 = interp_p - (_fl_prev_p[nid] as Vector3)
+				if _fl_prev_dp.has(nid):
+					var ddp: Vector3 = dp - (_fl_prev_dp[nid] as Vector3)
+					var jerk := (ddp - est_accel * (dt * dt)).length()
+					if s == local_pl and _fl_pl_jerks.size() < 8000:
+						_fl_pl_jerks.append(jerk)
+					elif _fl_all_jerks.size() < 24000:
+						_fl_all_jerks.append(jerk)
+				_fl_prev_dp[nid] = dp
+			_fl_prev_p[nid] = interp_p
+
+	# Interpolate active torpedoes with Cubic Hermite + 160ms grace window (zero flicker!).
+	var s0: Dictionary = _snap_buf[base_i0]
+	var s1: Dictionary = _snap_buf[base_i1]
+	var span_s := maxf(float(s1.t) - float(s0.t), 0.001)
+	var alpha := clampf((_render_time - float(s0.t)) / span_s, 0.0, 1.0) if s0 != s1 else 1.0
+	var extrap := extrap_base
 	var torps0: Dictionary = s0.torps
 	var torps1: Dictionary = s1.torps
 	for uid in torps1:
@@ -1269,10 +1366,19 @@ func _apply_interpolated_world(dt: float) -> void:
 		var iv := v1
 		if torps0.has(uid) and s0 != s1:
 			var td0: Array = torps0[uid]
-			ip = (td0[2] as Vector3).lerp(p1, alpha)
-			iv = (td0[3] as Vector3).lerp(v1, alpha)
+			var tp0: Vector3 = td0[2]
+			var tv0: Vector3 = td0[3]
+			var t := alpha
+			var t2 := t * t
+			var t3 := t2 * t
+			ip = (2.0 * t3 - 3.0 * t2 + 1.0) * tp0 + (t3 - 2.0 * t2 + t) * (tv0 * span_s) + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * (v1 * span_s)
+			iv = tv0.lerp(v1, t)
 		if tp == null or not is_instance_valid(tp):
+			if _torp_retired_uids.has(uid):
+				_fl_torp_flickers += 1
+				_torp_retired_uids.erase(uid)
 			tp = _spawn_client_torpedo(uid, tf & 1, ip, iv)
+		_torp_last_seen[uid] = _render_time
 		tp.alive = true
 		tp.lost_lock = 1.0 if (tf & 2) != 0 else 0.0
 		tp.target = _ships_by_id.get(tgt_id) as Ship if tgt_id > 0 else null
@@ -1287,13 +1393,24 @@ func _apply_interpolated_world(dt: float) -> void:
 		if tp._plume != null:
 			tp._plume.visible = (tf & 4) != 0
 
+	# Coast torpedoes briefly during grace window if a torpedo chunk was dropped, then retire cleanly.
 	var remove_uids: Array = []
 	for uid in _torps_by_uid:
 		if not torps1.has(uid):
-			remove_uids.append(uid)
+			var last_t: float = float(_torp_last_seen.get(uid, -999.0))
+			if _render_time - last_t > TORP_RETIRE_GRACE:
+				remove_uids.append(uid)
+			else:
+				var coast_tp: Torpedo = _torps_by_uid[uid]
+				if coast_tp != null and is_instance_valid(coast_tp):
+					coast_tp.prev_position = coast_tp.position
+					coast_tp.position += coast_tp.velocity * dt
+					coast_tp.sim_pos = coast_tp.position
 	for uid in remove_uids:
 		var old_tp: Torpedo = _torps_by_uid[uid]
 		_torps_by_uid.erase(uid)
+		_torp_last_seen.erase(uid)
+		_torp_retired_uids[uid] = true
 		if old_tp != null and is_instance_valid(old_tp):
 			old_tp.alive = false
 			battle.torpedoes.erase(old_tp)
@@ -1503,8 +1620,17 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 		"torp_hit":
 			var tid: int = int(data.get("tid", 0))
 			var sid: int = int(data.get("sid", 0))
+			var tuid: int = int(data.get("uid", 0))
 			var hp: Vector3 = data.get("p", Vector3.ZERO)
 			var rep: String = String(data.get("rep", ""))
+			if tuid > 0 and _torps_by_uid.has(tuid):
+				var hit_tp: Torpedo = _torps_by_uid[tuid]
+				_torps_by_uid.erase(tuid)
+				_torp_last_seen.erase(tuid)
+				if hit_tp != null and is_instance_valid(hit_tp):
+					hit_tp.alive = false
+					battle.torpedoes.erase(hit_tp)
+					hit_tp.queue_free()
 			var tgt: Ship = _ships_by_id.get(tid)
 			var src: Ship = _ships_by_id.get(sid)
 			if battle.effects != null:
@@ -1823,5 +1949,66 @@ func _write_mp_log(reason: String) -> void:
 	if Net.cli_log_path != "":
 		var f := FileAccess.open(Net.cli_log_path, FileAccess.WRITE)
 		if f != null:
-			f.store_string(JSON.stringify({"summary": summary, "samples": _mp_log_rows}))
+			f.store_string(JSON.stringify({
+				"summary": summary,
+				"fluidity": _build_fluidity_report(),
+				"samples": _mp_log_rows,
+			}))
 			f.close()
+
+
+func _pct(arr: PackedFloat32Array, q: float) -> float:
+	if arr.is_empty():
+		return 0.0
+	var s := arr.duplicate()
+	s.sort()
+	return s[clampi(int(float(s.size() - 1) * q), 0, s.size() - 1)]
+
+
+func _build_fluidity_report() -> Dictionary:
+	var rt_min := 0.0
+	var rt_max := 0.0
+	var rt_std := 0.0
+	if not _fl_rt_steps.is_empty():
+		rt_min = _fl_rt_steps[0]
+		rt_max = _fl_rt_steps[0]
+		var mean := 0.0
+		for v in _fl_rt_steps:
+			mean += v
+			if v < rt_min: rt_min = v
+			if v > rt_max: rt_max = v
+		mean /= float(_fl_rt_steps.size())
+		var var_sum := 0.0
+		for v in _fl_rt_steps:
+			var d := v - mean
+			var_sum += d * d
+		rt_std = sqrt(var_sum / float(_fl_rt_steps.size()))
+	var avg_fms := 0.0
+	var under_167 := 0
+	for fm in _fl_frame_ms:
+		avg_fms += fm
+		if fm <= 16.9:
+			under_167 += 1
+	if not _fl_frame_ms.is_empty():
+		avg_fms /= float(_fl_frame_ms.size())
+	return {
+		"pl_jerk_med_m": snappedf(_pct(_fl_pl_jerks, 0.50), 0.001),
+		"pl_jerk_p95_m": snappedf(_pct(_fl_pl_jerks, 0.95), 0.001),
+		"pl_jerk_p99_m": snappedf(_pct(_fl_pl_jerks, 0.99), 0.001),
+		"pl_jerk_max_m": snappedf(_pct(_fl_pl_jerks, 1.00), 0.001),
+		"all_jerk_med_m": snappedf(_pct(_fl_all_jerks, 0.50), 0.001),
+		"all_jerk_p95_m": snappedf(_pct(_fl_all_jerks, 0.95), 0.001),
+		"all_jerk_p99_m": snappedf(_pct(_fl_all_jerks, 0.99), 0.001),
+		"rt_min_ms": snappedf(rt_min * 1000.0, 0.01),
+		"rt_max_ms": snappedf(rt_max * 1000.0, 0.01),
+		"rt_std_ms": snappedf(rt_std * 1000.0, 0.01),
+		"clock_freezes": _fl_clock_freezes,
+		"clock_snaps": _fl_clock_snaps,
+		"torp_flickers": _fl_torp_flickers,
+		"extrap_pct": snappedf(100.0 * float(_fl_extrap_ticks) / maxf(1.0, float(_fl_total_ticks)), 0.1),
+		"frame_avg_ms": snappedf(avg_fms, 0.05),
+		"frame_p95_ms": snappedf(_pct(_fl_frame_ms, 0.95), 0.05),
+		"frame_p99_ms": snappedf(_pct(_fl_frame_ms, 0.99), 0.05),
+		"frame_pct_60fps": snappedf(100.0 * float(under_167) / maxf(1.0, float(_fl_frame_ms.size())), 0.1),
+		"n_frames": _fl_frame_ms.size(),
+	}
