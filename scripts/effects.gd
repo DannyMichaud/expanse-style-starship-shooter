@@ -463,11 +463,10 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	mm.visible_instance_count = mini(entry.next, mm.instance_count)
 	mm.set_instance_transform(idx, Transform3D(b, local_p + n * 0.12))
 	var seed := randf()
-	mm.set_instance_custom_data(idx, Color(1.0, seed, hole, 0.0))
+	mm.set_instance_custom_data(idx, Color(battle.time, seed, hole, SCAR_COOL_TIME))
 	# Scars are fixed in ship space: no interpolating in from whatever the
 	# recycled slot held before.
 	mm.reset_instance_physics_interpolation(idx)
-	_hot_scars.append([mm, idx, 0.0, seed, hole])
 
 
 ## First point where the ship-local segment from→to meets the drawn hull, with
@@ -592,10 +591,6 @@ func _move_scars(ship: Ship, mask: int, body: Node3D) -> void:
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.visibility_range_end = 6000.0
 	body.add_child(mmi)
-	for h in _hot_scars:
-		if h[0] == mm and moved.has(h[1]):
-			h[0] = fm
-			h[1] = moved[h[1]]
 
 
 ## Where a joint gave way: a burst of fire and debris, and the ship's side
@@ -617,25 +612,7 @@ func scar_count(ship: Ship) -> int:
 
 
 func _step_scars(dt: float) -> void:
-	var i := 0
-	var n := _hot_scars.size()
-	while i < n:
-		var h: Array = _hot_scars[i]
-		h[2] += dt
-		var mm: MultiMesh = h[0]
-		if not is_instance_valid(mm):
-			n -= 1
-			_hot_scars[i] = _hot_scars[n]
-			_hot_scars.resize(n)
-			continue
-		var heat := maxf(0.0, 1.0 - h[2] / SCAR_COOL_TIME)
-		mm.set_instance_custom_data(h[1], Color(heat, h[3], h[4], 0.0))
-		if heat <= 0.0:
-			n -= 1
-			_hot_scars[i] = _hot_scars[n]
-			_hot_scars.resize(n)
-			continue
-		i += 1
+	# Scar cooling runs entirely on the GPU via `battle_now` in hull_scar.gdshader.
 	_scar_prune_t += dt
 	if _scar_prune_t >= 0.5:
 		_scar_prune_t = 0.0

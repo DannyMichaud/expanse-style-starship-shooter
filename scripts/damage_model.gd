@@ -82,17 +82,64 @@ static func _cmp_path(a: Array, b: Array) -> bool:
 ## 2 = joint, it, span inside].
 static func _path_items(ship: Ship, p: Vector3, dir: Vector3) -> Array:
 	var items: Array = []
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
+	var ox := p.x
+	var oy := p.y
+	var oz := p.z
 	for m in ship.modules:
-		var iv := Ship.ray_aabb(p, dir, m.aabb)
-		if iv.y > 0.0:
-			items.append([iv.x, 0, m, iv.y - iv.x])
+		var lo := m.aabb.position
+		var hi := m.aabb.end
+		var tmin := 0.0
+		var tmax := INF
+		if not has_x:
+			if ox < lo.x or ox > hi.x: continue
+		else:
+			var t1 := (lo.x - ox) * inv_x
+			var t2 := (hi.x - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if not has_y:
+			if oy < lo.y or oy > hi.y: continue
+		else:
+			var t1 := (lo.y - oy) * inv_y
+			var t2 := (hi.y - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if not has_z:
+			if oz < lo.z or oz > hi.z: continue
+		else:
+			var t1 := (lo.z - oz) * inv_z
+			var t2 := (hi.z - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if tmax > 0.0:
+			items.append([tmin, 0, m, tmax - tmin])
 	var cr := ship.crew_radius
+	var cr2 := cr * cr
 	for c in ship.crew:
-		if c.dead():
+		if c.hp <= 0.0:
 			continue
-		var t := Ship.ray_sphere(p, dir, c.pos, cr)
-		if t >= 0.0:
-			items.append([t, 1, c, 0.0])
+		var oc := p - c.pos
+		var b := oc.dot(dir)
+		var disc := b * b - (oc.length_squared() - cr2)
+		if disc >= 0.0:
+			var sq := sqrt(disc)
+			var t := -b - sq
+			if t < 0.0:
+				t = -b + sq
+			if t >= 0.0:
+				items.append([t, 1, c, 0.0])
 	ship.structure.path_items(p, dir, items)
 	if items.size() > 1:
 		items.sort_custom(_cmp_path)
@@ -301,19 +348,83 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 ## point `to`, else 0.4..1 with how much penetration they arrive with.
 static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen: float) -> float:
 	var rel := to - from
-	if rel.length_squared() < 1e-6:
+	var r2 := rel.length_squared()
+	if r2 < 1e-6:
 		return 1.0
-	var dir := rel.normalized()
-	if Ship.ray_aabb(from, dir, ship.hull_bounds).x < 0.0:
-		return 1.0
+	var dir := rel / sqrt(r2)
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
+	var ox := from.x
+	var oy := from.y
+	var oz := from.z
+	# Union bounds quick test.
+	var hb_lo := ship.hull_bounds.position
+	var hb_hi := ship.hull_bounds.end
+	var umin := 0.0
+	var umax := INF
+	if not has_x:
+		if ox < hb_lo.x or ox > hb_hi.x: return 1.0
+	else:
+		var t1 := (hb_lo.x - ox) * inv_x; var t2 := (hb_hi.x - ox) * inv_x
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return 1.0
+	if not has_y:
+		if oy < hb_lo.y or oy > hb_hi.y: return 1.0
+	else:
+		var t1 := (hb_lo.y - oy) * inv_y; var t2 := (hb_hi.y - oy) * inv_y
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return 1.0
+	if not has_z:
+		if oz < hb_lo.z or oz > hb_hi.z: return 1.0
+	else:
+		var t1 := (hb_lo.z - oz) * inv_z; var t2 := (hb_hi.z - oz) * inv_z
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return 1.0
 	var entry := INF
 	var box_i := -1
 	var hboxes := ship.hull_boxes
 	for i in hboxes.size():
-		var r := Ship.ray_aabb(from, dir, hboxes[i])
-		if r.x >= 0.0 and r.x < entry:
-			entry = r.x
-			box_i = i
+		var b := hboxes[i]
+		var lo := b.position
+		var hi := b.end
+		var bt0 := 0.0
+		var bt1 := entry
+		if not has_x:
+			if ox < lo.x or ox > hi.x: continue
+		else:
+			var t1 := (lo.x - ox) * inv_x; var t2 := (hi.x - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_y:
+			if oy < lo.y or oy > hi.y: continue
+		else:
+			var t1 := (lo.y - oy) * inv_y; var t2 := (hi.y - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_z:
+			if oz < lo.z or oz > hi.z: continue
+		else:
+			var t1 := (lo.z - oz) * inv_z; var t2 := (hi.z - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		entry = bt0
+		box_i = i
 	if box_i < 0:
 		return 1.0
 	var p := from + dir * entry
@@ -344,22 +455,60 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		t_to = Ship.ray_sphere(p, dir, target.pos, ship.crew_radius)
 	if t_to <= 0.0:
 		return 0.4 + 0.6 * minf(remaining / pen, 1.0)
+	var px := p.x
+	var py := p.y
+	var pz := p.z
 	for m in ship.modules:
 		if m == target:
 			continue
-		var iv := Ship.ray_aabb(p, dir, m.aabb)
-		if iv.y > 0.0 and iv.x < t_to:
-			remaining -= _pass_cost(m, iv.y - iv.x)
+		var lo := m.aabb.position
+		var hi := m.aabb.end
+		var mt0 := 0.0
+		var mt1 := INF
+		if not has_x:
+			if px < lo.x or px > hi.x: continue
+		else:
+			var t1 := (lo.x - px) * inv_x; var t2 := (hi.x - px) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > mt0: mt0 = t1
+			if t2 < mt1: mt1 = t2
+			if mt0 > mt1: continue
+		if not has_y:
+			if py < lo.y or py > hi.y: continue
+		else:
+			var t1 := (lo.y - py) * inv_y; var t2 := (hi.y - py) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > mt0: mt0 = t1
+			if t2 < mt1: mt1 = t2
+			if mt0 > mt1: continue
+		if not has_z:
+			if pz < lo.z or pz > hi.z: continue
+		else:
+			var t1 := (lo.z - pz) * inv_z; var t2 := (hi.z - pz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > mt0: mt0 = t1
+			if t2 < mt1: mt1 = t2
+			if mt0 > mt1: continue
+		if mt1 > 0.0 and mt0 < t_to:
+			remaining -= _pass_cost(m, mt1 - mt0)
 			if remaining <= 0.0:
 				return 0.0
 	var cr := ship.crew_radius
+	var cr2 := cr * cr
 	for c in ship.crew:
-		if c != target and not c.dead():
-			var t := Ship.ray_sphere(p, dir, c.pos, cr)
-			if t >= 0.0 and t < t_to:
-				remaining -= CREW_STOP
-				if remaining <= 0.0:
-					return 0.0
+		if c != target and c.hp > 0.0:
+			var oc := p - c.pos
+			var b := oc.dot(dir)
+			var disc := b * b - (oc.length_squared() - cr2)
+			if disc >= 0.0:
+				var sq := sqrt(disc)
+				var t := -b - sq
+				if t < 0.0:
+					t = -b + sq
+				if t >= 0.0 and t < t_to:
+					remaining -= CREW_STOP
+					if remaining <= 0.0:
+						return 0.0
 	return 0.4 + 0.6 * minf(remaining / pen, 1.0)
 
 
@@ -386,8 +535,17 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 
 
 static func _surface(ship: Ship, p: Vector3, r: float, dmg: float, source: Ship, report: Array) -> void:
+	var r2 := r * r
+	var px := p.x
+	var py := p.y
+	var pz := p.z
 	for m in ship.external_modules:
-		if Ship.aabb_distance(m.aabb, p) <= r:
+		var lo := m.aabb.position
+		var hi := m.aabb.end
+		var dx := lo.x - px if px < lo.x else (px - hi.x if px > hi.x else 0.0)
+		var dy := lo.y - py if py < lo.y else (py - hi.y if py > hi.y else 0.0)
+		var dz := lo.z - pz if pz < lo.z else (pz - hi.z if pz > hi.z else 0.0)
+		if dx * dx + dy * dy + dz * dz <= r2:
 			ship.damage_module(m, dmg, source, report)
 
 
@@ -395,20 +553,68 @@ static func _spall_ray(ship: Ship, o: Vector3, d: Vector3, length: float, dmg: f
 	var best_t := length
 	var best_m: ShipModule = null
 	var best_c: CrewMember = null
+	var has_x := absf(d.x) >= 1e-9
+	var has_y := absf(d.y) >= 1e-9
+	var has_z := absf(d.z) >= 1e-9
+	var inv_x := (1.0 / d.x) if has_x else 0.0
+	var inv_y := (1.0 / d.y) if has_y else 0.0
+	var inv_z := (1.0 / d.z) if has_z else 0.0
+	var ox := o.x
+	var oy := o.y
+	var oz := o.z
 	for m in ship.modules:
-		var iv := Ship.ray_aabb(o, d, m.aabb)
-		if iv.y > 0.0 and iv.x < best_t:
-			best_t = iv.x
+		var lo := m.aabb.position
+		var hi := m.aabb.end
+		var tmin := 0.0
+		var tmax := best_t
+		if not has_x:
+			if ox < lo.x or ox > hi.x: continue
+		else:
+			var t1 := (lo.x - ox) * inv_x
+			var t2 := (hi.x - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if not has_y:
+			if oy < lo.y or oy > hi.y: continue
+		else:
+			var t1 := (lo.y - oy) * inv_y
+			var t2 := (hi.y - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if not has_z:
+			if oz < lo.z or oz > hi.z: continue
+		else:
+			var t1 := (lo.z - oz) * inv_z
+			var t2 := (hi.z - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > tmin: tmin = t1
+			if t2 < tmax: tmax = t2
+			if tmin > tmax: continue
+		if tmax > 0.0 and tmin < best_t:
+			best_t = tmin
 			best_m = m
 			best_c = null
+	var cr := ship.crew_radius * 0.8
+	var cr2 := cr * cr
 	for c in ship.crew:
-		if c.dead():
+		if c.hp <= 0.0:
 			continue
-		var t := Ship.ray_sphere(o, d, c.pos, ship.crew_radius * 0.8)
-		if t >= 0.0 and t < best_t:
-			best_t = t
-			best_c = c
-			best_m = null
+		var oc := o - c.pos
+		var b := oc.dot(d)
+		var disc := b * b - (oc.length_squared() - cr2)
+		if disc >= 0.0:
+			var sq := sqrt(disc)
+			var t := -b - sq
+			if t < 0.0:
+				t = -b + sq
+			if t >= 0.0 and t < best_t:
+				best_t = t
+				best_c = c
+				best_m = null
 	if best_c != null:
 		ship.damage_crew(best_c, dmg * 1.6, source, report, true)
 	elif best_m != null:

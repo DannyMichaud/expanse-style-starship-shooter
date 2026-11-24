@@ -40,25 +40,35 @@ class Cluster:
 	var vip_weights: Dictionary = {}   # Ship -> float (> 1.0 means prioritized cover)
 	var torp_mounts: Dictionary = {}   # int torp_uid -> int active PDC mounts
 	var member_count: int = 0
+	var _totals: Dictionary = {}       # shared ref to PdcNetwork.torp_totals (no RefCounted cycle!)
 
-	func _init(p_cmd: Ship, p_faction: String, p_fid: int, p_spread: float) -> void:
+	func _init(p_cmd: Ship, p_faction: String, p_fid: int, p_spread: float, p_totals: Dictionary = {}) -> void:
 		cmd_ship = p_cmd
 		faction = p_faction
 		faction_id = p_fid
 		spread_penalty = p_spread
+		_totals = p_totals
 
 	func vip_weight(s: Ship) -> float:
 		return float(vip_weights.get(s, 1.0))
 
 	func claim(uid: int) -> void:
 		torp_mounts[uid] = int(torp_mounts.get(uid, 0)) + 1
+		_totals[uid] = int(_totals.get(uid, 0)) + 1
 
 	func release(uid: int) -> void:
 		var n := int(torp_mounts.get(uid, 0))
-		if n <= 1:
+		if n <= 0:
+			return
+		if n == 1:
 			torp_mounts.erase(uid)
 		else:
 			torp_mounts[uid] = n - 1
+		var tn := int(_totals.get(uid, 0))
+		if tn <= 1:
+			_totals.erase(uid)
+		else:
+			_totals[uid] = tn - 1
 
 	func assigned(uid: int) -> int:
 		return int(torp_mounts.get(uid, 0))
@@ -71,7 +81,25 @@ class Cluster:
 			if not live_uids.has(uid):
 				dead.append(int(uid))
 		for uid in dead:
+			var cnt := int(torp_mounts[uid])
 			torp_mounts.erase(uid)
+			var tn := int(_totals.get(uid, 0)) - cnt
+			if tn <= 0:
+				_totals.erase(uid)
+			else:
+				_totals[uid] = tn
+
+	func release_all() -> void:
+		if torp_mounts.is_empty():
+			return
+		for uid in torp_mounts:
+			var cnt := int(torp_mounts[uid])
+			var tn := int(_totals.get(uid, 0)) - cnt
+			if tn <= 0:
+				_totals.erase(uid)
+			else:
+				_totals[uid] = tn
+		torp_mounts.clear()
 
 	func policy_short() -> String:
 		return String(POLICY_SHORT.get(cover_policy, "AUTO"))
@@ -83,6 +111,7 @@ var datalink_range: float
 var datalink_range_sq: float
 var spread_penalty: float
 var clusters: Array[Cluster] = []
+var torp_totals: Dictionary = {}   # int torp_uid -> int total mounts across all clusters
 var _by_cmd: Dictionary = {}       # Ship -> Cluster (persistent across refreshes)
 var _live_uids: Dictionary = {}    # scratch set for pruning dead torp_mounts
 var _cmd_ships: Array[Ship] = []   # scratch array of command ships
@@ -135,6 +164,8 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 			if not _cmd_ships.has(sh):
 				stale.append(sh)
 		for sh in stale:
+			var old_cl: Cluster = _by_cmd[sh]
+			old_cl.release_all()
 			_by_cmd.erase(sh)
 
 	clusters.clear()
@@ -146,7 +177,7 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 		_cmd_pos[ci] = cmd_s.position
 		var cl: Cluster = _by_cmd.get(cmd_s, null)
 		if cl == null:
-			cl = Cluster.new(cmd_s, faction, faction_id, spread_penalty)
+			cl = Cluster.new(cmd_s, faction, faction_id, spread_penalty, torp_totals)
 			_by_cmd[cmd_s] = cl
 		cl.member_count = 0
 		cl.vip_weights.clear()

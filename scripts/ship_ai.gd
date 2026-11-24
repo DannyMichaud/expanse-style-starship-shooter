@@ -116,7 +116,8 @@ var _move_slash := false
 var _move_inited := false
 
 # Per-railgun cached turret target & charging/slewing lead timers
-var _turret_tgts: Array[Ship] = []
+# Untyped Array so WorkerThreadPool writes never trigger Godot's Node::get_script() check.
+var _turret_tgts: Array = []
 var _turret_tgt_t := PackedFloat32Array()
 var _turret_lead_t := PackedFloat32Array()
 
@@ -1116,7 +1117,7 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 				_dbg("fired" if r.fire(lead) else "masked")
 		else:
 			# Turret railgun: cache target selection (~3 Hz, invalidated immediately if dead/hidden).
-			var t := _turret_tgts[ri]
+			var t: Ship = _turret_tgts[ri]
 			_turret_tgt_t[ri] -= dt
 			if t == null or t.gone() or _turret_tgt_t[ri] <= 0.0:
 				_turret_tgt_t[ri] = TURRET_TGT_PERIOD

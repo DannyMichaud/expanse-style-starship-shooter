@@ -25,16 +25,16 @@ const MAX_RAIL_VIS := 512
 # motion this tick + GRID_STEP) overlaps, so a round moving at most GRID_STEP
 # per tick can only hit enemy ships listed in the cell of its end point.
 # Faster rounds (railgun slugs) test every enemy ship.
-const GRID_CELL := 240.0
+const GRID_CELL := 360.0
 const INV_CELL := 1.0 / GRID_CELL
-const CELL_BIAS := 524288        # supports +/- 125,000 km with 20 bits per axis
+const CELL_BIAS := 524288        # supports +/- 188,000 km with 20 bits per axis
 const GRID_STEP := 75.0          # covers all PDC rounds up to 4500 m/s; railgun slugs skip grid
 const HASH_SIZE := 4096          # lock-free flat spatial hash slots per fleet (power of 2)
 const HASH_MASK := HASH_SIZE - 1
 const TORP_HASH_SIZE := 1024     # lock-free flat torpedo uid -> index hash (power of 2)
 const TORP_HASH_MASK := TORP_HASH_SIZE - 1
 const SCAN_CHUNK := 512          # minimum rounds per scan task
-const MAX_SCAN_TASKS := 8        # matches physical core count; minimizes merge overhead
+const MAX_SCAN_TASKS := 12       # utilizes 12 threads on multi-core CPUs
 # Scan flags (_scan_range): any of them puts a round in the serial pass.
 const F_TORP := 1                # crosses its torpedo's path (if it's still alive)
 const F_LOST := 2                # fired at a torpedo that is gone
@@ -46,18 +46,21 @@ const _NONE: Array = []
 
 
 ## One scan task: rounds [start, end) and their _scan_range() results.
+## Zero-copy design: pos/vel/t0/expire are immutable after spawn, so workers
+## only emit the tiny subset (~1-2%) of flagged rounds into todo/todo_flags/todo_ship!
 class Scan:
 	var start := 0
 	var end := 0
-	var flags := PackedInt32Array()
-	var pos := PackedVector3Array()
-	var life := PackedFloat32Array()
-	var todo := PackedInt32Array()   # flagged rounds
+	var todo := PackedInt32Array()       # flagged round indices, ascending
+	var todo_flags := PackedInt32Array() # parallel scan flags for todo
+	var todo_ship := PackedInt32Array()  # parallel hit ship index (or -1)
 
 var battle: Node
-var pos := PackedVector3Array()
+var pos := PackedVector3Array()    # immutable launch origin (p(t) = pos + vel * (t - t0))
 var vel := PackedVector3Array()
-var life := PackedFloat32Array()
+var v_step := PackedFloat32Array() # precomputed vel.length() * dt (zero sqrt in scan loop!)
+var t0 := PackedFloat64Array()     # launch battle time (exact 64-bit)
+var expire := PackedFloat64Array() # expiration battle time (t0 + lifetime)
 var kind := PackedInt32Array()
 var fac := PackedInt32Array()
 var pen := PackedFloat32Array()
@@ -94,6 +97,7 @@ var _ship_box_off := PackedInt32Array()    # start index in _box_min/_box_max
 var _ship_box_cnt := PackedInt32Array()    # number of hull boxes
 var _box_min := PackedVector3Array()
 var _box_max := PackedVector3Array()
+var _cached_box_ver := PackedInt32Array()    # skips copying static hull boxes unless a ship broke up
 var _torps: Array[Torpedo] = []            # alive at the start of the step
 var _th_uid := PackedInt32Array()          # lock-free torpedo uid hash table
 var _th_idx := PackedInt32Array()
@@ -104,10 +108,13 @@ var _torp_live := PackedByteArray()        # cleared when a round kills it this 
 var _tracers: Array[GpuPool] = []          # indexed by kind
 var _scans: Array[Scan] = []
 var _scan_dt := 0.0
+var _scan_now := 0.0
 var _last_dt := 1.0 / 60.0
-var _scan := PackedInt32Array()            # by round index, kept in step with the round arrays: _scan_range() flags
-var _pos0 := PackedVector3Array()          # by round index, likewise: positions at the start of the tick
 var _todo_buf := PackedInt32Array()
+var _todo_flags_buf := PackedInt32Array()
+var _todo_ship_buf := PackedInt32Array()
+var _cam_pos := Vector3.ZERO
+var _have_cam := false
 var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills": 0}
 
 
@@ -168,9 +175,12 @@ func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: floa
 
 
 func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float, p_dmg: float, torp: Torpedo) -> void:
+	var t_launch: float = battle.time - _last_dt
 	pos.append(p)
 	vel.append(v)
-	life.append(l)
+	v_step.append(v.length() * _last_dt)
+	t0.append(t_launch)
+	expire.append(t_launch + l)
 	kind.append(k)
 	fac.append(shooter.faction_id)
 	pen.append(p_pen)
@@ -178,10 +188,9 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	src.append(shooter)
 	aim.append(torp.uid if torp != null else -1)
 	trail.append(-1)
-	# Tracer launch data: position `p` at time t0, velocity, velocity relative to
+	# Tracer launch data: position `p` at time t_launch, velocity, velocity relative to
 	# the shooter. It is stepped once this same tick, so its clock starts a tick back.
-	var t0: float = battle.time - _last_dt
-	slot.append(_tracers[k].open(Transform3D(Basis(v, v - shooter.velocity, Vector3.ZERO), p), Color(t0, 1.0, 0.0, 0.0)))
+	slot.append(_tracers[k].open(Transform3D(Basis(v, v - shooter.velocity, Vector3.ZERO), p), Color(t_launch, 1.0, 0.0, 0.0)))
 
 
 func _swap_slot(i: int, last: int) -> void:
@@ -190,7 +199,9 @@ func _swap_slot(i: int, last: int) -> void:
 	if i != last:
 		pos[i] = pos[last]
 		vel[i] = vel[last]
-		life[i] = life[last]
+		v_step[i] = v_step[last]
+		t0[i] = t0[last]
+		expire[i] = expire[last]
 		kind[i] = kind[last]
 		fac[i] = fac[last]
 		pen[i] = pen[last]
@@ -204,7 +215,9 @@ func _swap_slot(i: int, last: int) -> void:
 func _shrink_all(new_n: int) -> void:
 	pos.resize(new_n)
 	vel.resize(new_n)
-	life.resize(new_n)
+	v_step.resize(new_n)
+	t0.resize(new_n)
+	expire.resize(new_n)
 	kind.resize(new_n)
 	fac.resize(new_n)
 	pen.resize(new_n)
@@ -220,26 +233,33 @@ func step(dt: float) -> void:
 	var n := pos.size()
 	if n == 0:
 		return
+	var now: float = battle.time
+	var cam: Camera3D = battle.camera
+	_have_cam = cam != null
+	if _have_cam:
+		_cam_pos = cam.global_position
 	var ships: Array = battle.ships
 	var t_pm := Prof.begin()
 	_snapshot(ships)
 	t_pm = Prof.end(&"pm.snap", t_pm)
-	var todo := _scan_all(dt, n)
+	_scan_all(dt, now, n)
 	t_pm = Prof.end(&"pm.scan", t_pm)
+	var todo := _todo_buf
+	var todo_flags := _todo_flags_buf
+	var todo_ship := _todo_ship_buf
 	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)   # rounds faster than this skip the grid
-	# Resolve the flagged rounds in the order a single pass over all rounds
-	# would: ascending, except that a removal moves the last round into the
-	# freed slot, where it comes up next. Unflagged rounds need nothing: the
-	# scan already moved them and counted down their life.
+	# Resolve only the flagged rounds in ascending order (swapping removed slots
+	# with `last`; if `last` is also flagged it is guaranteed to be todo[hi - 1]).
 	var lo := 0
 	var hi := todo.size()
 	var alive_n := n
 	while lo < hi:
 		var i := todo[lo]
-		var sc := _scan[i]
-		var p0 := _pos0[i]
-		var p1 := pos[i]
+		var sc := todo_flags[lo]
 		var v := vel[i]
+		var age := now - t0[i]
+		var p1 := pos[i] + v * age
+		var p0 := p1 - v * dt
 		var hit := false
 		var hit_point := p1
 		var k := kind[i]
@@ -259,90 +279,98 @@ func step(dt: float) -> void:
 				else:
 					aim[i] = -1   # its torpedo is gone: stop checking
 		if not hit and sc & F_NEAR:
-			var enemy := 1 - fac[i]
-			var step_len := v.length() * dt
-			var use_all := v.length_squared() > grid_v2
-			if use_all:
-				var al := _alive0 if enemy == 0 else _alive1
-				for ai_k in al.size():
-					var j := al[ai_k]
-					var sp := _ship_pos[j]
-					var rad := _ship_rad[j]
-					var reach := rad + step_len + _ship_move[j]
-					if p1.distance_squared_to(sp) > reach * reach:
-						continue
-					var a := p0 + (sp - _ship_prev[j])
-					if Ballistics.point_segment_distance(sp, a, p1) > rad:
-						continue
-					var o: Ship = ships[j]
-					if not o.alive:
-						continue
-					var h := o.hit_test(p0, p1)
-					if h.is_empty():
-						continue
-					hit = true
-					hit_point = _resolve_ship_hit(i, k, o, h)
-					break
-			else:
-				var cx := floori(p1.x * INV_CELL)
-				var cy := floori(p1.y * INV_CELL)
-				var cz := floori(p1.z * INV_CELL)
-				var ckey := _cell_key(cx, cy, cz)
-				var g_key := _g0_key if enemy == 0 else _g1_key
-				var g_head := _g0_head if enemy == 0 else _g1_head
-				var g_ship := _g0_ship if enemy == 0 else _g1_ship
-				var g_next := _g0_next if enemy == 0 else _g1_next
-				var hh := _cell_hash(cx, cy, cz)
-				while g_key[hh] != -1 and g_key[hh] != ckey:
-					hh = (hh + 1) & HASH_MASK
-				var e := g_head[hh] if g_key[hh] == ckey else -1
-				while e >= 0:
-					var j := g_ship[e]
-					e = g_next[e]
-					var sp := _ship_pos[j]
-					var rad := _ship_rad[j]
-					var reach := rad + step_len + _ship_move[j]
-					if p1.distance_squared_to(sp) > reach * reach:
-						continue
-					var a := p0 + (sp - _ship_prev[j])
-					if Ballistics.point_segment_distance(sp, a, p1) > rad:
-						continue
-					var o: Ship = ships[j]
-					if not o.alive:
-						continue
-					var h := o.hit_test(p0, p1)
-					if h.is_empty():
-						continue
-					hit = true
-					hit_point = _resolve_ship_hit(i, k, o, h)
-					break
+			var hj := todo_ship[lo]
+			var tried_fast := false
+			if hj >= 0:
+				var o_fast: Ship = ships[hj]
+				if o_fast.alive:
+					tried_fast = true
+					var hf := o_fast.hit_test(p0, p1)
+					if not hf.is_empty():
+						hit = true
+						hit_point = _resolve_ship_hit(i, k, o_fast, hf)
+			if not hit and not tried_fast:
+				var enemy := 1 - fac[i]
+				var step_len := v.length() * dt
+				var use_all := v.length_squared() > grid_v2
+				if use_all:
+					var al := _alive0 if enemy == 0 else _alive1
+					for ai_k in al.size():
+						var j := al[ai_k]
+						var sp := _ship_pos[j]
+						var rad := _ship_rad[j]
+						var reach := rad + step_len + _ship_move[j]
+						if p1.distance_squared_to(sp) > reach * reach:
+							continue
+						var a := p0 + (sp - _ship_prev[j])
+						if Ballistics.point_segment_distance(sp, a, p1) > rad:
+							continue
+						var o: Ship = ships[j]
+						if not o.alive:
+							continue
+						var h := o.hit_test(p0, p1)
+						if h.is_empty():
+							continue
+						hit = true
+						hit_point = _resolve_ship_hit(i, k, o, h)
+						break
+				else:
+					var cx := floori(p1.x * INV_CELL)
+					var cy := floori(p1.y * INV_CELL)
+					var cz := floori(p1.z * INV_CELL)
+					var ckey := _cell_key(cx, cy, cz)
+					var g_key := _g0_key if enemy == 0 else _g1_key
+					var g_head := _g0_head if enemy == 0 else _g1_head
+					var g_ship := _g0_ship if enemy == 0 else _g1_ship
+					var g_next := _g0_next if enemy == 0 else _g1_next
+					var hh := _cell_hash(cx, cy, cz)
+					while g_key[hh] != -1 and g_key[hh] != ckey:
+						hh = (hh + 1) & HASH_MASK
+					var e := g_head[hh] if g_key[hh] == ckey else -1
+					while e >= 0:
+						var j := g_ship[e]
+						e = g_next[e]
+						var sp := _ship_pos[j]
+						var rad := _ship_rad[j]
+						var reach := rad + step_len + _ship_move[j]
+						if p1.distance_squared_to(sp) > reach * reach:
+							continue
+						var a := p0 + (sp - _ship_prev[j])
+						if Ballistics.point_segment_distance(sp, a, p1) > rad:
+							continue
+						var o: Ship = ships[j]
+						if not o.alive:
+							continue
+						var h := o.hit_test(p0, p1)
+						if h.is_empty():
+							continue
+						hit = true
+						hit_point = _resolve_ship_hit(i, k, o, h)
+						break
+		var expired := (sc & F_GONE) != 0
 		if trail[i] >= 0:
-			battle.effects.update_rail_trail(trail[i], hit_point, hit or life[i] <= 0.0)
-		if not (hit or life[i] <= 0.0):
+			battle.effects.update_rail_trail(trail[i], hit_point, hit or expired)
+		if not (hit or expired):
 			lo += 1
 			continue
 		var last := alive_n - 1
-		if i != last:
-			_scan[i] = _scan[last]
-			_pos0[i] = _pos0[last]
 		_swap_slot(i, last)
 		alive_n = last
 		if last != i and todo[hi - 1] == last:
+			todo_flags[lo] = todo_flags[hi - 1]
+			todo_ship[lo] = todo_ship[hi - 1]
 			hi -= 1   # the moved round is flagged too: it comes up next, in slot i
 		else:
 			lo += 1
 	if alive_n != n:
 		_shrink_all(alive_n)
 	Prof.end(&"pm.serial", t_pm)
-	# Return _pos0 buffer to _scans[0] when single-chunk so next tick reuses capacity cleanly.
-	if not _scans.is_empty() and _scans[0].pos.is_empty():
-		_scans[0].pos = _pos0
-	_pos0 = PackedVector3Array()
 
 
 func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 	var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
-	var wp: Vector3 = o.global_transform * h.point
+	var sb := o.sim_basis
+	var wp: Vector3 = o.sim_pos + sb * (h.point as Vector3)
 	if k == KIND_RAIL:
 		stats.rail_hits += 1
 		if shooter != null:
@@ -357,31 +385,27 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 		if penetrated:
 			battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
 		else:
-			var hn: Vector3 = h.normal
-			var hd: Vector3 = h.dir
-			var wn := (o.global_basis * hn).normalized()
-			var refl := (o.global_basis * hd).normalized().bounce(wn)
+			var wn := sb * (h.normal as Vector3)
+			var refl := (sb * (h.dir as Vector3)).bounce(wn)
 			battle.effects.ricochet(wp, refl, wn, o.velocity, true)
 		battle.on_kinetic_hit(o, shooter, rep, true)
 	else:
 		var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)
 		battle.effects.spark(wp)
-		if rep.has("Ricochet") or rep.has("Non-penetration"):
-			var hn: Vector3 = h.normal
-			var hd: Vector3 = h.dir
-			var wn := (o.global_basis * hn).normalized()
-			var refl := (o.global_basis * hd).normalized().bounce(wn)
+		if (not _have_cam or wp.distance_squared_to(_cam_pos) <= 64000000.0) and (rep.has("Ricochet") or rep.has("Non-penetration")):
+			var wn := sb * (h.normal as Vector3)
+			var refl := (sb * (h.dir as Vector3)).bounce(wn)
 			battle.effects.ricochet(wp, refl, wn, o.velocity, false)
-		battle.on_kinetic_hit(o, shooter, rep, false)
+		if o.is_player:
+			battle.on_kinetic_hit(o, shooter, rep, false)
 	return wp
 
 
-## Steps every round (position and life) with _scan_range(), on worker
-## threads when there are enough rounds to be worth it. Leaves the flags in
-## _scan and the tick-start positions in _pos0; returns the flagged rounds,
-## ascending.
-func _scan_all(dt: float, n: int) -> PackedInt32Array:
+## Scans every round on worker threads with zero full-array copies: pos/vel/t0/expire
+## stay immutable, and workers only populate the tiny flagged `todo` lists.
+func _scan_all(dt: float, now: float, n: int) -> void:
 	_scan_dt = dt
+	_scan_now = now
 	var chunk := maxi(SCAN_CHUNK, ceili(float(n) / float(MAX_SCAN_TASKS)))
 	var tasks := maxi(1, ceili(float(n) / float(chunk)))
 	while _scans.size() < tasks:
@@ -392,63 +416,46 @@ func _scan_all(dt: float, n: int) -> PackedInt32Array:
 	if tasks == 1:
 		_scan_task(0)
 		var sc0 := _scans[0]
-		var old_life := life
-		var old_scan := _scan
-		_pos0 = pos
-		pos = sc0.pos
-		life = sc0.life
-		_scan = sc0.flags
-		# Detach references from sc0 so `pos`/`life`/`_scan` stay uniquely owned (zero CoW on append).
-		sc0.pos = PackedVector3Array()
-		sc0.life = old_life
-		sc0.flags = old_scan
-		return sc0.todo
+		_todo_buf = sc0.todo
+		_todo_flags_buf = sc0.todo_flags
+		_todo_ship_buf = sc0.todo_ship
+		return
 	var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
 	WorkerThreadPool.wait_for_group_task_completion(gid)
 	var todo := _todo_buf
+	var tflags := _todo_flags_buf
+	var tship := _todo_ship_buf
 	todo.resize(0)
-	var p1 := PackedVector3Array()
-	var l1 := PackedFloat32Array()
-	_scan = PackedInt32Array()
+	tflags.resize(0)
+	tship.resize(0)
 	for c in tasks:
 		var sc := _scans[c]
-		_scan.append_array(sc.flags)
-		p1.append_array(sc.pos)
-		l1.append_array(sc.life)
 		if not sc.todo.is_empty():
 			todo.append_array(sc.todo)
-	_pos0 = pos
-	pos = p1
-	life = l1
-	return todo
+			tflags.append_array(sc.todo_flags)
+			tship.append_array(sc.todo_ship)
+	_todo_buf = todo
+	_todo_flags_buf = tflags
+	_todo_ship_buf = tship
 
 
 func _scan_task(c: int) -> void:
 	_scan_range(_scans[c])
 
 
-## The part of a tick that doesn't depend on other rounds, for the rounds in
-## `sc`: safe off the main thread, as it only reads the rounds and the
-## tick-start snapshot. Moves each round and counts down its life (into
-## sc.pos / sc.life), and flags it for the serial pass (sc.flags, sc.todo) if
-## it could do anything there, with (index of its torpedo in _torps + 1) <<
-## TORP_SHIFT. A round whose torpedo another round kills earlier in the
-## serial pass isn't flagged for it: it could no longer hit it anyway, and
-## next tick it finds the torpedo gone (F_LOST).
-## Lock-free, 100% Packed*Array worker scan (ZERO Dictionary/Array/Object reads).
+## Lock-free, 100% read-only Packed*Array worker scan (ZERO Dictionary/Array/Object
+## reads and ZERO per-round writes — only appends ~1-2% flagged rounds to `todo`).
 func _scan_range(sc: Scan) -> void:
 	var a := sc.start
 	var m := sc.end - a
-	var flags := sc.flags
-	var p1s := sc.pos
-	var l1s := sc.life
 	var todo := sc.todo
-	flags.resize(m)
-	p1s.resize(m)
-	l1s.resize(m)
+	var tflags := sc.todo_flags
+	var tship := sc.todo_ship
 	todo.resize(0)
+	tflags.resize(0)
+	tship.resize(0)
 	var dt := _scan_dt
-	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)
+	var now := _scan_now
 	var g0_key := _g0_key
 	var g1_key := _g1_key
 	var g0_head := _g0_head
@@ -472,10 +479,11 @@ func _scan_range(sc: Scan) -> void:
 	var s_bcnt := _ship_box_cnt
 	var b_min := _box_min
 	var b_max := _box_max
-	var p_pos := pos
+	var p_orig := pos
 	var p_vel := vel
-	var p_life := life
-	var p_kind := kind
+	var p_vstep := v_step
+	var p_t0 := t0
+	var p_exp := expire
 	var p_fac := fac
 	var p_aim := aim
 	var p_trail := trail
@@ -486,51 +494,47 @@ func _scan_range(sc: Scan) -> void:
 	var has_torps := not t_pos.is_empty()
 	for k in m:
 		var i := a + k
-		var p0 := p_pos[i]
 		var v := p_vel[i]
-		var p1 := p0 + v * dt
-		p1s[k] = p1
-		var rem_l := p_life[i] - dt
-		l1s[k] = rem_l
+		var age := now - p_t0[i]
+		var p1 := p_orig[i] + v * age
 		var f := 0
-		if p_kind[i] == KIND_PDC:
-			var tu := p_aim[i]
-			if tu >= 0:
-				var ti := -1
-				if has_torps:
-					var th := tu & TORP_HASH_MASK
-					while th_uid[th] != -1 and th_uid[th] != tu:
-						th = (th + 1) & TORP_HASH_MASK
-					if th_uid[th] == tu:
-						ti = th_idx[th]
-				f = (ti + 1) << TORP_SHIFT
-				if ti < 0:
-					f |= F_LOST
-				else:
-					var rel0 := p0 - t_prev[ti]
-					var rel1 := p1 - t_pos[ti]
-					var drel := rel1 - rel0
-					var d1_2 := rel1.length_squared()
-					var drel2 := drel.length_squared()
-					if d1_2 <= 2.0 * (TORP_HIT_R2 + drel2):
-						var reach := TORP_HIT_R + sqrt(drel2)
-						if d1_2 <= reach * reach:
-							var tl2 := drel2
-							var d_sq: float
-							if tl2 < 1e-9:
-								d_sq = rel0.length_squared()
-							else:
-								var t_p := clampf(-rel0.dot(drel) / tl2, 0.0, 1.0)
-								d_sq = (rel0 + drel * t_p).length_squared()
-							if d_sq < TORP_HIT_R2:
-								f |= F_TORP
+		var hit_j := -1
+		var tu := p_aim[i]
+		if tu >= 0:
+			var ti := -1
+			if has_torps:
+				var th := tu & TORP_HASH_MASK
+				while th_uid[th] != -1 and th_uid[th] != tu:
+					th = (th + 1) & TORP_HASH_MASK
+				if th_uid[th] == tu:
+					ti = th_idx[th]
+			f = (ti + 1) << TORP_SHIFT
+			if ti < 0:
+				f |= F_LOST
+			else:
+				var rel1 := p1 - t_pos[ti]
+				var rel0 := (p1 - v * dt) - t_prev[ti]
+				var drel := rel1 - rel0
+				var d1_2 := rel1.length_squared()
+				var drel2 := drel.length_squared()
+				if d1_2 <= 2.0 * (TORP_HIT_R2 + drel2):
+					var reach := TORP_HIT_R + sqrt(drel2)
+					if d1_2 <= reach * reach:
+						var d_sq: float
+						if drel2 < 1e-9:
+							d_sq = rel0.length_squared()
+						else:
+							var t_p := clampf(-rel0.dot(drel) / drel2, 0.0, 1.0)
+							d_sq = (rel0 + drel * t_p).length_squared()
+						if d_sq < TORP_HIT_R2:
+							f |= F_TORP
 		var enemy := 1 - p_fac[i]
-		var v2 := v.length_squared()
-		if v2 > grid_v2:
+		var step_len := p_vstep[i]
+		if step_len > GRID_STEP:
 			var al := al0 if enemy == 0 else al1
 			var al_n := al.size()
 			if al_n > 0:
-				var step_len := sqrt(v2) * dt
+				var p0 := p1 - v * dt
 				for ak in al_n:
 					var j := al[ak]
 					var sp := s_pos[j]
@@ -551,6 +555,7 @@ func _scan_range(sc: Scan) -> void:
 						continue
 					if _local_boxes_hit(pa - sp, p1 - sp, s_ix[j], s_iy[j], s_iz[j], s_bmin[j], s_bmax[j], s_boff[j], s_bcnt[j], b_min, b_max):
 						f |= F_NEAR
+						hit_j = j
 						break
 		else:
 			var cx := floori(p1.x * INV_CELL)
@@ -562,10 +567,10 @@ func _scan_range(sc: Scan) -> void:
 			while g_key[hh] != -1 and g_key[hh] != ckey:
 				hh = (hh + 1) & HASH_MASK
 			if g_key[hh] == ckey:
+				var p0 := p1 - v * dt
 				var g_head := g0_head if enemy == 0 else g1_head
 				var g_ship := g0_ship if enemy == 0 else g1_ship
 				var g_next := g0_next if enemy == 0 else g1_next
-				var step_len := sqrt(v2) * dt
 				var e := g_head[hh]
 				while e >= 0:
 					var j := g_ship[e]
@@ -588,18 +593,19 @@ func _scan_range(sc: Scan) -> void:
 						continue
 					if _local_boxes_hit(pa - sp, p1 - sp, s_ix[j], s_iy[j], s_iz[j], s_bmin[j], s_bmax[j], s_boff[j], s_bcnt[j], b_min, b_max):
 						f |= F_NEAR
+						hit_j = j
 						break
-		if l1s[k] <= 0.0:   # as stored: float32
+		if now >= p_exp[i]:
 			f |= F_GONE
 		if p_trail[i] >= 0:
 			f |= F_TRAIL
-		flags[k] = f
 		if f & (F_TORP | F_LOST | F_NEAR | F_GONE | F_TRAIL):
 			todo.append(i)
-	sc.flags = flags
-	sc.pos = p1s
-	sc.life = l1s
+			tflags.append(f)
+			tship.append(hit_j)
 	sc.todo = todo
+	sc.todo_flags = tflags
+	sc.todo_ship = tship
 
 
 ## Lock-free local-space slab test against ship hull_bounds + flattened hull_boxes
@@ -736,12 +742,39 @@ func _snapshot(ships: Array) -> void:
 		_g1_key[slot] = -1
 		_g1_head[slot] = -1
 	_g1_used.resize(0)
+	var boxes_dirty := _cached_box_ver.size() != n
+	if not boxes_dirty:
+		for j in n:
+			if (ships[j] as Ship)._boxes_ver != _cached_box_ver[j]:
+				boxes_dirty = true
+				break
+	if boxes_dirty:
+		_cached_box_ver.resize(n)
+		var box_cnt := 0
+		if _box_min.size() < n * 10:
+			_box_min.resize(n * 10)
+			_box_max.resize(n * 10)
+		for j in n:
+			var o: Ship = ships[j]
+			_cached_box_ver[j] = o._boxes_ver
+			var hb := o.hull_bounds
+			_ship_bmin[j] = hb.position
+			_ship_bmax[j] = hb.end
+			var hboxes := o.hull_boxes
+			var hbn := hboxes.size()
+			_ship_box_off[j] = box_cnt
+			_ship_box_cnt[j] = hbn
+			if box_cnt + hbn > _box_min.size():
+				var nsz := (box_cnt + hbn) * 2
+				_box_min.resize(nsz)
+				_box_max.resize(nsz)
+			for bi in hbn:
+				var b: AABB = hboxes[bi]
+				_box_min[box_cnt] = b.position
+				_box_max[box_cnt] = b.end
+				box_cnt += 1
 	var g0_cnt := 0
 	var g1_cnt := 0
-	var box_cnt := 0
-	if _box_min.size() < n * 10:
-		_box_min.resize(n * 10)
-		_box_max.resize(n * 10)
 	if _g0_ship.size() < n * 16:
 		_g0_ship.resize(n * 16)
 		_g0_next.resize(n * 16)
@@ -763,22 +796,6 @@ func _snapshot(ships: Array) -> void:
 		_ship_ix[j] = sb.x
 		_ship_iy[j] = sb.y
 		_ship_iz[j] = sb.z
-		var hb := o.hull_bounds
-		_ship_bmin[j] = hb.position
-		_ship_bmax[j] = hb.end
-		var hboxes := o.hull_boxes
-		var hbn := hboxes.size()
-		_ship_box_off[j] = box_cnt
-		_ship_box_cnt[j] = hbn
-		if box_cnt + hbn > _box_min.size():
-			var nsz := (box_cnt + hbn) * 2
-			_box_min.resize(nsz)
-			_box_max.resize(nsz)
-		for bi in hbn:
-			var b: AABB = hboxes[bi]
-			_box_min[box_cnt] = b.position
-			_box_max[box_cnt] = b.end
-			box_cnt += 1
 		var f := o.faction_id
 		var g_key := _g0_key if f == 0 else _g1_key
 		var g_head := _g0_head if f == 0 else _g1_head

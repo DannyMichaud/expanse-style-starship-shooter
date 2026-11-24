@@ -82,12 +82,14 @@ const PARALLEL_THRESHOLD := 16
 const PARALLEL_CHUNKS := 8
 var _ai_list: Array[Ship] = []
 var _ai_dt := 0.0
-var _ai_chunk := 1
+var _ai_chunks := 1
 var _ai_ev_nets: Array[NeuralNet] = []
 var _ai_tc_nets: Array[NeuralNet] = []
+var _body_dt := 0.0
+var _body_chunks := 1
 var _wpn_list: Array[Ship] = []
 var _wpn_dt := 0.0
-var _wpn_chunk := 1
+var _wpn_chunks := 1
 # Per-tick lock-free Packed*Array snapshots for parallel threat/PDC workers.
 var tp_pos := PackedVector3Array()
 var tp_vel := PackedVector3Array()
@@ -102,6 +104,7 @@ var sh_fac := PackedInt32Array()
 var sh_out := PackedByteArray()
 var sh_vip_w := PackedFloat32Array()
 var _rake_rr := 0
+var _rake_tick := 0
 
 
 func _ready() -> void:
@@ -385,9 +388,8 @@ func _physics_process(dt: float) -> void:
 	if ai_n >= PARALLEL_THRESHOLD:
 		_ensure_ai_nets()
 		_ai_dt = dt
-		var chunks := mini(PARALLEL_CHUNKS, ai_n)
-		_ai_chunk = ceili(float(ai_n) / float(chunks))
-		var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, chunks, -1, true, "ShipAI")
+		_ai_chunks = mini(PARALLEL_CHUNKS, ai_n)
+		var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, -1, true, "ShipAI")
 		WorkerThreadPool.wait_for_group_task_completion(ai_gid)
 		for s in _ai_list:
 			s.ai.commit_parallel()
@@ -397,19 +399,31 @@ func _physics_process(dt: float) -> void:
 	pt = Prof.end(&"ai", pt)
 	_wpn_list.clear()
 	var t_sh := Prof.begin()
-	for s in ships:
-		s.step_body(dt)
-		if s.alive and not s.is_player:
-			_wpn_list.append(s)
+	var sn := ships.size()
+	if sn >= PARALLEL_THRESHOLD:
+		for s in ships:
+			s.step_body_serial(dt)
+		_body_dt = dt
+		_body_chunks = mini(PARALLEL_CHUNKS, sn)
+		var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, -1, true, "ShipBody")
+		WorkerThreadPool.wait_for_group_task_completion(body_gid)
+		for s in ships:
+			s.transform = Transform3D(s.sim_basis, s.sim_pos)
+			if s.alive and not s.is_player:
+				_wpn_list.append(s)
+	else:
+		for s in ships:
+			s.step_body(dt)
+			if s.alive and not s.is_player:
+				_wpn_list.append(s)
 	t_sh = Prof.end(&"sh.body", t_sh)
 	_snapshot_weapons_state()
 	t_sh = Prof.end(&"sh.snap", t_sh)
 	var wpn_n := _wpn_list.size()
 	if wpn_n >= PARALLEL_THRESHOLD:
 		_wpn_dt = dt
-		var wchunks := mini(PARALLEL_CHUNKS, wpn_n)
-		_wpn_chunk = ceili(float(wpn_n) / float(wchunks))
-		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, wchunks, -1, true, "ShipWeapons")
+		_wpn_chunks = mini(PARALLEL_CHUNKS, wpn_n)
+		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, -1, true, "ShipWeapons")
 		if player != null and player.alive:
 			player.step_weapons_parallel(dt, false)
 		WorkerThreadPool.wait_for_group_task_completion(wpn_gid)
@@ -480,15 +494,25 @@ func _ensure_ai_nets() -> void:
 
 
 func _ai_worker(c: int) -> void:
-	var start := c * _ai_chunk
-	var end := mini(_ai_list.size(), start + _ai_chunk)
-	if start >= end:
-		return
+	var n := _ai_list.size()
+	var stride := _ai_chunks
 	var dt := _ai_dt
 	var ev_net := _ai_ev_nets[c]
 	var tc_net := _ai_tc_nets[c]
-	for i in range(start, end):
+	var i := c
+	while i < n:
 		_ai_list[i].ai.update(dt, ev_net, tc_net, true)
+		i += stride
+
+
+func _body_worker(c: int) -> void:
+	var n := ships.size()
+	var stride := _body_chunks
+	var dt := _body_dt
+	var i := c
+	while i < n:
+		ships[i].step_kinematics_parallel(dt)
+		i += stride
 
 
 func _snapshot_weapons_state() -> void:
@@ -508,15 +532,16 @@ func _snapshot_weapons_state() -> void:
 		var cl := s.pdc_net_node
 		s._net_active_cached = s.pdc_network_active()
 		if cl != null:
-			sh_vip_w[i] = cl.vip_weight(s)
+			sh_vip_w[i] = cl.vip_weight(s) if not cl.vip_weights.is_empty() else 1.0
 			s._ally_pri_scale = cl.ally_pri_scale
 			s._net_spread_penalty = cl.spread_penalty
 		else:
 			sh_vip_w[i] = 1.0
 			s._ally_pri_scale = 1.45
 			s._net_spread_penalty = 1.5
-	# Budgeted round-robin rake-face rebuilds (<= 1 face/tick -> <= 0.15 ms max, zero frame spikes).
-	if sn > 0:
+	# Budgeted round-robin rake-face rebuilds (1 face every 2 ticks = 30 faces/s, zero spikes).
+	_rake_tick += 1
+	if sn > 0 and (_rake_tick & 1) == 0:
 		var rake_budget := 1
 		for step_k in sn:
 			var idx := (_rake_rr + step_k) % sn
@@ -535,10 +560,10 @@ func _snapshot_weapons_state() -> void:
 	tp_tgt_idx.resize(tn_max)
 	tp_net_cnt0.resize(tn_max)
 	tp_net_cnt1.resize(tn_max)
-	var cls0: Array = commanders[0].pdc_net.clusters
-	var cls1: Array = commanders[1].pdc_net.clusters
-	var n_cls0 := cls0.size()
-	var n_cls1 := cls1.size()
+	var tot0: Dictionary = commanders[0].pdc_net.torp_totals
+	var tot1: Dictionary = commanders[1].pdc_net.torp_totals
+	var has_t0 := not tot0.is_empty()
+	var has_t1 := not tot1.is_empty()
 	var tn := 0
 	for t in torpedoes:
 		if not t.alive:
@@ -546,17 +571,12 @@ func _snapshot_weapons_state() -> void:
 		tp_list.append(t)
 		tp_pos[tn] = t.sim_pos
 		tp_vel[tn] = t.velocity
-		tp_fac[tn] = t.faction_id
+		var tfac := t.faction_id
+		tp_fac[tn] = tfac
 		tp_tgt_idx[tn] = t.target.battle_idx if (t.target != null and t.target.battle_idx >= 0) else -1
 		var uid := t.uid
-		var c0 := 0
-		for ci in n_cls0:
-			c0 += (cls0[ci] as PdcNetwork.Cluster).assigned(uid)
-		var c1 := 0
-		for ci in n_cls1:
-			c1 += (cls1[ci] as PdcNetwork.Cluster).assigned(uid)
-		tp_net_cnt0[tn] = c0
-		tp_net_cnt1[tn] = c1
+		tp_net_cnt0[tn] = int(tot0.get(uid, 0)) if (has_t0 and tfac != 0) else 0
+		tp_net_cnt1[tn] = int(tot1.get(uid, 0)) if (has_t1 and tfac != 1) else 0
 		tn += 1
 	tp_pos.resize(tn)
 	tp_vel.resize(tn)
@@ -567,13 +587,13 @@ func _snapshot_weapons_state() -> void:
 
 
 func _wpn_worker(c: int) -> void:
-	var start := c * _wpn_chunk
-	var end := mini(_wpn_list.size(), start + _wpn_chunk)
-	if start >= end:
-		return
+	var n := _wpn_list.size()
+	var stride := _wpn_chunks
 	var dt := _wpn_dt
-	for i in range(start, end):
+	var i := c
+	while i < n:
 		_wpn_list[i].step_weapons_parallel(dt, true)
+		i += stride
 
 
 ## Switches the camera between the director and your own ship. Your ship

@@ -33,16 +33,16 @@ var _cd := 0.0
 var _retarget := 0.0
 var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
-var _flash: Sprite3D
-var _flash_on := false
+var _scale := 1.0
 var _masked_id := 0              # instance id of the target whose line of fire our hull blocked
 var _masked_until := 0.0
 var _stow := Vector3.FORWARD     # rest aim (ship space)
-var _parked := false             # no target, at rest, flash dark: update_all only runs its timers
+var _parked := false             # no target, at rest: update_all only runs its timers
 var _last_posed := Vector3.ZERO
 var _pose_dirty_vis := false
 var _flash_rng := 1
 var _retarget_rng := 1
+var _retarget_ship_cd := 0.0
 var _tech_spread := 1.0
 var _claimed_uid := -1
 var _claimed_cluster: PdcNetwork.Cluster = null
@@ -51,8 +51,10 @@ var _cached_want := Vector3.ZERO
 var _cached_dist := 0.0
 var _cached_in_range := false
 var _cached_tgt_id := 0
-
-static var _flash_mat: Material
+var _lc_dir := Vector3.ZERO
+var _lc_reach := 0.0
+var _lc_mask := -1
+var _lc_ok := false
 
 
 func setup(p_ship: Ship, d: Dictionary) -> void:
@@ -64,24 +66,14 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	_tech_spread = float(ship.def.tech.pdc_spread)
 	_flash_rng = (hash(ship.ship_name) ^ ((ship.pdcs.size() + 1) * 2654435761)) & 0x7fffffff
 	_retarget_rng = (_flash_rng ^ 0x5A17B3C9) & 0x7fffffff
-	var scale: float = d.scale
-	_rig = TurretRig.new("pdc", ship.def.livery, mount_pos, normal, scale)
+	_scale = d.scale
+	_rig = TurretRig.new("pdc", ship.def.livery, mount_pos, normal, _scale)
 	ship.add_child(_rig.yaw)
 	_mount_basis = ShipBuilder.mount_basis(normal)
 	aim_local = -_mount_basis.z
 	_stow = aim_local
 	ammo = int(3000 * clampf(ship.length / 100.0, 0.8, 2.0))
 	_retarget = randf() * 0.2
-	if _flash_mat == null:
-		_flash_mat = ShipBuilder.glow_sprite_material(Color(1.0, 0.75, 0.4), 2.0)
-	_flash = Sprite3D.new()
-	_flash.texture = ShipBuilder.glow_texture()
-	_flash.material_override = _flash_mat
-	_flash.pixel_size = scale * 2.5 / 128.0
-	_flash.position = _rig.muzzle + Vector3(0, 0, -scale * 0.6)
-	_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_flash.visible = false
-	_rig.pitch.add_child(_flash)
 
 
 ## The mount goes with a section torn off its ship: it falls silent, and
@@ -91,8 +83,6 @@ func detach() -> Node3D:
 	target_torp = null
 	target_ship = null
 	firing = false
-	_flash.visible = false
-	_flash_on = false
 	return _rig.yaw
 
 
@@ -158,30 +148,20 @@ func commit_visuals() -> void:
 			_pose_dirty_vis = false
 			_last_posed = aim_local
 			_rig.pose(aim_local)
-		var show := false
 		if firing:
 			_flash_rng = (_flash_rng * 1103515245 + 12345) & 0x7fffffff
-			show = (_flash_rng % 10) < 8
-		if show != _flash_on:
-			_flash_on = show
-			_flash.visible = show
-		if show:
-			_flash_rng = (_flash_rng * 1103515245 + 12345) & 0x7fffffff
-			var sc := 0.6 + float(_flash_rng & 1023) * (0.65 / 1023.0)
-			_flash.scale = Vector3(sc, sc, sc)
-	elif _flash_on:
-		_flash_on = false
-		_flash.visible = false
-	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow and not _flash_on
+			if (_flash_rng % 10) < 8:
+				_flash_rng = (_flash_rng * 1103515245 + 12345) & 0x7fffffff
+				var sc := 0.6 + float(_flash_rng & 1023) * (0.65 / 1023.0)
+				var wp := ship.sim_pos + ship.sim_basis * (_rig.muzzle_local(aim_local) + aim_local * (_scale * 0.6))
+				ship.battle.effects.pdc_flash(wp, ship.velocity, _scale * 2.5 * sc)
+	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func set_lod_near(near: bool) -> void:
 	if near:
 		_last_posed = aim_local
 		_rig.pose(aim_local)
-	elif _flash_on:
-		_flash_on = false
-		_flash.visible = false
 
 
 ## Steps a ship's mounts. A parked mount (most of them, most ticks) only
@@ -239,7 +219,7 @@ func update(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
 	if not parallel:
 		commit_visuals()
 	else:
-		_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow and not _flash_on
+		_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
@@ -328,6 +308,8 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	if target_torp != null and not target_torp.alive:
 		_set_torp_target(null, false, parallel)
 	_retarget -= dt
+	if _retarget_ship_cd > 0.0:
+		_retarget_ship_cd -= dt
 	if _retarget <= 0.0:
 		_retarget = _next_retarget()
 		_choose_target(xf, inv, parallel)
@@ -342,7 +324,8 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	_lead_cd -= dt
 	if has_torp or has_ship:
 		var tgt_id := target_torp.uid if has_torp else (target_ship.battle_idx + 1000000)
-		var need_lead := _cd <= 0.0 or _lead_cd <= 0.0 or tgt_id != _cached_tgt_id
+		var aligned_fire := _cd <= 0.0 and _cached_in_range and ammo > 0 and _cached_want != Vector3.ZERO and (xf.basis * aim_local).dot(_cached_want) >= (ALIGN_COS_HULL if has_ship else ALIGN_COS)
+		var need_lead := _lead_cd <= 0.0 or tgt_id != _cached_tgt_id or aligned_fire
 		if need_lead:
 			_lead_cd = INTERVAL
 			_cached_tgt_id = tgt_id
@@ -389,7 +372,7 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	if wd.dot(want) < (ALIGN_COS_HULL if has_ship else ALIGN_COS):
 		_cd = maxf(_cd, 0.0)
 		return
-	if _cd <= 0.0 and not _rig.line_clear(ship, aim_local, dist):
+	if _cd <= 0.0 and not _aim_line_clear(aim_local, dist):
 		# About to fire a burst, but our own hull is in the way (the lead
 		# point is behind it, or we turned): hold fire, stop counting as
 		# cover for this target so another mount takes it, and pick one this
@@ -409,6 +392,8 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	firing = true
 	ship.reveal(Ship.REVEAL_PDC)
 	if _cd <= 0.0:
+		if mp == Vector3.ZERO:
+			mp = xf * _rig.muzzle_local(aim_local)
 		var spread := SPREAD * _tech_spread * (2.0 - eff) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
 		var projs: ProjectileManager = ship.battle.projectiles
 		while _cd <= 0.0 and ammo > 0:
@@ -422,7 +407,23 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 				projs.spawn_pdc(mp + d * 2.0, sh_vel + d * MUZZLE, ship, target_torp)
 
 
+## Cached ship-local line-of-fire test for firing bursts (~1.5 deg hysteresis,
+## invalidated immediately on hull breakup or reach inversion).
+func _aim_line_clear(dir: Vector3, reach: float) -> bool:
+	var mask := ship.structure.attached
+	if mask == _lc_mask and dir.dot(_lc_dir) >= 0.99965:
+		if (_lc_ok and reach <= _lc_reach) or (not _lc_ok and reach >= _lc_reach):
+			return _lc_ok
+	var ok := _rig.line_clear(ship, dir, reach)
+	_lc_dir = dir
+	_lc_reach = reach
+	_lc_mask = mask
+	_lc_ok = ok
+	return ok
+
+
 func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
+	var prev_ship := target_ship
 	target_ship = null
 	var has_threats := not ship.threats.is_empty()
 	var has_close := ship.pdc_offensive and not ship.close_enemies.is_empty()
@@ -454,6 +455,20 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 		_set_torp_target(null, false, parallel)
 	if not has_close:
 		return
+	# Hysteresis: if already locked on a live, unmasked close enemy inside range
+	# and arc, keep raking it for ~0.55s instead of rescanning 40 close_enemies
+	# with TriangleMesh raycasts 5 times per second.
+	if prev_ship != null and _retarget_ship_cd > 0.0 and not prev_ship.is_out():
+		if skip0 == 0 or prev_ship.get_instance_id() != skip0:
+			var prel := prev_ship.sim_pos - mp
+			var max_pr := RANGE_SHIP + prev_ship.radius * 0.5
+			var pd2 := prel.length_squared()
+			if pd2 > 1.0 and pd2 < max_pr * max_pr:
+				var pld := inv * (prel / sqrt(pd2))
+				if pld.dot(normal) >= ARC_COS:
+					target_ship = prev_ship
+					return
+	_retarget_ship_cd = 0.55
 	# Pick the closest 2 in-arc close enemies first, then test line_clear (avoids
 	# running TriangleMesh raycasts against 15+ distant ships in a dense brawl).
 	var best_d := RANGE_SHIP

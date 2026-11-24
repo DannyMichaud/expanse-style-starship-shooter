@@ -69,15 +69,19 @@ func _apply_pose(aim_local: Vector3) -> void:
 	pitch.basis = Basis(Vector3.RIGHT, atan2(dm.y, Vector2(dm.x, dm.z).length()))
 
 
-## Toggles turret node visibility for distance/frustum LOD and syncs any
-## deferred aim pose immediately when re-shown.
+## Toggles turret node visibility for distance/frustum LOD and disables C++
+## physics interpolation while LOD-hidden (slashes SceneTree churn on 100v100
+## fleets), syncing any deferred aim pose immediately when re-shown.
 func set_lod_visible(vis: bool) -> void:
 	if _vis_enabled == vis:
 		return
 	_vis_enabled = vis
 	yaw.visible = vis
-	if vis and _pose_dirty:
-		_apply_pose(_posed)
+	yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT if vis else Node.PHYSICS_INTERPOLATION_MODE_OFF
+	if vis:
+		if _pose_dirty:
+			_apply_pose(_posed)
+		yaw.reset_physics_interpolation()
 
 
 ## Forces the visual pose to match `aim_local` (useful if a caller skipped pose()

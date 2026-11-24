@@ -181,6 +181,7 @@ var _ortho_tick := 0
 var _pdcs_idle := false
 var _rails_idle := false
 var _pending_tri_mask := -1
+var _boxes_ver := 1
 var _ecm_base := 0.5
 var lod_near := true              # visual LOD flag (managed by RenderLod): skips RCS/turret-pose/flash churn when false
 var lod_drive_light := true       # visual LOD flag (managed by RenderLod): keeps OmniLight3D dark when false
@@ -755,7 +756,7 @@ func rebuild_rake_faces(now: float, budget := 6) -> int:
 			packed[k * 2] = slot[0]
 			packed[k * 2 + 1] = slot[1]
 		_set_rake_face(fi, packed)
-		_rake_until[fi] = now + 1.5 + jitter
+		_rake_until[fi] = now + 2.5 + jitter
 		mask &= ~bit
 		built += 1
 	_rake_want_mask = mask
@@ -818,27 +819,35 @@ func step(dt: float) -> void:
 	commit_weapons_and_visuals(dt, false)
 
 
-## Phase 1 (main thread): crew, breach timer, Newtonian motion & Node3D transform sync.
-func step_body(dt: float) -> void:
-	var cur_pos := sim_pos
-	var cur_basis := sim_basis
-	prev_position = cur_pos
+## Phase 1a (main thread): pending breakup tri-mesh, crew & breach timer.
+func step_body_serial(dt: float) -> void:
 	if hull_tri == null:   # rebuilt on a worker since the breakup
 		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
 		_pending_tri_mask = -1
 	if not alive:
-		_integrate_free(dt, cur_basis, cur_pos)
-		sim_pos = position
-		sim_basis = global_basis
-		sim_inv_basis = sim_basis.transposed()
 		return
 	crew_sys.step(dt)
 	if breach_timer >= 0.0:
 		_update_breach(dt)
+
+
+## Phase 1b (worker-thread-safe): pure Newtonian rotation & translation math.
+## Writes sim_pos / sim_basis / sim_inv_basis without touching Node3D transforms.
+func step_kinematics_parallel(dt: float) -> void:
+	var cur_pos := sim_pos
+	var cur_basis := sim_basis
+	prev_position = cur_pos
 	if not alive:
-		sim_pos = position
-		sim_basis = global_basis
-		sim_inv_basis = sim_basis.transposed()
+		var new_pos_f := cur_pos + velocity * dt
+		var w_sq := ang_vel.length_squared()
+		if w_sq > 1e-10:
+			var w_len := sqrt(w_sq)
+			cur_basis = Basis(ang_vel / w_len, w_len * dt) * cur_basis
+		accel = Vector3.ZERO
+		g_load = 0.0
+		sim_pos = new_pos_f
+		sim_basis = cur_basis
+		sim_inv_basis = cur_basis.transposed()
 		return
 	if derelict:
 		ctl_burn_g = 0.0
@@ -853,11 +862,16 @@ func step_body(dt: float) -> void:
 	var rcs_eff := (rf + ra) * 0.5
 	var gb := _update_rotation(dt, cur_basis, pilot, rcs_eff)
 	var new_pos := _update_translation(dt, gb, cur_pos, pilot, p, rcs_eff)
-	# Single Node3D transform update per ship per tick (halves C++ scene-tree propagation).
-	global_transform = Transform3D(gb, new_pos)
 	sim_pos = new_pos
 	sim_basis = gb
 	sim_inv_basis = gb.transposed()
+
+
+## Combined single-thread Phase 1 (used for small fleets / standalone step).
+func step_body(dt: float) -> void:
+	step_body_serial(dt)
+	step_kinematics_parallel(dt)
+	transform = Transform3D(sim_basis, sim_pos)
 
 
 ## Phase 2 (worker-thread-safe when `parallel == true`): threat scans, railgun charge/slew & PDC targeting/ballistics.
@@ -1275,32 +1289,100 @@ func _update_breach(dt: float) -> void:
 ## Sweeps a world-space segment (projectile motion over the last step) against
 ## the hull, compensating for this ship's own motion. Returns {} on miss.
 func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
-	var a := p0 + (position - prev_position)
-	var inv := global_transform.affine_inverse()
-	var la := inv * a
-	var lb := inv * p1
+	var sp := sim_pos
+	var inv_b := sim_inv_basis
+	var la := inv_b * (p0 - prev_position)
+	var lb := inv_b * (p1 - sp)
 	var seg := lb - la
-	var seg_len := seg.length()
-	if seg_len < 1e-6:
+	var seg_len2 := seg.length_squared()
+	if seg_len2 < 1e-12:
 		return {}
-	var dir := seg / seg_len
-	# A box's slab interval lies inside the union's, so missing the union
-	# misses every box.
-	var u := ray_aabb(la, dir, hull_bounds)
-	if u.x < 0.0 or u.x > seg_len:
-		return {}
+	var seg_len := sqrt(seg_len2)
+	var inv_len := 1.0 / seg_len
+	var dir := seg * inv_len
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
+	var ox := la.x
+	var oy := la.y
+	var oz := la.z
+	# Union bounds slab reject.
+	var umin := 0.0
+	var umax := seg_len
+	var hb_min := hull_bounds.position
+	var hb_max := hull_bounds.end
+	if not has_x:
+		if ox < hb_min.x or ox > hb_max.x: return {}
+	else:
+		var t1 := (hb_min.x - ox) * inv_x
+		var t2 := (hb_max.x - ox) * inv_x
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
+	if not has_y:
+		if oy < hb_min.y or oy > hb_max.y: return {}
+	else:
+		var t1 := (hb_min.y - oy) * inv_y
+		var t2 := (hb_max.y - oy) * inv_y
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
+	if not has_z:
+		if oz < hb_min.z or oz > hb_max.z: return {}
+	else:
+		var t1 := (hb_min.z - oz) * inv_z
+		var t2 := (hb_max.z - oz) * inv_z
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
 	var best_t := INF
 	var best_i := -1
 	for i in hull_boxes.size():
-		var r := ray_aabb(la, dir, hull_boxes[i])
-		if r.x >= 0.0 and r.x <= seg_len and r.x < best_t:
-			best_t = r.x
-			best_i = i
+		var b := hull_boxes[i]
+		var lo := b.position
+		var hi := b.end
+		var bt0 := 0.0
+		var bt1 := minf(seg_len, best_t)
+		if not has_x:
+			if ox < lo.x or ox > hi.x: continue
+		else:
+			var t1 := (lo.x - ox) * inv_x
+			var t2 := (hi.x - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_y:
+			if oy < lo.y or oy > hi.y: continue
+		else:
+			var t1 := (lo.y - oy) * inv_y
+			var t2 := (hi.y - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_z:
+			if oz < lo.z or oz > hi.z: continue
+		else:
+			var t1 := (lo.z - oz) * inv_z
+			var t2 := (hi.z - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		best_t = bt0
+		best_i = i
 	if best_i < 0:
 		return {}
 	var best_b := hull_boxes[best_i]
 	var point := la + dir * best_t
-	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t / seg_len, "box": best_b, "box_i": best_i}
+	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
@@ -1517,6 +1599,7 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 			wpd.append(_wear_per_dmg[i])
 			bs.append(_box_sec[i])
 	hull_boxes = hb
+	_boxes_ver += 1
 	armor_wear = aw
 	_wear_per_dmg = wpd
 	_box_sec = bs
@@ -1815,8 +1898,80 @@ static func aabb_distance(b: AABB, p: Vector3) -> float:
 ## matter: a torpedo closing on a flank has more hull behind it).
 func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
 	var seg_r := minf(reach, radius * 2.0)
-	var iv := ray_aabb(from, dir, _drawn_aabb)
-	if iv.x < 0.0 or iv.x > seg_r:
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
+	var ox := from.x
+	var oy := from.y
+	var oz := from.z
+	# Tight overall drawn-mesh AABB reject.
+	var dlo := _drawn_aabb.position
+	var dhi := _drawn_aabb.end
+	var umin := 0.0
+	var umax := seg_r
+	if not has_x:
+		if ox < dlo.x or ox > dhi.x: return true
+	else:
+		var t1 := (dlo.x - ox) * inv_x; var t2 := (dhi.x - ox) * inv_x
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return true
+	if not has_y:
+		if oy < dlo.y or oy > dhi.y: return true
+	else:
+		var t1 := (dlo.y - oy) * inv_y; var t2 := (dhi.y - oy) * inv_y
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return true
+	if not has_z:
+		if oz < dlo.z or oz > dhi.z: return true
+	else:
+		var t1 := (dlo.z - oz) * inv_z; var t2 := (dhi.z - oz) * inv_z
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return true
+	# Per-box grown-hull pre-reject: avoids shared TriangleMesh refcount contention
+	# across worker threads for outward-pointing turrets that clearly miss every hull box.
+	var may_hit := false
+	const PAD := 1.2
+	for b in hull_boxes:
+		var lo := b.position
+		var hi := b.end
+		var bt0 := 0.0
+		var bt1 := seg_r
+		if not has_x:
+			if ox < lo.x - PAD or ox > hi.x + PAD: continue
+		else:
+			var t1 := (lo.x - PAD - ox) * inv_x; var t2 := (hi.x + PAD - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_y:
+			if oy < lo.y - PAD or oy > hi.y + PAD: continue
+		else:
+			var t1 := (lo.y - PAD - oy) * inv_y; var t2 := (hi.y + PAD - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_z:
+			if oz < lo.z - PAD or oz > hi.z + PAD: continue
+		else:
+			var t1 := (lo.z - PAD - oz) * inv_z; var t2 := (hi.z + PAD - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		may_hit = true
+		break
+	if not may_hit:
 		return true
 	var tm := hull_tri if hull_tri != null else ShipBuilder.triangle_mesh(def)   # (the hull before it broke up)
 	return tm.intersect_segment(from, from + dir * seg_r).is_empty()

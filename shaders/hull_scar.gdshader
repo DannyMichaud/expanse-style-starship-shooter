@@ -1,8 +1,11 @@
 shader_type spatial;
 // Scorch mark / breach hole on a hull plate. One quad per scar via MultiMesh:
-// INSTANCE_CUSTOM.x = heat (1 fresh .. 0 cold), .y = random seed,
-// .z = hole fraction (0 = scorch only, 1 = punched-through breach).
+// INSTANCE_CUSTOM.x = battle time created, .y = random seed,
+// .z = hole fraction (0 = scorch only, 1 = punched-through breach),
+// .w = cool duration in seconds (cools on GPU at display rate, 0 CPU updates).
 render_mode blend_mix, depth_draw_never, cull_back, specular_disabled;
+
+global uniform float battle_now;
 
 varying vec4 custom;
 
@@ -27,8 +30,8 @@ void fragment() {
 	ALBEDO = mix(soot, vec3(0.0), hole);
 	ROUGHNESS = 0.95;
 	ALPHA = clamp(scorch * 0.95 + hole, 0.0, 1.0);
-	// Fresh breaches glow at the torn rim and cool through orange to dark.
-	float heat = custom.x;
+	// Fresh breaches glow at the torn rim and cool through orange to dark on GPU.
+	float heat = clamp(1.0 - (battle_now - custom.x) / max(custom.w, 0.001), 0.0, 1.0);
 	float rd = (r - hole_r - 0.08) / 0.18;   // not pow(): NaN for a negative base
 	float rim = exp(-rd * rd) * (0.35 + 0.65 * custom.z);
 	vec3 hot = mix(vec3(1.0, 0.25, 0.05), vec3(1.0, 0.75, 0.4), heat);
