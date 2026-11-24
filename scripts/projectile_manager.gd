@@ -115,6 +115,12 @@ var _todo_flags_buf := PackedInt32Array()
 var _todo_ship_buf := PackedInt32Array()
 var _cam_pos := Vector3.ZERO
 var _have_cam := false
+# Tiny lock-free snapshot of active railgun slugs for parallel ShipAI reactive evasion.
+var rail_pos := PackedVector3Array()
+var rail_vel := PackedVector3Array()
+var rail_fac := PackedInt32Array()
+var rail_age := PackedFloat32Array()
+var rail_uid := PackedInt32Array()
 var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills": 0}
 
 
@@ -170,7 +176,13 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
 	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
-	trail[trail.size() - 1] = battle.effects.rail_trail(p)
+	var tid: int = battle.effects.rail_trail(p)
+	trail[trail.size() - 1] = tid
+	rail_pos.append(p)
+	rail_vel.append(v)
+	rail_fac.append(shooter.faction_id)
+	rail_age.append(0.0)
+	rail_uid.append(tid)
 	stats.rail_fired += 1
 
 
@@ -232,6 +244,8 @@ func step(dt: float) -> void:
 	_last_dt = dt
 	var n := pos.size()
 	if n == 0:
+		if not rail_pos.is_empty():
+			rail_pos.resize(0); rail_vel.resize(0); rail_fac.resize(0); rail_age.resize(0); rail_uid.resize(0)
 		return
 	var now: float = battle.time
 	var cam: Camera3D = battle.camera
@@ -253,6 +267,11 @@ func step(dt: float) -> void:
 	var lo := 0
 	var hi := todo.size()
 	var alive_n := n
+	rail_pos.resize(0)
+	rail_vel.resize(0)
+	rail_fac.resize(0)
+	rail_age.resize(0)
+	rail_uid.resize(0)
 	while lo < hi:
 		var i := todo[lo]
 		var sc := todo_flags[lo]
@@ -350,6 +369,12 @@ func step(dt: float) -> void:
 		var expired := (sc & F_GONE) != 0
 		if trail[i] >= 0:
 			battle.effects.update_rail_trail(trail[i], hit_point, hit or expired)
+			if not hit and not expired:
+				rail_pos.append(p1)
+				rail_vel.append(v)
+				rail_fac.append(fac[i])
+				rail_age.append(age)
+				rail_uid.append(trail[i])
 		if not (hit or expired):
 			lo += 1
 			continue

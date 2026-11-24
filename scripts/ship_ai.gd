@@ -494,23 +494,200 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 	if _has_coast_turrets and otype != "withdraw" and _min_torp_eta > 4.5 and _turret_needs_coast():
 		ship.ctl_burn_g = 0.0
 
-	# Apply neural phase-locked 3D evasive jinking & micro-burn modulation (fast-out inlined).
-	if not _emcon_active and _size_scale > 0.02 and ((_shooter != null and _shooter_dist <= 52000.0) or ship.incoming > 0):
+	# Apply neural phase-locked 3D evasive jinking & Epstein burn modulation (fast-out inlined).
+	if not _emcon_active and ((_shooter != null and _shooter_dist <= 52000.0) or ship.incoming > 0):
 		var amp := _jink_amp * _size_scale
 		if gun_face != Vector3.ZERO and fwd.dot(gun_face) > 0.9982005:
 			amp *= 0.35
 		if amp >= 0.05:
 			var jink := _jink_local * amp
-			if ship.length < 160.0 and _shooter != null and _shooter_dist < 42000.0:
-				jink.z = sin(_rail_phase * 1.5) * 0.35 * amp
+			if ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
+				jink.z = sin(_rail_phase * 1.618) * 0.42 * amp
 			ship.ctl_rcs = (ship.ctl_rcs + jink).limit_length(1.0)
-			if ship.ctl_burn_g > 0.8 and ship.length < 160.0 and _shooter != null and _shooter_dist < 38000.0:
-				var pulse := 1.0 + 0.28 * cos(_rail_phase) * amp
+			if ship.ctl_burn_g > 0.35 and ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
+				var pulse := 1.0 + 0.42 * cos(_rail_phase) * amp
 				ship.ctl_burn_g = clampf(ship.ctl_burn_g * pulse, 0.0, def_max_g)
+		elif _shooter != null and _shooter_dist <= 48000.0 and ship.ctl_burn_g > 0.6:
+			# Even heavy capitals modulate Epstein throttle under long-range railgun threat
+			# so they don't ride a textbook constant-acceleration parabola for 4 seconds.
+			var cap_pulse := 1.0 + 0.35 * sin(_rail_phase * 1.37)
+			ship.ctl_burn_g = clampf(ship.ctl_burn_g * cap_pulse, 0.0, def_max_g)
+
+	# Reactive incoming-slug evasion: detect railgun slugs on a collision course
+	# (after realistic flash/LIDAR reaction delay) and execute an immediate
+	# Newtonian break (full perpendicular RCS + drive cut/surge/lateral snap-burn).
+	if not _emcon_active:
+		_evade_incoming_rail(pos, vel, basis, fwd, fac, _cached_max_accel, g_limit, def_max_g, urgent_torp)
 
 	# Fire railguns with neural patience/commitment threshold & EMCON gating.
 	if _has_railguns:
 		_gunnery(dt, pos, vel, basis, index, fac, gun_face, keel_mp, keel_dist, keel_lead_fresh, keel_off_bow, parallel)
+
+
+## Multi-slug reactive railgun evasion:
+## 1. Finds live enemy railgun slugs (past realistic LIDAR/CIC reaction delay)
+##    that could intersect this ship's reachable envelope.
+## 2. Checks if the ship's planned trajectory (`a_plan`) is already clear of ALL
+##    threatening slugs; if clear, returns immediately without disturbing flight.
+## 3. Otherwise evaluates 4 Epstein throttle levels (`0`, `surge`, `45%`, `75%`)
+##    simultaneously against ALL threatening slugs and picks the throttle with
+##    maximum worst-case clearance — naturally breaking single-slug constant-accel
+##    leads AND threading between simultaneous salvos (e.g. a 0g slug + a 5g slug!).
+## 4. If bow-on to the slug line (throttle alone can't clear sideways), snap-pitches
+##    the nose off-axis while firing full perpendicular RCS.
+func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3, fac: int,
+		amax: float, g_limit: float, def_max_g: float, urgent_torp: bool) -> void:
+	var pm: ProjectileManager = ship.battle.projectiles
+	var rpos := pm.rail_pos
+	var rn := rpos.size()
+	if rn == 0:
+		return
+	var rvel := pm.rail_vel
+	var rfac := pm.rail_fac
+	var rage := pm.rail_age
+	var ruid := pm.rail_uid
+	var sq := ship.sensor_quality()
+	# Reaction delay after muzzle flash (~0.22s corvette .. ~0.45s battleship).
+	var react_t := lerpf(0.22, 0.45, clampf(ship.length / 420.0, 0.0, 1.0)) / maxf(sq, 0.35)
+	var half_beam := maxf(ship.hull_bounds.size.x, ship.hull_bounds.size.y) * 0.55
+	var surge_g := minf(def_max_g, maxf(g_limit, 7.0 if ship.juice else 3.2))
+	var max_a_avail := minf(surge_g * G, amax) + ship.rcs_accel
+	# Planned acceleration if we don't evade this tick.
+	var plan_g := ship.ctl_burn_g
+	var plan_burn := minf(plan_g * G, amax)
+	var a_plan := fwd * plan_burn
+	if ship.ctl_rcs != Vector3.ZERO:
+		a_plan += basis * ship.ctl_rcs.limit_length(1.0) * ship.rcs_accel
+
+	# Pass 1: collect up to 4 threatening slugs whose line passes within our reachable envelope.
+	var cand_idx0 := -1; var cand_idx1 := -1; var cand_idx2 := -1; var cand_idx3 := -1
+	var cand_tca0 := 0.0; var cand_tca1 := 0.0; var cand_tca2 := 0.0; var cand_tca3 := 0.0
+	var cand_pr0 := 0.0; var cand_pr1 := 0.0; var cand_pr2 := 0.0; var cand_pr3 := 0.0
+	var cand_rv0 := Vector3.ZERO; var cand_rv1 := Vector3.ZERO; var cand_rv2 := Vector3.ZERO; var cand_rv3 := Vector3.ZERO
+	var n_cand := 0
+	var plan_hit := false
+	var worst_tca := 6.5
+	var worst_esc := Vector3.ZERO
+	var worst_rv_dir := Vector3.FORWARD
+
+	for k in rn:
+		if rfac[k] == fac or rage[k] < react_t:
+			continue
+		var rp := rpos[k]
+		var rv := rvel[k]
+		var d0 := pos - rp
+		var dv := vel - rv
+		var dv2 := dv.length_squared()
+		if dv2 < 100.0:
+			continue
+		var tca := -d0.dot(dv) / dv2
+		if tca < 0.08 or tca > 6.0:
+			continue
+		var rv_len := rv.length()
+		var rv_dir := rv / maxf(rv_len, 1.0)
+		var fd := fwd.dot(rv_dir)
+		var sin_a := sqrt(maxf(0.0, 1.0 - fd * fd))
+		var proj_r := lerpf(half_beam, ship.radius, sin_a) * 1.35 + 32.0
+		var half_t2 := 0.5 * tca * tca
+		# Quick envelope check around zero-accel point: skip slugs completely unreachable by any burn.
+		var base_miss := (pos + vel * tca) - (rp + rv * tca)
+		var base_perp := base_miss - rv_dir * base_miss.dot(rv_dir)
+		var max_reach := proj_r + max_a_avail * half_t2 + 30.0
+		if base_perp.length_squared() > max_reach * max_reach:
+			continue
+		# Check planned trajectory clearance against this slug.
+		var p_miss := base_miss + a_plan * half_t2
+		var p_perp := p_miss - rv_dir * p_miss.dot(rv_dir)
+		var p_perp2 := p_perp.length_squared()
+		if p_perp2 < proj_r * proj_r:
+			plan_hit = true
+			if tca < worst_tca:
+				worst_tca = tca
+				worst_rv_dir = rv_dir
+				if p_perp2 > 9.0:
+					worst_esc = p_perp / sqrt(p_perp2)
+				else:
+					var ref := basis.y if absf(rv_dir.dot(basis.y)) < 0.85 else basis.x
+					var side := rv_dir.cross(ref).normalized()
+					var flip := 1.0 if ((ruid[k] ^ ship.battle_idx) & 1) == 0 else -1.0
+					worst_esc = side * flip
+		if n_cand == 0:
+			cand_idx0 = k; cand_tca0 = tca; cand_pr0 = proj_r; cand_rv0 = rv_dir; n_cand = 1
+		elif n_cand == 1:
+			cand_idx1 = k; cand_tca1 = tca; cand_pr1 = proj_r; cand_rv1 = rv_dir; n_cand = 2
+		elif n_cand == 2:
+			cand_idx2 = k; cand_tca2 = tca; cand_pr2 = proj_r; cand_rv2 = rv_dir; n_cand = 3
+		elif n_cand == 3:
+			cand_idx3 = k; cand_tca3 = tca; cand_pr3 = proj_r; cand_rv3 = rv_dir; n_cand = 4
+
+	if not plan_hit:
+		return
+
+	# Pass 2: evaluate 4 candidate Epstein throttle levels against ALL nearby slugs
+	# (plus perpendicular RCS push) and pick the throttle with highest minimum clearance!
+	var best_g := 0.0
+	var best_min_ratio := -1.0
+	var best_rcs_dir := worst_esc
+	var rcs_a := ship.rcs_accel
+	for ci in 4:
+		var cand_g: float
+		match ci:
+			0: cand_g = 0.0
+			1: cand_g = surge_g
+			2: cand_g = surge_g * 0.45
+			_: cand_g = surge_g * 0.75
+		var a_main := fwd * minf(cand_g * G, amax)
+		var min_ratio := INF
+		var tight_esc := worst_esc
+		for si in n_cand:
+			var sk: int
+			var stca: float
+			var spr: float
+			var srv: Vector3
+			match si:
+				0: sk = cand_idx0; stca = cand_tca0; spr = cand_pr0; srv = cand_rv0
+				1: sk = cand_idx1; stca = cand_tca1; spr = cand_pr1; srv = cand_rv1
+				2: sk = cand_idx2; stca = cand_tca2; spr = cand_pr2; srv = cand_rv2
+				_: sk = cand_idx3; stca = cand_tca3; spr = cand_pr3; srv = cand_rv3
+			var ht2 := 0.5 * stca * stca
+			var miss := (pos + vel * stca + a_main * ht2) - (rpos[sk] + rvel[sk] * stca)
+			var perp := miss - srv * miss.dot(srv)
+			var plen := perp.length()
+			# Include achievable perpendicular RCS displacement away from this slug.
+			var eff_d := plen + rcs_a * ht2
+			var ratio := eff_d / spr
+			if ratio < min_ratio:
+				min_ratio = ratio
+				if plen > 3.0:
+					tight_esc = perp / plen
+				else:
+					var ref := basis.y if absf(srv.dot(basis.y)) < 0.85 else basis.x
+					var side := srv.cross(ref).normalized()
+					var flip := 1.0 if ((ruid[sk] ^ ship.battle_idx) & 1) == 0 else -1.0
+					tight_esc = side * flip
+		if min_ratio > best_min_ratio:
+			best_min_ratio = min_ratio
+			best_g = cand_g
+			best_rcs_dir = tight_esc
+
+	ship.ctl_burn_g = best_g
+	ship.ctl_rcs = (ship.sim_inv_basis * best_rcs_dir).normalized()
+	if best_min_ratio < 1.15:
+		# Throttle along current bow isn't enough (we're nearly bow-on to the slug):
+		# snap-pitch off-axis toward the escape vector so Epstein thrust pushes sideways!
+		if not urgent_torp and amax > 10.0 and worst_tca > 0.45:
+			var fwd_perp := fwd - worst_rv_dir * fwd.dot(worst_rv_dir)
+			var esc := best_rcs_dir
+			if fwd_perp.length_squared() > 0.01 and fwd_perp.dot(esc) < 0.0 and best_min_ratio < 0.55:
+				esc = fwd_perp.normalized()
+			ship.ctl_face = (fwd * 0.25 + esc * 0.97).normalized()
+			ship.ctl_steer = true
+	elif best_g > 0.5:
+		# Winning Epstein burn already clears all slugs: hold our heading steady so Pilot
+		# doesn't swing our bow off the winning escape vector during the burn!
+		if not urgent_torp:
+			ship.ctl_face = fwd
+			ship.ctl_steer = true
 
 
 ## Main-thread deterministic commit after parallel AI pass.
@@ -880,6 +1057,9 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				murg = 1.0
 			else:
 				mpos = anchor.sim_pos + fr * _ord_offset
+				if not _emcon_active and _shooter != null and _shooter_dist > 12000.0 and _shooter_dist < 52000.0:
+					var w_amp := clampf(_shooter_dist * 0.14, 1800.0, 5500.0)
+					mpos += (fr.x * cos(_corkscrew_phase * 0.50) + fr.y * sin(_corkscrew_phase * 0.33)) * (w_amp * _orbit_sign)
 				mvel = anchor.velocity
 				mspd = 950.0
 				murg = 1.0
@@ -887,6 +1067,12 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 		"advance":
 			var rng := (_ord_range if _ord_range >= 0.0 else 25000.0) * range_mult
 			mpos = (fc.enemy_center if fc else pos + axis * 30000.0) - axis * rng
+			# Oblique ~28-deg tack under long-range railgun threat so capitals & cruisers
+			# don't burn dead-nose-on down enemy railgun barrels (gives instant lateral Epstein authority).
+			if not _emcon_active and _shooter != null and _shooter_dist > 12000.0 and _shooter_dist < 52000.0:
+				var d_goal := pos.distance_to(mpos)
+				var tack_amp := clampf(maxf(d_goal * 0.55, 4500.0), 3500.0, 14000.0)
+				mpos += (fr.x * cos(_corkscrew_phase * 0.42) + fr.y * sin(_corkscrew_phase * 0.29)) * (tack_amp * _orbit_sign)
 			mvel = fc.enemy_velocity if fc else Vector3.ZERO
 			mspd = _ord_speed if _ord_speed > 0.0 else 520.0
 			murg = 1.0
@@ -902,6 +1088,12 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				lateral = (lateral / sqrt(lat2) if lat2 > 1e-4 else fr.x) * _orbit_sign
 				var lat_w := lerpf(0.22, 0.55, _flank_intensity)
 				mpos = tgt.sim_pos + (away + lateral * lat_w).normalized() * rng
+				# Oblique tack while closing to standoff range under long-range railgun threat
+				# so capitals & cruisers never burn 0-deg nose-on down enemy railgun barrels.
+				if not _emcon_active and _shooter != null and _shooter_dist > 12000.0 and _shooter_dist < 52000.0:
+					var d_goal := pos.distance_to(mpos)
+					var tack_amp := clampf(maxf(d_goal * 0.55, 4000.0), 3500.0, 14000.0)
+					mpos += (fr.x * cos(_corkscrew_phase * 0.48) + fr.y * sin(_corkscrew_phase * 0.31)) * (tack_amp * _orbit_sign)
 				mvel = fc.enemy_velocity if fc else tgt.velocity
 				mspd = 720.0
 				murg = clampf(absf(d - rng) / maxf(rng * 0.45, 1000.0), 0.0, 1.0)
@@ -916,7 +1108,11 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 				var lat2 := lat.length_squared()
 				lat = (lat / sqrt(lat2) if lat2 > 1e-4 else fr.x) * _orbit_sign
 				var pressed := clampf((base_rng - d) / maxf(base_rng * 0.35, 1000.0), 0.0, 1.0)
-				mpos = tgt.sim_pos + (away * (1.0 + 0.6 * pressed) + lat * 0.38).normalized() * base_rng
+				mpos = tgt.sim_pos + (away * (1.0 + 0.6 * pressed) + lat * 0.55).normalized() * base_rng
+				if not _emcon_active and _shooter != null and _shooter_dist > 12000.0 and _shooter_dist < 52000.0:
+					var d_goal := pos.distance_to(mpos)
+					var tack_amp := clampf(maxf(d_goal * 0.50, 3500.0), 3000.0, 12000.0)
+					mpos += (fr.x * cos(_corkscrew_phase * 0.46) + fr.y * sin(_corkscrew_phase * 0.31)) * (tack_amp * _orbit_sign)
 				mvel = fc.enemy_velocity if fc else tgt.velocity
 				mspd = 900.0
 				murg = clampf(maxf(pressed * 1.1, absf(d - base_rng) / maxf(base_rng * 0.5, 1000.0)), 0.0, 1.0)
