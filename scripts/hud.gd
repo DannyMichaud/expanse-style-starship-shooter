@@ -256,8 +256,15 @@ func _input(ev: InputEvent) -> void:
 
 
 func _unhandled_input(ev: InputEvent) -> void:
+	var modal_up := menus != null and menus.is_any_open()
 	if ev.is_action_pressed("help"):
+		if menus != null and menus.end_panel.visible:
+			return
 		show_help = not show_help
+		if show_help and menus != null and menus.pause_panel.visible:
+			menus.pause_panel.visible = false
+	elif modal_up:
+		return
 	elif ev.is_action_pressed("toggle_xray"):
 		show_xray = not show_xray
 	elif ev.is_action_pressed("tactical"):

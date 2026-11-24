@@ -406,18 +406,20 @@ func _unhandled_input(ev: InputEvent) -> void:
 		return
 	if end_panel.visible:
 		pass   # the end panel is already a menu; don't stack the pause menu on it
+	elif settings_panel.visible:
+		_close_settings()
+	elif pause_panel.visible:
+		_resume()
 	elif hud.show_help:
 		hud.show_help = false
 		if get_tree().paused:
 			pause_panel.visible = true
+	elif get_tree().paused:
+		_resume()
 	elif hud.mp_hud != null and hud.mp_hud.show_squadrons:
 		hud.mp_hud.toggle_squadrons(hud)
-	elif hud.show_tactical and not pause_panel.visible and not settings_panel.visible:
+	elif hud.show_tactical:
 		hud.show_tactical = false
-	elif settings_panel.visible:
-		_close_settings()
-	elif pause_panel.visible or get_tree().paused:
-		_resume()
 	else:
 		_sync_faction()
 		if not Net.is_multiplayer():
