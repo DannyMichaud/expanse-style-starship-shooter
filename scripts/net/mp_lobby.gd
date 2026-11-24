@@ -411,23 +411,48 @@ func _make_team_column(parent: Control, title: String, fpal: Dictionary, team_id
 
 # --- Actions & Live UI Refresh -----------------------------------------------
 
+func _local_lan_ip() -> String:
+	for addr in IP.get_local_addresses():
+		var s := String(addr)
+		if s.contains(".") and not s.begins_with("127.") and not s.begins_with("169.254."):
+			return s
+	return "127.0.0.1"
+
+
+func _parse_port(txt: String) -> int:
+	var clean := txt.strip_edges()
+	if not clean.is_valid_int():
+		return MpConfig.DEFAULT_PORT
+	return clampi(int(clean), 1024, 65535)
+
+
 func _on_host_pressed() -> void:
 	_sfx.play("ui_lock")
-	var port := clampi(int(_port_edit.text), 1024, 65535)
+	var port := _parse_port(_port_edit.text)
+	_port_edit.text = str(port)
 	var err := Net.host_server(port, _name_edit.text, false)
 	if err != OK:
 		_status_lbl.text = "ERROR hosting on :%d (%s)" % [port, error_string(err)]
+	else:
+		var lan_ip := _local_lan_ip()
+		Net._append_chat_server("SYSTEM", -1, "Hosting on UDP :%d — Friends on LAN join %s:%d (or public IP with UDP %d forwarded)" % [port, lan_ip, port, port])
 	_refresh_ui()
 
 
 func _on_join_pressed() -> void:
 	_sfx.play("ui_lock")
-	var port := clampi(int(_port_edit.text), 1024, 65535)
+	var port := _parse_port(_port_edit.text)
 	var ip := _ip_edit.text.strip_edges()
+	if ip.is_empty():
+		ip = "127.0.0.1"
+		_ip_edit.text = ip
 	if ip.contains(":"):
 		var parts := ip.split(":")
-		ip = parts[0]
-		port = clampi(int(parts[1]), 1024, 65535)
+		ip = parts[0].strip_edges()
+		if ip.is_empty():
+			ip = "127.0.0.1"
+		port = _parse_port(parts[1])
+		_port_edit.text = str(port)
 	var err := Net.join_server(ip, port, _name_edit.text)
 	if err != OK:
 		_status_lbl.text = "ERROR connecting (%s)" % error_string(err)
@@ -470,7 +495,7 @@ func _refresh_ui() -> void:
 	_port_edit.editable = not online
 
 	if Net.is_server():
-		_status_lbl.text = "HOSTING UDP :%d  ·  %d PLAYER(S)" % [Net.host_port, Net.players.size()]
+		_status_lbl.text = "HOSTING %s:%d  ·  %d PLAYER(S)" % [_local_lan_ip(), Net.host_port, Net.players.size()]
 	elif Net.is_client():
 		_status_lbl.text = "CONNECTED (%s:%d)  ·  PING %d ms" % [Net.host_address, Net.host_port, Net.ping_ms]
 

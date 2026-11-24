@@ -87,7 +87,7 @@ const CHAPTERS: Array[Dictionary] = [
 		"title": "NETWORKED PDCs, VIP COVER & MANUAL",
 		"duration": 16.0,
 		"keys": ["V", "H", "Z"],
-		"desc1": "V cycles Net Auto / Full Auto / Defensive / Manual; Z fires Manual PDC.",
+		"desc1": "V cycles Net Auto / Full Auto (hull-shredding) / Defensive / Manual; Z fires.",
 		"desc2": "H sets a friendly VIP or cycles command cover — watch the fleet screen!",
 	},
 	{
@@ -298,7 +298,7 @@ func toggle_demo_ai() -> void:
 		battle.hud.show_xray = false
 		battle.hud.show_help = false
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		action_status = "MANUAL CONTROL — you have the conn! (F2 for Demo AI)"
+		action_status = "MANUAL CONTROL — [←/→] Lessons · [F2] Demo AI · [Esc] Menu"
 		battle.hud.flash("YOU HAVE THE CONN — full manual control (F2 to resume Demo AI)")
 
 
@@ -685,7 +685,7 @@ func _step_autopilot_live(_dt: float, _pl: Ship) -> void:
 	if _once("obs_off", chapter_t >= 12.2):
 		if battle.observer:
 			_tap_action("observer_cam", "O")
-		action_status = "DEMO COMPLETE! Press [F2] to take the stick, or keep watching!"
+		action_status = "ALL 12 LESSONS COMPLETE! [F2] Fly Free · [Esc] Fleet Terminal"
 
 
 # --- Helpers -----------------------------------------------------------------

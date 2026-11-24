@@ -1849,6 +1849,6 @@ func _draw_help() -> void:
 	# Bottom footer bar with tutorial & close cues
 	var fy := r.end.y - 34.0
 	_ci.draw_line(Vector2(r.position.x + pad_x, fy), Vector2(r.end.x - pad_x, fy), Color(pal.border, 0.50), 1.0)
-	var foot_l := "TIP: Open [ESC] Pause Menu anytime to launch the 12-Lesson Interactive CIC Tutorial!"
+	var foot_l := "TIP: Press [F4] anytime in Fleet Battle to take command of any surviving friendly AI ship!" if Net.is_multiplayer() else "TIP: Open [ESC] Pause Menu anytime to launch the 12-Lesson Interactive CIC Tutorial!"
 	_txt(Vector2(r.position.x + pad_x, fy + 21.0), foot_l, 13, pal.cyan)
 	_txt(Vector2(r.position.x + pad_x, fy + 21.0), "[F1] or [ESC] CLOSE", 13, pal.accent_hi, HORIZONTAL_ALIGNMENT_RIGHT, w - pad_x * 2.0)

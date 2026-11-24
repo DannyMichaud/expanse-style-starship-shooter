@@ -31,6 +31,7 @@ const SECTIONS := [
 	["CIC & OVERLAYS", [
 		["Tab / M", "Internal X-Ray view / Tactical fleet map"],
 		["P / O", "Fleet autopilot / Observer camera (T lock, Y follow action)"],
+		["F4", "Multiplayer: Squadron Command Roster (take any AI ship)"],
 		["F1 / F11 / Esc", "This help / Fullscreen / Pause menu"],
 	]],
 ]

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="#142030"/>
+      <stop offset="100%" stop-color="#070a10"/>
+    </radialGradient>
+    <linearGradient id="plume" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38b6ff" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#5cd4ff" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#e8fbff" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="hull" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff8a3d"/>
+      <stop offset="100%" stop-color="#b83c18"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="28" fill="url(#bg)" stroke="#e66a2e" stroke-width="5"/>
+  <circle cx="128" cy="128" r="92" fill="none" stroke="#38b6ff" stroke-opacity="0.28" stroke-width="2" stroke-dasharray="10 8"/>
+  <path d="M40 216 L112 144 L132 164 Z" fill="url(#plume)"/>
+  <circle cx="116" cy="140" r="14" fill="#a8f0ff" opacity="0.9"/>
+  <g transform="translate(128,128) rotate(-45)">
+    <polygon points="0,-78 20,-34 26,28 16,52 -16,52 -26,28 -20,-34" fill="url(#hull)" stroke="#ffd0a8" stroke-width="2.5"/>
+    <rect x="-8" y="-58" width="16" height="44" rx="3" fill="#18202c"/>
+    <rect x="-18" y="8" width="36" height="12" rx="2" fill="#242e3d"/>
+    <line x1="0" y1="-92" x2="0" y2="-66" stroke="#88ecff" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

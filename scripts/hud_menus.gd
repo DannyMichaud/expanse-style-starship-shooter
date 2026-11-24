@@ -155,7 +155,7 @@ func _apply_faction_theme(faction: String) -> void:
 	settings_panel.add_theme_stylebox_override("panel", modal_sb.duplicate() as StyleBoxFlat)
 	end_panel.add_theme_stylebox_override("panel", modal_sb.duplicate() as StyleBoxFlat)
 
-	_pause_title.text = "%s // PAUSED" % callsign
+	_pause_title.text = ("%s // TAC-MENU (LIVE)" if Net.is_multiplayer() else "%s // PAUSED") % callsign
 	_pause_title.add_theme_color_override("font_color", text_col)
 	_pause_sub.text = _player_callsign_line()
 	_pause_sub.add_theme_color_override("font_color", accent_hi)
@@ -406,8 +406,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 		return
 	if end_panel.visible:
 		pass   # the end panel is already a menu; don't stack the pause menu on it
-	elif get_tree().paused and hud.show_help:
-		hud.show_help = false   # back to the pause menu
+	elif hud.show_help:
+		hud.show_help = false
+		if get_tree().paused:
+			pause_panel.visible = true
+	elif hud.mp_hud != null and hud.mp_hud.show_squadrons:
+		hud.mp_hud.toggle_squadrons(hud)
+	elif hud.show_tactical and not pause_panel.visible and not settings_panel.visible:
+		hud.show_tactical = false
 	elif settings_panel.visible:
 		_close_settings()
 	elif pause_panel.visible or get_tree().paused:
