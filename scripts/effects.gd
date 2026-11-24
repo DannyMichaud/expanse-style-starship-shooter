@@ -279,9 +279,9 @@ func _add_light(pos: Vector3, color: Color, light_range: float, energy: float, d
 
 ## Starts the line of a railgun slug fired from `from`; returns its id for
 ## update_rail_trail().
-func rail_trail(from: Vector3) -> int:
+func rail_trail(from: Vector3, superweapon := false) -> int:
 	_next_trail_id += 1
-	_rail_trails[_next_trail_id] = [from, from, 0.0, false]
+	_rail_trails[_next_trail_id] = [from, from, 0.0, false, superweapon]
 	return _next_trail_id
 
 
@@ -310,9 +310,17 @@ func rail_fire(rg: Railgun) -> void:
 	var mp := rg.ship.to_local(mw)
 	var size := rg.barrel_length()
 	var vel := rg.ship.velocity
-	_spawn_flash(mw, vel, size * 0.3, size * 0.3, RAIL_ARC_CORE, RAIL_FLASH_TIME, 4.0)
-	_spawn_flash(mw, vel, size * 4.0, size * 0.03, RAIL_VIOLET, RAIL_FLASH_TIME * 0.4, 4.0)
-	_spawn_flash(mw, vel, size * 2.5, size * 0.02, RAIL_ARC_CORE, RAIL_FLASH_TIME * 0.25, 4.0)
+	if rg.superweapon:
+		# Magnetar Axial Magnetic Field Projector — blinding electric-violet discharge!
+		var mag_col := Color(1.6, 0.85, 3.8)
+		var mag_core := Color(2.6, 2.8, 4.0)
+		_spawn_flash(mw, vel, size * 1.4, size * 1.4, mag_core, RAIL_FLASH_TIME * 2.4, 3.0)
+		_spawn_flash(mw, vel, size * 10.0, size * 0.25, mag_col, RAIL_FLASH_TIME * 1.8, 3.5)
+		_spawn_flash(mw, vel, size * 5.0, size * 5.0, Color(0.75, 0.45, 2.4), RAIL_FLASH_TIME * 1.5, 4.0)
+	else:
+		_spawn_flash(mw, vel, size * 0.3, size * 0.3, RAIL_ARC_CORE, RAIL_FLASH_TIME, 4.0)
+		_spawn_flash(mw, vel, size * 4.0, size * 0.03, RAIL_VIOLET, RAIL_FLASH_TIME * 0.4, 4.0)
+		_spawn_flash(mw, vel, size * 2.5, size * 0.02, RAIL_ARC_CORE, RAIL_FLASH_TIME * 0.25, 4.0)
 	_add_light(mw, RAIL_ARC_CORE, size * 12.0, 6.0, RAIL_FLASH_TIME, 1.0, rg.ship, mp)
 
 
@@ -1060,14 +1068,23 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 		for id in _rail_trails:
 			var tr: Array = _rail_trails[id]
 			tr[2] += dt
-			var t: float = tr[2] / RAIL_LINE_LIFE
+			var is_mag: bool = tr.size() > 4 and bool(tr[4])
+			var life := RAIL_LINE_LIFE * (2.6 if is_mag else 1.0)
+			var t: float = tr[2] / life
 			if t >= 1.0:
 				_dead_keys.append(id)
 				continue
 			if not draw or tr[0].distance_squared_to(tr[1]) < 1.0:
 				continue
-			var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
-			_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
+			if is_mag:
+				var fade := (1.0 - t) * (1.0 - t)
+				var outer := Color(0.62, 0.46, 1.0, 0.85 * fade)
+				var core := Color(0.88, 0.94, 1.0, 0.96 * fade)
+				_ribbon(tr[0], tr[1], cp, lerpf(0.0045, 0.011, t), lerpf(16.0, 42.0, t), outer, outer)
+				_ribbon(tr[0], tr[1], cp, lerpf(0.0018, 0.004, t), lerpf(6.0, 14.0, t), core, core)
+			else:
+				var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
+				_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
 		for id in _dead_keys:
 			_rail_trails.erase(id)
 	_draw_rail_guns(dt, cp, draw)

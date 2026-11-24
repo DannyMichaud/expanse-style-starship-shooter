@@ -118,13 +118,26 @@ var _cmd_ships: Array[Ship] = []   # scratch array of command ships
 var _cmd_pos := PackedVector3Array()
 
 
-func _init(p_faction: String) -> void:
+func _init(p_faction: String, p_team_id := -1) -> void:
 	faction = p_faction
-	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
-	datalink_range = RANGE_MCRN if faction_id == 0 else RANGE_UNN
+	faction_id = p_team_id if p_team_id >= 0 else (0 if faction == ShipDefs.FACTION_MCRN else 1)
+	match faction:
+		ShipDefs.FACTION_LACONIA:
+			datalink_range = 14000.0
+			spread_penalty = 2.6
+		ShipDefs.FACTION_CHORUS:
+			datalink_range = 12500.0
+			spread_penalty = 2.4
+		ShipDefs.FACTION_MCRN:
+			datalink_range = RANGE_MCRN
+			spread_penalty = 2.2
+		ShipDefs.FACTION_JOVIAN:
+			datalink_range = 8500.0
+			spread_penalty = 1.85
+		_:
+			datalink_range = RANGE_UNN
+			spread_penalty = 1.7
 	datalink_range_sq = datalink_range * datalink_range
-	# MCRN K-19 Banisher datalink achieves tighter deconfliction across salvos.
-	spread_penalty = 2.2 if faction_id == 0 else 1.7
 
 
 static func can_command(s: Ship) -> bool:

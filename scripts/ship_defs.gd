@@ -9,6 +9,10 @@ const G := 9.81
 
 const FACTION_MCRN := "MCRN"
 const FACTION_UNN := "UNN"
+const FACTION_LACONIA := "LACONIA"
+const FACTION_JOVIAN := "JOVIAN"
+const FACTION_CHORUS := "CHORUS"
+const FACTION_ORDER := [FACTION_MCRN, FACTION_UNN, FACTION_LACONIA, FACTION_JOVIAN, FACTION_CHORUS]
 
 ## Railgun / weapon templates. pen = penetration (mm RHA equivalent),
 ## dmg = base damage, muzzle = m/s, reload = seconds.
@@ -21,28 +25,48 @@ const RAIL_ULTRA := {"pen": 3600.0, "dmg": 560.0, "muzzle": 11000.0, "reload": 1
 const RAIL_MEDIUM := {"pen": 2600.0, "dmg": 420.0, "muzzle": 9500.0, "reload": 9.0, "range": 38000.0}
 ## Amun-Ra spine gun: the smallest railgun ever fitted, badly out-ranged.
 const RAIL_SPINE := {"pen": 1500.0, "dmg": 300.0, "muzzle": 8000.0, "reload": 7.0, "range": 16000.0}
+## Jovian industrial coilguns & siege mass-driver: brutal kinetic output & fast cycling.
+const RAIL_COIL_RAPID := {"pen": 2000.0, "dmg": 360.0, "muzzle": 9200.0, "reload": 5.5, "range": 27000.0}
+const RAIL_SIEGE_DRIVER := {"pen": 4500.0, "dmg": 680.0, "muzzle": 10600.0, "reload": 11.5, "range": 42000.0}
+## Laconian protomolecule-era railguns & the Magnetar Axial Magnetic Field Projector.
+const RAIL_LACONIAN_LIGHT := {"pen": 2800.0, "dmg": 450.0, "muzzle": 11500.0, "reload": 7.5, "range": 40000.0}
+const RAIL_LACONIAN_HEAVY := {"pen": 4300.0, "dmg": 640.0, "muzzle": 12800.0, "reload": 9.0, "range": 52000.0}
+const RAIL_MAGNETIC := {"pen": 9500.0, "dmg": 1950.0, "muzzle": 24000.0, "reload": 22.0, "range": 65000.0, "superweapon": true}
 
 const FACTION_INFO := {
-	"MCRN": {"name": "Martian Congressional Republic Navy", "short": "MCRN", "hud_color": Color(1.0, 0.42, 0.3)},
-	"UNN": {"name": "United Nations Navy", "short": "UNN", "hud_color": Color(0.4, 0.7, 1.0)},
+	"MCRN": {
+		"name": "Martian Congressional Republic Navy", "short": "MCRN",
+		"hud_color": Color(1.0, 0.42, 0.3),
+		"doctrine_blurb": "Martian standoff precision — longer-ranged railguns, disciplined PDC nets, and bait-and-hammer ToT salvos.",
+	},
+	"UNN": {
+		"name": "United Nations Navy", "short": "UNN",
+		"hud_color": Color(0.4, 0.7, 1.0),
+		"doctrine_blurb": "Solar mass & Wall of Battle — heavy dreadnought line anchors, stealth flankers, and overwhelming escort numbers.",
+	},
+	"LACONIA": {
+		"name": "Laconian Imperial Navy", "short": "LACONIA",
+		"hud_color": Color(0.62, 0.56, 1.0),
+		"doctrine_blurb": "Alien-grown carbon-silicate hulls that self-heal under fire, extreme-range overmatch, and the dreaded Magnetar Magnetic Field Projector.",
+	},
+	"JOVIAN": {
+		"name": "Jovian Free Syndicate", "short": "JOVIAN",
+		"hud_color": Color(0.95, 0.78, 0.22),
+		"doctrine_blurb": "Armored Hammer-Charge brawlers — twin-keel foundry hulls with thick slag-tungsten plating and rapid-cycling heavy coilguns.",
+	},
+	"CHORUS": {
+		"name": "Aegis Chorus Directorate", "short": "CHORUS",
+		"hud_color": Color(0.18, 0.90, 0.72),
+		"doctrine_blurb": "High-G Swarm Saturation — ultra-agile tri-wing hulls, blinding ECM shrouds, and relentless 3D pincer torpedo storms.",
+	},
 }
 
-## Fleet-wide technology and training (the UNN is the baseline). Mars fields
-## the smaller but newer fleet: UNN guns are "often vastly outranged" by
-## Martian ones and Martian missiles "have a greater range than most UNN
-## warships", Martian fire control and rangefinding are more advanced (e.g.
-## the K-19 "Banisher" point-defense computer), Martian PDCs retract into the
-## hull when idle, and Martian crews are better trained.
-##   rail_range   railgun effective range
-##   torp_range   torpedo burn time (and so reach)
-##   rail_spread  railgun aim error
-##   pdc_spread   PDC burst dispersion
-##   pdc_hp       PDC mount durability
-##   stand_in     how well crew fill a station outside their own role
-##   repair       damage-control rate
 const FACTION_TECH := {
 	"MCRN": {"rail_range": 1.25, "torp_range": 1.3, "rail_spread": 0.6, "pdc_spread": 0.75, "pdc_hp": 1.5, "stand_in": 0.8, "repair": 1.3},
 	"UNN": {"rail_range": 1.0, "torp_range": 1.0, "rail_spread": 1.0, "pdc_spread": 1.0, "pdc_hp": 1.0, "stand_in": 0.65, "repair": 1.0},
+	"LACONIA": {"rail_range": 1.45, "torp_range": 1.45, "rail_spread": 0.4, "pdc_spread": 0.55, "pdc_hp": 2.0, "stand_in": 0.92, "repair": 2.2},
+	"JOVIAN": {"rail_range": 1.05, "torp_range": 0.9, "rail_spread": 0.85, "pdc_spread": 0.9, "pdc_hp": 1.65, "stand_in": 0.78, "repair": 1.55},
+	"CHORUS": {"rail_range": 1.15, "torp_range": 1.55, "rail_spread": 0.72, "pdc_spread": 0.65, "pdc_hp": 1.2, "stand_in": 0.82, "repair": 1.15},
 }
 
 ## Paint schemes, picked by a class's `livery` (its faction's by default).
@@ -78,6 +102,36 @@ const LIVERIES := {
 		"trim": 0.05, "roughness": 0.55,
 		"greebles": ["hull2", "hull", "dark"],
 	},
+	"LACONIA": {
+		# Iridescent bone-pearl carbon-silicate hull, deep indigo ribs, bioluminescent violet-cobalt seams.
+		"hull": Color(0.72, 0.74, 0.79),
+		"hull2": Color(0.16, 0.17, 0.24),
+		"accent": Color(0.34, 0.44, 0.96),
+		"stripe": Color(0.58, 0.36, 0.94),
+		"text": Color(0.12, 0.13, 0.22),
+		"trim": 0.16, "roughness": 0.38,
+		"greebles": ["hull2", "accent", "metal"],
+	},
+	"JOVIAN": {
+		# Heavy forged iron-olive slag armor, dark gunmetal trusses, high-vis industrial hazard gold.
+		"hull": Color(0.27, 0.29, 0.24),
+		"hull2": Color(0.14, 0.15, 0.13),
+		"accent": Color(0.90, 0.68, 0.14),
+		"stripe": Color(0.74, 0.32, 0.09),
+		"text": Color(0.95, 0.88, 0.62),
+		"trim": 0.16, "roughness": 0.86,
+		"greebles": ["hull2", "metal", "accent"],
+	},
+	"CHORUS": {
+		# Deep abyssal-teal carbon lattice, ivory-ceramic nose shells, vivid jade-emerald sensor veins.
+		"hull": Color(0.14, 0.25, 0.27),
+		"hull2": Color(0.08, 0.14, 0.16),
+		"accent": Color(0.12, 0.78, 0.62),
+		"stripe": Color(0.86, 0.91, 0.88),
+		"text": Color(0.88, 0.96, 0.94),
+		"trim": 0.20, "roughness": 0.50,
+		"greebles": ["hull2", "stripe", "accent"],
+	},
 }
 
 const SURNAMES_MCRN := ["Okafor", "Ramirez", "Kaur", "Draper", "Sato", "Castillo", "Haas", "Mendez",
@@ -86,6 +140,31 @@ const SURNAMES_MCRN := ["Okafor", "Ramirez", "Kaur", "Draper", "Sato", "Castillo
 const SURNAMES_UNN := ["Chen", "Nguyen", "Park", "Ito", "Ruiz", "Delacroix", "Mbeki", "Sørensen",
 	"Gupta", "O'Neil", "Rossi", "Tanaka", "Kowal", "Afolabi", "Moreau", "Singh", "Harlow", "Petrov",
 	"Alvarez", "Lindgren", "Kimura", "Osei", "Varga", "Whitfield"]
+const SURNAMES_LACONIA := ["Duarte", "Trejo", "Tanaka", "Singh", "Cortazar", "Overstreet", "Castillo",
+	"Vance", "Keller", "Reyes", "Sato", "Mendoza", "Valdez", "Liao", "Morales", "Richter", "Kovacs",
+	"Diaz", "Solis", "Voss", "Arias", "Brenner", "Nolan", "Tavares"]
+const SURNAMES_JOVIAN := ["Kowalski", "Bauer", "Ndiaye", "Sokolov", "Drummer", "Bianchi", "Tavares",
+	"Olsen", "Gomez", "Kessler", "Zalewski", "Bastos", "Kerr", "Saito", "Makarov", "Ramos", "Dahl",
+	"Haddad", "Vega", "Kuhn", "Lopes", "Nieminen", "Brito", "Chavez"]
+const SURNAMES_CHORUS := ["Lin", "Amina", "Vermeer", "Soren", "Nadia", "Chandra", "Kael", "Ibarra",
+	"Mori", "Zahir", "Halvorsen", "Serrano", "Eze", "Lemaire", "Kato", "Bela", "Rao", "Svensson",
+	"Mirza", "Orlov", "Teng", "Nassar", "Fuchs", "Yoon"]
+
+
+static func surnames_for(fac: String) -> Array:
+	match fac:
+		FACTION_MCRN:
+			return SURNAMES_MCRN
+		FACTION_UNN:
+			return SURNAMES_UNN
+		FACTION_LACONIA:
+			return SURNAMES_LACONIA
+		FACTION_JOVIAN:
+			return SURNAMES_JOVIAN
+		FACTION_CHORUS:
+			return SURNAMES_CHORUS
+		_:
+			return SURNAMES_UNN
 
 const ROLE_RANK := {"captain": "Capt.", "pilot": "Lt.", "gunner": "Lt.", "engineer": "CPO", "crew": "PO"}
 const ROLE_LABEL := {"strike": "STRIKE", "escort": "ESCORT", "capital": "CAPITAL"}
@@ -111,8 +190,13 @@ const ROLE_TITLE := {"captain": "Captain", "pilot": "Pilot", "gunner": "Tactical
 
 ## Ship classes in menu order; each is built by scripts/ships/<id>.gd, a
 ## ShipDefs subclass whose static build() returns the class definition.
-const CLASSES := ["corvette", "heavy_frigate", "light_cruiser", "morrigan", "scirocco", "donnager",
-	"amun_ra", "munroe", "leonidas", "nathan_hale", "truman"]
+const CLASSES := [
+	"corvette", "heavy_frigate", "light_cruiser", "morrigan", "scirocco", "donnager",
+	"amun_ra", "munroe", "leonidas", "nathan_hale", "truman",
+	"pulsar", "proteus", "magnetar",
+	"anvil", "crucible", "borealis",
+	"vesper", "calyx", "helios",
+]
 
 static var _defs: Dictionary = {}
 static var _order: Array = []
@@ -298,7 +382,7 @@ static func _railgun(d: Dictionary, kind: String, pos: Vector3, normal: Vector3,
 	r["section"] = d.get("cursor", "")
 	r["scale"] = module_size.x / 1.1 * 0.85   # turret model size (turret mounts only)
 	d.railguns.append(r)
-	var nm := "Keel Railgun" if kind == "keel" else "Railgun Turret %d" % (idx + 1)
+	var nm := "Magnetic Projector" if bool(r.get("superweapon", false)) else ("Keel Railgun" if kind == "keel" else "Railgun Turret %d" % (idx + 1))
 	_module(d, id, "railgun", nm, module_center, module_size, hp, true, 40.0)
 
 

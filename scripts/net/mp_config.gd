@@ -22,7 +22,7 @@ const ACTIVE_PRESETS := [
 	["FULL ARMADA  (50v75 ALL ON FIELD)", 10, 15],
 ]
 
-const BUDGET_PRESETS := [150, 260, 300, 400, 500]
+const BUDGET_PRESETS := [150, 260, 300, 400, 500, 750]
 const FIRST_TO_PRESETS := [1, 2, 3, 5, 7]
 
 const SQUADRON_NAMES := [
@@ -34,15 +34,24 @@ const SQUADRON_NAMES := [
 const SHIP_POINTS := {
 	"corvette": 100,
 	"amun_ra": 110,
+	"anvil": 115,
+	"vesper": 120,
 	"heavy_frigate": 125,
 	"munroe": 130,
 	"morrigan": 135,
 	"light_cruiser": 165,
+	"calyx": 175,
+	"pulsar": 190,
 	"scirocco": 230,
+	"crucible": 245,
 	"nathan_hale": 260,
 	"leonidas": 310,
+	"proteus": 340,
+	"helios": 360,
 	"truman": 375,
+	"borealis": 395,
 	"donnager": 400,
+	"magnetar": 650,
 }
 
 ## Squadron composition templates (5 ships per squadron).
@@ -56,6 +65,19 @@ const FLEET_TEMPLATES := {
 		["truman", "munroe", "munroe", "munroe", "munroe"],
 		["leonidas", "munroe", "munroe", "amun_ra", "amun_ra"],
 		["nathan_hale", "munroe", "munroe", "munroe", "amun_ra"],
+	],
+	"LACONIA": [
+		["magnetar", "pulsar", "pulsar", "pulsar", "pulsar"],
+		["proteus", "proteus", "pulsar", "pulsar", "pulsar"],
+		["proteus", "pulsar", "pulsar", "pulsar", "pulsar"],
+	],
+	"JOVIAN": [
+		["borealis", "crucible", "crucible", "anvil", "anvil"],
+		["crucible", "crucible", "anvil", "anvil", "anvil"],
+	],
+	"CHORUS": [
+		["helios", "calyx", "calyx", "vesper", "vesper"],
+		["calyx", "calyx", "vesper", "vesper", "vesper"],
 	],
 }
 

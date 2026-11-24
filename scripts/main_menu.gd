@@ -50,7 +50,10 @@ var _details: RichTextLabel
 var _ship_buttons: Dictionary = {}     # id -> Button
 var _ship_chevrons: Dictionary = {}    # id -> Label
 var _ship_role_tags: Dictionary = {}   # id -> PanelContainer
+var _ship_scroll: ScrollContainer
 var _fleet_buttons: Array[Button] = []
+var _enemy_buttons: Dictionary = {}    # faction -> Button
+var _enemy_label: Label
 var _shot_timer: float = -1.0
 var _sfx: Sfx
 
@@ -243,6 +246,7 @@ func _build_ui() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_ship_scroll = scroll
 	lv.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -250,7 +254,7 @@ func _build_ui() -> void:
 	scroll.add_child(list)
 
 	var group := ButtonGroup.new()
-	for fac in [ShipDefs.FACTION_MCRN, ShipDefs.FACTION_UNN]:
+	for fac in ShipDefs.FACTION_ORDER:
 		var fpal: Dictionary = CicTheme.palette_for(fac)
 		var info: Dictionary = ShipDefs.FACTION_INFO[fac]
 		var fac_accent: Color = fpal["accent"]
@@ -288,6 +292,32 @@ func _build_ui() -> void:
 		_last_res_label = _label("LAST AAR — %s: %s" % [Game.last_result.get("title", ""), Game.last_result.get("summary", "")], 11, _pal["accent_hi"])
 		_last_res_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lv.add_child(_last_res_label)
+
+	var opp_row := HBoxContainer.new()
+	opp_row.add_theme_constant_override("separation", 4)
+	_enemy_label = _label("VS", 12, _pal["text_dim"])
+	_enemy_label.custom_minimum_size = Vector2(58, 0)
+	opp_row.add_child(_enemy_label)
+	var opp_group := ButtonGroup.new()
+	var short_lbl := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LAC", "JOVIAN": "JOV", "CHORUS": "CHR"}
+	for ef in ShipDefs.FACTION_ORDER:
+		var eb := Button.new()
+		eb.text = short_lbl[ef]
+		eb.tooltip_text = "Fight against the " + String(ShipDefs.FACTION_INFO[ef]["name"])
+		eb.toggle_mode = true
+		eb.button_group = opp_group
+		eb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		eb.custom_minimum_size = Vector2(0, 32)
+		eb.add_theme_font_size_override("font_size", 11)
+		var ef_id: String = ef
+		eb.pressed.connect(func():
+			Game.enemy_faction = ef_id
+			if _ready_done:
+				_sfx.play("ui_toggle")
+			_refresh_matchup_blurb())
+		opp_row.add_child(eb)
+		_enemy_buttons[ef] = eb
+	lv.add_child(opp_row)
 
 	var size_row := HBoxContainer.new()
 	size_row.add_theme_constant_override("separation", 6)
@@ -755,6 +785,8 @@ func _apply_faction_theme(faction: String) -> void:
 	_title_label.add_theme_color_override("font_color", text_col)
 	_sub_label.add_theme_color_override("font_color", text_dim)
 	_blurb_label.add_theme_color_override("font_color", text_dim)
+	if _enemy_label:
+		_enemy_label.add_theme_color_override("font_color", text_dim)
 	_size_label.add_theme_color_override("font_color", text_dim)
 	_class_title.add_theme_color_override("font_color", text_col)
 	_hulls_label.add_theme_color_override("font_color", text_dim)
@@ -784,12 +816,20 @@ func _select(id: String) -> void:
 	var def: Dictionary = ShipDefs.get_def(id)
 	_cur_def = def
 	if _ship_buttons.has(id):
-		(_ship_buttons[id] as Button).set_pressed_no_signal(true)
+		var sb: Button = _ship_buttons[id] as Button
+		sb.set_pressed_no_signal(true)
+		if _ship_scroll != null:
+			_ship_scroll.call_deferred("ensure_control_visible", sb)
 	for cid in _ship_chevrons:
 		(_ship_chevrons[cid] as Label).visible = (cid == id)
 
 	var fac: String = String(def["faction"])
 	_apply_faction_theme(fac)
+	if Game.enemy_faction == "" or Game.enemy_faction == fac:
+		Game.enemy_faction = Game.default_enemy_for(fac)
+	if _enemy_buttons.has(Game.enemy_faction):
+		(_enemy_buttons[Game.enemy_faction] as Button).set_pressed_no_signal(true)
+	_refresh_matchup_blurb()
 
 	var info: Dictionary = ShipDefs.FACTION_INFO[fac]
 	var accent: Color = _pal["accent"]
@@ -825,7 +865,34 @@ func _select(id: String) -> void:
 
 	var dim_hex: String = text_dim.to_html(false)
 	var hi_hex: String = accent_hi.to_html(false)
-	var tech_note: String = "K-19 Fire Control (+25% rail, +30% torp)" if _faction == "MCRN" else "SolCom FleetNet (heavy hull mass)"
+	var tech_note: String
+	match _faction:
+		"MCRN":
+			tech_note = "K-19 Fire Control (+25% rail, +30% torp)"
+		"UNN":
+			tech_note = "SolCom FleetNet (heavy line armor & mass)"
+		"LACONIA":
+			tech_note = "Self-Healing Carbon-Silicate (+45% range, proto-link)"
+		"JOVIAN":
+			tech_note = "Foundry Grid (heavy slag plating, rapid coilguns)"
+		"CHORUS":
+			tech_note = "Aeon Swarm-Link (+55% torp reach, heavy ECM)"
+		_:
+			tech_note = "Fleet standard"
+
+	var has_super := false
+	for r in def["railguns"]:
+		if bool(r.get("superweapon", false)):
+			has_super = true
+			break
+	var rail_summary: String
+	if has_super:
+		var sup_km := roundi(float(def["railguns"][0]["range"]) / 1000.0)
+		rail_summary = "MAGNETIC PROJECTOR + %d turret (%d km)" % [turret, sup_km]
+	elif (def["railguns"] as Array).size() > 0:
+		rail_summary = "%d (%s)" % [(def["railguns"] as Array).size(), ", ".join(rail_txt)]
+	else:
+		rail_summary = "None"
 
 	var t: String = ""
 	t += "%s\n\n" % String(def["description"])
@@ -835,10 +902,12 @@ func _select(id: String) -> void:
 		["Length", "%d m" % int(def["length"])],
 		["Mass", "%s t" % _thousands(int(def.get("mass_t", 0)))],
 		["Key crew", "%d stations" % (def["crew"] as Array).size()],
-		["Railguns", "%d (%s)" % [(def["railguns"] as Array).size(), ", ".join(rail_txt)] if (def["railguns"] as Array).size() > 0 else "None"],
+		["Railguns", rail_summary],
 		["Torpedoes", "%d tubes  ·  %d birds" % [(def["tubes"] as Array).size(), int(def["torpedoes"])]],
 		["Fleet tech", tech_note],
 	]
+	if float(def.get("hull_regen", 0.0)) > 0.0:
+		rows.append(["Hull repair", "Carbon-Silicate Auto-Regen (%.1fx)" % float(def["hull_regen"])])
 	for row in rows:
 		t += "[cell][color=#%s]%s[/color]    [/cell][cell][b]%s[/b][/cell]" % [dim_hex, String(row[0]), String(row[1])]
 	t += "[/table]"
@@ -846,6 +915,16 @@ func _select(id: String) -> void:
 	_bars_canvas.queue_redraw()
 	_right_panel.queue_redraw()
 	_backdrop_hud.queue_redraw()
+
+
+func _refresh_matchup_blurb() -> void:
+	if _blurb_label == null:
+		return
+	var en_fac: String = Game.enemy_faction if ShipDefs.FACTION_INFO.has(Game.enemy_faction) else Game.default_enemy_for(_faction)
+	var own_name: String = String(ShipDefs.FACTION_INFO[_faction]["short"])
+	var en_name: String = String(ShipDefs.FACTION_INFO[en_fac]["short"])
+	var doc: String = String(ShipDefs.FACTION_INFO[_faction].get("doctrine_blurb", ""))
+	_blurb_label.text = "%s vs %s — %s" % [own_name, en_name, doc]
 
 
 func _thousands(n: int) -> String:

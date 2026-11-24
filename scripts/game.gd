@@ -7,6 +7,8 @@ const BATTLE_SCENE := "res://scenes/battle.tscn"
 const MAX_SQUADRONS := 24
 
 var selected_class: String = "corvette"
+var enemy_faction: String = ""     # opposing fleet faction ("" = default rival of selected ship)
+var forced_factions: Array[String] = []  # optional CLI override [team0_fac, team1_fac]
 var observer := false    # watch an all-AI battle through the director camera, no ship of your own
 var observer_wide := false  # panoramic wide-battle camera framing both fleets at once
 var tutorial := false    # interactive CIC tutorial with live Demo AI walkthrough
@@ -71,6 +73,12 @@ func _parse_args() -> void:
 		elif a == "--observer-wide":
 			observer = true
 			observer_wide = true
+		elif a.begins_with("--enemy-faction="):
+			enemy_faction = a.substr(16).to_upper()
+		elif a.begins_with("--factions="):
+			var fp := a.substr(11).to_upper().split(",")
+			if fp.size() >= 2:
+				forced_factions = [fp[0], fp[1]]
 		elif a == "--brawl":
 			brawl = true
 		elif a == "--tutorial":
@@ -96,6 +104,22 @@ func _parse_args() -> void:
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("fullscreen"):
 		Settings.toggle_fullscreen()
+
+
+func default_enemy_for(fac: String) -> String:
+	match fac:
+		ShipDefs.FACTION_MCRN:
+			return ShipDefs.FACTION_UNN
+		ShipDefs.FACTION_UNN:
+			return ShipDefs.FACTION_MCRN
+		ShipDefs.FACTION_LACONIA:
+			return ShipDefs.FACTION_UNN
+		ShipDefs.FACTION_JOVIAN:
+			return ShipDefs.FACTION_MCRN
+		ShipDefs.FACTION_CHORUS:
+			return ShipDefs.FACTION_JOVIAN
+		_:
+			return ShipDefs.FACTION_UNN
 
 
 func start_battle() -> void:

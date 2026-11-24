@@ -84,6 +84,7 @@ var ang_accel: float
 var max_ang_vel: float
 var rcs_accel: float
 var armor: float
+var hull_regen := 0.0
 var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
@@ -195,11 +196,16 @@ var lod_drive_light := true       # visual LOD flag (managed by RenderLod): keep
 static var _flare_mesh: QuadMesh
 
 
-func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
+func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -> void:
 	def = p_def
 	class_id = def.id
 	faction = def.faction
-	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
+	if p_team_id >= 0:
+		faction_id = p_team_id
+	elif p_battle != null and p_battle.has_method("team_of_faction"):
+		faction_id = p_battle.team_of_faction(faction)
+	else:
+		faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
 	ship_name = p_name
 	name = p_name.replace(" ", "_")
 	role = def.role
@@ -221,6 +227,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	max_ang_vel = def.max_ang_vel
 	rcs_accel = def.rcs_g * G
 	armor = def.armor
+	hull_regen = float(def.get("hull_regen", 0.0))
 	torpedoes_max = def.torpedoes
 	stealth_range = def.get("stealth_range", 0.0)
 	_ecm_base = float(def.get("ecm", 0.5))
@@ -262,7 +269,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node) -> void:
 	_mag_share = int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
 	structure = ShipStructure.new(self, geo.struct)
 
-	var names: Array = (ShipDefs.SURNAMES_MCRN if faction == ShipDefs.FACTION_MCRN else ShipDefs.SURNAMES_UNN).duplicate()
+	var names: Array = ShipDefs.surnames_for(faction).duplicate()
 	names.shuffle()
 	var i := 0
 	for cd in def.crew:
@@ -1233,6 +1240,20 @@ func _update_stations(dt: float) -> void:
 
 func _update_repairs(dt: float) -> void:
 	crew_sys.update_repairs(dt)
+	# Laconian carbon-silicate self-healing hulls actively mend plating & attached modules.
+	if hull_regen > 0.0 and alive and not derelict:
+		var wear_heal := hull_regen * 3.5 * dt
+		for i in armor_wear.size():
+			if armor_wear[i] > 0.0:
+				armor_wear[i] = maxf(0.0, armor_wear[i] - wear_heal)
+		var mod_heal := hull_regen * 5.0 * dt
+		for m in modules:
+			if not m.detached and m.hp > 0.0 and m.hp < m.max_hp:
+				m.hp = minf(m.max_hp, m.hp + mod_heal)
+		if structure != null:
+			for j in structure.joints:
+				if j.hp > 0.0 and j.hp < j.max_hp:
+					j.hp = minf(j.max_hp, j.hp + hull_regen * 18.0 * dt)
 
 
 ## A ship with crew aboard is out of the fight for good once it has no power

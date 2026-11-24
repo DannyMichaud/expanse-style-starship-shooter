@@ -176,9 +176,9 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 		battle.net_sync.server_record_pdc_visual(p, v, shooter.velocity)
 
 
-func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float) -> void:
+func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float, superweapon := false) -> void:
 	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
-	var tid: int = battle.effects.rail_trail(p)
+	var tid: int = battle.effects.rail_trail(p, superweapon)
 	trail[trail.size() - 1] = tid
 	rail_pos.append(p)
 	rail_vel.append(v)

@@ -25,6 +25,21 @@ const SQUADRONS := {
 		["leonidas", "munroe", "munroe", "amun_ra", "amun_ra"],
 		["nathan_hale", "munroe", "munroe", "munroe", "amun_ra"],
 	],
+	"LACONIA": [
+		["magnetar", "pulsar", "pulsar", "pulsar", "pulsar"],
+		["proteus", "proteus", "pulsar", "pulsar", "pulsar"],
+		["proteus", "pulsar", "pulsar", "pulsar", "pulsar"],
+	],
+	"JOVIAN": [
+		["borealis", "crucible", "crucible", "anvil", "anvil"],
+		["crucible", "crucible", "anvil", "anvil", "anvil"],
+		["borealis", "crucible", "anvil", "anvil", "anvil"],
+	],
+	"CHORUS": [
+		["helios", "calyx", "calyx", "vesper", "vesper"],
+		["calyx", "calyx", "vesper", "vesper", "vesper"],
+		["helios", "calyx", "vesper", "vesper", "vesper"],
+	],
 }
 const BRAWL_SQUADRONS := {
 	"MCRN": [
@@ -34,6 +49,18 @@ const BRAWL_SQUADRONS := {
 	"UNN": [
 		["munroe", "munroe", "munroe", "amun_ra", "amun_ra"],
 		["munroe", "munroe", "amun_ra", "amun_ra", "amun_ra"],
+	],
+	"LACONIA": [
+		["proteus", "pulsar", "pulsar", "pulsar", "pulsar"],
+		["pulsar", "pulsar", "pulsar", "pulsar", "pulsar"],
+	],
+	"JOVIAN": [
+		["crucible", "anvil", "anvil", "anvil", "anvil"],
+		["crucible", "crucible", "anvil", "anvil", "anvil"],
+	],
+	"CHORUS": [
+		["calyx", "calyx", "vesper", "vesper", "vesper"],
+		["calyx", "vesper", "vesper", "vesper", "vesper"],
 	],
 }
 ## Squadron k's offset from the fleet origin (same axes as the roster slots).
@@ -46,6 +73,7 @@ var projectiles: ProjectileManager
 var effects: Effects
 var sfx: Sfx
 var commanders: Array[FleetCommander] = []
+var team_factions: Array[String] = ["MCRN", "UNN"]
 var player: Ship = null          # null in an observer-only battle
 var player_autopilot := false
 var controller: PlayerController
@@ -123,7 +151,8 @@ func _ready() -> void:
 	sfx = Sfx.new()
 	sfx.name = "Sfx"
 	add_child(sfx)
-	commanders = [FleetCommander.new(self, "MCRN"), FleetCommander.new(self, "UNN")]
+	_resolve_team_factions()
+	commanders = [FleetCommander.new(self, team_factions[0], 0), FleetCommander.new(self, team_factions[1], 1)]
 	if Net.is_multiplayer():
 		net_sync = NetBattleSync.new()
 		net_sync.name = "NetSync"
@@ -181,7 +210,30 @@ func _ready() -> void:
 	if Game.tutorial:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
 	elif not Net.is_multiplayer():
-		log_event("Battle stations. The MCRN fleet (%d ships) is burning for Earth; the UNN home fleet (%d ships) moves to intercept." % [n, n], 4, null)
+		log_event("Battle stations. The %s fleet (%d ships) is burning for high orbit; the %s fleet (%d ships) moves to intercept." % [team_factions[0], n, team_factions[1], n], 4, null)
+
+
+func team_of_faction(fac: String) -> int:
+	if fac == team_factions[0]:
+		return 0
+	if fac == team_factions[1]:
+		return 1
+	return 0 if fac == ShipDefs.FACTION_MCRN else 1
+
+
+func _resolve_team_factions() -> void:
+	if Net.is_multiplayer() or Game.tutorial:
+		team_factions = ["MCRN", "UNN"]
+		return
+	if Game.forced_factions.size() >= 2 and SQUADRONS.has(Game.forced_factions[0]) and SQUADRONS.has(Game.forced_factions[1]):
+		team_factions = [Game.forced_factions[0], Game.forced_factions[1]]
+		return
+	var sel_fac: String = String(ShipDefs.get_def(Game.selected_class).faction)
+	var en_fac: String = Game.enemy_faction if SQUADRONS.has(Game.enemy_faction) else Game.default_enemy_for(sel_fac)
+	if sel_fac == ShipDefs.FACTION_UNN and en_fac == ShipDefs.FACTION_MCRN:
+		team_factions = ["MCRN", "UNN"]
+	else:
+		team_factions = [sel_fac, en_fac]
 
 
 func _build_environment() -> void:
@@ -227,16 +279,17 @@ func _spawn_fleets() -> void:
 	var sel: String = Game.selected_class
 	var sel_faction: String = ShipDefs.get_def(sel).faction
 	var is_brawl: bool = Game.brawl
-	for fac in ["MCRN", "UNN"]:
-		var origin := (Vector3(0, 2000, -12500) if fac == "MCRN" else Vector3(0, 2000, 0)) if is_brawl else (MARS_START if fac == "MCRN" else Vector3.ZERO)
-		var facing := Vector3.BACK if fac == "MCRN" else Vector3.FORWARD
+	for ti in 2:
+		var fac: String = team_factions[ti]
+		var origin := (Vector3(0, 2000, -12500) if ti == 0 else Vector3(0, 2000, 0)) if is_brawl else (MARS_START if ti == 0 else Vector3.ZERO)
+		var facing := Vector3.BACK if ti == 0 else Vector3.FORWARD
 		var fb := Basis.looking_at(facing, Vector3.UP)
-		var vel := facing * ((380.0 if fac == "MCRN" else 220.0) if is_brawl else (650.0 if fac == "MCRN" else 150.0))
+		var vel := facing * ((380.0 if ti == 0 else 220.0) if is_brawl else (650.0 if ti == 0 else 150.0))
 		var used_names := {}
 		var templates: Array = BRAWL_SQUADRONS[fac] if is_brawl else SQUADRONS[fac]
-		var slots: Array = MCRN_SLOTS if fac == "MCRN" else UNN_SLOTS
+		var slots: Array = MCRN_SLOTS if ti == 0 else UNN_SLOTS
 		var start := randi() % templates.size()
-		var forced: int = Game.squadron_start[0 if fac == "MCRN" else 1]
+		var forced: int = Game.squadron_start[ti]
 		if forced >= 0:
 			start = forced % templates.size()
 		elif fac == sel_faction and not Game.observer:
@@ -252,7 +305,7 @@ func _spawn_fleets() -> void:
 				used_names[def.id] = k + 1
 				ShipBuilder.triangle_mesh(def)   # prewarm: hull-scar placement needs it mid-battle
 				var s := Ship.new()
-				s.setup(def, ShipDefs.ship_name(def, k), self)
+				s.setup(def, ShipDefs.ship_name(def, k), self, ti)
 				add_child(s)
 				var off: Vector3 = (slots[slot_i] * 0.42 + brawl_squadron_offset(sq)) if is_brawl else (slots[slot_i] + squadron_offset(sq))
 				s.position = origin + fb * Vector3(off.x, off.y, -off.z)
@@ -974,15 +1027,17 @@ func _check_end() -> void:
 	winner = 0 if alive[0] > 0 else (1 if alive[1] > 0 else -1)
 	if timeout and alive[0] > 0 and alive[1] > 0:
 		winner = 0 if value[0] > value[1] else 1
-		log_event("The fleets break contact — %s holds the stronger position" % ["MCRN", "UNN"][winner], 4, null)
-	var fname: String = ["MCRN", "UNN"][winner] if winner >= 0 else "Nobody"
+		log_event("The fleets break contact — %s holds the stronger position" % team_factions[winner], 4, null)
+	var fname: String = team_factions[winner] if winner >= 0 else "Nobody"
 	var title: String
 	var summary: String
 	if player == null:
 		title = "%s VICTORY" % fname if winner >= 0 else "MUTUAL DESTRUCTION"
-		summary = "%s holds the field after %s. Ships left: MCRN %d, UNN %d. Torpedoes launched / hit: MCRN %d / %d, UNN %d / %d. Shot down by PDCs: MCRN %d, UNN %d." % [
-			fname, _fmt_time(time), alive[0], alive[1], stats.torps_launched[0], stats.torps_hit[0],
-			stats.torps_launched[1], stats.torps_hit[1], stats.torps_intercepted[0], stats.torps_intercepted[1]]
+		summary = "%s holds the field after %s. Ships left: %s %d, %s %d. Torpedoes launched / hit: %s %d / %d, %s %d / %d. Shot down by PDCs: %s %d, %s %d." % [
+			fname, _fmt_time(time), team_factions[0], alive[0], team_factions[1], alive[1],
+			team_factions[0], stats.torps_launched[0], stats.torps_hit[0],
+			team_factions[1], stats.torps_launched[1], stats.torps_hit[1],
+			team_factions[0], stats.torps_intercepted[0], team_factions[1], stats.torps_intercepted[1]]
 	else:
 		var pf := player.faction_id
 		title = "VICTORY" if winner == pf else ("DEFEAT" if winner >= 0 else "MUTUAL DESTRUCTION")

@@ -23,6 +23,9 @@ const JOINT_CRIT_FRAC := 0.35      # structural joint integrity below which an e
 const DOCTRINE := {
 	"MCRN": {"standoff": true, "salvo_size": 1.5, "salvo_period": 0.72},
 	"UNN": {"standoff": false, "salvo_size": 1.0, "salvo_period": 1.0},
+	"LACONIA": {"standoff": true, "salvo_size": 1.45, "salvo_period": 0.76},
+	"JOVIAN": {"standoff": false, "salvo_size": 0.85, "salvo_period": 1.08},
+	"CHORUS": {"standoff": true, "salvo_size": 1.9, "salvo_period": 0.56},
 }
 
 var battle: Node
@@ -96,13 +99,13 @@ var _replan_own_reach := 0.0
 var _replan_en_reach := 0.0
 
 
-func _init(p_battle: Node, p_faction: String) -> void:
+func _init(p_battle: Node, p_faction: String, p_team_id := -1) -> void:
 	battle = p_battle
 	faction = p_faction
-	faction_id = 0 if faction == ShipDefs.FACTION_MCRN else 1
-	doctrine = DOCTRINE[faction]
+	faction_id = p_team_id if p_team_id >= 0 else (0 if faction == ShipDefs.FACTION_MCRN else 1)
+	doctrine = DOCTRINE.get(faction, DOCTRINE["UNN"])
 	tactics = FleetTactics.new(faction)
-	pdc_net = PdcNetwork.new(faction)
+	pdc_net = PdcNetwork.new(faction, faction_id)
 	play = tactics.active_play
 	_salvo_timer = randf_range(8.0, 14.0)
 	_timer = 0.5 * faction_id   # the two fleets replan on different ticks

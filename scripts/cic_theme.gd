@@ -23,7 +23,10 @@ static var _sp6 := PackedVector2Array()
 # --- Palettes ----------------------------------------------------------------
 
 static func normalize_faction(faction: String) -> String:
-	return "UNN" if faction.to_upper() == "UNN" else "MCRN"
+	var u := faction.to_upper()
+	if u in ["MCRN", "UNN", "LACONIA", "JOVIAN", "CHORUS"]:
+		return u
+	return "MCRN"
 
 
 static func faction_of_class(class_id: String) -> String:
@@ -62,6 +65,78 @@ static func palette_for(faction: String) -> Dictionary:
 			"reticle": Color(0.55, 0.90, 1.0, 0.95),
 			"chamfer": 4.0,
 			"bezel_double": true,
+		}
+	elif key == "LACONIA":
+		pal = {
+			"faction": "LACONIA",
+			"os_tag": "LACONIA // IMPERIAL CORE OS",
+			"callsign": "LACONIA-IMPERIAL",
+			"os_ver": "MAGNETAR 1.0 // PROTO-LINK",
+			"bg": Color(0.028, 0.024, 0.056, 0.86),
+			"bg_deep": Color(0.015, 0.012, 0.036, 0.95),
+			"bg_elev": Color(0.062, 0.054, 0.118, 0.88),
+			"accent": Color(0.54, 0.46, 1.0, 1.0),         # iridescent cobalt-violet
+			"accent_hi": Color(0.76, 0.72, 1.0, 1.0),      # pearl-lavender highlight
+			"secondary": Color(0.32, 0.78, 1.0, 1.0),      # protomolecule blue seam
+			"border": Color(0.56, 0.50, 1.0, 0.38),
+			"corner": Color(0.70, 0.64, 1.0, 0.94),
+			"text": Color(0.93, 0.94, 0.99, 1.0),
+			"text_dim": Color(0.60, 0.60, 0.76, 1.0),
+			"good": Color(0.36, 0.92, 0.80, 1.0),
+			"warn": Color(1.0, 0.78, 0.32, 1.0),
+			"danger": Color(1.0, 0.30, 0.42, 1.0),
+			"cyan": Color(0.44, 0.82, 1.0, 1.0),
+			"reticle": Color(0.66, 0.62, 1.0, 0.96),
+			"chamfer": 8.0,
+			"bezel_double": true,
+		}
+	elif key == "JOVIAN":
+		pal = {
+			"faction": "JOVIAN",
+			"os_tag": "JOVIAN // FOUNDRY GRID OS",
+			"callsign": "JFS-FOUNDRY",
+			"os_ver": "GAN-OS 4.2 // MASS-NET",
+			"bg": Color(0.036, 0.038, 0.024, 0.86),
+			"bg_deep": Color(0.020, 0.022, 0.014, 0.95),
+			"bg_elev": Color(0.072, 0.074, 0.044, 0.88),
+			"accent": Color(0.94, 0.74, 0.18, 1.0),        # industrial hazard gold
+			"accent_hi": Color(1.0, 0.88, 0.44, 1.0),      # forged brass highlight
+			"secondary": Color(0.78, 0.38, 0.14, 1.0),     # foundry rust-orange
+			"border": Color(0.92, 0.72, 0.18, 0.36),
+			"corner": Color(1.0, 0.82, 0.26, 0.94),
+			"text": Color(0.95, 0.94, 0.86, 1.0),
+			"text_dim": Color(0.64, 0.63, 0.50, 1.0),
+			"good": Color(0.46, 0.92, 0.44, 1.0),
+			"warn": Color(1.0, 0.68, 0.18, 1.0),
+			"danger": Color(1.0, 0.26, 0.18, 1.0),
+			"cyan": Color(0.56, 0.88, 0.66, 1.0),
+			"reticle": Color(1.0, 0.82, 0.28, 0.95),
+			"chamfer": 6.0,
+			"bezel_double": false,
+		}
+	elif key == "CHORUS":
+		pal = {
+			"faction": "CHORUS",
+			"os_tag": "CHORUS // AEON SWARM-LINK",
+			"callsign": "CHORUS-AEON",
+			"os_ver": "AEON 9.1 // VECTOR-MESH",
+			"bg": Color(0.016, 0.042, 0.044, 0.85),
+			"bg_deep": Color(0.008, 0.024, 0.026, 0.95),
+			"bg_elev": Color(0.036, 0.088, 0.086, 0.88),
+			"accent": Color(0.14, 0.86, 0.68, 1.0),        # luminous jade-emerald
+			"accent_hi": Color(0.48, 0.98, 0.84, 1.0),     # phosphor mint-cyan
+			"secondary": Color(0.88, 0.94, 0.90, 1.0),     # ceramic ivory trim
+			"border": Color(0.16, 0.86, 0.68, 0.36),
+			"corner": Color(0.36, 0.96, 0.80, 0.94),
+			"text": Color(0.89, 0.97, 0.95, 1.0),
+			"text_dim": Color(0.48, 0.68, 0.64, 1.0),
+			"good": Color(0.28, 0.96, 0.64, 1.0),
+			"warn": Color(1.0, 0.82, 0.28, 1.0),
+			"danger": Color(1.0, 0.30, 0.30, 1.0),
+			"cyan": Color(0.32, 0.95, 0.86, 1.0),
+			"reticle": Color(0.34, 0.96, 0.78, 0.96),
+			"chamfer": 12.0,
+			"bezel_double": false,
 		}
 	else:
 		pal = {

@@ -114,7 +114,10 @@ var _edge_tri := PackedVector2Array()
 func setup(p_battle: Node) -> void:
 	battle = p_battle
 	font = ThemeDB.fallback_font
-	_fac_colors = [ShipDefs.FACTION_INFO["MCRN"].hud_color, ShipDefs.FACTION_INFO["UNN"].hud_color]
+	var f0: String = battle.team_factions[0] if battle != null and battle.team_factions.size() >= 2 else "MCRN"
+	var f1: String = battle.team_factions[1] if battle != null and battle.team_factions.size() >= 2 else "UNN"
+	_fac_colors = [ShipDefs.FACTION_INFO.get(f0, ShipDefs.FACTION_INFO["MCRN"]).hud_color,
+		ShipDefs.FACTION_INFO.get(f1, ShipDefs.FACTION_INFO["UNN"]).hud_color]
 	_km1_w_13 = font.get_string_size("  9.9 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	_km2_w_13 = font.get_string_size("  99.9 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	_km1_w_15 = font.get_string_size("  9.9 km", HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
@@ -1675,7 +1678,7 @@ func _draw_top(pl: Ship) -> void:
 						n_m += 1
 					else:
 						n_u += 1
-			line = "WIDE FLEET VIEW  •  MCRN %d vs UNN %d  •  %s" % [n_m, n_u, line]
+			line = "WIDE FLEET VIEW  •  %s %d vs %s %d  •  %s" % [battle.team_factions[0], n_m, battle.team_factions[1], n_u, line]
 		elif is_obs:
 			line = "OBSERVER — %s %s  •  %s" % ["LOCKED ON" if is_man else "FOLLOWING", pl.ship_name, line]
 		elif pl != battle.player:

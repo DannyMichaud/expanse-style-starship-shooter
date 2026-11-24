@@ -185,6 +185,20 @@ func _init(faction: String) -> void:
 		active_play_idx = PLAY_STANDOFF
 		_style_bias[PLAY_STANDOFF] += randf_range(-0.05, 0.12)
 		_style_bias[PLAY_PINCER] += randf_range(-0.04, 0.12)
+	elif faction == ShipDefs.FACTION_LACONIA:
+		active_play_idx = PLAY_PHALANX
+		_style_bias[PLAY_PHALANX] += randf_range(0.08, 0.22)
+		_style_bias[PLAY_STANDOFF] += randf_range(0.06, 0.18)
+	elif faction == ShipDefs.FACTION_JOVIAN:
+		active_play_idx = PLAY_WOLFPACK
+		_style_bias[PLAY_WOLFPACK] += randf_range(0.14, 0.28)
+		_style_bias[PLAY_PHALANX] += randf_range(0.04, 0.14)
+		_style_bias[PLAY_STANDOFF] -= 0.25
+	elif faction == ShipDefs.FACTION_CHORUS:
+		active_play_idx = PLAY_PINCER
+		_style_bias[PLAY_PINCER] += randf_range(0.14, 0.28)
+		_style_bias[PLAY_STANDOFF] += randf_range(0.08, 0.20)
+		_style_bias[PLAY_AMBUSH] += randf_range(0.05, 0.18)
 	else:
 		active_play_idx = PLAY_PHALANX
 		_style_bias[PLAY_WOLFPACK] += randf_range(-0.04, 0.12)
@@ -533,14 +547,24 @@ static func distinct_bearings(shooters: Array, target: Ship) -> int:
 static func play_announcement(play: String, faction: String, enemy_pdc_deg: float) -> String:
 	match play:
 		"phalanx":
+			if faction == ShipDefs.FACTION_LACONIA:
+				return "Imperial Wall of Supremacy — escorts locking proto-link umbrella around the Dreadnought"
 			return "forming Wall of Battle — escorts shifting PDC umbrella onto incoming threat axis"
 		"pincer":
+			if faction == ShipDefs.FACTION_CHORUS:
+				return "Aeon Swarm-Link 3D Pincer — tri-wing interceptors flanking for multi-axis torpedo saturation"
 			return "executing Hammer & Anvil — capitals pin the front, hunter-killer pairs swinging 3D pincers"
 		"standoff":
 			if faction == ShipDefs.FACTION_MCRN:
-				return "Martian standoff doctrine — holding outside UNN railgun reach, trading long-range slugs and ToT salvos"
+				return "Martian standoff doctrine — holding outside enemy railgun reach, trading long-range slugs and ToT salvos"
+			if faction == ShipDefs.FACTION_LACONIA:
+				return "Imperial overmatch — holding standoff firing lines, charging Magnetic Field Projectors and heavy rails"
+			if faction == ShipDefs.FACTION_CHORUS:
+				return "Chorus kiting web — burning at high-G while saturating enemy PDC umbrellas with swarm salvos"
 			return "shifting to standoff skirmish — keeping range while working the enemy line with railguns and salvos"
 		"wolfpack":
+			if faction == ShipDefs.FACTION_JOVIAN:
+				return "Jovian Hammer-Charge — armored twin-keels closing to brawl at point-blank coilgun range"
 			if enemy_pdc_deg > 0.30:
 				return "enemy PDC umbrella degraded — Wolfpack saturation rush, all elements press in"
 			return "calling Wolfpack — aggressive multi-axis closing with coordinated torpedo waves"

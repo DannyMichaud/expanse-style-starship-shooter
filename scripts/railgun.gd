@@ -22,6 +22,7 @@ var charge := 1.0
 var aim_local := Vector3.FORWARD
 var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
 var coast_only := false          # can't traverse under thrust (underpowered mounts)
+var superweapon := false         # Laconian Magnetar Axial Magnetic Field Projector
 var _rig: TurretRig
 var _mount_basis := Basis.IDENTITY
 var _stow := Vector3.FORWARD
@@ -45,6 +46,7 @@ func setup(p_ship: Ship, d: Dictionary) -> void:
 	reload = d.reload
 	_inv_reload = 1.0 / maxf(reload, 1e-4)
 	max_range = d.range
+	superweapon = bool(d.get("superweapon", false))
 	charge = randf_range(0.6, 1.0)
 	if _is_turret:
 		_rig = TurretRig.new("rail", ship.def.livery, mount_pos, normal, d.scale)
@@ -203,11 +205,13 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 	sigma += (1.0 - module.efficiency()) * 0.0006
 	dir = Ballistics.perturb(dir, sigma)
 	var mp := muzzle_world()
-	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg)
+	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg, superweapon)
 	ship.battle.effects.rail_fire(self)
 	ship.battle.play_sound("railgun", mp, ship.is_player)
+	if superweapon:
+		ship.battle.play_sound("explosion_large", mp, ship.is_player)
 	if ship.is_player:
-		ship.battle.controller.add_shake(0.25)
+		ship.battle.controller.add_shake(0.65 if superweapon else 0.25)
 	charge = 0.0
 	ship._rails_idle = false
 	shots += 1

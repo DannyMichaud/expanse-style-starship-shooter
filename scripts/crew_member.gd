@@ -89,6 +89,12 @@ func _init_physiology(p_faction: String) -> void:
 			origin = "Martian"
 		else:
 			origin = "Earther"
+	elif p_faction == ShipDefs.FACTION_LACONIA:
+		origin = "Martian" if r < 0.88 else "Earther"
+	elif p_faction == ShipDefs.FACTION_JOVIAN:
+		origin = "Belter" if r < 0.68 else ("Earther" if r < 0.88 else "Martian")
+	elif p_faction == ShipDefs.FACTION_CHORUS:
+		origin = "Belter" if r < 0.55 else ("Martian" if r < 0.88 else "Earther")
 	else:
 		if r < 0.45:
 			origin = "Earther"
@@ -111,12 +117,26 @@ func _init_physiology(p_faction: String) -> void:
 			zero_g_agility = 1.35
 			juice_discipline = 0.92
 
+	if p_faction == ShipDefs.FACTION_CHORUS:
+		# Chorus neural-vascular cocktail pushes high-G swarm survivability.
+		g_tolerance += 0.65
+		juice_discipline += 0.28
+	elif p_faction == ShipDefs.FACTION_LACONIA:
+		g_tolerance += 0.45
+		juice_discipline += 0.20
+
 	var base_skill := randf_range(0.85, 1.12)
 	if p_faction == ShipDefs.FACTION_MCRN:
 		base_skill += 0.04
+	elif p_faction == ShipDefs.FACTION_LACONIA:
+		base_skill += 0.08
+	elif p_faction == ShipDefs.FACTION_CHORUS:
+		base_skill += 0.05
+	elif p_faction == ShipDefs.FACTION_JOVIAN:
+		base_skill += 0.03
 	if base_role in ["captain", "pilot", "gunner"]:
 		base_skill += 0.02
-	skill = clampf(base_skill, 0.85, 1.18)
+	skill = clampf(base_skill, 0.85, 1.24)
 	morale = randf_range(0.94, 1.0)
 
 
