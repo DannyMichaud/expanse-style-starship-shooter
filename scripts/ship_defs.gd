@@ -12,6 +12,8 @@ const FACTION_UNN := "UNN"
 const FACTION_LACONIA := "LACONIA"
 const FACTION_JOVIAN := "JOVIAN"
 const FACTION_CHORUS := "CHORUS"
+const FACTION_OUTER := "OUTER"
+const FACTION_SOL := "SOL"
 const FACTION_ORDER := [FACTION_MCRN, FACTION_UNN, FACTION_LACONIA, FACTION_JOVIAN, FACTION_CHORUS]
 
 ## Railgun / weapon templates. pen = penetration (mm RHA equivalent),
@@ -59,6 +61,16 @@ const FACTION_INFO := {
 		"hud_color": Color(0.18, 0.90, 0.72),
 		"doctrine_blurb": "High-G Swarm Saturation — ultra-agile tri-wing hulls, blinding ECM shrouds, and relentless 3D pincer torpedo storms.",
 	},
+	"OUTER": {
+		"name": "Outer Coalition (Laconia · Jovian · Chorus)", "short": "OUTER",
+		"hud_color": Color(0.56, 0.72, 1.0),
+		"doctrine_blurb": "Combined Laconian dreadnoughts, Jovian armored brawlers, and Chorus swarm carriers pressing an all-out assault on Sol.",
+	},
+	"SOL": {
+		"name": "United Sol Defense Fleet (MCRN · UNN)", "short": "SOL",
+		"hud_color": Color(1.0, 0.56, 0.28),
+		"doctrine_blurb": "Joint Earth-Mars emergency armada uniting Donnager and Truman dreadnoughts against the Outer Coalition.",
+	},
 }
 
 const FACTION_TECH := {
@@ -67,6 +79,8 @@ const FACTION_TECH := {
 	"LACONIA": {"rail_range": 1.45, "torp_range": 1.45, "rail_spread": 0.4, "pdc_spread": 0.55, "pdc_hp": 2.0, "stand_in": 0.92, "repair": 2.2},
 	"JOVIAN": {"rail_range": 1.05, "torp_range": 0.9, "rail_spread": 0.85, "pdc_spread": 0.9, "pdc_hp": 1.65, "stand_in": 0.78, "repair": 1.55},
 	"CHORUS": {"rail_range": 1.15, "torp_range": 1.55, "rail_spread": 0.72, "pdc_spread": 0.65, "pdc_hp": 1.2, "stand_in": 0.82, "repair": 1.15},
+	"OUTER": {"rail_range": 1.25, "torp_range": 1.35, "rail_spread": 0.65, "pdc_spread": 0.70, "pdc_hp": 1.6, "stand_in": 0.84, "repair": 1.6},
+	"SOL": {"rail_range": 1.15, "torp_range": 1.15, "rail_spread": 0.80, "pdc_spread": 0.85, "pdc_hp": 1.25, "stand_in": 0.72, "repair": 1.15},
 }
 
 ## Paint schemes, picked by a class's `livery` (its faction's by default).

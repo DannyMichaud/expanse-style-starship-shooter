@@ -354,6 +354,8 @@ func _build_ui() -> void:
 		_sfx.play("ui_lock")
 		Game.tutorial = false
 		Game.observer = false
+		Game.observer_wide = false
+		Game.forced_factions = []
 		Game.start_battle())
 	lv.add_child(_launch_btn)
 
@@ -389,6 +391,22 @@ func _build_ui() -> void:
 	tv.add_child(_tut_sub_lbl)
 	lv.add_child(_tut_btn)
 
+	var coal_btn := Button.new()
+	coal_btn.text = "★  200-SHIP COALITION WAR  ·  OUTER vs SOL"
+	coal_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	coal_btn.custom_minimum_size = Vector2(0, 40)
+	coal_btn.add_theme_font_size_override("font_size", 13)
+	coal_btn.tooltip_text = "Launch a 200-ship mega-battle: 100 Outer Coalition (Laconia + Jovian + Chorus) vs 100 United Sol (MCRN + UNN) — pilot your selected ship!"
+	coal_btn.pressed.connect(func():
+		_sfx.play("ui_lock")
+		Game.tutorial = false
+		Game.observer = false
+		Game.observer_wide = false
+		Game.forced_factions = [ShipDefs.FACTION_OUTER, ShipDefs.FACTION_SOL]
+		Game.squadrons = 20
+		Game.start_battle())
+	lv.add_child(coal_btn)
+
 	var mp_btn := Button.new()
 	mp_btn.text = "◈  MULTIPLAYER  ·  75v50 FLEET & SKIRMISH"
 	mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -413,6 +431,8 @@ func _build_ui() -> void:
 		_sfx.play("ui_toggle")
 		Game.tutorial = false
 		Game.observer = true
+		Game.observer_wide = false
+		Game.forced_factions = []
 		Game.start_battle())
 	row.add_child(_observe_btn)
 	var ctl := Button.new()

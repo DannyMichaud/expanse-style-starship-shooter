@@ -134,6 +134,12 @@ func _init(p_faction: String, p_team_id := -1) -> void:
 		ShipDefs.FACTION_JOVIAN:
 			datalink_range = 8500.0
 			spread_penalty = 1.85
+		ShipDefs.FACTION_OUTER:
+			datalink_range = 12500.0
+			spread_penalty = 2.35
+		ShipDefs.FACTION_SOL:
+			datalink_range = 10000.0
+			spread_penalty = 2.0
 		_:
 			datalink_range = RANGE_UNN
 			spread_penalty = 1.7

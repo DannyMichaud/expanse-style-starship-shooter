@@ -18,8 +18,8 @@ const PDC_LIFE := 5.0
 const RAIL_LIFE := 8.0
 const TORP_HIT_R := 5.0
 const TORP_HIT_R2 := TORP_HIT_R * TORP_HIT_R
-const MAX_PDC_VIS := 12000
-const MAX_RAIL_VIS := 512
+const MAX_PDC_VIS := 24000
+const MAX_RAIL_VIS := 1024
 # Broadphase for round-vs-ship tests: a uniform grid per fleet rebuilt every
 # tick. Each ship is listed in every cell its hit reach (hull radius + its
 # motion this tick + GRID_STEP) overlaps, so a round moving at most GRID_STEP

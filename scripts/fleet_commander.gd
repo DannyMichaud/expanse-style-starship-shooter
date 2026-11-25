@@ -26,6 +26,8 @@ const DOCTRINE := {
 	"LACONIA": {"standoff": true, "salvo_size": 1.45, "salvo_period": 0.76},
 	"JOVIAN": {"standoff": false, "salvo_size": 0.85, "salvo_period": 1.08},
 	"CHORUS": {"standoff": true, "salvo_size": 1.9, "salvo_period": 0.56},
+	"OUTER": {"standoff": false, "salvo_size": 1.55, "salvo_period": 0.72},
+	"SOL": {"standoff": false, "salvo_size": 1.25, "salvo_period": 0.85},
 }
 
 var battle: Node

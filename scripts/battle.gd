@@ -40,6 +40,22 @@ const SQUADRONS := {
 		["calyx", "calyx", "vesper", "vesper", "vesper"],
 		["helios", "calyx", "vesper", "vesper", "vesper"],
 	],
+	"OUTER": [
+		["magnetar", "pulsar", "pulsar", "pulsar", "pulsar"],
+		["borealis", "crucible", "crucible", "anvil", "anvil"],
+		["helios", "calyx", "calyx", "vesper", "vesper"],
+		["proteus", "proteus", "pulsar", "pulsar", "pulsar"],
+		["crucible", "crucible", "anvil", "anvil", "anvil"],
+		["calyx", "calyx", "vesper", "vesper", "vesper"],
+	],
+	"SOL": [
+		["donnager", "morrigan", "morrigan", "corvette", "corvette"],
+		["truman", "munroe", "munroe", "munroe", "munroe"],
+		["scirocco", "morrigan", "light_cruiser", "heavy_frigate", "heavy_frigate"],
+		["leonidas", "munroe", "munroe", "amun_ra", "amun_ra"],
+		["scirocco", "light_cruiser", "light_cruiser", "morrigan", "heavy_frigate"],
+		["nathan_hale", "munroe", "munroe", "munroe", "amun_ra"],
+	],
 }
 const BRAWL_SQUADRONS := {
 	"MCRN": [
@@ -61,6 +77,14 @@ const BRAWL_SQUADRONS := {
 	"CHORUS": [
 		["calyx", "calyx", "vesper", "vesper", "vesper"],
 		["calyx", "vesper", "vesper", "vesper", "vesper"],
+	],
+	"OUTER": [
+		["proteus", "pulsar", "pulsar", "anvil", "vesper"],
+		["crucible", "calyx", "pulsar", "anvil", "vesper"],
+	],
+	"SOL": [
+		["corvette", "morrigan", "munroe", "heavy_frigate", "amun_ra"],
+		["light_cruiser", "morrigan", "munroe", "corvette", "amun_ra"],
 	],
 }
 ## Squadron k's offset from the fleet origin (same axes as the roster slots).
@@ -315,7 +339,7 @@ func _spawn_fleets() -> void:
 				s.ctl_face = facing
 				s.reset_physics_interpolation()
 				ships.append(s)
-				if player == null and not Game.observer and fac == sel_faction and def.id == sel:
+				if player == null and not Game.observer and (fac == sel_faction or fac == ShipDefs.FACTION_OUTER or fac == ShipDefs.FACTION_SOL) and def.id == sel:
 					player = s
 	if player == null and not Game.observer:
 		player = ships[0]

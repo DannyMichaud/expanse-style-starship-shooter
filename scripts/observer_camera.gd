@@ -556,7 +556,7 @@ func _update_wide_camera(cam: Camera3D, dt: float) -> void:
 	var axis := diff / sep if sep > 10.0 else Vector3.FORWARD
 	var yaw_side := 1.18
 	var span := sep * sin(yaw_side) + (r0 + r1) * 1.15
-	var dist_want := clampf(span * 0.62, 6500.0, 27000.0)
+	var dist_want := clampf(span * 0.62, 6500.0, 34000.0)
 	if not _wide_init or dt <= 0.0:
 		wide_focus = focus_want
 		_dist = dist_want

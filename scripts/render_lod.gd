@@ -17,7 +17,7 @@ const DRIVE_LIGHT_RANGE := 3500.0
 const PLUME_LOD_DIST := 4500.0
 const SHADOW_MAX_DIST := 2600.0
 const TORP_BODY_RANGE := 2500.0
-const MAX_GLOW_INSTANCES := 512
+const MAX_GLOW_INSTANCES := 1024
 
 static var _last_frame := -1
 static var _last_battle_id := 0
