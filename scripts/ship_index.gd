@@ -31,7 +31,9 @@ var max_speed := 0.0             # fastest alive ship (m/s)
 var _cells: Dictionary = {}      # int packed cell key -> Array of alive ships in that cell (main-thread queries)
 var _cell_pool: Array[Array] = []
 var _cell_used := 0
-# Lock-free flat Packed*Array mirror of alive ships & cells for zero-contention parallel avoidance_push().
+# Lock-free flat Packed*Array mirror of alive ships, wreckage & cells for zero-contention parallel avoidance_push().
+var _all_cnt := 0
+var _avoid_rad := 0.0            # largest radius in the mirror (ships and wreckage)
 var _h_key := PackedInt64Array()
 var _h_head := PackedInt32Array()
 var _h_used := PackedInt32Array()
@@ -61,7 +63,9 @@ static func _cell_key(cx: int, cy: int, cz: int) -> int:
 	return ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
 
 
-func rebuild(ships: Array, now: float) -> void:
+## `wreck`: pieces torn off ships (Effects.fragments), mirrored for
+## avoidance_push() only, so the AI steers around them too.
+func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 	live[0].clear()
 	live[1].clear()
 	seen[0].clear()
@@ -82,13 +86,13 @@ func rebuild(ships: Array, now: float) -> void:
 	_h_used.resize(0)
 	_h_idx.resize(0)
 	_h_next.resize(0)
-	var total_n := ships.size()
+	var total_n := ships.size() + wreck.size()
 	if _all_pos.size() < total_n:
 		_all_pos.resize(total_n)
 		_all_vel.resize(total_n)
 		_all_rad.resize(total_n)
 		_all_id.resize(total_n)
-	var all_cnt := 0
+	_all_cnt = 0
 
 	for s in ships:
 		var o: Ship = s
@@ -125,24 +129,15 @@ func rebuild(ships: Array, now: float) -> void:
 			_cell_used += 1
 			bucket.append(o)
 			_cells[key] = bucket
-		# Mirror into lock-free flat spatial hash for parallel avoidance_push().
-		var ai := all_cnt
-		all_cnt += 1
-		_all_pos[ai] = p
-		_all_vel[ai] = o.velocity
-		_all_rad[ai] = o.radius
-		_all_id[ai] = o.get_instance_id()
-		var h := _cell_hash(cx, cy, cz)
-		while _h_key[h] != -1 and _h_key[h] != key:
-			h = (h + 1) & HASH_MASK
-		if _h_key[h] == -1:
-			_h_key[h] = key
-			_h_used.append(h)
-		var ei := _h_idx.size()
-		_h_idx.append(ai)
-		_h_next.append(_h_head[h])
-		_h_head[h] = ei
+		_mirror(p, o.velocity, o.radius, o.get_instance_id())
 	max_speed = sqrt(max_speed2)
+	_avoid_rad = max_radius
+	for fr in wreck:
+		if fr.alive and not fr.hull_boxes.is_empty():
+			# A piece still overlapping the ship it tore from carries that
+			# ship's id: avoidance_push() skips it for that ship alone.
+			_mirror(fr.position, fr.velocity, fr.radius, fr.parent.get_instance_id() if fr.parent != null else 0)
+			_avoid_rad = maxf(_avoid_rad, fr.radius)
 
 	# Build packed alive_pos/alive_rad & live_pos so workers avoid shared Array/Object reads.
 	for f in 2:
@@ -291,13 +286,37 @@ func query_near(p: Vector3, r: float, out: Array) -> bool:
 	return found
 
 
+## Adds a body (ship or wreckage) to the flat hash avoidance_push() reads.
+func _mirror(p: Vector3, v: Vector3, r: float, id: int) -> void:
+	var cx := floori(p.x * INV_CELL)
+	var cy := floori(p.y * INV_CELL)
+	var cz := floori(p.z * INV_CELL)
+	var key := _cell_key(cx, cy, cz)
+	var ai := _all_cnt
+	_all_cnt += 1
+	_all_pos[ai] = p
+	_all_vel[ai] = v
+	_all_rad[ai] = r
+	_all_id[ai] = id
+	var h := _cell_hash(cx, cy, cz)
+	while _h_key[h] != -1 and _h_key[h] != key:
+		h = (h + 1) & HASH_MASK
+	if _h_key[h] == -1:
+		_h_key[h] = key
+		_h_used.append(h)
+	var ei := _h_idx.size()
+	_h_idx.append(ai)
+	_h_next.append(_h_head[h])
+	_h_head[h] = ei
+
+
 ## Zero-allocation, lock-free collision-avoidance velocity nudge for `ship` (100% Packed*Array).
 func avoidance_push(ship: Ship) -> Vector3:
 	var pos := ship.sim_pos
 	var vel := ship.velocity
 	var sr := ship.radius
 	var sid := ship.get_instance_id()
-	var r := sr + max_radius + 450.0
+	var r := sr + _avoid_rad + 450.0
 	var lx := floori((pos.x - r) * INV_CELL)
 	var ly := floori((pos.y - r) * INV_CELL)
 	var lz := floori((pos.z - r) * INV_CELL)

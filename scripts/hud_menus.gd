@@ -97,21 +97,21 @@ func _sync_tutorial_buttons() -> void:
 	if _pause_tut_btn == null:
 		return
 	if Net.is_multiplayer():
-		_pause_tut_btn.text = "▸  SQUADRON COMMAND ROSTER  [F4]"
+		_pause_tut_btn.text = ">  SQUADRON COMMAND ROSTER  [F4]"
 		_pause_tut_btn.visible = hud != null and hud.battle != null and hud.battle.net_sync != null and hud.battle.net_sync.is_fleet_mode()
 		if _pause_tut_restart_btn != null:
-			_pause_tut_restart_btn.text = "◂  RETURN ALL TO MP LOBBY"
+			_pause_tut_restart_btn.text = "<  RETURN ALL TO MP LOBBY"
 			_pause_tut_restart_btn.visible = Net.is_server()
 		return
 	var tut: TutorialDirector = hud.battle.tutorial if (hud != null and hud.battle != null) else null
 	_pause_tut_btn.visible = true
 	if tut != null:
-		_pause_tut_btn.text = "▶  TAKE MANUAL CONTROL  [F2]" if tut.demo_ai_active else "◈  RESUME DEMO AI  [F2]"
+		_pause_tut_btn.text = ">  TAKE MANUAL CONTROL  [F2]" if tut.demo_ai_active else ">  RESUME DEMO AI  [F2]"
 		if _pause_tut_restart_btn != null:
-			_pause_tut_restart_btn.text = "↺  RESTART TUTORIAL (CH. 1)"
+			_pause_tut_restart_btn.text = "RESTART TUTORIAL (CH. 1)"
 			_pause_tut_restart_btn.visible = true
 	else:
-		_pause_tut_btn.text = "▶  INTERACTIVE CIC TUTORIAL"
+		_pause_tut_btn.text = ">  INTERACTIVE CIC TUTORIAL"
 		if _pause_tut_restart_btn != null:
 			_pause_tut_restart_btn.visible = false
 
@@ -250,9 +250,9 @@ func _build_pause_panel() -> void:
 	vb.add_child(_pause_sub)
 	vb.add_child(_separator())
 
-	_pause_resume_btn = _button(vb, "▸  RESUME ENGAGEMENT", _resume)
-	_pause_tut_btn = _button(vb, "▶  INTERACTIVE CIC TUTORIAL", _on_pause_tutorial)
-	_pause_tut_restart_btn = _button(vb, "↺  RESTART TUTORIAL (CH. 1)", func():
+	_pause_resume_btn = _button(vb, ">  RESUME ENGAGEMENT", _resume)
+	_pause_tut_btn = _button(vb, ">  INTERACTIVE CIC TUTORIAL", _on_pause_tutorial)
+	_pause_tut_restart_btn = _button(vb, "RESTART TUTORIAL (CH. 1)", func():
 		if Net.is_multiplayer() and Net.is_server():
 			Net.return_all_to_lobby()
 			return
@@ -273,7 +273,8 @@ func _build_pause_panel() -> void:
 		if Net.is_multiplayer():
 			Net.disconnect_net()
 		Game.return_to_menu())
-	_button(vb, "QUIT TO DESKTOP", func(): get_tree().quit())
+	if not OS.has_feature("web"):
+		_button(vb, "QUIT TO DESKTOP", func(): get_tree().quit())
 	_sync_tutorial_buttons()
 
 	_attach_frame(pause_panel, func(ov: Control):
@@ -309,7 +310,7 @@ func _build_settings_panel() -> void:
 	vb.add_child(_separator())
 	vb.add_child(SettingsPanel.new())
 	vb.add_child(_separator())
-	_button(vb, "◂  BACK TO PAUSE MENU", _close_settings)
+	_button(vb, "<  BACK TO PAUSE MENU", _close_settings)
 
 	_attach_frame(settings_panel, func(ov: Control):
 		CicTheme.draw_cic_frame_overlay(ov, Rect2(Vector2.ZERO, ov.size), _pal,
@@ -363,7 +364,7 @@ func _build_end_panel() -> void:
 	vb.add_child(btn_row)
 
 	_end_primary_btn = Button.new()
-	_end_primary_btn.text = "▸  RETURN TO LOBBY" if (Net.is_multiplayer() and Net.is_server()) else "▸  RETURN TO TERMINAL"
+	_end_primary_btn.text = ">  RETURN TO LOBBY" if (Net.is_multiplayer() and Net.is_server()) else ">  RETURN TO TERMINAL"
 	_end_primary_btn.custom_minimum_size = Vector2(240, 44)
 	_end_primary_btn.add_theme_font_size_override("font_size", 14)
 	_end_primary_btn.pressed.connect(func():

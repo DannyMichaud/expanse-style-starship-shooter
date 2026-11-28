@@ -72,7 +72,7 @@ func slew_locked() -> bool:
 
 
 func ready_to_fire() -> bool:
-	return charge >= 1.0 and operational() and ship.station_factor("gunner") > 0.0
+	return charge >= 1.0 and operational() and ship.weapons_station_factor() > 0.0
 
 
 static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Basis.IDENTITY, parallel := false) -> void:
@@ -101,7 +101,7 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Bas
 		if r.charge < 1.0:
 			if p < 0.0:
 				p = sh.power()
-				gf = sh.station_factor("gunner") if p > 0.0 else 0.0
+				gf = sh.weapons_station_factor() if p > 0.0 else 0.0
 			if p > 0.0 and gf > 0.0:
 				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * m.efficiency() * (0.5 + 0.5 * gf))
 				if r.charge >= Effects.RAIL_ARC_CHARGE:
@@ -142,7 +142,7 @@ func update(dt: float) -> void:
 		return
 	if charge < 1.0:
 		var p := ship.power()
-		var gf := ship.station_factor("gunner") if p > 0.0 else 0.0
+		var gf := ship.weapons_station_factor() if p > 0.0 else 0.0
 		if p > 0.0 and gf > 0.0:
 			charge = minf(1.0, charge + dt * _inv_reload * p * module.efficiency() * (0.5 + 0.5 * gf))
 			if charge >= Effects.RAIL_ARC_CHARGE:
@@ -201,7 +201,7 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 	var dir := world_dir()
 	if desired_dir != Vector3.ZERO and aim_error(desired_dir) < 0.002:
 		dir = desired_dir
-	var sigma := 0.00015 * float(ship.def.tech.rail_spread) * (1.0 + (1.0 - ship.sensor_quality()) * 5.0) / maxf(ship.station_factor("gunner"), 0.3)
+	var sigma := 0.00015 * float(ship.def.tech.rail_spread) * (1.0 + (1.0 - ship.sensor_quality()) * 5.0) / maxf(ship.weapons_station_factor(), 0.3)
 	sigma += (1.0 - module.efficiency()) * 0.0006
 	dir = Ballistics.perturb(dir, sigma)
 	var mp := muzzle_world()

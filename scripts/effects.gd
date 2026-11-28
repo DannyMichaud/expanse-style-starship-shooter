@@ -49,6 +49,8 @@ const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
 const SHOCKWAVE_SHADER := preload("res://shaders/shockwave.gdshader")
 const FLASH_SHADER := preload("res://shaders/flash_pool.gdshader")
 const MAX_FRAGMENTS := 48        # pieces torn off ships drifting at once (oldest go first)
+const TEAR_FX_TIME := 26.0       # s severed cabling keeps sparking where a hull tore
+const MAX_TEAR_FX := 64
 
 var battle: Node
 var _items: Array = []           # [node, age, duration, kind, data]
@@ -80,7 +82,13 @@ var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
 var _scar_prune_t := 0.0
 var _sparks: GpuPool
 var _wakes: GpuPool
-var _fragments: Array[ShipFragment] = []
+var fragments: Array[ShipFragment] = []   # torn-off pieces still in the field (hittable)
+var fragments_ver := 0                      # bumped whenever `fragments` changes
+const WRECK_CELL := 1000.0                  # coarse grid torpedoes look wreckage up in
+const WRECK_PAD := 300.0                    # covers a torpedo's step and the piece's own
+const _NO_WRECK: Array[ShipFragment] = []
+var _wreck_cells := {}                      # Vector3i -> Array[ShipFragment], rebuilt each tick
+var _tear_fx: Array = []           # [node, local centre, n, u, v, hu, hv, time left, cooldown]
 var _light_pool: Array[OmniLight3D] = []
 var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range, base_energy, age, dur, fade_pow]
 var _light_scored: Array = []      # reused scratch array for sorting active lights
@@ -132,6 +140,13 @@ func _ready() -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = SCAR_SHADER
 	_scar_mesh.material = sm
+	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
+	var n_sparks := MAX_SPARKS if large_battle else 256
+	var n_glitter := MAX_GLITTER if large_battle else 128
+	var n_streaks := MAX_STREAKS if large_battle else 384
+	var n_puffs := MAX_PUFFS if large_battle else 128
+	var n_flashes := MAX_FLASHES if large_battle else 256
+	var n_wake := MAX_WAKE if large_battle else 2048
 	var spark_mat := ShaderMaterial.new()
 	spark_mat.shader = preload("res://shaders/glow_burst.gdshader")
 	spark_mat.set_shader_parameter(&"color", Vector3(1.0, 0.7, 0.4))
@@ -139,48 +154,48 @@ func _ready() -> void:
 	var spark_mesh := QuadMesh.new()
 	spark_mesh.size = Vector2.ONE
 	spark_mesh.material = spark_mat
-	_sparks = GpuPool.new(self, spark_mesh, MAX_SPARKS)
+	_sparks = GpuPool.new(self, spark_mesh, n_sparks)
 	var glitter_mat := spark_mat.duplicate() as ShaderMaterial
 	glitter_mat.set_shader_parameter(&"color", Vector3(0.85, 0.95, 1.0))
 	glitter_mat.set_shader_parameter(&"peak", 6.0)
 	var glitter_mesh := QuadMesh.new()
 	glitter_mesh.size = Vector2.ONE
 	glitter_mesh.material = glitter_mat
-	_glitter = GpuPool.new(self, glitter_mesh, MAX_GLITTER)
+	_glitter = GpuPool.new(self, glitter_mesh, n_glitter)
 	var streak_mat := ShaderMaterial.new()
 	streak_mat.shader = preload("res://shaders/spark_streak.gdshader")
 	var streak_quad := QuadMesh.new()
 	streak_quad.size = Vector2.ONE
 	streak_quad.material = streak_mat
-	_streaks = GpuPool.new(self, streak_quad, MAX_STREAKS)
+	_streaks = GpuPool.new(self, streak_quad, n_streaks)
 	var puff_mat := spark_mat.duplicate() as ShaderMaterial
 	puff_mat.set_shader_parameter(&"color", Vector3(0.76, 0.88, 1.0))
 	puff_mat.set_shader_parameter(&"peak", 2.2)
 	var puff_mesh := QuadMesh.new()
 	puff_mesh.size = Vector2.ONE
 	puff_mesh.material = puff_mat
-	_cold_puffs = GpuPool.new(self, puff_mesh, MAX_PUFFS)
+	_cold_puffs = GpuPool.new(self, puff_mesh, n_puffs)
 	var ign_mat := spark_mat.duplicate() as ShaderMaterial
 	ign_mat.set_shader_parameter(&"color", Vector3(1.0, 0.90, 0.65))
 	ign_mat.set_shader_parameter(&"peak", 3.0)
 	var ign_mesh := QuadMesh.new()
 	ign_mesh.size = Vector2.ONE
 	ign_mesh.material = ign_mat
-	_ignitions = GpuPool.new(self, ign_mesh, MAX_PUFFS)
+	_ignitions = GpuPool.new(self, ign_mesh, n_puffs)
 	var flash_mat := ShaderMaterial.new()
 	flash_mat.shader = FLASH_SHADER
 	flash_mat.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
 	var flash_mesh := QuadMesh.new()
 	flash_mesh.size = Vector2.ONE
 	flash_mesh.material = flash_mat
-	_flashes = GpuPool.new(self, flash_mesh, MAX_FLASHES)
+	_flashes = GpuPool.new(self, flash_mesh, n_flashes)
 	var wake_mat := ShaderMaterial.new()
 	wake_mat.shader = preload("res://shaders/torp_wake.gdshader")
 	wake_mat.set_shader_parameter(&"life", Torpedo.WAKE_LIFE)
 	var wake_mesh := QuadMesh.new()
 	wake_mesh.size = Vector2.ONE
 	wake_mesh.material = wake_mat
-	_wakes = GpuPool.new(self, wake_mesh, MAX_WAKE)
+	_wakes = GpuPool.new(self, wake_mesh, n_wake)
 	# Fixed OmniLight3D pool: explosions, warheads, railguns and reactor breaches
 	# share at most MAX_FX_LIGHTS active lights prioritized by distance/brightness.
 	for k in MAX_FX_LIGHTS:
@@ -195,6 +210,7 @@ func _ready() -> void:
 ## Standalone fallback: ensures RenderLod runs once per rendered frame even if
 ## Battle._process hasn't called RenderLod.update() yet (deduplicated per frame).
 func _process(dt: float) -> void:
+	ShipBuilder.pump_fractures()
 	if battle != null:
 		RenderLod.update(battle, dt)
 
@@ -227,10 +243,13 @@ func clear_all() -> void:
 			mmi.queue_free()
 	_scars.clear()
 	_hot_scars.clear()
-	for fr in _fragments:
+	for fr in fragments:
 		if fr != null and is_instance_valid(fr):
 			fr.queue_free()
-	_fragments.clear()
+	fragments.clear()
+	fragments_ver += 1
+	_wreck_cells.clear()
+	_tear_fx.clear()
 	_light_reqs.clear()
 	_light_scored.clear()
 	for l in _light_pool:
@@ -255,7 +274,8 @@ func _exit_tree() -> void:
 	_vents.clear()
 	_scars.clear()
 	_hot_scars.clear()
-	_fragments.clear()
+	fragments.clear()
+	_tear_fx.clear()
 	_light_pool.clear()
 	_light_reqs.clear()
 	_light_scored.clear()
@@ -457,20 +477,28 @@ func _lens_streak(parent: Node3D, pos: Vector3, w: float, h: float, color: Color
 ## Atmosphere venting from a hull breach at a ship-local point: pressurized
 ## backlit vacuum mist plus glinting frozen ice crystals stepped in _step_vents.
 func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> void:
-	if _vents.size() >= MAX_VENTS or not ship.structure.has_section(ship.structure.section_at(local_p)):
+	if not ship.structure.has_section(ship.structure.section_at(local_p)):
 		return   # (nothing left there to vent from)
+	_add_vent(ship, ship.length, local_p, local_n, duration)
+
+
+## Venting from `parent` (a ship, or a piece torn off one: `length` long) at
+## its local point `local_p`, outward along `local_n`.
+func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3, duration: float) -> void:
+	if _vents.size() >= MAX_VENTS:
+		return
 	var p := CPUParticles3D.new()
 	p.mesh = _vent_mesh
 	p.amount = 28
 	p.lifetime = 1.5
 	p.local_coords = true
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	p.visibility_range_end = clampf(ship.length * 40.0, 5500.0, 10000.0)
+	p.visibility_range_end = clampf(length * 40.0, 5500.0, 10000.0)
 	p.position = local_p + local_n * 0.5
 	p.direction = local_n
 	p.spread = 32.0
 	p.gravity = Vector3.ZERO
-	var s := clampf(ship.length * 0.02, 1.5, 8.0)
+	var s := clampf(length * 0.02, 1.5, 8.0)
 	p.initial_velocity_min = s * 5.0
 	p.initial_velocity_max = s * 11.0
 	p.scale_amount_min = s * 0.55
@@ -478,7 +506,7 @@ func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> v
 	p.color_ramp = _vent_gradient
 	p.damping_min = 1.8
 	p.damping_max = 3.6
-	ship.add_child(p)
+	parent.add_child(p)
 	p.emitting = true
 	_vents.append([p, duration, randf_range(0.04, 0.14)])
 
@@ -579,19 +607,31 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 
 ## Sections `mask` of `ship` (centred at ship-local `com`) torn away as a
 ## piece flying at `vel`, tumbling at `w`: their hull, the scene nodes in
-## `riders` (turrets) and the scars and vents on them go with it.
-func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: Vector3, w: Vector3) -> void:
+## `riders` (turrets) and the scars and vents on them go with it. Where it
+## tore from the ship over joints `torn` its hull is torn open, glowing hot,
+## sparking, and venting if there was air in it. `boxes` (ship space) and
+## `mass_t` make it a solid piece of wreckage that rounds and torpedoes hit.
+func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: Vector3, w: Vector3, torn: Array,
+		boxes: Array[AABB], mass_t: float) -> void:
 	var f := ShipFragment.new()
 	f.velocity = vel
 	f.ang_vel = w
+	f.livery = ship.def.livery
+	f.parent = ship
 	add_child(f)
 	f.transform = ship.global_transform * Transform3D(Basis.IDENTITY, com)
+	f.set_hull(boxes, com, mass_t)
 	f.body.position = -com
 	var mi := MeshInstance3D.new()
 	mi.mesh = ShipBuilder.section_mesh(ship.def, mask)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_end = 25000.0
 	f.body.add_child(mi)
+	f.body.add_child(ShipBuilder.tear_glow(ship.def, mask, battle.time))
+	var lay := ship.structure.layout
+	for j: ShipStructure.Joint in torn:
+		if (mask & (1 << j.a) != 0) != (mask & (1 << j.b) != 0):
+			_tear(f.body, ship, j, j.a if mask & (1 << j.a) != 0 else j.b)
 	for n in riders:
 		# Turrets may have been LOD-hidden while on the ship; restore visibility
 		# on the fragment (TurretRig's visibility_range_end still culls at range).
@@ -605,9 +645,12 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 			p.reparent(f.body, false)
 	_move_scars(ship, mask, f.body)
 	f.reset_physics_interpolation()
-	_fragments.append(f)
-	if _fragments.size() > MAX_FRAGMENTS:
-		_fragments.pop_front().queue_free()
+	fragments.append(f)
+	fragments_ver += 1
+	if fragments.size() > MAX_FRAGMENTS:
+		var old: ShipFragment = fragments.pop_front()
+		old.alive = false
+		old.queue_free()
 
 
 ## Moves the scars on sections `mask` of `ship` to `body` (a piece torn off).
@@ -652,8 +695,60 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	explosion(wp, size, Color(1.0, 0.62, 0.32), true, 1.6)
 	debris(wp, ship.velocity, 16, clampf(size * 0.08, 0.8, 5.0), ship.def.livery)
 	if ship.alive:
-		var sp := ship.surface_point(c)
-		vent(ship, sp[0], sp[1], 30.0)
+		var st := ship.structure
+		if st.has_section(j.a) != st.has_section(j.b):
+			_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
+
+
+## Joint `j` of `ship` torn on section `side`'s side, now on `node` (the ship,
+## or the piece torn off it, both in ship space): severed cabling sparks
+## across the break for a while, and air vents out of it if it was crewed.
+func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
+	var lay := ship.structure.layout
+	var tf := HullFracture.tear_frame(ship.def, lay, lay.joints[j.index], side)
+	var n: Vector3 = tf.n
+	var depth := minf(float(tf.hu), float(tf.hv)) * 0.15
+	var c: Vector3 = tf.c - n * depth
+	if tf.hab:
+		_add_vent(node, ship.length, c, n, 30.0)
+	if _tear_fx.size() < MAX_TEAR_FX:
+		_tear_fx.append([node, c, n, tf.u, tf.v, tf.hu, tf.hv, TEAR_FX_TIME, 0.0])
+
+
+## Sparks and molten drips off severed cabling across fresh tears.
+func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
+	var i := 0
+	while i < _tear_fx.size():
+		var t: Array = _tear_fx[i]
+		var node: Node3D = t[0] if is_instance_valid(t[0]) else null
+		t[7] -= dt
+		if node == null or t[7] <= 0.0:
+			_tear_fx.remove_at(i)
+			continue
+		i += 1
+		t[8] -= dt
+		if t[8] > 0.0 or not draw or not node.is_visible_in_tree():
+			continue
+		var wp: Vector3 = node.global_transform * t[1]
+		if wp.distance_squared_to(cp) > VENT_CULL_RANGE * VENT_CULL_RANGE:
+			continue
+		# Fading with the heat: frequent at first, now and then later.
+		var life: float = t[7] / TEAR_FX_TIME
+		t[8] = _vfx_rng.randf_range(0.04, 0.3) / maxf(life, 0.15)
+		var u: Vector3 = t[3]
+		var v: Vector3 = t[4]
+		var lp: Vector3 = t[1] + u * _vfx_rng.randf_range(-0.85, 0.85) * float(t[5]) + v * _vfx_rng.randf_range(-0.85, 0.85) * float(t[6])
+		var p := node.global_transform * lp
+		spark(p)
+		if _vfx_rng.randf() < 0.5:
+			var nw := (node.global_basis * (t[2] as Vector3)).normalized()
+			var dir := (nw + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * 0.5).normalized()
+			var vel := dir * _vfx_rng.randf_range(4.0, 18.0)
+			if node is Ship:
+				vel += (node as Ship).velocity
+			elif node.get_parent() is ShipFragment:
+				vel += (node.get_parent() as ShipFragment).velocity
+			_spawn_streak(p, vel, Vector3(1.0, 0.55, 0.18), 0.12, 1.2, 0.0006, _vfx_rng.randf_range(0.25, 0.6), 4.0, 0.4)
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
@@ -1366,15 +1461,41 @@ func _debris_mesh(livery: String) -> Mesh:
 	return bm
 
 
+## Moves the torn-off pieces; before rounds and torpedoes are swept against
+## them this tick (Battle._physics_process).
+func step_fragments(dt: float) -> void:
+	_wreck_cells.clear()
+	for f in fragments:
+		f.step(dt)
+		if f.hull_boxes.is_empty():
+			continue
+		var r := f.radius + WRECK_PAD
+		var lo := Vector3i(((f.position - Vector3.ONE * r) / WRECK_CELL).floor())
+		var hi := Vector3i(((f.position + Vector3.ONE * r) / WRECK_CELL).floor())
+		for x in range(lo.x, hi.x + 1):
+			for y in range(lo.y, hi.y + 1):
+				for z in range(lo.z, hi.z + 1):
+					var c := Vector3i(x, y, z)
+					if _wreck_cells.has(c):
+						(_wreck_cells[c] as Array[ShipFragment]).append(f)
+					else:
+						var l: Array[ShipFragment] = [f]
+						_wreck_cells[c] = l
+
+
+## Wreckage that may lie within WRECK_PAD of world point `p`.
+func wreck_near(p: Vector3) -> Array[ShipFragment]:
+	return _wreck_cells.get(Vector3i((p / WRECK_CELL).floor()), _NO_WRECK)
+
+
 func step(dt: float) -> void:
 	var pt := Prof.begin()
 	var cam := get_viewport().get_camera_3d()
 	var draw := cam != null
 	var cp := cam.global_position if draw else Vector3.ZERO
-	for f in _fragments:
-		f.step(dt)
 	_step_debris(dt)
 	_step_vents(dt, cp, draw)
+	_step_tear_fx(dt, cp, draw)
 	_step_reactor_breaches(dt)
 	_step_lights(dt, cp, draw)
 	_step_scars(dt)

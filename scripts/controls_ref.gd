@@ -21,11 +21,11 @@ const SECTIONS := [
 		["LMB (hold)", "Arm & fire railgun (also fires PDCs in Manual mode)"],
 		["L", "Railgun aim mode (Assist / Auto-Track / Manual free-aim)"],
 		["RMB (hold)", "5x gyro-stabilized telephoto optic zoom"],
-		["Space / G / K", "Launch torpedo / launch salvo / cycle salvo size"],
+		["Space / G / K", "Launch torpedo / salvo (auto-locks under crosshair) / salvo size"],
 		["T / Y / MMB", "Cycle / nearest / lock ship (MMB again: pin hull spot)"],
 		["I / Backspace", "Lock highest-threat enemy"],
 		["U", "Target area (Reactor/Drive/Wpns/CIC/Bow/Mid/Aft/Joints)"],
-		["V / Z", "Cycle PDC mode (Net / Auto / Def / Manual) / PDC-only fire"],
+		["V / Z (hold)", "Cycle PDC mode (Net / Auto / Def / Manual) / Manual PDC strafe (any mode)"],
 		["H", "PDC Net: set crosshair ally as VIP, or cycle cover policy"],
 	]],
 	["CIC & OVERLAYS", [

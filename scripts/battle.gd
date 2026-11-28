@@ -126,6 +126,7 @@ var net_sync: NetBattleSync = null      # authoritative multiplayer sync, only w
 var _audio_ship: Ship = null
 var _audio_prev_w := Vector3.ZERO
 var _audio_rcs_was := false
+var _audio_rcs_burst_cd := 0.0
 var _audio_groan_cd := 0.0
 var _audio_ping_cd := 0.0
 var _ship_breach_until: Dictionary = {}   # Ship -> battle time venting subsides
@@ -133,6 +134,7 @@ var _ship_breach_count: Dictionary = {}   # Ship -> active breach intensity coun
 # Parallel physics worker state (used when fleet size >= PARALLEL_THRESHOLD).
 const PARALLEL_THRESHOLD := 16
 const PARALLEL_CHUNKS := 8
+var _use_threads: bool = not OS.has_feature("web")
 var _ai_list: Array[Ship] = []
 var _ai_dt := 0.0
 var _ai_chunks := 1
@@ -158,11 +160,17 @@ var sh_out := PackedByteArray()
 var sh_vip_w := PackedFloat32Array()
 var _rake_rr := 0
 var _rake_tick := 0
+var _warmup_vp: SubViewport = null
+var _reveal_frames := 0
+var _sfx_warm_done := false
 
 
 func _ready() -> void:
-	if Game.autotest and Game.autotest_seed >= 0:
-		seed(Game.autotest_seed)
+	if Game.autotest:
+		if Game.autotest_seed >= 0:
+			seed(Game.autotest_seed)
+		Sfx._ensure_streams()
+		_sfx_warm_done = true
 	_build_environment()
 	effects = Effects.new()
 	effects.name = "Effects"
@@ -230,6 +238,9 @@ func _ready() -> void:
 		autotest.setup(self)
 	elif not Game.tutorial and not Net.is_dedicated_server():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not Game.autotest and not Net.is_dedicated_server():
+		_warmup_vp = Warmup.create_battle_shader_burst(self)
+		_reveal_frames = 2
 	var n := ships.size() / 2
 	if Game.tutorial:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
@@ -261,10 +272,11 @@ func _resolve_team_factions() -> void:
 
 
 func _build_environment() -> void:
+	var is_web := OS.has_feature("web")
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
-	var sky := SpaceSky.create(self, SUN_DIR, Vector3(0, -1, 0), 0.94)
-	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	var sky := SpaceSky.create(self, SUN_DIR, Vector3(0, -1, 0), 0.94, true, is_web)
+	sky.radiance_size = Sky.RADIANCE_SIZE_64 if is_web else Sky.RADIANCE_SIZE_128
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.55
@@ -284,7 +296,7 @@ func _build_environment() -> void:
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 3000.0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_web else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
 	var earthshine := DirectionalLight3D.new()
@@ -451,6 +463,15 @@ func _process(_dt: float) -> void:
 	RenderingServer.global_shader_parameter_set(&"battle_now", time - dt * (1.0 - Engine.get_physics_interpolation_fraction()))
 	if _render_lod != null:
 		_render_lod.update(self, _dt)
+	if _reveal_frames > 0:
+		_reveal_frames -= 1
+		if _reveal_frames <= 0:
+			if _warmup_vp != null and is_instance_valid(_warmup_vp):
+				_warmup_vp.queue_free()
+				_warmup_vp = null
+			Game.hide_loading_curtain()
+	if not _sfx_warm_done:
+		_sfx_warm_done = Sfx.warm_step(2500)
 
 
 func _physics_process(dt: float) -> void:
@@ -460,7 +481,7 @@ func _physics_process(dt: float) -> void:
 		return
 	time += dt
 	var t0 := Prof.begin()
-	index.rebuild(ships, time)
+	index.rebuild(ships, time, effects.fragments)
 	var pt := Prof.end(&"index", t0)
 	for c in commanders:
 		c.update(dt)
@@ -480,7 +501,7 @@ func _physics_process(dt: float) -> void:
 		if not s.is_out():
 			_ai_list.append(s)
 	var ai_n := _ai_list.size()
-	if ai_n >= PARALLEL_THRESHOLD:
+	if _use_threads and ai_n >= PARALLEL_THRESHOLD:
 		_ensure_ai_nets()
 		_ai_dt = dt
 		_ai_chunks = mini(PARALLEL_CHUNKS, ai_n)
@@ -495,7 +516,7 @@ func _physics_process(dt: float) -> void:
 	_wpn_list.clear()
 	var t_sh := Prof.begin()
 	var sn := ships.size()
-	if sn >= PARALLEL_THRESHOLD:
+	if _use_threads and sn >= PARALLEL_THRESHOLD:
 		for s in ships:
 			s.step_body_serial(dt)
 		_body_dt = dt
@@ -515,7 +536,7 @@ func _physics_process(dt: float) -> void:
 	_snapshot_weapons_state()
 	t_sh = Prof.end(&"sh.snap", t_sh)
 	var wpn_n := _wpn_list.size()
-	if wpn_n >= PARALLEL_THRESHOLD:
+	if _use_threads and wpn_n >= PARALLEL_THRESHOLD:
 		_wpn_dt = dt
 		_wpn_chunks = mini(PARALLEL_CHUNKS, wpn_n)
 		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, -1, true, "ShipWeapons")
@@ -533,6 +554,9 @@ func _physics_process(dt: float) -> void:
 			s.commit_weapons_and_visuals(dt, false)
 	crew_comms.step(self, dt)
 	pt = Prof.end(&"ships", pt)
+	effects.step_fragments(dt)
+	WreckCollisions.resolve(self, dt)
+	pt = Prof.end(&"wreck", pt)
 	var w := 0
 	var tn := torpedoes.size()
 	for i in tn:
@@ -752,23 +776,25 @@ func _update_audio(dt: float) -> void:
 	sfx.set_alarm(not observer and pl.incoming > 0 and not pl.derelict)
 	if not observer and pl.incoming > 0 and pl.min_impact_eta() < 4.0:
 		callout("brace", "captain", "Brace for impact!", 12.0)
-	sfx.set_drive(pl.g_load / maxf(pl.def.max_g, 1.0))
+	sfx.set_drive(pl.drive_g / maxf(pl.def.max_g, 1.0))
 
-	# Cold-gas RCS thruster hiss & valve burst from angular accel + lateral RCS.
+	# Subtle hull-muffled cold-gas RCS thruster flow (quiet vs main Epstein drive).
 	var dw := (pl.ang_vel - _audio_prev_w).length() / maxf(dt, 1e-4)
 	_audio_prev_w = pl.ang_vel
+	_audio_rcs_burst_cd = maxf(0.0, _audio_rcs_burst_cd - dt)
 	var rcs_ok := not pl.derelict and pl.power() > 0.0 and (pl.module_eff("rcs_fore") + pl.module_eff("rcs_aft")) > 0.05
-	var rcs_rot := clampf((dw - 0.08) / maxf(pl.ang_accel * 0.75, 0.15), 0.0, 1.0)
+	var rcs_rot := clampf((dw - 0.38) / maxf(pl.ang_accel * 1.1, 0.25), 0.0, 1.0) * 0.7
 	var rcs_lat := pl.ctl_rcs.length()
 	var rcs_lvl := clampf(maxf(rcs_rot, rcs_lat), 0.0, 1.0) if rcs_ok else 0.0
-	sfx.set_rcs(rcs_lvl * (0.55 if observer else 1.0))
-	if rcs_lvl > 0.25 and not _audio_rcs_was:
-		sfx.play("rcs_burst", -4.0 if observer else 0.0, randf_range(0.9, 1.12))
-	_audio_rcs_was = rcs_lvl > 0.15
+	sfx.set_rcs(rcs_lvl * (0.45 if observer else 1.0))
+	if rcs_lvl > 0.55 and not _audio_rcs_was and _audio_rcs_burst_cd <= 0.0:
+		sfx.play("rcs_burst", -5.0 if observer else 0.0, randf_range(0.92, 1.08))
+		_audio_rcs_burst_cd = 0.45
+	_audio_rcs_was = rcs_lvl > 0.28
 
 	# Railgun capacitor charge whine climbing subtly past 70% charge.
 	var best_charge := 0.0
-	if not pl.derelict and pl.power() > 0.0 and pl.station_factor("gunner") > 0.0:
+	if not pl.derelict and pl.power() > 0.0 and pl.weapons_station_factor() > 0.0:
 		for r in pl.railguns:
 			if r.operational() and r.charge >= 0.70 and r.charge < 0.999:
 				best_charge = maxf(best_charge, r.charge)
@@ -796,11 +822,14 @@ func _update_audio(dt: float) -> void:
 		vent_lvl = clampf((until - time) / 3.0, 0.0, 1.0) * clampf(0.45 + 0.18 * cnt, 0.0, 1.0)
 	var cs: CrewSystem = pl.crew_sys
 	if cs != null:
-		var bsum := 0
-		for b in cs.section_breaches:
-			bsum += b
-		if bsum > 0:
-			vent_lvl = maxf(vent_lvl, clampf(0.45 + 0.18 * bsum, 0.0, 1.0))
+		var active_vent := 0.0
+		for si in mini(cs.section_breaches.size(), cs.section_pressure.size()):
+			var b: int = cs.section_breaches[si]
+			var pr: float = cs.section_pressure[si]
+			if b > 0 and pr > 0.02:
+				active_vent += float(b) * clampf(pr * 2.0, 0.0, 1.0)
+		if active_vent > 0.01:
+			vent_lvl = maxf(vent_lvl, clampf(0.35 + 0.16 * active_vent, 0.0, 1.0))
 	sfx.set_vent(vent_lvl * (0.45 if observer else 1.0))
 
 	# Subtle CIC torpedo-threat warning ping accelerating as ETA shrinks.

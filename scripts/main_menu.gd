@@ -6,14 +6,19 @@ extends Control
 const SUN_DIR := Vector3(0.6, 0.35, -0.72)
 
 var _ship_root: Node3D
+var _preview_vp: SubViewport
 var _cam: Camera3D
 var _orbit: float = 0.0
 var _cam_dist: float = 100.0
 var _cam_target: Vector3 = Vector3.ZERO
 var _faction: String = "MCRN"
+var _applied_theme_faction: String = ""
 var _pal: Dictionary = {}
 var _cur_def: Dictionary = {}
 var _ready_done: bool = false
+var _last_hud_az: int = -1
+var _last_hud_el: int = -999
+var _warmup: Warmup = null
 
 var _backdrop_hud: Control
 var _left_panel: PanelContainer
@@ -60,8 +65,8 @@ var _sfx: Sfx
 
 func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	Game.hide_loading_curtain()
 	_pal = CicTheme.palette_for(_faction)
-	theme = CicTheme.make_ui_theme(_faction)
 	_sfx = Sfx.new()
 	add_child(_sfx)
 	_build_preview()
@@ -75,6 +80,7 @@ func _ready() -> void:
 	if Game.autotest_restart_pending:
 		Game.autotest_restart_pending = false
 		Game.call_deferred("start_battle")
+		return
 	if Net.cli_menu_shot:
 		get_tree().call_deferred("change_scene_to_file", Net.MP_LOBBY_SCENE)
 		return
@@ -83,6 +89,14 @@ func _ready() -> void:
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")
 		_settings_panel.visible = Game.autotest_shot_views.has("settings")
 		_sync_modal_scrim()
+	elif not Game.autotest:
+		_warmup = Warmup.new()
+
+
+func _exit_tree() -> void:
+	if _warmup != null:
+		_warmup.cleanup()
+		_warmup = null
 
 
 func _unhandled_input(ev: InputEvent) -> void:
@@ -92,14 +106,24 @@ func _unhandled_input(ev: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	_orbit += delta * 0.12
-	if _cam:
-		var elev: float = 0.45 + sin(_orbit * 0.7) * 0.08
-		var dir := Vector3(sin(_orbit + 0.9) * cos(elev), sin(elev), cos(_orbit + 0.9) * cos(elev))
-		_cam.position = _cam_target + dir * _cam_dist
-		_cam.look_at(_cam_target, Vector3.UP)
-	if _backdrop_hud:
-		_backdrop_hud.queue_redraw()
+	if _warmup != null:
+		if _warmup.step_menu(self, [Game.selected_class]):
+			_warmup = null
+	var modal_up := _modal_scrim != null and _modal_scrim.visible
+	if not modal_up:
+		_orbit += delta * 0.12
+		if _cam:
+			var elev: float = 0.45 + sin(_orbit * 0.7) * 0.08
+			var dir := Vector3(sin(_orbit + 0.9) * cos(elev), sin(elev), cos(_orbit + 0.9) * cos(elev))
+			_cam.position = _cam_target + dir * _cam_dist
+			_cam.look_at(_cam_target, Vector3.UP)
+		if _backdrop_hud:
+			var az_deg: int = int(fposmod(rad_to_deg(_orbit + 0.9), 360.0))
+			var el_deg: int = roundi(rad_to_deg(0.45 + sin(_orbit * 0.7) * 0.08))
+			if az_deg != _last_hud_az or el_deg != _last_hud_el:
+				_last_hud_az = az_deg
+				_last_hud_el = el_deg
+				_backdrop_hud.queue_redraw()
 	if _shot_timer > 0.0:
 		_shot_timer -= delta
 		if _shot_timer <= 0.0:
@@ -110,6 +134,7 @@ func _process(delta: float) -> void:
 # --- 3D preview ---------------------------------------------------------------
 
 func _build_preview() -> void:
+	var is_web := OS.has_feature("web")
 	var svc := SubViewportContainer.new()
 	svc.stretch = true
 	svc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -117,12 +142,15 @@ func _build_preview() -> void:
 	add_child(svc)
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
-	vp.msaa_3d = Viewport.MSAA_4X
+	vp.msaa_3d = Viewport.MSAA_2X if is_web else Viewport.MSAA_4X
 	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	svc.add_child(vp)
+	_preview_vp = vp
 
-	# The menu's narrow FOV magnifies the Earth past what a baked map resolves.
-	var sky: Sky = SpaceSky.create(vp, SUN_DIR, Vector3(0.15, -1.0, 0.25), 1.12, false)
+	# On WebGL2, bake the Earth disc once so the menu stays locked at 60 FPS;
+	# on desktop the narrow FOV resolves full procedural detail in real time.
+	var sky: Sky = SpaceSky.create(vp, SUN_DIR, Vector3(0.15, -1.0, 0.25), 1.12, is_web, is_web)
+	sky.radiance_size = Sky.RADIANCE_SIZE_64 if is_web else Sky.RADIANCE_SIZE_128
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
@@ -144,6 +172,7 @@ func _build_preview() -> void:
 	sun.light_energy = 2.2
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	vp.add_child(sun)
 	sun.look_at_from_position(Vector3.ZERO, -SUN_DIR.normalized(), Vector3.UP)
 
@@ -346,7 +375,7 @@ func _build_ui() -> void:
 	lv.add_child(size_row)
 
 	_launch_btn = Button.new()
-	_launch_btn.text = "▸  LAUNCH SORTIE"
+	_launch_btn.text = ">  LAUNCH SORTIE"
 	_launch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_launch_btn.custom_minimum_size = Vector2(0, 52)
 	_launch_btn.add_theme_font_size_override("font_size", 19)
@@ -383,7 +412,7 @@ func _build_ui() -> void:
 	tv.add_theme_constant_override("separation", 2)
 	tv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tm.add_child(tv)
-	_tut_title_lbl = _label("▶  INTERACTIVE CIC TUTORIAL  ·  12 LESSONS", 14, _pal["cyan"].lightened(0.18))
+	_tut_title_lbl = _label(">  INTERACTIVE CIC TUTORIAL  ·  12 LESSONS", 14, _pal["cyan"].lightened(0.18))
 	_tut_title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tv.add_child(_tut_title_lbl)
 	_tut_sub_lbl = _label("Watch Demo AI fly every mechanic — or take control anytime", 11, Color(0.84, 0.92, 0.98, 0.92))
@@ -392,7 +421,7 @@ func _build_ui() -> void:
 	lv.add_child(_tut_btn)
 
 	var coal_btn := Button.new()
-	coal_btn.text = "★  200-SHIP COALITION WAR  ·  OUTER vs SOL"
+	coal_btn.text = "*  200-SHIP COALITION WAR  ·  OUTER vs SOL"
 	coal_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	coal_btn.custom_minimum_size = Vector2(0, 40)
 	coal_btn.add_theme_font_size_override("font_size", 13)
@@ -408,11 +437,11 @@ func _build_ui() -> void:
 	lv.add_child(coal_btn)
 
 	var mp_btn := Button.new()
-	mp_btn.text = "◈  MULTIPLAYER  ·  75v50 FLEET & SKIRMISH"
+	mp_btn.text = ">  MULTIPLAYER  ·  75v50 FLEET & SKIRMISH"
 	mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mp_btn.custom_minimum_size = Vector2(0, 44)
 	mp_btn.add_theme_font_size_override("font_size", 14)
-	mp_btn.tooltip_text = "Host or join a local authoritative multiplayer server: 75v50 Squadrons & Reserves or Player-Only Point-Buy First-to-X"
+	mp_btn.tooltip_text = "Host or join cross-play multiplayer (Browser + Desktop): 75v50 Squadrons & Reserves or Player-Only Point-Buy First-to-X"
 	mp_btn.pressed.connect(func():
 		_sfx.play("ui_lock")
 		get_tree().change_scene_to_file(Net.MP_LOBBY_SCENE))
@@ -453,13 +482,14 @@ func _build_ui() -> void:
 		_sfx.play("ui_toggle")
 		_toggle_overlay(_settings_panel))
 	row.add_child(st)
-	var quit := Button.new()
-	quit.text = "QUIT"
-	quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	quit.custom_minimum_size = Vector2(0, 38)
-	quit.add_theme_font_size_override("font_size", 13)
-	quit.pressed.connect(func(): get_tree().quit())
-	row.add_child(quit)
+	if not OS.has_feature("web"):
+		var quit := Button.new()
+		quit.text = "QUIT"
+		quit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		quit.custom_minimum_size = Vector2(0, 38)
+		quit.add_theme_font_size_override("font_size", 13)
+		quit.pressed.connect(func(): get_tree().quit())
+		row.add_child(quit)
 
 	_attach_frame(_left_panel, _draw_left_frame)
 
@@ -636,10 +666,13 @@ func _close_overlays() -> void:
 
 
 func _sync_modal_scrim() -> void:
+	var any_modal := _controls_panel.visible or _settings_panel.visible
 	if _modal_scrim:
-		_modal_scrim.visible = _controls_panel.visible or _settings_panel.visible
-		if _modal_scrim.visible:
+		_modal_scrim.visible = any_modal
+		if any_modal:
 			_modal_scrim.queue_redraw()
+	if _preview_vp != null:
+		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED if any_modal else SubViewport.UPDATE_ALWAYS
 
 
 func _toggle_overlay(panel: Control) -> void:
@@ -698,7 +731,7 @@ func _ship_button(def: Dictionary, group: ButtonGroup, fpal: Dictionary) -> Butt
 	top_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(top_r)
 
-	var chev: Label = _label("▸", 13, fhi)
+	var chev: Label = _label(">", 13, fhi)
 	chev.visible = false
 	chev.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_r.add_child(chev)
@@ -746,7 +779,11 @@ func _connect_clicks(n: Node) -> void:
 # --- Live Dynamic Faction Theming & Selection ---------------------------------
 
 func _apply_faction_theme(faction: String) -> void:
-	_faction = CicTheme.normalize_faction(faction)
+	var norm: String = CicTheme.normalize_faction(faction)
+	if norm == _applied_theme_faction:
+		return
+	_applied_theme_faction = norm
+	_faction = norm
 	_pal = CicTheme.palette_for(_faction)
 	theme = CicTheme.make_ui_theme(_faction)
 

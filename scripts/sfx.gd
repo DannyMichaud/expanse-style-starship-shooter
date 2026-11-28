@@ -20,7 +20,7 @@ const KIND_DB := {
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
 	"ui_lock": -12.0, "ui_warn": -10.5, "pdc_single": -10.0,
-	"rcs_burst": -11.0, "hull_groan": -9.5, "torp_ping": -12.0,
+	"rcs_burst": -22.0, "hull_groan": -9.5, "torp_ping": -12.0,
 	"rail_pen": 1.0, "rail_ricochet": -2.0, "pdc_hull_hit": -10.5,
 }
 ## Max plays per kind per second, to keep dense fights from turning to mud.
@@ -28,20 +28,29 @@ const RATE_LIMIT := {
 	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
 	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "ui_toggle": 16,
 	"ui_lock": 12, "ui_warn": 8, "pdc_single": 30,
-	"rcs_burst": 10, "hull_groan": 2, "torp_ping": 4,
+	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
 const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop"]
 const LOOP_DB := {
-	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -8.0,
-	"rcs_loop": -14.5, "rail_charge_loop": -15.5, "vent_loop": -13.0, "heartbeat_loop": -9.0,
+	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -9.5,
+	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
 const LOOP_FADE := {
 	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0,
-	"rcs_loop": 12.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
+	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
+const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
+const ALL_KINDS := [
+	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
+	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
+	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
+	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
+]
+
 static var _streams: Dictionary = {}
+static var _warm_idx := 0
 static var synth_msec := 0
 
 var _pool: Array[AudioStreamPlayer] = []
@@ -54,15 +63,18 @@ var _loop_pitch: Dictionary = {}      # name -> pitch_scale
 
 
 func _ready() -> void:
-	_ensure_streams()
+	_ensure_ui_streams()
 	_ensure_far_bus()
 	for i in POOL_SIZE:
 		var p := AudioStreamPlayer.new()
+		p.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		add_child(p)
 		_pool.append(p)
 	for n in LOOP_NAMES:
 		var lp := AudioStreamPlayer.new()
-		lp.stream = _streams[n]
+		lp.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+		if _streams.has(n):
+			lp.stream = _streams[n]
 		lp.volume_db = -80.0
 		add_child(lp)
 		_loops[n] = lp
@@ -91,11 +103,17 @@ func _process(dt: float) -> void:
 			if p.playing:
 				p.stop()
 			continue
+		if p.stream == null:
+			p.stream = _ensure_stream(n)
+		var target_db: float = linear_to_db(g) + float(LOOP_DB[n])
 		if not p.playing:
+			p.volume_db = target_db
+			p.pitch_scale = float(_loop_pitch[n])
 			p.play()
-		p.volume_db = linear_to_db(g) + LOOP_DB[n]
+		elif absf(p.volume_db - target_db) > 0.15:
+			p.volume_db = target_db
 		var pitch: float = _loop_pitch[n]
-		if absf(p.pitch_scale - pitch) > 0.002:
+		if absf(p.pitch_scale - pitch) > 0.008:
 			p.pitch_scale = pitch
 
 
@@ -133,8 +151,8 @@ func set_drive(throttle: float) -> void:
 
 func set_rcs(intensity: float) -> void:
 	var v := clampf(intensity, 0.0, 1.0)
-	_loop_target["rcs_loop"] = 0.0 if v < 0.03 else v
-	_loop_pitch["rcs_loop"] = 0.9 + 0.25 * v
+	_loop_target["rcs_loop"] = 0.0 if v < 0.05 else v
+	_loop_pitch["rcs_loop"] = 0.94 + 0.12 * v
 
 
 func set_rail_charge(charge_frac: float) -> void:
@@ -169,7 +187,10 @@ func stop_all() -> void:
 # --- Internals ----------------------------------------------------------------
 
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> void:
-	if not _streams.has(kind):
+	var st: AudioStreamWAV = _streams.get(kind)
+	if st == null:
+		st = _ensure_stream(kind)
+	if st == null:
 		push_warning("Sfx: unknown sound '%s'" % kind)
 		return
 	var now := Time.get_ticks_msec()
@@ -192,7 +213,7 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> voi
 		p = _pool[_rr]
 		_rr = (_rr + 1) % POOL_SIZE
 	p.stop()
-	p.stream = _streams[kind]
+	p.stream = st
 	p.bus = bus
 	p.volume_db = volume_db + float(KIND_DB.get(kind, 0.0))
 	p.pitch_scale = maxf(pitch, 0.05)
@@ -202,8 +223,10 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> voi
 static func _ensure_far_bus() -> void:
 	if AudioServer.get_bus_index(FAR_BUS) != -1:
 		return
-	AudioServer.add_bus()
-	var idx := AudioServer.bus_count - 1
+	# Pass explicit positive index: Godot's Web Sample audio driver has a bug in
+	# GodotAudio.Bus.addAt(-1) that splices the new bus before Master and breaks routing.
+	var idx := AudioServer.bus_count
+	AudioServer.add_bus(idx)
 	AudioServer.set_bus_name(idx, FAR_BUS)
 	AudioServer.set_bus_send(idx, &"Master")
 	var lp := AudioEffectLowPassFilter.new()
@@ -211,35 +234,71 @@ static func _ensure_far_bus() -> void:
 	AudioServer.add_bus_effect(idx, lp)
 
 
-static func _ensure_streams() -> void:
-	if not _streams.is_empty():
-		return
+static func has_kind(kind: String) -> bool:
+	return KIND_DB.has(kind) or LOOP_DB.has(kind)
+
+
+static func _ensure_ui_streams() -> void:
+	for k in UI_KINDS:
+		if not _streams.has(k):
+			_ensure_stream(k)
+
+
+static func _ensure_stream(kind: String) -> AudioStreamWAV:
+	if _streams.has(kind):
+		return _streams[kind]
 	var t0 := Time.get_ticks_usec()
-	_streams["pdc_single"] = _to_stream(_gen_pdc_single())
-	_streams["pdc_loop"] = _to_stream(_gen_pdc_loop(), true)
-	_streams["railgun"] = _to_stream(_gen_railgun())
-	_streams["torpedo_launch"] = _to_stream(_gen_torpedo())
-	_streams["explosion_small"] = _to_stream(_gen_explosion_small())
-	_streams["explosion_large"] = _to_stream(_gen_explosion_large())
-	_streams["hull_hit"] = _to_stream(_gen_hull_hit())
-	_streams["hit_confirm"] = _to_stream(_gen_hit_confirm())
-	_streams["ui_click"] = _to_stream(_gen_ui_click())
-	_streams["ui_toggle"] = _to_stream(_gen_ui_toggle())
-	_streams["ui_lock"] = _to_stream(_gen_ui_lock())
-	_streams["ui_warn"] = _to_stream(_gen_ui_warn())
-	_streams["alarm_loop"] = _to_stream(_gen_alarm(), true)
-	_streams["drive_loop"] = _to_stream(_gen_drive(), true)
-	_streams["rcs_burst"] = _to_stream(_gen_rcs_burst())
-	_streams["rcs_loop"] = _to_stream(_gen_rcs_loop(), true)
-	_streams["rail_charge_loop"] = _to_stream(_gen_rail_charge_loop(), true)
-	_streams["hull_groan"] = _to_stream(_gen_hull_groan())
-	_streams["vent_loop"] = _to_stream(_gen_vent_loop(), true)
-	_streams["torp_ping"] = _to_stream(_gen_torp_ping())
-	_streams["heartbeat_loop"] = _to_stream(_gen_heartbeat_loop(), true)
-	_streams["rail_pen"] = _to_stream(_gen_rail_pen())
-	_streams["rail_ricochet"] = _to_stream(_gen_rail_ricochet())
-	_streams["pdc_hull_hit"] = _to_stream(_gen_pdc_hull_hit())
-	synth_msec = int((Time.get_ticks_usec() - t0) / 1000)
+	var st: AudioStreamWAV = null
+	match kind:
+		"pdc_single": st = _to_stream(_gen_pdc_single())
+		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
+		"railgun": st = _to_stream(_gen_railgun())
+		"torpedo_launch": st = _to_stream(_gen_torpedo())
+		"explosion_small": st = _to_stream(_gen_explosion_small())
+		"explosion_large": st = _to_stream(_gen_explosion_large())
+		"hull_hit": st = _to_stream(_gen_hull_hit())
+		"hit_confirm": st = _to_stream(_gen_hit_confirm())
+		"ui_click": st = _to_stream(_gen_ui_click())
+		"ui_toggle": st = _to_stream(_gen_ui_toggle())
+		"ui_lock": st = _to_stream(_gen_ui_lock())
+		"ui_warn": st = _to_stream(_gen_ui_warn())
+		"alarm_loop": st = _to_stream(_gen_alarm(), true)
+		"drive_loop": st = _to_stream(_gen_drive(), true)
+		"rcs_burst": st = _to_stream(_gen_rcs_burst())
+		"rcs_loop": st = _to_stream(_gen_rcs_loop(), true)
+		"rail_charge_loop": st = _to_stream(_gen_rail_charge_loop(), true)
+		"hull_groan": st = _to_stream(_gen_hull_groan())
+		"vent_loop": st = _to_stream(_gen_vent_loop(), true)
+		"torp_ping": st = _to_stream(_gen_torp_ping())
+		"heartbeat_loop": st = _to_stream(_gen_heartbeat_loop(), true)
+		"rail_pen": st = _to_stream(_gen_rail_pen())
+		"rail_ricochet": st = _to_stream(_gen_rail_ricochet())
+		"pdc_hull_hit": st = _to_stream(_gen_pdc_hull_hit())
+	if st != null:
+		_streams[kind] = st
+		synth_msec += int((Time.get_ticks_usec() - t0) / 1000)
+	return st
+
+
+## Synthesizes remaining SFX incrementally within `budget_usec` per call.
+## Returns true once every sound in ALL_KINDS is cached.
+static func warm_step(budget_usec := 4000) -> bool:
+	var t0 := Time.get_ticks_usec()
+	while _warm_idx < ALL_KINDS.size():
+		var k: String = ALL_KINDS[_warm_idx]
+		_warm_idx += 1
+		if not _streams.has(k):
+			_ensure_stream(k)
+			if Time.get_ticks_usec() - t0 >= budget_usec:
+				return _warm_idx >= ALL_KINDS.size()
+	return true
+
+
+static func _ensure_streams() -> void:
+	for k in ALL_KINDS:
+		if not _streams.has(k):
+			_ensure_stream(k)
+	_warm_idx = ALL_KINDS.size()
 
 
 ## Raw float buffers (for tests / inspection).
@@ -418,12 +477,15 @@ static func _gen_explosion_small() -> PackedFloat32Array:
 	var y := 0.0
 	var y2 := 0.0
 	var ph := 0.0
+	var a := _lp_coef(2000.0)
+	var inv_r := 1.0 / RATE
 	for i in b.size():
-		var t := float(i) / RATE
-		var a := _lp_coef(200.0 + 1800.0 * exp(-t * 6.0))
+		var t := float(i) * inv_r
+		if (i & 15) == 0:
+			a = _lp_coef(200.0 + 1800.0 * exp(-t * 6.0))
 		y += a * (randf_range(-1.0, 1.0) - y)
 		y2 += a * (y - y2)
-		ph += TAU * (38.0 + 30.0 * exp(-t * 8.0)) / RATE
+		ph += TAU * (38.0 + 30.0 * exp(-t * 8.0)) * inv_r
 		var env := (1.0 - exp(-t * 300.0)) * exp(-t * 3.2)
 		b[i] = y2 * env * 2.5 + sin(ph) * exp(-t * 4.0) * 0.7
 	return b
@@ -435,17 +497,20 @@ static func _gen_explosion_large() -> PackedFloat32Array:
 	var y := 0.0
 	var y2 := 0.0
 	var ph := 0.0
+	var a := _lp_coef(1020.0)
+	var inv_r := 1.0 / RATE
 	for i in b.size():
-		var t := float(i) / RATE
+		var t := float(i) * inv_r
 		var w := randf_range(-1.0, 1.0)
 		# Early crackle.
-		if randf() < 0.02 * exp(-t * 2.0):
+		if t < 2.5 and randf() < 0.02 * exp(-t * 2.0):
 			w += randf_range(-6.0, 6.0)
 		brown = brown * 0.985 + w * 0.15
-		var a := _lp_coef(120.0 + 900.0 * exp(-t * 2.0))
+		if (i & 15) == 0:
+			a = _lp_coef(120.0 + 900.0 * exp(-t * 2.0))
 		y += a * (brown - y)
 		y2 += a * (y - y2)
-		ph += TAU * (28.0 + 25.0 * exp(-t * 3.0)) / RATE
+		ph += TAU * (28.0 + 25.0 * exp(-t * 3.0)) * inv_r
 		var env := (1.0 - exp(-t * 70.0)) * exp(-t * 1.1)
 		b[i] = y2 * env * 2.0 + sin(ph) * (1.0 - exp(-t * 60.0)) * exp(-t * 1.5) * 0.8
 	return b
@@ -453,23 +518,31 @@ static func _gen_explosion_large() -> PackedFloat32Array:
 
 static func _gen_hull_hit() -> PackedFloat32Array:
 	var b := _buf(1.8)
-	var partials := [[173.0, 3.5, 0.30], [412.0, 5.0, 0.22], [797.0, 7.0, 0.16], [1231.0, 9.0, 0.10], [1789.0, 12.0, 0.07]]
 	var nlp := 0.0
 	var hlp := 0.0
 	var a_n := _lp_coef(250.0)
 	var a_h := _lp_coef(2000.0)
 	var ph := 0.0
+	var inv_r := 1.0 / RATE
+	const W0 := TAU * 173.0
+	const W1 := TAU * 412.0
+	const W2 := TAU * 797.0
+	const W3 := TAU * 1231.0
+	const W4 := TAU * 1789.0
 	for i in b.size():
-		var t := float(i) / RATE
+		var t := float(i) * inv_r
 		var w := randf_range(-1.0, 1.0)
 		nlp += a_n * (w - nlp)
 		hlp += a_h * (w - hlp)
-		ph += TAU * (48.0 + 40.0 * exp(-t * 20.0)) / RATE
+		ph += TAU * (48.0 + 40.0 * exp(-t * 20.0)) * inv_r
 		var v := sin(ph) * exp(-t * 5.5) * 0.9
 		v += nlp * exp(-t * 9.0) * 2.2
 		v += (w - hlp) * exp(-t * 120.0) * 0.5
-		for p in partials:
-			v += sin(TAU * p[0] * t) * exp(-t * p[1]) * p[2]
+		v += sin(W0 * t) * exp(-t * 3.5) * 0.30
+		v += sin(W1 * t) * exp(-t * 5.0) * 0.22
+		v += sin(W2 * t) * exp(-t * 7.0) * 0.16
+		v += sin(W3 * t) * exp(-t * 9.0) * 0.10
+		v += sin(W4 * t) * exp(-t * 12.0) * 0.07
 		b[i] = v
 	return b
 
@@ -596,46 +669,50 @@ static func _gen_drive() -> PackedFloat32Array:
 			var u := float(i) / x
 			v = noise[i] * sqrt(u) + noise[n + i] * sqrt(1.0 - u)
 		var t := float(i) / RATE
-		var wob := 1.0 + 0.15 * sin(TAU * 1.5 * t)
-		b[i] = v * 6.0 * wob + (sin(TAU * 38.0 * t) * 0.35 + sin(TAU * 57.0 * t) * 0.12) * wob
+		# Steady deep fusion-drive rumble (no rhythmic wobble).
+		b[i] = v * 6.0 + sin(TAU * 38.0 * t) * 0.28 + sin(TAU * 57.0 * t) * 0.10
 	return b
 
 
-## Cold-gas nitrogen RCS valve thump + pressurized thruster puff (hull-conducted).
+## Subtle hull-muffled cold-gas nitrogen RCS valve puff.
 static func _gen_rcs_burst() -> PackedFloat32Array:
-	var b := _buf(0.24)
-	var lp_hi := 0.0
+	var b := _buf(0.16)
+	var lp1 := 0.0
+	var lp2 := 0.0
 	var lp_lo := 0.0
-	var a_hi := _lp_coef(2600.0)
-	var a_lo := _lp_coef(420.0)
+	var a_hi := _lp_coef(900.0)
+	var a_lo := _lp_coef(220.0)
 	var ph := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
 		var w := randf_range(-1.0, 1.0)
-		lp_hi += a_hi * (w - lp_hi)
+		lp1 += a_hi * (w - lp1)
+		lp2 += a_hi * (lp1 - lp2)
 		lp_lo += a_lo * (w - lp_lo)
-		ph += TAU * (68.0 - 26.0 * minf(t * 14.0, 1.0)) / RATE
-		var thump := sin(ph) * exp(-t * 34.0) * 0.9
-		var hiss := (lp_hi - lp_lo) * (1.0 - exp(-t * 180.0)) * exp(-t * 13.0) * 1.5
-		b[i] = thump + hiss
+		ph += TAU * (48.0 - 16.0 * minf(t * 14.0, 1.0)) / RATE
+		var thump := sin(ph) * exp(-t * 36.0) * 0.45
+		var puff := (lp2 - lp_lo * 0.6) * (1.0 - exp(-t * 95.0)) * exp(-t * 19.0) * 1.3
+		b[i] = thump + puff
 	return b
 
 
-## Seamless continuous cold-gas RCS thruster hiss + muffled valve hum.
+## Seamless subtle hull-muffled cold-gas RCS thruster flow (warm, non-harsh).
 static func _gen_rcs_loop() -> PackedFloat32Array:
 	var n := int(1.0 * RATE)
-	var x := int(0.15 * RATE)
+	var x := int(0.18 * RATE)
 	var raw := PackedFloat32Array()
 	raw.resize(n + x)
-	var lp_hi := 0.0
+	var lp1 := 0.0
+	var lp2 := 0.0
 	var lp_lo := 0.0
-	var a_hi := _lp_coef(2400.0)
-	var a_lo := _lp_coef(480.0)
+	var a_hi := _lp_coef(920.0)
+	var a_lo := _lp_coef(200.0)
 	for i in n + x:
 		var w := randf_range(-1.0, 1.0)
-		lp_hi += a_hi * (w - lp_hi)
+		lp1 += a_hi * (w - lp1)
+		lp2 += a_hi * (lp1 - lp2)
 		lp_lo += a_lo * (w - lp_lo)
-		raw[i] = lp_hi - lp_lo
+		raw[i] = lp2 - lp_lo * 0.65
 	var b := PackedFloat32Array()
 	b.resize(n)
 	for i in n:
@@ -643,8 +720,7 @@ static func _gen_rcs_loop() -> PackedFloat32Array:
 		if i < x:
 			var u := float(i) / x
 			v = raw[i] * sqrt(u) + raw[n + i] * sqrt(1.0 - u)
-		var t := float(i) / RATE
-		b[i] = v * 2.2 + sin(TAU * 92.0 * t) * 0.14
+		b[i] = v * 2.0
 	return b
 
 
@@ -709,10 +785,8 @@ static func _gen_vent_loop() -> PackedFloat32Array:
 		if i < x:
 			var u := float(i) / x
 			v = raw[i] * sqrt(u) + raw[n + i] * sqrt(1.0 - u)
-		var t := float(i) / RATE
-		var flutter := 0.84 + 0.16 * sin(TAU * 2.5 * t)
-		var whistle := sin(TAU * 1620.0 * t) * 0.055 * (0.7 + 0.3 * sin(TAU * 5.0 * t))
-		b[i] = (v * 2.4 + whistle) * flutter
+		# Steady pressurized air escape hiss (no cyclic flutter).
+		b[i] = v * 2.2
 	return b
 
 
@@ -757,23 +831,29 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 ## Visceral penetrating railgun slug impact: hull punch, metallic shred & spall.
 static func _gen_rail_pen() -> PackedFloat32Array:
 	var b := _buf(1.45)
-	var partials := [[148.0, 3.2, 0.26], [368.0, 4.8, 0.20], [742.0, 7.5, 0.14], [1390.0, 11.0, 0.09]]
 	var nlp := 0.0
 	var hlp := 0.0
 	var a_n := _lp_coef(320.0)
 	var a_h := _lp_coef(1800.0)
 	var ph := 0.0
+	var inv_r := 1.0 / RATE
+	const W0 := TAU * 148.0
+	const W1 := TAU * 368.0
+	const W2 := TAU * 742.0
+	const W3 := TAU * 1390.0
 	for i in b.size():
-		var t := float(i) / RATE
+		var t := float(i) * inv_r
 		var w := randf_range(-1.0, 1.0)
 		nlp += a_n * (w - nlp)
 		hlp += a_h * (w - hlp)
-		ph += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / RATE
+		ph += TAU * (34.0 + 48.0 * exp(-t * 16.0)) * inv_r
 		var v := sin(ph) * (1.0 - exp(-t * 450.0)) * exp(-t * 4.5) * 1.15
 		v += nlp * exp(-t * 8.5) * 2.4
 		v += (w - hlp) * exp(-t * 55.0) * 0.85
-		for p in partials:
-			v += sin(TAU * p[0] * t) * exp(-t * p[1]) * p[2]
+		v += sin(W0 * t) * exp(-t * 3.2) * 0.26
+		v += sin(W1 * t) * exp(-t * 4.8) * 0.20
+		v += sin(W2 * t) * exp(-t * 7.5) * 0.14
+		v += sin(W3 * t) * exp(-t * 11.0) * 0.09
 		b[i] = tanh(v * 1.15)
 	return b
 
@@ -781,19 +861,25 @@ static func _gen_rail_pen() -> PackedFloat32Array:
 ## Armor non-penetration / ricochet: sharp metallic clang + glancing slug zing.
 static func _gen_rail_ricochet() -> PackedFloat32Array:
 	var b := _buf(0.95)
-	var partials := [[468.0, 5.5, 0.34], [912.0, 6.8, 0.26], [1485.0, 8.5, 0.18], [2310.0, 11.5, 0.11]]
 	var ph_z := 0.0
 	var nlp := 0.0
 	var a_n := _lp_coef(900.0)
+	var inv_r := 1.0 / RATE
+	const W0 := TAU * 468.0
+	const W1 := TAU * 912.0
+	const W2 := TAU * 1485.0
+	const W3 := TAU * 2310.0
 	for i in b.size():
-		var t := float(i) / RATE
+		var t := float(i) * inv_r
 		var w := randf_range(-1.0, 1.0)
 		nlp += a_n * (w - nlp)
 		var v := (w - nlp) * exp(-t * 110.0) * 0.75
-		for p in partials:
-			v += sin(TAU * p[0] * t) * exp(-t * p[1]) * p[2]
+		v += sin(W0 * t) * exp(-t * 5.5) * 0.34
+		v += sin(W1 * t) * exp(-t * 6.8) * 0.26
+		v += sin(W2 * t) * exp(-t * 8.5) * 0.18
+		v += sin(W3 * t) * exp(-t * 11.5) * 0.11
 		# Deflection zing sweeping downward.
-		ph_z += TAU * (900.0 + 2100.0 * exp(-t * 5.2)) / RATE
+		ph_z += TAU * (900.0 + 2100.0 * exp(-t * 5.2)) * inv_r
 		v += sin(ph_z) * (1.0 - exp(-t * 180.0)) * exp(-t * 6.5) * 0.38
 		b[i] = v
 	return b

@@ -12,9 +12,11 @@ var _bg_ctrl: Control
 var _name_edit: LineEdit
 var _port_edit: LineEdit
 var _ip_edit: LineEdit
+var _relay_edit: LineEdit
 var _host_btn: Button
 var _join_btn: Button
 var _disc_btn: Button
+var _copy_btn: Button
 var _status_lbl: Label
 
 # Mode & config controls
@@ -120,13 +122,16 @@ func _build_ui() -> void:
 	margin.add_child(root)
 
 	# --- Header & Connection Panel ---
+	var is_web := OS.has_feature("web")
 	var top_pc := PanelContainer.new()
 	var top_sb := CicTheme.make_panel_style(_pal, true, true, 14)
 	top_sb.content_margin_top = 30.0
 	top_pc.add_theme_stylebox_override("panel", top_sb)
 	top_pc.draw.connect(func():
 		CicTheme.draw_cic_frame_overlay(top_pc, Rect2(Vector2.ZERO, top_pc.size), _pal,
-			"FLEETNET // MULTIPLAYER COMMAND LOBBY", "UDP AUTHORITATIVE SERVER", _pal["cyan"]))
+			"FLEETNET // MULTIPLAYER COMMAND LOBBY",
+			"BROWSER + DESKTOP CROSS-PLAY" if is_web else "UDP + WEBSOCKET CROSS-PLAY",
+			_pal["cyan"]))
 	root.add_child(top_pc)
 
 	var top_v := VBoxContainer.new()
@@ -137,42 +142,45 @@ func _build_ui() -> void:
 	conn_row.add_theme_constant_override("separation", 10)
 	top_v.add_child(conn_row)
 
-	var back_btn := _btn("◂ BACK", 13, 38.0)
-	back_btn.custom_minimum_size = Vector2(96, 38)
+	var back_btn := _btn("< BACK", 13, 38.0)
+	back_btn.custom_minimum_size = Vector2(92, 38)
 	back_btn.pressed.connect(_go_back)
 	conn_row.add_child(back_btn)
 
 	conn_row.add_child(_lbl("CALLSIGN", 12, _pal["text_dim"]))
 	_name_edit = LineEdit.new()
 	_name_edit.text = Net.local_name
-	_name_edit.custom_minimum_size = Vector2(150, 36)
+	_name_edit.custom_minimum_size = Vector2(138, 36)
 	_name_edit.add_theme_font_size_override("font_size", 14)
 	conn_row.add_child(_name_edit)
 
-	conn_row.add_child(_lbl("PORT", 12, _pal["text_dim"]))
-	_port_edit = LineEdit.new()
-	_port_edit.text = str(Net.host_port)
-	_port_edit.custom_minimum_size = Vector2(78, 36)
-	_port_edit.add_theme_font_size_override("font_size", 14)
-	conn_row.add_child(_port_edit)
+	if not is_web:
+		conn_row.add_child(_lbl("PORT", 12, _pal["text_dim"]))
+		_port_edit = LineEdit.new()
+		_port_edit.text = str(Net.host_port)
+		_port_edit.custom_minimum_size = Vector2(74, 36)
+		_port_edit.add_theme_font_size_override("font_size", 14)
+		conn_row.add_child(_port_edit)
 
-	_host_btn = _btn("▸ HOST SERVER", 14, 38.0)
-	_host_btn.custom_minimum_size = Vector2(156, 38)
+	_host_btn = _btn("> HOST ROOM" if is_web else "> HOST SERVER", 14, 38.0)
+	_host_btn.custom_minimum_size = Vector2(148, 38)
 	_host_btn.add_theme_stylebox_override("normal", CicTheme.make_accent_button_style(_pal, "normal"))
 	_host_btn.add_theme_stylebox_override("hover", CicTheme.make_accent_button_style(_pal, "hover"))
 	_host_btn.add_theme_stylebox_override("pressed", CicTheme.make_accent_button_style(_pal, "pressed"))
 	_host_btn.pressed.connect(_on_host_pressed)
 	conn_row.add_child(_host_btn)
 
-	conn_row.add_child(_lbl("JOIN IP", 12, _pal["text_dim"]))
+	conn_row.add_child(_lbl("ROOM / URL" if is_web else "JOIN", 12, _pal["text_dim"]))
 	_ip_edit = LineEdit.new()
-	_ip_edit.text = Net.host_address
-	_ip_edit.custom_minimum_size = Vector2(148, 36)
+	_ip_edit.text = "" if is_web else Net.host_address
+	_ip_edit.placeholder_text = "Room code or ws(s)://..." if is_web else "IP:Port, ws://..., or code"
+	_ip_edit.custom_minimum_size = Vector2(210 if is_web else 178, 36)
 	_ip_edit.add_theme_font_size_override("font_size", 14)
+	_ip_edit.text_submitted.connect(func(_t: String) -> void: _on_join_pressed())
 	conn_row.add_child(_ip_edit)
 
-	_join_btn = _btn("▸ JOIN SERVER", 14, 38.0)
-	_join_btn.custom_minimum_size = Vector2(152, 38)
+	_join_btn = _btn("> JOIN", 14, 38.0)
+	_join_btn.custom_minimum_size = Vector2(104, 38)
 	_join_btn.add_theme_stylebox_override("normal", CicTheme.make_tutorial_button_style(_pal, "normal"))
 	_join_btn.add_theme_stylebox_override("hover", CicTheme.make_tutorial_button_style(_pal, "hover"))
 	_join_btn.add_theme_stylebox_override("pressed", CicTheme.make_tutorial_button_style(_pal, "pressed"))
@@ -180,17 +188,37 @@ func _build_ui() -> void:
 	conn_row.add_child(_join_btn)
 
 	_disc_btn = _btn("DISCONNECT", 12, 38.0)
-	_disc_btn.custom_minimum_size = Vector2(114, 38)
+	_disc_btn.custom_minimum_size = Vector2(108, 38)
 	_disc_btn.pressed.connect(func():
 		_sfx.play("ui_toggle")
 		Net.disconnect_net()
 		_refresh_ui())
 	conn_row.add_child(_disc_btn)
 
-	_status_lbl = _lbl("OFFLINE — Host a local server or join an IP:Port", 13, _pal["accent_hi"])
+	_copy_btn = _btn("COPY INVITE", 12, 38.0)
+	_copy_btn.custom_minimum_size = Vector2(118, 38)
+	_copy_btn.visible = false
+	_copy_btn.pressed.connect(_on_copy_invite)
+	conn_row.add_child(_copy_btn)
+
+	var relay_row := HBoxContainer.new()
+	relay_row.add_theme_constant_override("separation", 10)
+	top_v.add_child(relay_row)
+
+	relay_row.add_child(_lbl("RELAY" if is_web else "RELAY (OPTIONAL)", 11, _pal["text_dim"]))
+	_relay_edit = LineEdit.new()
+	_relay_edit.text = Net.default_relay_url()
+	_relay_edit.placeholder_text = "ws://127.0.0.1:24682 or wss://your-host/relay"
+	_relay_edit.custom_minimum_size = Vector2(320, 30)
+	_relay_edit.add_theme_font_size_override("font_size", 12)
+	relay_row.add_child(_relay_edit)
+
+	_status_lbl = _lbl(
+		"OFFLINE — Host a relay room or join a room code / ws(s):// server" if is_web else "OFFLINE — Host UDP+WS server or join IP:Port / ws:// / room code",
+		13, _pal["accent_hi"])
 	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	conn_row.add_child(_status_lbl)
+	relay_row.add_child(_status_lbl)
 
 	# --- Match Configuration Panel ---
 	_cfg_panel = PanelContainer.new()
@@ -352,7 +380,7 @@ func _build_ui() -> void:
 	act_v.custom_minimum_size = Vector2(310, 0)
 	bot_row.add_child(act_v)
 
-	_ready_btn = _btn("✓  MARK READY", 15, 48.0)
+	_ready_btn = _btn("[ ]  MARK READY", 15, 48.0)
 	_ready_btn.toggle_mode = true
 	_ready_btn.add_theme_stylebox_override("normal", CicTheme.make_tutorial_button_style(_pal, "normal"))
 	_ready_btn.add_theme_stylebox_override("hover", CicTheme.make_tutorial_button_style(_pal, "hover"))
@@ -362,7 +390,7 @@ func _build_ui() -> void:
 		Net.request_set_ready(_ready_btn.button_pressed))
 	act_v.add_child(_ready_btn)
 
-	_launch_btn = _btn("▸  LAUNCH MULTIPLAYER MATCH", 17, 64.0)
+	_launch_btn = _btn(">  LAUNCH MULTIPLAYER MATCH", 17, 64.0)
 	_launch_btn.add_theme_stylebox_override("normal", CicTheme.make_accent_button_style(_pal, "normal"))
 	_launch_btn.add_theme_stylebox_override("hover", CicTheme.make_accent_button_style(_pal, "hover"))
 	_launch_btn.add_theme_stylebox_override("pressed", CicTheme.make_accent_button_style(_pal, "pressed"))
@@ -412,6 +440,8 @@ func _make_team_column(parent: Control, title: String, fpal: Dictionary, team_id
 # --- Actions & Live UI Refresh -----------------------------------------------
 
 func _local_lan_ip() -> String:
+	if OS.has_feature("web"):
+		return ""
 	for addr in IP.get_local_addresses():
 		var s := String(addr)
 		if s.contains(".") and not s.begins_with("127.") and not s.begins_with("169.254."):
@@ -426,34 +456,78 @@ func _parse_port(txt: String) -> int:
 	return clampi(int(clean), 1024, 65535)
 
 
+func _save_relay_pref(rurl: String) -> void:
+	if rurl != Settings.relay_url:
+		Settings.relay_url = rurl
+		Settings.save()
+
+
+func _invite_text() -> String:
+	if Net.relay_join_url != "":
+		if OS.has_feature("web"):
+			var page_url := str(JavaScriptBridge.eval("window.top ? (window.top.location.origin + window.top.location.pathname) : (window.location.origin + window.location.pathname)", true)).strip_edges()
+			if page_url != "" and page_url != "null" and not page_url.begins_with("file:"):
+				return "%s?connect=%s" % [page_url, Net.relay_join_url.uri_encode()]
+		return Net.relay_join_url
+	if not OS.has_feature("web"):
+		return "%s:%d" % [_local_lan_ip(), Net.host_port]
+	return ""
+
+
+func _on_copy_invite() -> void:
+	var txt := _invite_text()
+	if txt == "":
+		return
+	DisplayServer.clipboard_set(txt)
+	_sfx.play("ui_toggle")
+	_copy_btn.text = "COPIED!"
+	get_tree().create_timer(1.6).timeout.connect(func():
+		if is_instance_valid(_copy_btn):
+			_copy_btn.text = "COPY INVITE")
+
+
 func _on_host_pressed() -> void:
 	_sfx.play("ui_lock")
-	var port := _parse_port(_port_edit.text)
-	_port_edit.text = str(port)
-	var err := Net.host_server(port, _name_edit.text, false)
+	var port := _parse_port(_port_edit.text) if _port_edit != null else MpConfig.DEFAULT_PORT
+	if _port_edit != null:
+		_port_edit.text = str(port)
+	var rurl := _relay_edit.text.strip_edges().trim_suffix("/") if _relay_edit != null else ""
+	if rurl != "":
+		_save_relay_pref(rurl)
+	var err := Net.host_server(port, _name_edit.text, false, rurl)
 	if err != OK:
-		_status_lbl.text = "ERROR hosting on :%d (%s)" % [port, error_string(err)]
+		_status_lbl.text = "ERROR hosting (%s)" % error_string(err)
+	elif OS.has_feature("web"):
+		Net._append_chat_server("SYSTEM", -1, "Opening relay room at %s..." % rurl)
 	else:
 		var lan_ip := _local_lan_ip()
-		Net._append_chat_server("SYSTEM", -1, "Hosting on UDP :%d — Friends on LAN join %s:%d (or public IP with UDP %d forwarded)" % [port, lan_ip, port, port])
+		Net._append_chat_server("SYSTEM", -1, "Hosting UDP :%d (Desktop) + WS :%d (Browser: ws://%s:%d)" % [port, Net.ws_port, lan_ip, Net.ws_port])
 	_refresh_ui()
 
 
 func _on_join_pressed() -> void:
 	_sfx.play("ui_lock")
-	var port := _parse_port(_port_edit.text)
-	var ip := _ip_edit.text.strip_edges()
-	if ip.is_empty():
-		ip = "127.0.0.1"
-		_ip_edit.text = ip
-	if ip.contains(":"):
-		var parts := ip.split(":")
-		ip = parts[0].strip_edges()
-		if ip.is_empty():
-			ip = "127.0.0.1"
+	var port := _parse_port(_port_edit.text) if _port_edit != null else (MpConfig.DEFAULT_PORT + 1)
+	var raw := _ip_edit.text.strip_edges()
+	var rurl := _relay_edit.text.strip_edges().trim_suffix("/") if _relay_edit != null else ""
+	if rurl != "":
+		_save_relay_pref(rurl)
+	if raw.is_empty():
+		if OS.has_feature("web"):
+			_status_lbl.text = "Enter a room code or ws(s):// server URL"
+			return
+		raw = "127.0.0.1"
+		_ip_edit.text = raw
+	var is_url := raw.begins_with("ws://") or raw.begins_with("wss://")
+	if not is_url and raw.contains(":"):
+		var parts := raw.split(":")
+		raw = parts[0].strip_edges()
+		if raw.is_empty():
+			raw = "127.0.0.1"
 		port = _parse_port(parts[1])
-		_port_edit.text = str(port)
-	var err := Net.join_server(ip, port, _name_edit.text)
+		if _port_edit != null:
+			_port_edit.text = str(port)
+	var err := Net.join_server(raw, port, _name_edit.text, rurl)
 	if err != OK:
 		_status_lbl.text = "ERROR connecting (%s)" % error_string(err)
 	_refresh_ui()
@@ -492,12 +566,18 @@ func _refresh_ui() -> void:
 	_disc_btn.disabled = not online
 	_name_edit.editable = not online
 	_ip_edit.editable = not online
-	_port_edit.editable = not online
+	if _port_edit != null:
+		_port_edit.editable = not online
+	if _relay_edit != null:
+		_relay_edit.editable = not online
+	if _copy_btn != null:
+		_copy_btn.visible = is_host and _invite_text() != ""
 
 	if Net.is_server():
-		_status_lbl.text = "HOSTING %s:%d  ·  %d PLAYER(S)" % [_local_lan_ip(), Net.host_port, Net.players.size()]
+		_status_lbl.text = "HOSTING %s  ·  %d PLAYER(S)" % [Net.transport_summary(), Net.players.size()]
 	elif Net.is_client():
-		_status_lbl.text = "CONNECTED (%s:%d)  ·  PING %d ms" % [Net.host_address, Net.host_port, Net.ping_ms]
+		var dest := Net.host_address if (Net.host_address.begins_with("ws://") or Net.host_address.begins_with("wss://")) else ("%s:%d" % [Net.host_address, Net.host_port])
+		_status_lbl.text = "CONNECTED (%s)  ·  PING %d ms" % [dest, Net.ping_ms]
 
 	var cfg: Dictionary = Net.lobby_cfg
 	var is_fleet: bool = int(cfg.get("mode", MpConfig.Mode.FLEET_BATTLE)) == MpConfig.Mode.FLEET_BATTLE
@@ -531,7 +611,7 @@ func _refresh_ui() -> void:
 	if not me.is_empty():
 		var rdy := bool(me.get("ready", false))
 		_ready_btn.set_pressed_no_signal(rdy)
-		_ready_btn.text = "✓  READY (CLICK TO CANCEL)" if rdy else "○  MARK READY"
+		_ready_btn.text = "[OK]  READY (CLICK TO CANCEL)" if rdy else "[ ]  MARK READY"
 	_launch_btn.visible = is_host or not online
 	_launch_btn.disabled = not is_host
 
@@ -571,7 +651,7 @@ func _rebuild_fleet_squadrons() -> void:
 			var arr: Array = sq_map[sq]
 			if arr.is_empty():
 				continue
-			var sq_hdr := _lbl("▸  %s  (%d SHIPS)" % [String(arr[0].squadron_name), arr.size()], 12, fpal["accent_hi"])
+			var sq_hdr := _lbl(">  %s  (%d SHIPS)" % [String(arr[0].squadron_name), arr.size()], 12, fpal["accent_hi"])
 			target_list.add_child(sq_hdr)
 			for sl in arr:
 				var sid: int = int(sl.slot_id)
@@ -579,7 +659,7 @@ func _rebuild_fleet_squadrons() -> void:
 				var is_mine := owner == Net.local_peer_id and Net.is_multiplayer()
 				var owner_tag := "AI CONTROLLED"
 				if is_mine:
-					owner_tag = "★ YOUR COMMAND"
+					owner_tag = "* YOUR COMMAND"
 				elif owner > 0:
 					owner_tag = "PILOT: %s" % String(Net.players.get(owner, {}).get("name", "Peer %d" % owner))
 				var b := _btn("%s  (%s)   —   %s" % [String(sl.ship_name).to_upper(), String(sl.class_name), owner_tag], 12, 34.0)

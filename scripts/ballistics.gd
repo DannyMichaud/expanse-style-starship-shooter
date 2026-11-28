@@ -84,3 +84,122 @@ static func clamp_to_cone(v: Vector3, axis: Vector3, cos_limit: float) -> Vector
 	if perp.length_squared() < 1e-8:
 		perp = axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT)
 	return (perp.normalized() * sqrt(maxf(0.0, 1.0 - cos_limit * cos_limit)) + axis * cos_limit).normalized()
+
+
+## Sweeps local-space segment la -> lb against `boxes` (union `bounds`) and
+## returns the first hit: {"point", "dir", "normal", "frac" (0..1 along the
+## segment), "box", "box_i"}; {} on a miss.
+static func sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: AABB) -> Dictionary:
+	var seg := lb - la
+	var seg_len2 := seg.length_squared()
+	if seg_len2 < 1e-12:
+		return {}
+	var seg_len := sqrt(seg_len2)
+	var inv_len := 1.0 / seg_len
+	var dir := seg * inv_len
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
+	var ox := la.x
+	var oy := la.y
+	var oz := la.z
+	# Union bounds slab reject.
+	var umin := 0.0
+	var umax := seg_len
+	var hb_min := bounds.position
+	var hb_max := bounds.end
+	if not has_x:
+		if ox < hb_min.x or ox > hb_max.x: return {}
+	else:
+		var t1 := (hb_min.x - ox) * inv_x
+		var t2 := (hb_max.x - ox) * inv_x
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
+	if not has_y:
+		if oy < hb_min.y or oy > hb_max.y: return {}
+	else:
+		var t1 := (hb_min.y - oy) * inv_y
+		var t2 := (hb_max.y - oy) * inv_y
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
+	if not has_z:
+		if oz < hb_min.z or oz > hb_max.z: return {}
+	else:
+		var t1 := (hb_min.z - oz) * inv_z
+		var t2 := (hb_max.z - oz) * inv_z
+		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+		if t1 > umin: umin = t1
+		if t2 < umax: umax = t2
+		if umin > umax: return {}
+	var best_t := INF
+	var best_i := -1
+	for i in boxes.size():
+		var b := boxes[i]
+		var lo := b.position
+		var hi := b.end
+		var bt0 := 0.0
+		var bt1 := minf(seg_len, best_t)
+		if not has_x:
+			if ox < lo.x or ox > hi.x: continue
+		else:
+			var t1 := (lo.x - ox) * inv_x
+			var t2 := (hi.x - ox) * inv_x
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_y:
+			if oy < lo.y or oy > hi.y: continue
+		else:
+			var t1 := (lo.y - oy) * inv_y
+			var t2 := (hi.y - oy) * inv_y
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		if not has_z:
+			if oz < lo.z or oz > hi.z: continue
+		else:
+			var t1 := (lo.z - oz) * inv_z
+			var t2 := (hi.z - oz) * inv_z
+			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
+			if t1 > bt0: bt0 = t1
+			if t2 < bt1: bt1 = t2
+			if bt0 > bt1: continue
+		best_t = bt0
+		best_i = i
+	if best_i < 0:
+		return {}
+	var best_b := boxes[best_i]
+	var point := la + dir * best_t
+	return {"point": point, "dir": dir, "normal": aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
+
+
+## Outward normal of the face of `b` nearest `p` (first in -x,+x,-y,+y,-z,+z on ties).
+static func aabb_normal(p: Vector3, b: AABB) -> Vector3:
+	var lo := p - b.position
+	var hi := b.end - p
+	var best := absf(lo.x)
+	var n := Vector3.LEFT
+	if absf(hi.x) < best:
+		best = absf(hi.x)
+		n = Vector3.RIGHT
+	if absf(lo.y) < best:
+		best = absf(lo.y)
+		n = Vector3.DOWN
+	if absf(hi.y) < best:
+		best = absf(hi.y)
+		n = Vector3.UP
+	if absf(lo.z) < best:
+		best = absf(lo.z)
+		n = Vector3.FORWARD
+	if absf(hi.z) < best:
+		n = Vector3.BACK
+	return n

@@ -15,6 +15,7 @@ const ARM := 2.5
 const PROX := 14.0
 const BLAST_R := 32.0
 const BLAST_DMG := 950.0
+const MASS_T := 0.4            # what it hands wreckage it slams into
 const LIFETIME := 150.0
 const MAX_CLOSING := 4500.0      # guidance stops accelerating along the LOS past this
 const JINK_RANGE := 9000.0       # terminal evasive maneuvering against PDC fire
@@ -322,6 +323,8 @@ func _reacquire(pos: Vector3) -> Ship:
 
 
 func _check_hits(pos: Vector3, dt: float) -> void:
+	if _check_wreck_hits(pos):
+		return
 	# Candidates from the tick-start index: widen its radius by how far ships
 	# (and this torpedo) can have moved since, and by the largest reach below.
 	var index: ShipIndex = battle.index
@@ -357,6 +360,28 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 				_detonate(o, pr[1])
 				return
 	_hit_cands.clear()
+
+
+## Torn-off wreckage in its path stops it (either fleet's): it detonates
+## against the piece. Returns true if it did.
+func _check_wreck_hits(pos: Vector3) -> bool:
+	var seg_len := (pos - prev_position).length()
+	for fr: ShipFragment in battle.effects.wreck_near(pos):
+		if not fr.alive:
+			continue
+		var reach := fr.radius + seg_len + (fr.position - fr.prev_position).length()
+		if fr.position.distance_squared_to(pos) > reach * reach:
+			continue
+		var h := fr.hit_test(prev_position, pos)
+		if h.is_empty():
+			continue
+		var wp: Vector3 = fr.position + fr.basis * (h.point as Vector3)
+		fr.impulse((velocity - fr.velocity) * MASS_T, wp)
+		battle.effects.warhead(wp)
+		battle.effects.debris(wp, fr.velocity, 10, 1.2, fr.livery)
+		kill(true)
+		return true
+	return false
 
 
 func _detonate(o: Ship, local_point: Vector3) -> void:

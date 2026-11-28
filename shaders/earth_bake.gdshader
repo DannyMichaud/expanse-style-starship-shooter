@@ -6,5 +6,10 @@ render_mode blend_disabled;
 #include "res://shaders/space_sky.gdshaderinc"
 
 void fragment() {
-	COLOR = rgbm_encode(earth_color(earth_map_dir(UV)));
+	vec2 q = UV * 2.0 - 1.0;
+	if (dot(q, q) > 1.12) {
+		COLOR = vec4(0.0, 0.0, 0.0, 1.0 / 255.0);
+	} else {
+		COLOR = rgbm_encode(earth_color(earth_map_dir(UV)));
+	}
 }

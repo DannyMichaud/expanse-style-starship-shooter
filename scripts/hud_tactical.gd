@@ -215,8 +215,8 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 					var sshort: String = str(HudDock.SUBSYS_SHORT.get(sub_id, sub_id.to_upper()))
 					hud._txt_sh(Vector2(sp.x + sr + 4.0, sp.y + 3.5), sshort, 9, scol)
 
-	# 4b. Manual PDC lead diamond.
-	if pl.pdc_mode == Ship.PdcMode.MANUAL and pl == battle.player and not battle.player_autopilot:
+	# 4b. Manual PDC lead diamond (in MANUAL mode or holding Z manual strafe).
+	if (pl.pdc_mode == Ship.PdcMode.MANUAL or pl.pdc_manual_override) and pl == battle.player and not battle.player_autopilot:
 		var pdc_lp := ctl.pdc_lead_point()
 		if pdc_lp != Vector3.INF:
 			var pp: Variant = hud._proj(cam, pdc_lp)
@@ -802,6 +802,10 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 					var mk: float = float(fc_st.get("rail_max_km", rg.max_range * 0.001))
 					cue_txt = "OUT OF RANGE (%.1f / %.0f km)" % [dk, mk]
 					cue_col = Color(0.96, 0.68, 0.28, 0.98)
+				elif ru.begins_with("CREW"):
+					cue_txt = "WEAPONS · BRIDGE CREW DOWN"
+					cue_col = Color(1.0, 0.28, 0.22, 0.98)
+					is_dyn = false
 				elif ru.begins_with("OFFLINE"):
 					cue_txt = "RAILGUN OFFLINE"
 					cue_col = Color(1.0, 0.28, 0.22, 0.98)
@@ -839,12 +843,38 @@ func _draw_reticle_sub_pills(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship,
 			_draw_sub_pill(hud, ci, p.x, sub_y, cue_txt, cue_col, is_dyn)
 			sub_y += 23.0
 
-	# 3. Manual PDC arc indicator pill.
-	if pl.pdc_mode == Ship.PdcMode.MANUAL:
+	# 3. Manual PDC arc indicator pill (explicit MANUAL mode or Z-hold strafe override).
+	if pl.pdc_mode == Ship.PdcMode.MANUAL or pl.pdc_manual_override:
 		var n_ok := pl.functional_pdc_count()
-		var col := Color(0.32, 0.96, 1.0, 0.96) if pl.pdc_manual_arcs > 0 else Color(0.98, 0.56, 0.28, 0.95)
-		var mtxt := "PDC MAN · %d/%d ARCS%s" % [pl.pdc_manual_arcs, n_ok, " · FIRE" if pl.pdc_manual_fire else ""]
+		var tot_ammo := 0
+		var mod_ok := 0
+		for p_m in pl.pdcs:
+			tot_ammo += p_m.ammo
+			if p_m.module.functional():
+				mod_ok += 1
+		var col := Color(0.32, 0.96, 1.0, 0.96)
+		var mtxt := ""
+		if mod_ok <= 0:
+			col = Color(1.0, 0.28, 0.22, 0.96)
+			mtxt = "PDC · ALL MOUNTS DESTROYED"
+		elif tot_ammo <= 0:
+			col = Color(1.0, 0.56, 0.24, 0.96)
+			mtxt = "PDC · AMMO EMPTY"
+		elif pl.pdc_manual_fire and pl.pdc_manual_arcs == 0:
+			col = Color(0.98, 0.56, 0.28, 0.96)
+			mtxt = "PDC · 0/%d IN ARC (ROLL/TURN)" % n_ok
+		elif pl.pdc_manual_override:
+			col = Color(0.32, 0.96, 1.0, 0.98) if pl.pdc_manual_arcs > 0 else Color(0.98, 0.56, 0.28, 0.95)
+			mtxt = "PDC STRAFE · %d/%d ARCS · FIRE" % [pl.pdc_manual_arcs, n_ok]
+		else:
+			col = Color(0.32, 0.96, 1.0, 0.96) if pl.pdc_manual_arcs > 0 else Color(0.98, 0.56, 0.28, 0.95)
+			mtxt = "PDC MAN · %d/%d ARCS%s" % [pl.pdc_manual_arcs, n_ok, " · FIRE" if pl.pdc_manual_fire else ""]
 		_draw_sub_pill(hud, ci, p.x, sub_y, mtxt, col, true)
+		sub_y += 23.0
+
+	# 4. Emergency helm-slaved weapons indicator when tactical & captain are down.
+	if pl.is_helm_slaved_weapons():
+		_draw_sub_pill(hud, ci, p.x, sub_y, "WEAPONS SLAVED TO HELM (TACTICAL DOWN)", Color(0.98, 0.72, 0.24, 0.95), false)
 
 
 func _draw_sub_pill(hud: Control, ci: CanvasItem, cx: float, y: float, text: String, col: Color, dynamic: bool) -> void:

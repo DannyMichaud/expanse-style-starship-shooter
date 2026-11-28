@@ -17,7 +17,11 @@ func _ready() -> void:
 	_slider("Mouse sensitivity", 0.25, 3.0, 0.05, func(): return Settings.mouse_sens,
 		func(v): Settings.mouse_sens = v, func(v): return "%.2f×" % v)
 	_toggle("Invert mouse Y", func(): return Settings.invert_y, func(on): Settings.invert_y = on)
-	_toggle("Fullscreen (F11)", func(): return Settings.fullscreen, func(on): Settings.fullscreen = on)
+	_toggle("Fullscreen" if OS.has_feature("web") else "Fullscreen (F11)", func():
+		if OS.has_feature("web"):
+			var m := DisplayServer.window_get_mode()
+			Settings.fullscreen = (m == DisplayServer.WINDOW_MODE_FULLSCREEN or m == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+		return Settings.fullscreen, func(on): Settings.fullscreen = on)
 	# F11 toggles fullscreen behind the panel's back.
 	visibility_changed.connect(_refresh)
 

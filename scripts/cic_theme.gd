@@ -7,6 +7,7 @@ extends RefCounted
 ## double-bezel naval framing, deep naval slate glass).
 
 static var _palettes: Dictionary = {}
+static var _themes: Dictionary = {}
 
 # Reusable scratch buffers for zero-allocation immediate-mode CanvasItem drawing.
 static var _poly8 := PackedVector2Array()
@@ -330,6 +331,8 @@ static func make_tag_style(pal: Dictionary, tint: Color) -> StyleBoxFlat:
 
 static func make_ui_theme(faction: String) -> Theme:
 	var key: String = normalize_faction(faction)
+	if _themes.has(key):
+		return _themes[key] as Theme
 	var pal: Dictionary = palette_for(key)
 	var accent: Color = pal["accent"]
 	var accent_hi: Color = pal["accent_hi"]
@@ -420,6 +423,7 @@ static func make_ui_theme(faction: String) -> Theme:
 		t.set_stylebox("grabber_highlight", sb_cls, sc_grab_hi)
 		t.set_stylebox("grabber_pressed", sb_cls, sc_grab_hi)
 
+	_themes[key] = t
 	return t
 
 

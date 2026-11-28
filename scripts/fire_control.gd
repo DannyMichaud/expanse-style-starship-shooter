@@ -114,6 +114,7 @@ func _init() -> void:
 		"pdc_ammo": 0,
 		"pdc_manual_arcs": 0,
 		"pdc_manual_fire": false,
+		"pdc_manual_override": false,
 		"pdc_manual_snap": false,
 		"pdc_net_linked": false,
 		"pdc_net_cmd": "",
@@ -123,6 +124,7 @@ func _init() -> void:
 		"subsys_label": "AUTO",
 		"subsys_active": false,
 		"sensors_degraded": false,
+		"helm_slaved": false,
 		# Target summary
 		"has_target": false,
 		"target_dist_km": 0.0,
@@ -174,7 +176,7 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 	if InputMap.has_action("fire_railgun") and ev.is_action_pressed("fire_railgun"):
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or (ctl != null and ctl.test_mode):
 			_trigger_buffer = TRIGGER_BUFFER_SEC
-			var manual_pdc_active: bool = ship != null and ship.pdc_mode == Ship.PdcMode.MANUAL and ship.pdc_manual_arcs > 0
+			var manual_pdc_active: bool = ship != null and (ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override) and ship.pdc_manual_arcs > 0
 			if not manual_pdc_active and bool(status["rail_blocked"]) and str(status["rail_status"]) != "ARMED · SLEWING":
 				var now_t: float = float(battle.time)
 				if now_t - _last_warn_sfx_t >= 0.45:
@@ -198,18 +200,28 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 		cycle_salvo_size(ship, hud)
 		return true
 	if InputMap.has_action("launch_torpedo") and ev.is_action_pressed("launch_torpedo"):
+		_ensure_torpedo_target(ctl, ship, battle, hud)
 		if Net.is_client():
-			if battle.sfx != null:
-				battle.sfx.play("ui_lock", -3.0, 1.08)
-			Net.send_action_to_server("launch_torpedo")
+			if not _torpedo_ready(ship, hud):
+				_play_ui_sfx(ship, "ui_warn", false, -2.0)
+			else:
+				if battle.sfx != null:
+					battle.sfx.play("ui_lock", -3.0, 1.08)
+				var tid := ship.target.net_id if (ship.target != null and is_instance_valid(ship.target)) else 0
+				Net.send_action_to_server("launch_torpedo", tid)
 		else:
 			launch_single(ship, hud)
 		return true
 	if InputMap.has_action("torpedo_salvo") and ev.is_action_pressed("torpedo_salvo"):
+		_ensure_torpedo_target(ctl, ship, battle, hud)
 		if Net.is_client():
-			if battle.sfx != null:
-				battle.sfx.play("ui_lock", -2.0, 0.94)
-			Net.send_action_to_server("torpedo_salvo")
+			if not _torpedo_ready(ship, hud):
+				_play_ui_sfx(ship, "ui_warn", false, -2.0)
+			else:
+				if battle.sfx != null:
+					battle.sfx.play("ui_lock", -2.0, 0.94)
+				var tid := ship.target.net_id if (ship.target != null and is_instance_valid(ship.target)) else 0
+				Net.send_action_to_server("torpedo_salvo", tid)
 		else:
 			launch_salvo(ship, hud)
 		return true
@@ -378,10 +390,14 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 		var ptol: float = RAIL_TOL_TURRET if primary.kind == "turret" else RAIL_TOL_KEEL
 		rail_aligned = primary_err < ptol
 		rail_align_deg = primary_err * RAD_TO_DEG
-		var gunner_ok: bool = ship.station_factor("gunner") > 0.0
-		if not primary.operational() or not gunner_ok:
+		var gunner_ok: bool = ship.weapons_station_factor() > 0.0
+		if not primary.operational():
 			rail_status_str = "OFFLINE"
 			rail_block_str = "OFFLINE"
+			rail_blocked = true
+		elif not gunner_ok:
+			rail_status_str = "CREW DOWN"
+			rail_block_str = "CREW DOWN"
 			rail_blocked = true
 		elif primary_slew_locked and (not rail_aligned or primary.charge >= 1.0):
 			rail_status_str = "THRUST LOCK"
@@ -423,11 +439,23 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 			_play_ui_sfx(ship, "ui_lock", false, -4.0)
 	_was_locked = now_locked
 
-	# 2. Manual PDC aiming/firing when in Manual mode.
+	# 2. Manual PDC aiming/firing: always active in MANUAL mode, or instant
+	#    override whenever the player holds Z (fire_pdc) in ANY PDC mode.
 	if not autopilot:
-		if ship.pdc_mode == Ship.PdcMode.MANUAL:
-			update_manual_pdc(ctl, ship, battle, mouse_ok)
-		else:
+		var fire_pdc_held: bool = InputMap.has_action("fire_pdc") and Input.is_action_pressed("fire_pdc")
+		ship.pdc_manual_override = fire_pdc_held and ship.pdc_mode != Ship.PdcMode.MANUAL
+		if not Net.is_client():
+			if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override:
+				update_manual_pdc(ctl, ship, battle, mouse_ok)
+			else:
+				ship.pdc_manual_fire = false
+				ship.pdc_manual_snap = false
+				ship.pdc_manual_torp = null
+				ship.pdc_manual_ship = null
+				ship.pdc_manual_arcs = 0
+	else:
+		ship.pdc_manual_override = false
+		if not Net.is_client():
 			ship.pdc_manual_fire = false
 
 	# 3. Torpedo fire-control & tube telemetry.
@@ -448,8 +476,12 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	var torp_eta: float = estimate_torpedo_eta(tgt_dist, closing) if has_tgt else -1.0
 	var torp_in_range: bool = has_tgt and tgt_dist < TORP_MAX_RANGE
 	var torp_status_str: String = "READY"
-	if tubes_total <= 0 or (ship.station_factor("gunner") <= 0.0 and ship.station_factor("captain") <= 0.0) or not _has_functional_magazine(ship):
-		torp_status_str = "OFFLINE"
+	if tubes_total <= 0:
+		torp_status_str = "NO TUBES"
+	elif ship.weapons_station_factor() <= 0.0:
+		torp_status_str = "CREW DOWN"
+	elif not _has_functional_magazine(ship):
+		torp_status_str = "MAG OUT"
 	elif ship.torpedoes_left <= 0:
 		torp_status_str = "EMPTY"
 	elif not has_tgt:
@@ -522,6 +554,7 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	status["pdc_ammo"] = pdc_ammo
 	status["pdc_manual_arcs"] = ship.pdc_manual_arcs
 	status["pdc_manual_fire"] = ship.pdc_manual_fire
+	status["pdc_manual_override"] = ship.pdc_manual_override
 	status["pdc_manual_snap"] = ship.pdc_manual_snap
 	status["pdc_net_linked"] = net_linked
 	status["pdc_net_cmd"] = net_cmd
@@ -531,6 +564,7 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	status["subsys_label"] = ship.target_aim_label if (sub_id == "custom" and not ship.target_aim_label.is_empty()) else SUBSYSTEM_LABELS.get(sub_id, "AUTO")
 	status["subsys_active"] = sub_id != "auto" and ((is_optical_area and sq > 0.05) or (not degraded and (sub_mod != null or sub_id == "joints")))
 	status["sensors_degraded"] = degraded
+	status["helm_slaved"] = ship.is_helm_slaved_weapons()
 
 	status["has_target"] = has_tgt
 	status["target_dist_km"] = tgt_dist * 0.001
@@ -631,24 +665,60 @@ func update_manual_pdc(ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 			if tt >= 0.0 and ship.pdc_manual_snap:
 				ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, best_t.accel_vec, tt)
 	else:
-		# 2. Locked enemy ship (honoring subsystem priority).
+		# 2. Enemy ship under crosshair (locked target first, then any close hostile).
+		#    Snap if crosshair is close to EITHER the PDC lead pip OR the ship's hull
+		#    center from the chase camera (fixes close-range 3rd-person parallax misses).
+		var ship_max_r2: float = (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35)
+		var cand: Ship = null
+		var cand_ap: Vector3 = Vector3.ZERO
 		var tgt: Ship = ship.target
-		if tgt != null and not tgt.is_out() and tgt.faction_id != fid:
+		if tgt != null and not tgt.is_out() and tgt.faction_id != fid and not tgt.hidden:
 			var ap: Vector3 = target_aim_point(ship, tgt)
 			var d2: float = spos.distance_squared_to(ap)
-			if d2 < (PDC.RANGE_SHIP * 1.2) * (PDC.RANGE_SHIP * 1.2):
+			if d2 < ship_max_r2:
 				var lead: Vector3 = Ballistics.lead_dir(spos, svel, ap, tgt.velocity, tgt.accel, PDC.MUZZLE)
-				if lead != Vector3.ZERO and aim.angle_to(lead) < 0.07:
-					ship.pdc_manual_ship = tgt
-					ship.pdc_manual_snap = true
-					var rp: Vector3 = ap - spos
-					var rv: Vector3 = tgt.velocity - svel
-					var tt: float = Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
-					if tt >= 0.0:
-						ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, tgt.accel, tt)
+				var rel_c: Vector3 = ap - cam_p
+				var a_hull: float = aim.angle_to(rel_c.normalized()) if rel_c.length_squared() > 1.0 else PI
+				var a_lead: float = aim.angle_to(lead) if lead != Vector3.ZERO else PI
+				if a_lead < 0.11 or a_hull < 0.09:
+					cand = tgt
+					cand_ap = ap
+				elif a_hull < 0.35:
+					# Converge free-fire rays at the locked target's range plane.
+					ship.pdc_manual_point = cam_p + aim * clampf(sqrt(d2), 200.0, 4000.0)
+		if cand == null and battle != null:
+			var best_ship_ang: float = 0.11
+			for s in battle.ships:
+				var e: Ship = s
+				if e == ship or e.faction_id == fid or e.gone():
+					continue
+				var ap: Vector3 = e.aim_point()
+				if spos.distance_squared_to(ap) >= ship_max_r2:
+					continue
+				var lead: Vector3 = Ballistics.lead_dir(spos, svel, ap, e.velocity, e.accel, PDC.MUZZLE)
+				var rel_c: Vector3 = ap - cam_p
+				var a_hull: float = aim.angle_to(rel_c.normalized()) if rel_c.length_squared() > 1.0 else PI
+				var a_lead: float = aim.angle_to(lead) if lead != Vector3.ZERO else PI
+				var ang: float = minf(a_lead, a_hull)
+				if ang < best_ship_ang:
+					best_ship_ang = ang
+					cand = e
+					cand_ap = ap
+		if cand != null:
+			ship.pdc_manual_ship = cand
+			ship.pdc_manual_snap = true
+			var rp: Vector3 = cand_ap - spos
+			var rv: Vector3 = cand.velocity - svel
+			var tt: float = Ballistics.intercept_time(rp, rv, cand.accel, PDC.MUZZLE)
+			if tt >= 0.0:
+				ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, cand.accel, tt)
+			else:
+				ship.pdc_manual_point = cand_ap
 	var fire_pdc: bool = InputMap.has_action("fire_pdc") and Input.is_action_pressed("fire_pdc")
 	var fire_rail: bool = InputMap.has_action("fire_railgun") and Input.is_action_pressed("fire_railgun")
-	ship.pdc_manual_fire = (fire_pdc or fire_rail) and mouse_ok
+	# Keyboard Z fires PDCs regardless of mouse pointer-lock state (critical on Web);
+	# LMB only doubles as PDC trigger when in explicit MANUAL mode with mouse captured.
+	ship.pdc_manual_fire = fire_pdc or (fire_rail and mouse_ok and ship.pdc_mode == Ship.PdcMode.MANUAL)
 
 
 func pdc_lead_point(ship: Ship) -> Vector3:
@@ -663,9 +733,9 @@ func pdc_lead_point(ship: Ship) -> Vector3:
 		var tt: float = Ballistics.intercept_time(rp, rv, tp.accel_vec, PDC.MUZZLE)
 		if tt >= 0.0:
 			return spos + Ballistics.aim_offset(rp, rv, tp.accel_vec, tt)
-	var tgt: Ship = ship.target
+	var tgt: Ship = ship.pdc_manual_ship if (ship.pdc_manual_ship != null and not ship.pdc_manual_ship.is_out()) else ship.target
 	if tgt != null and not tgt.is_out() and spos.distance_squared_to(tgt.position) < (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35):
-		var ap: Vector3 = target_aim_point(ship, tgt)
+		var ap: Vector3 = target_aim_point(ship, tgt) if tgt == ship.target else tgt.aim_point()
 		var rp: Vector3 = ap - spos
 		var rv: Vector3 = tgt.velocity - svel
 		var tt: float = Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
@@ -1119,20 +1189,45 @@ func _player_aim_dir(ctl: PlayerController, ship: Ship) -> Vector3:
 	return -ctl.aim_basis.z
 
 
+## If no live enemy is locked, auto-locks a hostile near the player's crosshair
+## so pressing Space/G while pointing straight at an enemy launches immediately.
+func _ensure_torpedo_target(ctl: PlayerController, ship: Ship, battle: Node, _hud: Hud) -> void:
+	if ship == null or ship.is_out() or battle == null:
+		return
+	if ship.target != null and not ship.target.is_out() and ship.target.faction_id != ship.faction_id:
+		return
+	var aim: Vector3 = -ctl.aim_basis.z if ctl != null else ship.forward()
+	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.position
+	var fid: int = ship.faction_id
+	var best: Ship = null
+	var best_a: float = 0.42   # ~24 deg forgiving auto-lock cone
+	for s in battle.ships:
+		var e: Ship = s
+		if e == ship or e.faction_id == fid or e.gone():
+			continue
+		var rel: Vector3 = e.position - cam_p
+		if rel.length_squared() < 1.0:
+			continue
+		var a: float = aim.angle_to(rel.normalized())
+		if a < best_a:
+			best_a = a
+			best = e
+	if best != null:
+		_clear_custom_pin(ship)
+		ship.target = best
+
+
 func _torpedo_ready(ship: Ship, hud: Hud) -> bool:
 	if ship == null or ship.is_out():
 		return false
 	if ship.target == null or ship.target.is_out():
 		if hud != null:
-			hud.flash("No target locked (T / Y / I / MMB)")
-		return false
-	if ship.torpedoes_left <= 0:
-		if hud != null:
-			hud.flash("Torpedo magazine empty")
+			hud.flash("No target locked — aim at an enemy or press T / Y / MMB")
 		return false
 	if not ship.can_launch_torpedo():
 		if hud != null:
-			hud.flash("Torpedoes unavailable — magazines or weapons station out")
+			var reason: String = ship.torpedo_block_reason()
+			hud.flash(reason if not reason.is_empty() else "Torpedoes unavailable")
 		return false
 	return true
 
@@ -1143,9 +1238,9 @@ func _play_ui_sfx(ship: Ship, kind: String, fallback_click: bool = false, db_off
 	var sfx: Sfx = ship.battle.sfx as Sfx
 	if sfx == null:
 		return
-	if Sfx._streams.has(kind):
+	if Sfx.has_kind(kind):
 		sfx.play(kind, db_off)
-	elif fallback_click and Sfx._streams.has("ui_click"):
+	elif fallback_click and Sfx.has_kind("ui_click"):
 		sfx.play("ui_click", db_off)
 
 
@@ -1225,6 +1320,7 @@ func _reset_status() -> void:
 	status["pdc_ammo"] = 0
 	status["pdc_manual_arcs"] = 0
 	status["pdc_manual_fire"] = false
+	status["pdc_manual_override"] = false
 	status["pdc_manual_snap"] = false
 	status["pdc_net_linked"] = false
 	status["pdc_net_cmd"] = ""
@@ -1233,6 +1329,7 @@ func _reset_status() -> void:
 	status["subsys_label"] = "AUTO"
 	status["subsys_active"] = false
 	status["sensors_degraded"] = false
+	status["helm_slaved"] = false
 	status["has_target"] = false
 	status["target_dist_km"] = 0.0
 	status["target_closing"] = 0.0

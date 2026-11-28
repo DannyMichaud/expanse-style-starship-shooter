@@ -7,6 +7,7 @@ shader_type sky;
 
 uniform sampler2D earth_map : filter_linear, repeat_disable;
 uniform bool earth_baked = false;
+uniform bool earth_force_baked = false;
 uniform float earth_map_size = 1.0;
 
 void sky() {
@@ -14,7 +15,7 @@ void sky() {
 	vec3 col;
 	if (earth_hit(d)) {
 		float pixel = max(length(dFdx(d)), length(dFdy(d)));
-		if (earth_baked && pixel > earth_map_texel(earth_map_size) * 0.75) {
+		if (earth_baked && (earth_force_baked || pixel > earth_map_texel(earth_map_size) * 0.75)) {
 			col = rgbm_decode(textureLod(earth_map, earth_map_uv(d), 0.0));
 		} else {
 			col = earth_color(d);

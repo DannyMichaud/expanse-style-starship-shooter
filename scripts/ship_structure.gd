@@ -22,9 +22,13 @@ const SURFACE_REACH := 2.0   # m around a joint that plating hits count
 ## (ShipModule: ~1% of its hp per s per crew), and never makes it whole.
 const REPAIR_RATE := 0.001   # of a joint's integrity braced per s, per repair crew
 const REPAIR_CAP := 0.5      # bracing restores a joint to at most this much of it
+## Once a joint is down to this much, the hull it would leave torn is built
+## ahead of time (ShipBuilder.prefetch_fracture), so it is ready if it goes.
+const PREFETCH_AT := 0.6
 
 
 class Joint:
+	var index: int           # in layout.joints
 	var a: int               # the two sections it holds together
 	var b: int
 	var region: AABB         # ship space: where the two hulls meet
@@ -32,6 +36,7 @@ class Joint:
 	var max_hp: float
 	var hp: float
 	var last_hit := -100.0
+	var prefetched := false
 
 	func frac() -> float:
 		return hp / max_hp
@@ -54,8 +59,10 @@ func _init(p_ship: Ship, p_layout: Dictionary) -> void:
 	ship = p_ship
 	layout = p_layout
 	attached = (1 << layout.sections.size()) - 1
-	for jd in layout.joints:
+	for ji in layout.joints.size():
+		var jd: Dictionary = layout.joints[ji]
 		var j := Joint.new()
+		j.index = ji
 		j.a = jd.a
 		j.b = jd.b
 		j.region = jd.region
@@ -120,6 +127,9 @@ func damage(j: Joint, amount: float, report: Array) -> void:
 		return
 	j.last_hit = ship.battle.time
 	j.hp = maxf(0.0, j.hp - amount)
+	if not j.prefetched and j.hp < j.max_hp * PREFETCH_AT:
+		j.prefetched = true
+		ShipBuilder.prefetch_fracture(ship.def, _split(j))
 	if j.hp <= 0.0:
 		_failed.append(j)
 		report.append("Structural failure")
@@ -133,17 +143,12 @@ func flush(violent := false) -> void:
 		return
 	var torn := _failed.duplicate()
 	_failed.clear()
-	var keep := _reach(layout.core)
+	var parts := _split()
+	var keep := parts[0]
 	var lost := attached & ~keep
 	if lost == 0:
 		return
-	# Each piece that came away together flies off on its own.
-	var groups: Array[int] = []
-	var rest := lost
-	while rest != 0:
-		var g := _reach(_lowest_bit(rest)) & lost
-		groups.append(g)
-		rest &= ~g
+	var groups: Array[int] = parts.slice(1)
 	attached = keep
 	var left: Array[Joint] = []
 	for j in joints:
@@ -165,14 +170,29 @@ func shatter() -> bool:
 	return true
 
 
-## Sections reachable from section `start` over intact joints (bitmask).
-func _reach(start: int) -> int:
+## How the ship comes apart over its failed joints (and `cut`, if given):
+## [sections left with the reactor's, then each piece that comes away
+## together and flies off on its own] as bitmasks.
+func _split(cut: Joint = null) -> Array[int]:
+	var keep := _reach(layout.core, cut)
+	var out: Array[int] = [keep]
+	var rest := attached & ~keep
+	while rest != 0:
+		var g := _reach(_lowest_bit(rest), cut) & rest
+		out.append(g)
+		rest &= ~g
+	return out
+
+
+## Sections reachable from section `start` over intact joints other than
+## `cut` (bitmask).
+func _reach(start: int, cut: Joint = null) -> int:
 	var mask := 1 << start
 	var grew := true
 	while grew:
 		grew = false
 		for j in joints:
-			if j.hp <= 0.0:
+			if j.hp <= 0.0 or j == cut:
 				continue
 			var ma := 1 << j.a
 			var mb := 1 << j.b

@@ -302,7 +302,7 @@ func toggle_demo_ai() -> void:
 		battle.hud.show_xray = false
 		battle.hud.show_help = false
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		action_status = "MANUAL CONTROL — [←/→] Lessons · [F2] Demo AI · [Esc] Menu"
+		action_status = "MANUAL CONTROL — [</>] Lessons · [F2] Demo AI · [Esc] Menu"
 		battle.hud.flash("YOU HAVE THE CONN — full manual control (F2 to resume Demo AI)")
 
 
@@ -843,9 +843,26 @@ func _tutorial_grace_heal(pl: Ship) -> void:
 	for m in pl.modules:
 		if m.hp < m.max_hp * 0.8:
 			m.hp = m.max_hp * 0.85
+	# Keep hull sealed & pressurized during guided lessons so stray hits don't
+	# cause permanent air-venting hiss or distract from early flight lessons.
+	if pl.crew_sys != null:
+		for si in pl.crew_sys.section_breaches.size():
+			if pl.crew_sys.section_breaches[si] > 0:
+				pl.crew_sys.section_breaches[si] = 0
+		for si in pl.crew_sys.section_pressure.size():
+			if pl.crew_sys.section_pressure[si] < 0.99:
+				pl.crew_sys.section_pressure[si] = 1.0
+	if battle != null and battle._ship_breach_until.has(pl):
+		battle._ship_breach_until.erase(pl)
+		battle._ship_breach_count.erase(pl)
 	for c in pl.crew:
 		if c.hp > 0.0 and c.hp < 70.0:
 			c.hp = 85.0
+		if c.suit_integrity < 1.0:
+			c.suit_integrity = 1.0
+		if chapter_idx < 4:
+			c.g_stress = minf(c.g_stress, 1.5)
+			c.unconscious = false
 	if pl.torpedoes_left < 4 and chapter_idx <= 8:
 		pl.torpedoes_left = pl.torpedoes_max
 	# Also keep our local command ship (Donnager) & primary enemy flagship intact
@@ -912,7 +929,7 @@ func draw_hud(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	var col_hov := mouse_vis and _btn_collapse.has_point(_hover_pos)
 	ci.draw_rect(_btn_collapse, Color(accent, 0.28 if col_hov else 0.10))
 	ci.draw_rect(_btn_collapse, Color(accent_hi if col_hov else border_col, 0.85), false, 1.0)
-	hud._txt(Vector2(_btn_collapse.position.x, _btn_collapse.position.y + 12.5), "−", 12, Color.WHITE if col_hov else dim_col, HORIZONTAL_ALIGNMENT_CENTER, _btn_collapse.size.x)
+	hud._txt(Vector2(_btn_collapse.position.x, _btn_collapse.position.y + 12.5), "-", 12, Color.WHITE if col_hov else dim_col, HORIZONTAL_ALIGNMENT_CENTER, _btn_collapse.size.x)
 
 	var x := r.position.x + 15.0
 	var inner_w := r.size.x - 30.0
@@ -1006,11 +1023,11 @@ func draw_hud(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	bx += w_next + bgap
 	_btn_mode = Rect2(bx, by, w_mode, bh)
 
-	_draw_card_btn(hud, ci, _btn_prev, "◂ PREV", pal, border_col, false, mouse_vis and _btn_prev.has_point(_hover_pos))
-	var pause_lbl := "▶ PLAY" if demo_paused else "❚❚ PAUSE"
+	_draw_card_btn(hud, ci, _btn_prev, "< PREV", pal, border_col, false, mouse_vis and _btn_prev.has_point(_hover_pos))
+	var pause_lbl := "> PLAY" if demo_paused else "|| PAUSE"
 	_draw_card_btn(hud, ci, _btn_pause, pause_lbl, pal, warn_col if demo_paused else border_col, demo_paused, mouse_vis and _btn_pause.has_point(_hover_pos))
-	_draw_card_btn(hud, ci, _btn_next, "NEXT ▸", pal, border_col, false, mouse_vis and _btn_next.has_point(_hover_pos))
-	var mode_lbl := "▶ TAKE CONTROL [F2]" if demo_ai_active else "◈ WATCH DEMO AI [F2]"
+	_draw_card_btn(hud, ci, _btn_next, "NEXT >", pal, border_col, false, mouse_vis and _btn_next.has_point(_hover_pos))
+	var mode_lbl := "> TAKE CONTROL [F2]" if demo_ai_active else "> WATCH DEMO AI [F2]"
 	var mode_col := good_col if demo_ai_active else cyan_col
 	_draw_card_btn(hud, ci, _btn_mode, mode_lbl, pal, mode_col, true, mouse_vis and _btn_mode.has_point(_hover_pos))
 

@@ -1,7 +1,8 @@
 extends Node
 ## Authoritative Multiplayer Network Manager (autoload "Net").
 ##
-## Owns ENetMultiplayerPeer connection lifecycle, lobby state, player roster,
+## Owns HybridMultiplayerPeer / ENetMultiplayerPeer connection lifecycle (UDP +
+## Direct WebSocket + WebSocket Relay cross-play), lobby state, player roster,
 ## squadron/ship slot claims, point-buy validation, ping/RTT tracking, optional
 ## latency/jitter/packet-loss simulation for local testing, and the permanent
 ## RPC bus to the active Battle's NetBattleSync (zero scene-transition RPC races).
@@ -11,11 +12,13 @@ signal connection_changed(connected: bool, reason: String)
 signal chat_received(sender: String, faction_id: int, text: String)
 signal match_starting
 signal returned_to_lobby
+signal relay_ready(room_code: String, join_url: String)
 
 enum Role { OFFLINE, SERVER, CLIENT }
 enum MatchPhase { LOBBY, IN_BATTLE, ROUND_OVER, MATCH_OVER }
 
 const MP_LOBBY_SCENE := "res://scenes/mp_lobby.tscn"
+const DEFAULT_RELAY_PORT := 24682
 
 var role: int = Role.OFFLINE
 var match_phase: int = MatchPhase.LOBBY
@@ -23,6 +26,11 @@ var local_peer_id: int = 1
 var local_name: String = "Commander"
 var host_address: String = "127.0.0.1"
 var host_port: int = MpConfig.DEFAULT_PORT
+var ws_port: int = MpConfig.DEFAULT_PORT + 1
+var relay_url: String = ""
+var relay_code: String = ""
+var relay_join_url: String = ""
+var _ws_port_explicit: bool = false
 
 # Authoritative lobby & match state (synced to all clients).
 var lobby_cfg: Dictionary = {}
@@ -92,12 +100,62 @@ func _ready() -> void:
 		call_deferred("_boot_cli_client")
 
 
+func _exit_tree() -> void:
+	disconnect_net()
+
+
+func _effective_net_args() -> PackedStringArray:
+	var args := OS.get_cmdline_user_args()
+	if not OS.has_feature("web"):
+		return args
+	var raw := str(JavaScriptBridge.eval("JSON.stringify(Array.from(new URLSearchParams(window.location.search).entries()))", true))
+	var parsed: Variant = JSON.parse_string(raw)
+	if not parsed is Array:
+		return args
+	for pair: Variant in parsed:
+		if not pair is Array or pair.size() < 2:
+			continue
+		var k := str(pair[0]).strip_edges().replace("_", "-")
+		var v := str(pair[1]).strip_edges()
+		if k in ["connect", "server"] and v != "":
+			args.append("--connect=" + v)
+		elif k == "relay" and v != "":
+			args.append("--relay=" + v)
+		elif k == "name" and v != "":
+			args.append("--name=" + v)
+		elif k == "host" and (v == "" or v == "1" or v == "true"):
+			args.append("--server")
+			args.append("--mp-host-play")
+	return args
+
+
+func default_relay_url() -> String:
+	if relay_url != "":
+		return relay_url
+	if Settings.relay_url != "":
+		return Settings.relay_url
+	if OS.has_feature("web"):
+		var host := str(JavaScriptBridge.eval("window.location.hostname || ''", true)).strip_edges()
+		var proto := str(JavaScriptBridge.eval("window.location.protocol || ''", true)).strip_edges()
+		if host == "127.0.0.1" or host == "localhost" or host == "":
+			return "ws://127.0.0.1:%d" % DEFAULT_RELAY_PORT
+		return "%s://%s/relay" % ["wss" if proto == "https:" else "ws", host]
+	return ""
+
+
 func _parse_net_args() -> void:
-	for a in OS.get_cmdline_user_args():
+	for a in _effective_net_args():
 		if a == "--server":
 			cli_server = true
 		elif a.begins_with("--port="):
 			host_port = int(a.substr(7))
+			if not _ws_port_explicit:
+				ws_port = host_port + 1
+		elif a.begins_with("--ws-port="):
+			ws_port = int(a.substr(10))
+			_ws_port_explicit = true
+		elif a.begins_with("--relay="):
+			relay_url = a.substr(8).strip_edges().trim_suffix("/")
 		elif a.begins_with("--connect="):
 			cli_connect = a.substr(10)
 		elif a.begins_with("--name="):
@@ -161,14 +219,18 @@ func _parse_net_args() -> void:
 
 
 func _boot_cli_server() -> void:
-	var err := host_server(host_port, local_name, not cli_host_play)
+	var rurl := relay_url if relay_url != "" else (default_relay_url() if OS.has_feature("web") else "")
+	var err := host_server(host_port, local_name, not cli_host_play, rurl)
 	if err != OK:
 		printerr("[net] failed to start dedicated server on port %d: %s" % [host_port, error_string(err)])
-		get_tree().quit(1)
+		if not OS.has_feature("web"):
+			get_tree().quit(1)
 		return
-	print("[net] %s server listening on UDP port %d (mode=%s, first_to=%d, budget=%d)" % [
+	if OS.has_feature("web"):
+		get_tree().change_scene_to_file(MP_LOBBY_SCENE)
+	print("[net] %s server listening (%s, mode=%s, first_to=%d, budget=%d)" % [
 		"listen" if cli_host_play else "dedicated",
-		host_port,
+		transport_summary(),
 		"PLAYER_ONLY" if int(lobby_cfg.mode) == MpConfig.Mode.PLAYER_ONLY else "FLEET_75v50",
 		int(lobby_cfg.first_to),
 		int(lobby_cfg.point_budget),
@@ -183,20 +245,22 @@ func _boot_cli_client() -> void:
 		cli_late_join_delay = 0.0
 		get_tree().create_timer(delay).timeout.connect(_boot_cli_client)
 		return
-	var host := cli_connect
+	var target := cli_connect.strip_edges()
 	var port := host_port
-	if host.contains(":"):
-		var parts := host.split(":")
-		host = parts[0]
+	var is_url := target.begins_with("ws://") or target.begins_with("wss://")
+	if not is_url and target.contains(":"):
+		var parts := target.split(":")
+		target = parts[0]
 		port = int(parts[1])
 	get_tree().change_scene_to_file(MP_LOBBY_SCENE)
-	var err := join_server(host, port, local_name)
+	var err := join_server(target, port, local_name)
 	if err != OK:
-		printerr("[net] failed to connect to %s:%d: %s" % [host, port, error_string(err)])
-		get_tree().quit(1)
+		printerr("[net] failed to connect to %s: %s" % [target, error_string(err)])
+		if not OS.has_feature("web"):
+			get_tree().quit(1)
 		return
-	print("[net] client '%s' connecting to %s:%d (sim delay=%.0fms jitter=%.0fms loss=%.1f%%)" % [
-		local_name, host, port, sim_delay_ms, sim_jitter_ms, sim_loss * 100.0
+	print("[net] client '%s' connecting to %s (sim delay=%.0fms jitter=%.0fms loss=%.1f%%)" % [
+		local_name, target, sim_delay_ms, sim_jitter_ms, sim_loss * 100.0
 	])
 
 
@@ -304,14 +368,34 @@ func send_with_sim(cb: Callable, allow_loss := true) -> void:
 
 # --- Connection Lifecycle -----------------------------------------------------
 
-func host_server(port: int = MpConfig.DEFAULT_PORT, callsign := "Commander", dedicated := false) -> Error:
+func transport_summary() -> String:
+	if not multiplayer.has_multiplayer_peer():
+		return "OFFLINE"
+	var mp := multiplayer.multiplayer_peer
+	if mp is HybridMultiplayerPeer:
+		return (mp as HybridMultiplayerPeer).transport_summary()
+	if mp is ENetMultiplayerPeer:
+		return "UDP :%d" % host_port
+	return "ONLINE"
+
+
+func host_server(port: int = MpConfig.DEFAULT_PORT, callsign := "Commander", dedicated := false, p_relay_url := "") -> Error:
 	disconnect_net()
 	host_port = port
+	var bind_ws_port := ws_port if _ws_port_explicit else (port + 1)
+	ws_port = bind_ws_port
 	local_name = callsign.strip_edges() if not callsign.strip_edges().is_empty() else "Host"
-	var peer := ENetMultiplayerPeer.new()
-	var err := peer.create_server(port, MpConfig.MAX_PLAYERS)
+	var use_relay := p_relay_url.strip_edges().trim_suffix("/")
+	if OS.has_feature("web") and use_relay.is_empty():
+		use_relay = default_relay_url()
+	if use_relay != "":
+		relay_url = use_relay
+	var peer := HybridMultiplayerPeer.new()
+	var err := peer.create_server(0 if OS.has_feature("web") else port, 0 if OS.has_feature("web") else bind_ws_port, MpConfig.MAX_PLAYERS, use_relay)
 	if err != OK:
 		return err
+	peer.relay_ready.connect(_on_relay_ready)
+	peer.relay_failed.connect(_on_relay_failed)
 	multiplayer.multiplayer_peer = peer
 	var sm := multiplayer as SceneMultiplayer
 	if sm != null:
@@ -327,29 +411,100 @@ func host_server(port: int = MpConfig.DEFAULT_PORT, callsign := "Commander", ded
 	if not dedicated:
 		_register_player_server(1, local_name, false)
 	lobby_updated.emit()
-	connection_changed.emit(true, "Hosting on UDP :%d" % port)
+	connection_changed.emit(true, "Hosting (%s)" % peer.transport_summary())
 	return OK
 
 
-func join_server(ip: String, port: int = MpConfig.DEFAULT_PORT, callsign := "Pilot") -> Error:
+func _on_relay_ready(code: String, join_url: String) -> void:
+	relay_code = code
+	relay_join_url = join_url
+	print("[net] relay room ready: %s (%s)" % [code, join_url])
+	_append_chat_server("SYSTEM", -1, "Relay room %s ready — friends join code %s or %s" % [code, code, join_url])
+	relay_ready.emit(code, join_url)
+	connection_changed.emit(true, "Hosting (%s)" % transport_summary())
+	lobby_updated.emit()
+
+
+func _on_relay_failed(reason: String) -> void:
+	relay_code = ""
+	relay_join_url = ""
+	printerr("[net] relay error: %s" % reason)
+	if OS.has_feature("web"):
+		disconnect_net()
+		connection_changed.emit(false, "Relay failed: %s" % reason)
+	else:
+		_append_chat_server("SYSTEM", -1, "Relay unavailable (%s) — direct UDP/WS listeners still active" % reason)
+		lobby_updated.emit()
+
+
+static func _is_bare_room_code(s: String) -> bool:
+	var t := s.strip_edges()
+	if t.length() < 4 or t.length() > 10:
+		return false
+	for i in t.length():
+		var c := t.unicode_at(i)
+		var ok := (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+		if not ok:
+			return false
+	return true
+
+
+func join_server(target: String, port: int = MpConfig.DEFAULT_PORT, callsign := "Pilot", p_relay_url := "") -> Error:
 	disconnect_net()
-	host_address = ip.strip_edges() if not ip.strip_edges().is_empty() else "127.0.0.1"
-	host_port = port
+	var clean := target.strip_edges()
+	if clean.is_empty():
+		clean = "127.0.0.1"
 	local_name = callsign.strip_edges() if not callsign.strip_edges().is_empty() else "Pilot"
-	var peer := ENetMultiplayerPeer.new()
-	var err := peer.create_client(host_address, port)
+	if p_relay_url.strip_edges() != "":
+		relay_url = p_relay_url.strip_edges().trim_suffix("/")
+
+	# Resolve bare 6-char room code against relay URL (both Web & Desktop).
+	if _is_bare_room_code(clean) and (OS.has_feature("web") or relay_url != "" or Settings.relay_url != ""):
+		var base := relay_url if relay_url != "" else default_relay_url()
+		if base != "":
+			clean = "%s/join/%s" % [base.trim_suffix("/"), clean.to_upper()]
+
+	var is_ws := clean.begins_with("ws://") or clean.begins_with("wss://")
+	if not is_ws and OS.has_feature("web"):
+		# Browser cannot use ENet UDP — promote bare host[:port] to ws:// or wss://.
+		var proto := "wss://" if str(JavaScriptBridge.eval("window.location.protocol || ''", true)) == "https:" and not clean.begins_with("127.0.0.1") and not clean.begins_with("localhost") else "ws://"
+		if clean.contains(":"):
+			clean = proto + clean
+		else:
+			clean = "%s%s:%d" % [proto, clean, port]
+		is_ws = true
+
+	var peer: MultiplayerPeer
+	var err: Error = OK
+	if is_ws:
+		host_address = clean
+		host_port = port
+		var hp := HybridMultiplayerPeer.new()
+		if clean.contains("/join/"):
+			err = hp.create_relay_client(clean)
+		else:
+			err = hp.create_ws_client(clean)
+		peer = hp
+	else:
+		host_address = clean
+		host_port = port
+		var ep := ENetMultiplayerPeer.new()
+		err = ep.create_client(host_address, port)
+		if err == OK:
+			var srv_pp := ep.get_peer(1)
+			if srv_pp != null:
+				srv_pp.set_timeout(16, 4000, 8000)
+		peer = ep
+
 	if err != OK:
 		return err
 	multiplayer.multiplayer_peer = peer
 	role = Role.CLIENT
 	match_phase = MatchPhase.LOBBY
 	_connect_elapsed = 0.0
-	var srv_pp := peer.get_peer(1)
-	if srv_pp != null:
-		srv_pp.set_timeout(16, 4000, 8000)
 	players.clear()
 	chat_history.clear()
-	connection_changed.emit(false, "Connecting to %s:%d..." % [host_address, port])
+	connection_changed.emit(false, "Connecting to %s..." % (host_address if is_ws else ("%s:%d" % [host_address, port])))
 	return OK
 
 
@@ -361,6 +516,8 @@ func disconnect_net() -> void:
 	role = Role.OFFLINE
 	match_phase = MatchPhase.LOBBY
 	local_peer_id = 1
+	relay_code = ""
+	relay_join_url = ""
 	players.clear()
 	active_sync = null
 	ping_ms = 0
@@ -409,14 +566,16 @@ func _on_connected_to_server() -> void:
 		if pp != null:
 			pp.set_timeout(16, 4000, 8000)
 	print("[net] connected to server as peer %d" % local_peer_id)
-	connection_changed.emit(true, "Connected to %s:%d" % [host_address, host_port])
+	var dest := host_address if (host_address.begins_with("ws://") or host_address.begins_with("wss://")) else ("%s:%d" % [host_address, host_port])
+	connection_changed.emit(true, "Connected to %s" % dest)
 	_rpc_hello.rpc_id(1, local_name, cli_team, cli_ship, cli_auto_ready)
 	if cli_slot_race > 0:
 		request_claim_slot(cli_slot_race)
 
 
 func _on_connection_failed() -> void:
-	print("[net] connection failed to %s:%d" % [host_address, host_port])
+	var dest := host_address if (host_address.begins_with("ws://") or host_address.begins_with("wss://")) else ("%s:%d" % [host_address, host_port])
+	print("[net] connection failed to %s" % dest)
 	disconnect_net()
 	connection_changed.emit(false, "Connection failed")
 	if cli_test_seconds > 0.0:
@@ -502,11 +661,14 @@ func _is_peer_sendable(pid: int) -> bool:
 		return false
 	if not multiplayer.has_multiplayer_peer():
 		return false
-	var ep := multiplayer.multiplayer_peer as ENetMultiplayerPeer
-	if ep == null:
-		return false
-	var pp := ep.get_peer(pid)
-	return pp != null and pp.is_active() and pp.get_state() == ENetPacketPeer.STATE_CONNECTED
+	var mp := multiplayer.multiplayer_peer
+	if mp is HybridMultiplayerPeer:
+		return (mp as HybridMultiplayerPeer).is_peer_connected(pid)
+	var ep := mp as ENetMultiplayerPeer
+	if ep != null:
+		var pp := ep.get_peer(pid)
+		return pp != null and pp.is_active() and pp.get_state() == ENetPacketPeer.STATE_CONNECTED
+	return mp.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
 
 
 func _broadcast_lobby() -> void:

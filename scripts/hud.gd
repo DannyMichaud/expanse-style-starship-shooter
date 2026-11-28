@@ -1531,7 +1531,7 @@ func _draw_tactical(pl: Ship) -> void:
 		_ci.draw_multiline(_tac_net_lines, Color(0.32, 0.90, 1.0, 0.34), 1.1)
 	if mp_hud != null and Net.is_multiplayer():
 		mp_hud.draw_tactical_beacons(self, _ci, r, ctr, sc, inv, ctr_w, pl_fac)
-	_txt(Vector2(r.position.x + 14.0, r.end.y - 10.0), "--- PDC DATALINK   ○ CMD   ○ VIP", 10, Color(0.50, 0.86, 0.96, 0.78))
+	_txt(Vector2(r.position.x + 14.0, r.end.y - 10.0), "--- PDC DATALINK   (o) CMD   (o) VIP", 10, Color(0.50, 0.86, 0.96, 0.78))
 
 	for tier in [_tac_t0, _tac_t1, _tac_t2, _tac_t3]:
 		for sh: Ship in tier:
@@ -1740,6 +1740,15 @@ func _draw_top(pl: Ship) -> void:
 			_txt_sh(Vector2(cx - 400.0, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3, a), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
 		_txt_sh(Vector2(cx - 400.0, lerpf(size.y - 24.0, size.y * 0.3 + 30.0, a)), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800.0)
 	_draw_intro()
+	if OS.has_feature("web") and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not get_tree().paused and not battle.ended and not Game.autotest and not show_help and not show_tactical and (menus == null or not menus.is_any_open()) and not (battle.tutorial != null and battle.tutorial.demo_ai_active):
+		var ctxt := "CLICK VIEWPORT TO CAPTURE MOUSE ORBIT  •  ESC: PAUSE" if is_obs else "CLICK VIEWPORT TO CAPTURE MOUSE AIM  •  ESC: RELEASE / PAUSE"
+		var cw := minf(_str_width(ctxt, 14) + 28.0, 640.0)
+		var cy := 86.0 if (pl.alive and pl.incoming > 0) else 38.0
+		var cr := Rect2(cx - cw * 0.5, cy, cw, 24.0)
+		_ci.draw_rect(cr, Color(0.015, 0.032, 0.052, 0.84))
+		_ci.draw_rect(cr, Color(0.35, 0.85, 1.0, 0.72), false, 1.0)
+		_txt_sh(Vector2(cx - 320.0, cy + 17.0), ctxt, 14, Color(0.75, 0.95, 1.0), HORIZONTAL_ALIGNMENT_CENTER, 640.0)
+		_occupy(cr)
 	if is_obs and not Game.autotest:
 		var back := "   •   O: back to your ship" if battle.player != null else ""
 		_txt_sh(Vector2(cx - 450.0, size.y - 12.0), "Mouse: orbit   •   Wheel: zoom   •   T: lock on next ship   •   Y: follow the action" + back + "   •   M: tactical map", 13, DIM, HORIZONTAL_ALIGNMENT_CENTER, 900.0)

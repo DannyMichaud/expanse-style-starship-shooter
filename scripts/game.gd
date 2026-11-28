@@ -30,6 +30,7 @@ var autotest_restart_pending := false
 var autotest_seed := -1                # >= 0: seed the RNG at battle start for reproducible runs
 var autotest_fuzz := false             # inject random player input events (robustness test)
 var autotest_kill_player := -1.0       # >= 0: destroy the player's ship at this time (spectate/end flow)
+var start_now := false                 # --battle: skip the menu and start the battle the other flags set up
 
 
 func _ready() -> void:
@@ -64,6 +65,8 @@ func _parse_args() -> void:
 			autotest_seed = int(a.substr(7))
 		elif a.begins_with("--restarts="):
 			autotest_restarts = int(a.substr(11))
+		elif a == "--battle":
+			start_now = true
 		elif a == "--menu-shot":
 			autotest_menu_shot = true
 		elif a == "--player-manual":
@@ -92,7 +95,7 @@ func _parse_args() -> void:
 			squadron_start = [int(parts[0]), int(parts[1]) if parts.size() > 1 else -1]
 		elif a.begins_with("--squadrons="):
 			squadrons = clampi(int(a.substr(12)), 1, MAX_SQUADRONS)
-	if autotest or tutorial:
+	if autotest or tutorial or start_now:
 		call_deferred("start_battle")
 	if autotest:
 		# Watchdog: never leave a broken test run hanging.
@@ -122,13 +125,61 @@ func default_enemy_for(fac: String) -> String:
 			return ShipDefs.FACTION_UNN
 
 
+var _curtain_layer: CanvasLayer = null
+var _curtain_bg: ColorRect = null
+var _curtain_label: Label = null
+var _loading_battle := false
+
+
 func start_battle() -> void:
+	if _loading_battle:
+		return
 	get_tree().paused = false
 	Engine.time_scale = 1.0
+	if autotest or DisplayServer.get_name() == "headless" or Net.is_dedicated_server():
+		get_tree().change_scene_to_file(BATTLE_SCENE)
+		return
+	_loading_battle = true
+	_show_loading_curtain("DEPLOYING TO HIGH EARTH ORBIT // INITIALIZING CIC...")
+	# Yield one frame so the curtain paints immediately on click instead of freezing on the menu button.
+	get_tree().process_frame.connect(_finish_start_battle, CONNECT_ONE_SHOT)
+
+
+func _finish_start_battle() -> void:
+	_loading_battle = false
 	get_tree().change_scene_to_file(BATTLE_SCENE)
 
 
+func _show_loading_curtain(msg: String) -> void:
+	if _curtain_layer == null:
+		_curtain_layer = CanvasLayer.new()
+		_curtain_layer.layer = 100
+		_curtain_bg = ColorRect.new()
+		_curtain_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_curtain_bg.color = Color(0.012, 0.016, 0.022, 1.0)
+		_curtain_bg.mouse_filter = Control.MOUSE_FILTER_STOP
+		_curtain_layer.add_child(_curtain_bg)
+		var cc := CenterContainer.new()
+		cc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_curtain_bg.add_child(cc)
+		_curtain_label = Label.new()
+		_curtain_label.add_theme_font_size_override("font_size", 18)
+		_curtain_label.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0, 0.95))
+		cc.add_child(_curtain_label)
+		add_child(_curtain_layer)
+	_curtain_label.text = msg
+	_curtain_bg.modulate.a = 1.0
+	_curtain_layer.visible = true
+
+
+func hide_loading_curtain() -> void:
+	if _curtain_layer != null:
+		_curtain_layer.visible = false
+
+
 func return_to_menu() -> void:
+	_loading_battle = false
+	hide_loading_curtain()
 	tutorial = false
 	brawl = false
 	get_tree().paused = false

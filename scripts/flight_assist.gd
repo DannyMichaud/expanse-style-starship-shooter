@@ -672,7 +672,7 @@ static func _sfx(ctl: PlayerController, kind: String, pitch: float = 1.0) -> voi
 	var sfx: Variant = ctl.battle.get("sfx")
 	if sfx == null or not (sfx is Sfx):
 		return
-	var pick: String = kind if Sfx._streams.has(kind) else "ui_click"
+	var pick: String = kind if Sfx.has_kind(kind) else "ui_click"
 	(sfx as Sfx).play(pick, 0.0, pitch)
 
 

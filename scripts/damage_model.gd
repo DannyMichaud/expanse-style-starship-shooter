@@ -429,7 +429,7 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		return 1.0
 	var p := from + dir * entry
 	var plate: float = ship.plate(box_i)
-	var cos_i := absf(dir.dot(Ship._aabb_normal(p, hboxes[box_i])))
+	var cos_i := absf(dir.dot(Ballistics.aabb_normal(p, hboxes[box_i])))
 	if cos_i < 0.17 and pen < plate * 6.0:
 		return 0.0
 	var remaining := pen - plate / maxf(cos_i, 0.25)

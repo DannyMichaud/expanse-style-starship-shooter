@@ -112,21 +112,30 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	// Polar axis roughly perpendicular to the default nadir so the view is mid-latitudes.
 	float lat = abs(dot(q, normalize(vec3(0.0, 0.35, 0.94))));
 
-	// Ocean
-	vec3 ocean = mix(vec3(0.005, 0.03, 0.09), vec3(0.01, 0.07, 0.16), fbm(q * 8.0, 3));
-	ocean = mix(ocean, vec3(0.02, 0.16, 0.22), coast * 0.8);
+	// Ocean (skip noise when solid land)
+	vec3 ocean = vec3(0.005, 0.03, 0.09);
+	if (land < 0.999) {
+		ocean = mix(vec3(0.005, 0.03, 0.09), vec3(0.01, 0.07, 0.16), fbm(q * 8.0, 3));
+		ocean = mix(ocean, vec3(0.02, 0.16, 0.22), coast * 0.8);
+	}
 
-	// Land biomes
-	float detail = fbm(q * 18.0, 5);
-	float dry = smoothstep(0.35, 0.65, fbm(q * 3.0 + 7.0, 4) + (0.3 - abs(lat - 0.35)) * 0.8);
-	vec3 green = mix(vec3(0.05, 0.11, 0.035), vec3(0.11, 0.15, 0.06), detail);
-	vec3 desert = mix(vec3(0.36, 0.27, 0.16), vec3(0.5, 0.4, 0.26), detail);
-	vec3 tundra = vec3(0.22, 0.22, 0.18);
-	vec3 landc = mix(green, desert, dry);
-	landc = mix(landc, tundra, smoothstep(0.62, 0.75, lat));
-	float fine = fbm(q * 70.0 + 2.0, 4);
-	landc *= (0.8 + 0.4 * detail) * (0.65 + 0.7 * fine);
-	landc = mix(landc, vec3(0.3, 0.26, 0.2), smoothstep(0.62, 0.75, fine) * 0.5);
+	// Land biomes (skip 13 noise octaves over open ocean unless near polar cap)
+	float detail = 0.5;
+	vec3 landc = vec3(0.08, 0.13, 0.05);
+	if (land > 0.001 || lat > 0.72) {
+		detail = fbm(q * 18.0, 5);
+		if (land > 0.001) {
+			float dry = smoothstep(0.35, 0.65, fbm(q * 3.0 + 7.0, 4) + (0.3 - abs(lat - 0.35)) * 0.8);
+			vec3 green = mix(vec3(0.05, 0.11, 0.035), vec3(0.11, 0.15, 0.06), detail);
+			vec3 desert = mix(vec3(0.36, 0.27, 0.16), vec3(0.5, 0.4, 0.26), detail);
+			vec3 tundra = vec3(0.22, 0.22, 0.18);
+			landc = mix(green, desert, dry);
+			landc = mix(landc, tundra, smoothstep(0.62, 0.75, lat));
+			float fine = fbm(q * 70.0 + 2.0, 4);
+			landc *= (0.8 + 0.4 * detail) * (0.65 + 0.7 * fine);
+			landc = mix(landc, vec3(0.3, 0.26, 0.2), smoothstep(0.62, 0.75, fine) * 0.5);
+		}
+	}
 
 	vec3 albedo = mix(ocean, landc, land);
 	float ice = smoothstep(0.80, 0.86, lat + (detail - 0.5) * 0.12);
@@ -148,22 +157,29 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 
 	vec3 surf = albedo * sun_col * term * (lambert * 0.95 + 0.02 * day);
 	// Ocean glint
-	vec3 h = normalize(sd + view);
-	float spec = pow(max(dot(n, h), 0.0), 120.0) * (1.0 - land) * (1.0 - ice) * (1.0 - clouds);
-	surf += vec3(1.0, 0.9, 0.75) * spec * 3.0 * day;
+	if (day > 0.001 && land < 0.999 && clouds < 0.999) {
+		vec3 h = normalize(sd + view);
+		float spec = pow(max(dot(n, h), 0.0), 120.0) * (1.0 - land) * (1.0 - ice) * (1.0 - clouds);
+		surf += vec3(1.0, 0.9, 0.75) * spec * 3.0 * day;
+	}
 
 	vec3 cloud_col = vec3(0.95, 0.96, 1.0) * sun_col * term * (lambert * 0.9 + 0.03 * day);
 	surf = mix(surf, cloud_col, clouds);
 
-	// City lights on the night side
+	// City lights on the night side (skip entirely on day side, oceans, and polar ice)
 	float night = smoothstep(0.05, -0.15, ndl);
-	float city_mask = land * (1.0 - ice) * smoothstep(0.55, 0.7, fbm(q * 9.0 + 21.0, 4));
-	float city_mask2 = land * (1.0 - ice) * smoothstep(0.45, 0.62, fbm(q * 9.0 + 21.0, 4));
-	float pts = smoothstep(0.55, 0.85, vnoise(q * 260.0)) + 0.35 * smoothstep(0.45, 0.75, vnoise(q * 70.0));
-	surf += vec3(1.0, 0.62, 0.25) * (city_mask * 1.2 + city_mask2 * 0.3) * pts * night * (1.0 - clouds * 0.7) * 1.2;
-	// Faint earthshine / moonlight so the night side isn't pure black.
-	surf += albedo * vec3(0.5, 0.6, 1.0) * 0.012 * night;
-	surf += vec3(0.6, 0.65, 0.8) * clouds * 0.006 * night;
+	if (night > 0.001) {
+		if (land > 0.01 && ice < 0.99) {
+			float city_n = fbm(q * 9.0 + 21.0, 4);
+			float city_mask = land * (1.0 - ice) * smoothstep(0.55, 0.7, city_n);
+			float city_mask2 = land * (1.0 - ice) * smoothstep(0.45, 0.62, city_n);
+			float pts = smoothstep(0.55, 0.85, vnoise(q * 260.0)) + 0.35 * smoothstep(0.45, 0.75, vnoise(q * 70.0));
+			surf += vec3(1.0, 0.62, 0.25) * (city_mask * 1.2 + city_mask2 * 0.3) * pts * night * (1.0 - clouds * 0.7) * 1.2;
+		}
+		// Faint earthshine / moonlight so the night side isn't pure black.
+		surf += albedo * vec3(0.5, 0.6, 1.0) * 0.012 * night;
+		surf += vec3(0.6, 0.65, 0.8) * clouds * 0.006 * night;
+	}
 
 	return surf;
 }

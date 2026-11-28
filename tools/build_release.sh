@@ -1,21 +1,47 @@
 #!/usr/bin/env bash
+# Build release exports (Linux, Windows, Web).
+# Usage: ./tools/build_release.sh [linux] [windows] [web]   (linux + windows by default)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-mkdir -p dist/linux dist/windows
+targets=("$@")
+if [[ ${#targets[@]} -eq 0 ]]; then
+	targets=(linux windows)
+fi
 
-echo "[1/3] Rebuilding Godot resource/class cache..."
+echo "[import] Rebuilding Godot resource/class cache..."
 godot --headless --import --path "$ROOT"
 
-echo "[2/3] Exporting Linux x86_64 self-contained binary..."
-godot --headless --path "$ROOT" --export-release "Linux/X11" "$ROOT/dist/linux/FlipAndBurn.x86_64"
-chmod +x "$ROOT/dist/linux/FlipAndBurn.x86_64"
+for t in "${targets[@]}"; do
+	case "$t" in
+		linux)
+			mkdir -p dist/linux
+			echo "[linux] Exporting Linux x86_64 self-contained binary..."
+			godot --headless --path "$ROOT" --export-release "Linux/X11" "$ROOT/dist/linux/FlipAndBurn.x86_64"
+			chmod +x "$ROOT/dist/linux/FlipAndBurn.x86_64"
+			;;
+		windows)
+			mkdir -p dist/windows
+			echo "[windows] Exporting Windows x86_64 self-contained binary..."
+			godot --headless --path "$ROOT" --export-release "Windows Desktop" "$ROOT/dist/windows/FlipAndBurn.exe"
+			;;
+		web)
+			rm -rf dist/web
+			mkdir -p dist/web
+			echo "[web] Exporting WebGL2 browser build..."
+			godot --headless --path "$ROOT" --export-release "Web" "$ROOT/dist/web/index.html"
+			echo "[web] Exported dist/web/ ($(du -sh dist/web | cut -f1))"
+			;;
+		*)
+			echo "build_release.sh: unknown target '$t' (linux, windows, web)" >&2
+			exit 2
+			;;
+	esac
+done
 
-echo "[3/3] Exporting Windows x86_64 self-contained binary..."
-godot --headless --path "$ROOT" --export-release "Windows Desktop" "$ROOT/dist/windows/FlipAndBurn.exe"
-
-cat > "$ROOT/dist/README_PLAY.txt" <<'EOF'
+if [[ -d dist/linux || -d dist/windows ]]; then
+	cat > "$ROOT/dist/README_PLAY.txt" <<'EOF'
 FLIP & BURN — Expanse-Style Newtonian Fleet Combat
 ==================================================
 
@@ -45,10 +71,6 @@ HOSTING & JOINING MULTIPLAYER (UDP)
    ./FlipAndBurn.x86_64 --headless -- --server --port=24565 --mp-mode=fleet
    (Windows: FlipAndBurn.exe --headless -- --server --port=24565 --mp-mode=fleet)
 EOF
-
-cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/linux/README_PLAY.txt"
-cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/windows/README_PLAY.txt"
-
-echo ""
-echo "Build complete:"
-ls -lh "$ROOT/dist/linux/FlipAndBurn.x86_64" "$ROOT/dist/windows/FlipAndBurn.exe"
+	[[ -d dist/linux ]] && cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/linux/README_PLAY.txt"
+	[[ -d dist/windows ]] && cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/windows/README_PLAY.txt"
+fi

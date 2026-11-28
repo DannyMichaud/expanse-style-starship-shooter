@@ -135,6 +135,7 @@ var pdc_net_node: PdcNetwork.Cluster = null
 var pdc_manual_point := Vector3.ZERO
 var pdc_manual_dir := Vector3.FORWARD
 var pdc_manual_fire := false
+var pdc_manual_override := false
 var pdc_manual_snap := false
 var pdc_manual_torp: Torpedo = null
 var pdc_manual_ship: Ship = null
@@ -169,6 +170,7 @@ var hidden := false               # set by ShipIndex each tick: no enemy can see
 
 # --- Visuals
 var hull_mesh: MeshInstance3D
+var _tear_glow: MeshInstance3D      # hot edges where the hull tore (break_away)
 var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section, MeshInstance3D flare, StandardMaterial3D flare_mat]
 var _drive_light: OmniLight3D
 var _plume_mat: ShaderMaterial
@@ -313,7 +315,9 @@ func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
 func _build_drive_visuals() -> void:
 	_plume_seed = float(hash(ship_name) & 1023) * 0.017
 	var sb: Script = ShipBuilder
-	_instanced_plumes = sb.has_method(&"epstein_plume_material")
+	# WebGL2 (gl_compatibility) has known instance-uniform zeroing bugs on dynamic
+	# meshes; use standard-uniform plume.gdshader + StandardMaterial3D flares on Web.
+	_instanced_plumes = not OS.has_feature("web") and sb.has_method(&"epstein_plume_material")
 	var inst_plume_mat: Material = null
 	var inst_flare_mat: Material = null
 	var inst_quad: Mesh = null
@@ -554,6 +558,26 @@ func station_factor(station: String) -> float:
 	return f
 
 
+## Effective weapons-control staffing (0.0 = nobody able to fire).
+## Tactical/gunner is primary; captain backs it up at 75%; if both are down or
+## in transit, the pilot slaves weapons to the helm at 55% (prevents sole-pilot lock).
+func weapons_station_factor() -> float:
+	var g := station_factor("gunner")
+	if g > 0.0:
+		return g
+	var c := station_factor("captain")
+	if c > 0.0:
+		return c * 0.75
+	var p := station_factor("pilot")
+	if p > 0.0:
+		return p * 0.55
+	return 0.0
+
+
+func is_helm_slaved_weapons() -> bool:
+	return station_factor("gunner") <= 0.0 and station_factor("captain") <= 0.0 and station_factor("pilot") > 0.0
+
+
 func thrust_factor() -> float:
 	var pilot := crew_sys._pilot_factor if crew_sys != null else station_factor("pilot")
 	if pilot <= 0.0:
@@ -690,6 +714,7 @@ func set_pdc_mode(mode: int) -> void:
 	pdc_offensive = (pdc_mode == PdcMode.NET_AUTO or pdc_mode == PdcMode.FULL_AUTO)
 	if pdc_mode == PdcMode.MANUAL or pdc_mode == PdcMode.FULL_AUTO:
 		release_pdc_claims()
+	pdc_manual_override = false
 	if pdc_mode != PdcMode.MANUAL:
 		pdc_manual_fire = false
 		pdc_manual_snap = false
@@ -905,7 +930,7 @@ func step_weapons_parallel(dt: float, parallel := true) -> void:
 	if not _rails_idle and not railguns.is_empty():
 		Railgun.update_all(railguns, dt, sim_basis, sim_inv_basis, parallel)
 	if not pdcs.is_empty():
-		if not _pdcs_idle or pdc_mode == PdcMode.MANUAL or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
+		if not _pdcs_idle or pdc_mode == PdcMode.MANUAL or pdc_manual_override or not threats.is_empty() or (pdc_offensive and not close_enemies.is_empty()):
 			PDC.update_all(pdcs, dt, sim_basis, sim_pos, true, parallel)
 
 
@@ -1185,12 +1210,28 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 func can_launch_torpedo() -> bool:
 	if is_out() or torpedoes_left <= 0 or tubes.is_empty():
 		return false
-	if station_factor("gunner") <= 0.0 and station_factor("captain") <= 0.0:
+	if weapons_station_factor() <= 0.0:
 		return false
 	for m in magazines:
 		if m.functional():
 			return true
 	return false
+
+
+## Specific reason torpedoes cannot launch right now ("" if ready to launch).
+func torpedo_block_reason() -> String:
+	if is_out():
+		return "Ship disabled"
+	if tubes.is_empty():
+		return "No torpedo tubes intact"
+	if torpedoes_left <= 0:
+		return "Torpedo magazine empty"
+	if weapons_station_factor() <= 0.0:
+		return "Bridge crew down — no one at helm or tactical"
+	for m in magazines:
+		if m.functional():
+			return ""
+	return "Torpedo magazines destroyed"
 
 
 func launch_torpedo(tgt: Ship) -> bool:
@@ -1289,6 +1330,7 @@ func _put_out_of_action(reason: String, text: String) -> void:
 	release_pdc_claims()
 	pdc_net_node = null
 	pdc_manual_fire = false
+	pdc_manual_override = false
 	_log(text, 3)
 	battle.on_ship_out(self, last_attacker if is_instance_valid(last_attacker) else null, reason)
 
@@ -1320,96 +1362,7 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	var inv_b := sim_inv_basis
 	var la := inv_b * (p0 - prev_position)
 	var lb := inv_b * (p1 - sp)
-	var seg := lb - la
-	var seg_len2 := seg.length_squared()
-	if seg_len2 < 1e-12:
-		return {}
-	var seg_len := sqrt(seg_len2)
-	var inv_len := 1.0 / seg_len
-	var dir := seg * inv_len
-	var has_x := absf(dir.x) >= 1e-9
-	var has_y := absf(dir.y) >= 1e-9
-	var has_z := absf(dir.z) >= 1e-9
-	var inv_x := (1.0 / dir.x) if has_x else 0.0
-	var inv_y := (1.0 / dir.y) if has_y else 0.0
-	var inv_z := (1.0 / dir.z) if has_z else 0.0
-	var ox := la.x
-	var oy := la.y
-	var oz := la.z
-	# Union bounds slab reject.
-	var umin := 0.0
-	var umax := seg_len
-	var hb_min := hull_bounds.position
-	var hb_max := hull_bounds.end
-	if not has_x:
-		if ox < hb_min.x or ox > hb_max.x: return {}
-	else:
-		var t1 := (hb_min.x - ox) * inv_x
-		var t2 := (hb_max.x - ox) * inv_x
-		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-		if t1 > umin: umin = t1
-		if t2 < umax: umax = t2
-		if umin > umax: return {}
-	if not has_y:
-		if oy < hb_min.y or oy > hb_max.y: return {}
-	else:
-		var t1 := (hb_min.y - oy) * inv_y
-		var t2 := (hb_max.y - oy) * inv_y
-		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-		if t1 > umin: umin = t1
-		if t2 < umax: umax = t2
-		if umin > umax: return {}
-	if not has_z:
-		if oz < hb_min.z or oz > hb_max.z: return {}
-	else:
-		var t1 := (hb_min.z - oz) * inv_z
-		var t2 := (hb_max.z - oz) * inv_z
-		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-		if t1 > umin: umin = t1
-		if t2 < umax: umax = t2
-		if umin > umax: return {}
-	var best_t := INF
-	var best_i := -1
-	for i in hull_boxes.size():
-		var b := hull_boxes[i]
-		var lo := b.position
-		var hi := b.end
-		var bt0 := 0.0
-		var bt1 := minf(seg_len, best_t)
-		if not has_x:
-			if ox < lo.x or ox > hi.x: continue
-		else:
-			var t1 := (lo.x - ox) * inv_x
-			var t2 := (hi.x - ox) * inv_x
-			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-			if t1 > bt0: bt0 = t1
-			if t2 < bt1: bt1 = t2
-			if bt0 > bt1: continue
-		if not has_y:
-			if oy < lo.y or oy > hi.y: continue
-		else:
-			var t1 := (lo.y - oy) * inv_y
-			var t2 := (hi.y - oy) * inv_y
-			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-			if t1 > bt0: bt0 = t1
-			if t2 < bt1: bt1 = t2
-			if bt0 > bt1: continue
-		if not has_z:
-			if oz < lo.z or oz > hi.z: continue
-		else:
-			var t1 := (lo.z - oz) * inv_z
-			var t2 := (hi.z - oz) * inv_z
-			if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
-			if t1 > bt0: bt0 = t1
-			if t2 < bt1: bt1 = t2
-			if bt0 > bt1: continue
-		best_t = bt0
-		best_i = i
-	if best_i < 0:
-		return {}
-	var best_b := hull_boxes[best_i]
-	var point := la + dir * best_t
-	return {"point": point, "dir": dir, "normal": _aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
+	return Ballistics.sweep_boxes(la, lb, hull_boxes, hull_bounds)
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
@@ -1623,8 +1576,14 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 	var aw := PackedFloat32Array()
 	var wpd := PackedFloat32Array()
 	var bs := PackedInt32Array()
+	var piece_boxes: Array = []       # per piece: its hit boxes, which go with it
+	for g in groups:
+		piece_boxes.append([] as Array[AABB])
 	for i in hull_boxes.size():
-		if piece[_box_sec[i]] < 0:
+		var gi := piece[_box_sec[i]]
+		if gi >= 0:
+			piece_boxes[gi].append(hull_boxes[i])
+		else:
 			hb.append(hull_boxes[i])
 			aw.append(armor_wear[i])
 			wpd.append(_wear_per_dmg[i])
@@ -1642,6 +1601,10 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 			radius = maxf(radius, b.get_endpoint(i).length())
 	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
 	_drawn_aabb = hull_mesh.mesh.get_aabb().grow(0.5)
+	if _tear_glow != null:
+		_tear_glow.queue_free()
+	_tear_glow = ShipBuilder.tear_glow(def, structure.attached, battle.time)
+	add_child(_tear_glow)
 	if _pending_tri_mask >= 0:
 		ShipBuilder.section_tri(def, _pending_tri_mask, true)
 	hull_tri = ShipBuilder.section_tri(def, structure.attached)   # null until the next step()
@@ -1683,7 +1646,7 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		var size := _section_extent(g)
 		var v := velocity + ang_vel.cross(global_basis * com) + push
 		var w := ang_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * speed / maxf(size, 10.0) * 0.6
-		battle.effects.break_off(self, g, com, riders[gi], v, w)
+		battle.effects.break_off(self, g, com, riders[gi], v, w, torn, piece_boxes[gi], mass_of(g))
 		velocity -= push * minf(vol_g / maxf(vol_kept, 1e-3), 1.0)
 		if not violent:
 			var what := _piece_name(g)
@@ -1712,6 +1675,19 @@ func _piece_name(mask: int) -> String:
 				best = si
 	var nm: String = lay.sections[best].name
 	return nm if n == 1 else "%s and %d more section%s" % [nm, n - 1, "s" if n > 2 else ""]
+
+
+## Mass (t) of the sections in `mask`: the class's mass shared out by volume
+## (a class without one: 0.1 t per m^3 of hull).
+func mass_of(mask: int) -> float:
+	var lay := structure.layout
+	var vol_all := 0.0
+	var vol := 0.0
+	for si in lay.sections.size():
+		vol_all += lay.volume[si]
+		if mask & (1 << si) != 0:
+			vol += lay.volume[si]
+	return float(def.mass_t) * vol / maxf(vol_all, 1e-3) if def.has("mass_t") else vol * 0.1
 
 
 ## Volume-weighted centre of the hull boxes of the sections in `mask` (ship space).
@@ -2019,7 +1995,7 @@ func surface_point(p: Vector3) -> Array:
 		var d := c.distance_squared_to(p)
 		if c == p:
 			# Inside this box: push out through the nearest face.
-			var n := _aabb_normal(p, b)
+			var n := Ballistics.aabb_normal(p, b)
 			var q := p
 			for ax in 3:
 				if n[ax] > 0.0:
@@ -2031,7 +2007,7 @@ func surface_point(p: Vector3) -> Array:
 		if d < best:
 			best = d
 			bp = c
-			bn = _aabb_normal(c, b)
+			bn = Ballistics.aabb_normal(c, b)
 			bb = b
 	return [bp, bn, bb]
 
@@ -2082,25 +2058,3 @@ static func fit_to_face(p: Vector3, n: Vector3, box: AABB, size: float) -> Array
 			q[ax] = clampf(p[ax], box.position[ax] + r, box.end[ax] - r)
 	return [q, s]
 
-
-## Outward normal of the face of `b` nearest `p` (first in -x,+x,-y,+y,-z,+z on ties).
-static func _aabb_normal(p: Vector3, b: AABB) -> Vector3:
-	var lo := p - b.position
-	var hi := b.end - p
-	var best := absf(lo.x)
-	var n := Vector3.LEFT
-	if absf(hi.x) < best:
-		best = absf(hi.x)
-		n = Vector3.RIGHT
-	if absf(lo.y) < best:
-		best = absf(lo.y)
-		n = Vector3.DOWN
-	if absf(hi.y) < best:
-		best = absf(hi.y)
-		n = Vector3.UP
-	if absf(lo.z) < best:
-		best = absf(lo.z)
-		n = Vector3.FORWARD
-	if absf(hi.z) < best:
-		n = Vector3.BACK
-	return n

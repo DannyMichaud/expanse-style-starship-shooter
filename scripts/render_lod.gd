@@ -75,6 +75,9 @@ static func _create_glow_pool(battle: Node) -> void:
 
 
 static func _init_ship_visuals(ship: Ship, st: Array, epstein_mat: ShaderMaterial, flare_mat: ShaderMaterial) -> void:
+	if OS.has_feature("web") or not ship._instanced_plumes:
+		st[0] = false
+		return
 	var seed_val: float = st[8]
 	var swapped := false
 	for p in ship._plumes:
@@ -156,8 +159,9 @@ static func update(battle: Node, _dt: float) -> void:
 	var half_diag := atan(sqrt(tv * tv + th * th)) + deg_to_rad(8.0)
 	var cos_cone := cos(minf(half_diag, PI * 0.49))
 
-	var epstein_mat := ShipBuilder.epstein_plume_material()
-	var flare_mat := ShipBuilder.drive_flare_material()
+	var is_web := OS.has_feature("web")
+	var epstein_mat: ShaderMaterial = null if is_web else ShipBuilder.epstein_plume_material()
+	var flare_mat: ShaderMaterial = null if is_web else ShipBuilder.drive_flare_material()
 	var plume_lod_sq := PLUME_LOD_DIST * PLUME_LOD_DIST
 	var glow_count := 0
 	_light_cands.clear()

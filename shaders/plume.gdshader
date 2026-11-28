@@ -39,7 +39,7 @@ void fragment() {
 	// Blinding tight blue-white magnetic core + vivid outer plasma sheath.
 	float f2 = facing * facing;
 	float core_tight = f2 * f2 * f2;
-	float core_mid = pow(facing, 2.2);
+	float core_mid = pow(max(facing, 1e-5), 2.2);
 	float a = clamp(along, 0.0, 1.0);
 
 	// Seamless angular + axial plasma turbulence streaming out of the magnetic nozzle.
@@ -55,7 +55,7 @@ void fragment() {
 	// Smoothly zero out before the geometric cone end so no cut-off edge ever shows.
 	float tip_kill = smoothstep(1.0, 0.72, a);
 	float core_len = exp(-a * 2.55) * smoothstep(1.0, 0.48, a);
-	float fade = pow(1.0 - a, 2.15) * tip_kill;
+	float fade = pow(max(1.0 - a, 1e-5), 2.15) * tip_kill;
 
 	// Drive damage sputtering: erratic magnetic containment dips + hot liner orange-amber flashes.
 	float sputter = 1.0;

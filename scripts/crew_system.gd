@@ -726,7 +726,7 @@ func update_repairs(dt: float) -> void:
 		c.buckled = false
 		if c.pos.distance_squared_to(dpos) > ad_sq:
 			c.task = "transit"
-			c.task_label = "→ " + lbl
+			c.task_label = "-> " + lbl
 			continue
 		c.task = kind
 		c.task_label = lbl

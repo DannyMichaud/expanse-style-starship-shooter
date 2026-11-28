@@ -1,0 +1,1392 @@
+class_name HullFracture
+extends RefCounted
+## The torn-open hull where a ship broke apart. Where a structural joint
+## (ShipStructure) gave way, each side is cut back along a ragged tear instead
+## of ending at the clean faces its sections were built from: the plating is
+## scorched, curls outward and glows hot along its edge, and the opening shows
+## what the class carries there. Habitable hull (crew, quarters, CIC) opens
+## onto decks stacked toward the drive, as on the show: corridors, cabins and
+## bunks, the keel lift shaft, emergency lighting. Drive pods, sponsons and
+## pylons are frame rings, longerons and conduits. Reactors, drives, magazines
+## and keel railguns caught in the tear show as the machinery they are, where
+## the class has them. Girders, pipes and cable runs stick out of the break.
+##
+## One build per hull mask (ShipBuilder.section_mesh). It works on plain
+## arrays only, so it runs on a worker thread, or a few milliseconds at a time
+## where there are none (run()). `result`:
+##   "skin":  section -> material key -> [verts, normals, colours]: the
+##            section's plating as cut back (replaces ShipBuilder's sec_surf
+##            for it), coloured as the livery's bucket (ShipBuilder._merge_bucket)
+##   "extra": material key -> [verts, normals, colours]: interior and wreckage
+##   "tear":  [verts, normals, colours]: the hot torn edge (tear_glow),
+##            colour r = how hot that bit tears, g = soot
+## Colours are final, so putting it in place is only array copies.
+
+const INTERIOR := "_interior"     # vertex-coloured interior (ShipBuilder.material)
+const GLOW := "_nav_light"        # vertex-coloured, unshaded, very bright
+const MAX_CELLS := 12000         # interior grid cells per tear
+const SKIN_BATCH := 1200          # plating triangles per run() task (most copied as they are)
+const SKIN_PIECES := 4            # of those the tear may reach, per run() task
+const EMIT_BATCH := 48            # pieces per run() task cut back by _emit_later
+const FAR := -1e9                 # tear field nowhere near a tear
+
+# Interior palette (sRGB vertex colours).
+const SOOT := Color(0.03, 0.027, 0.024)
+const C_INNER := Color(0.2, 0.19, 0.18)        # back of the plating, insulation
+const C_BULK := Color(0.3, 0.3, 0.31)          # bulkheads closing off the rest
+const C_FLOOR := Color(0.36, 0.37, 0.38)
+const C_CEIL := Color(0.46, 0.46, 0.45)
+const C_WALL := Color(0.66, 0.67, 0.66)
+const C_CABIN := Color(0.68, 0.62, 0.52)
+const C_SHAFT := Color(0.48, 0.49, 0.51)
+const C_HAZARD := Color(0.85, 0.64, 0.1)
+const C_FRAME := Color(0.42, 0.42, 0.44)
+const C_TANK := Color(0.6, 0.61, 0.62)
+const C_STEEL := Color(0.3, 0.31, 0.33)
+const C_COPPER := Color(0.58, 0.31, 0.13)
+const C_TORP := Color(0.44, 0.45, 0.47)
+const C_TORP_BAND := Color(0.55, 0.1, 0.06)
+const C_COUCH := Color(0.16, 0.24, 0.3)
+const C_CABLE := Color(0.05, 0.05, 0.05)
+const C_PIPES := [Color(0.5, 0.1, 0.07), Color(0.13, 0.23, 0.46), Color(0.72, 0.56, 0.12), Color(0.46, 0.47, 0.48)]
+const C_CRATES := [Color(0.32, 0.34, 0.24), Color(0.4, 0.4, 0.42), Color(0.6, 0.32, 0.1), Color(0.2, 0.26, 0.34)]
+const L_EMERG := Color(0.34, 0.035, 0.015)     # x11 in GLOW: red emergency lighting
+const L_WORK := Color(0.17, 0.15, 0.11)        # lights still on
+const L_SCREEN := Color(0.02, 0.1, 0.085)
+const L_CORE := Color(0.03, 0.12, 0.22)
+
+# Interior cell states and roles.
+const OUT := 0       # outside the hull
+const OPEN := 1      # exposed by the tear
+const SOLID := 2     # deeper in, closed off by a bulkhead
+const GONE := 3      # torn away
+const R_SHAFT := 1
+const R_CORR := 2
+const R_ROOM := 3
+const R_FRAME := 4
+const R_MACH := 1000  # + module index
+
+const DIRS6 := [[Vector3.LEFT, -1, 0, 0], [Vector3.RIGHT, 1, 0, 0], [Vector3.DOWN, 0, -1, 0],
+	[Vector3.UP, 0, 1, 0], [Vector3.FORWARD, 0, 0, -1], [Vector3.BACK, 0, 0, 1]]
+const MACH_TYPES := ["reactor", "drive", "magazine", "railgun"]
+const HAB_TYPES := ["compartment", "cic"]
+
+var result := {"skin": {}, "extra": {}, "tear": [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]}
+
+var _def: Dictionary
+var _livery: String
+var _lay: Dictionary
+var _sec_surf: Array
+var _tasks: Array[Callable] = []
+var _next := 0
+var _cuts := {}       # section -> Array of tears (tear_frame + build params)
+var _solids := {}     # section -> hull pieces for _inside()
+var _mods := {}       # section -> [[AABB, module index, type]]
+var _scache := {}     # section -> {point: tear field}
+var _emax := {}       # section -> plating split length near the tear
+var _band := {}       # section -> how far behind the tear the plating is lined inside
+var _fine := {}       # section -> how far behind the tear things are split finely (scorch, soot)
+var _ao := {}         # section -> depth over which the interior darkens
+var _axis := {}       # section -> Vector2: x, y of its lift shaft / deck grid
+var _rng := RandomNumberGenerator.new()
+
+
+## Sections in `mask` torn from one outside it (joint indices into lay.joints).
+static func torn_joints(lay: Dictionary, mask: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for ji in lay.joints.size():
+		var jd: Dictionary = lay.joints[ji]
+		if (mask & (1 << jd.a) != 0) != (mask & (1 << jd.b) != 0):
+			out.append(ji)
+	return out
+
+
+## Where and how joint `jd` tears on section `side`'s side of it, in ship
+## space: centre `c`, `n` out of the piece toward where the other side was,
+## `u`, `v` across the break with half-extents `hu`, `hv`, `hn` the joint's
+## half-depth along n, and whether `side` is habitable there (`hab`).
+static func tear_frame(def: Dictionary, lay: Dictionary, jd: Dictionary, side: int) -> Dictionary:
+	var other: int = jd.b if side == jd.a else jd.a
+	var reg: AABB = jd.region
+	var c: Vector3 = jd.center
+	var dir := _near_centroid(lay, other, reg) - _near_centroid(lay, side, reg)
+	var sz := reg.size
+	var ax := 0 if sz.x <= sz.y and sz.x <= sz.z else (1 if sz.y <= sz.z else 2)
+	var ext := [sz.x, sz.y, sz.z]
+	ext.sort()
+	var n := Vector3.ZERO
+	if ext[0] < 0.6 * ext[1] and absf(dir[ax]) > 1e-4:
+		n[ax] = signf(dir[ax])   # a slab between the two hulls: tear across it
+	elif dir.length_squared() > 1e-6:
+		n = dir.normalized()
+	else:
+		n = Vector3.BACK
+	var u := n.cross(Vector3.UP)
+	if u.length_squared() < 0.1:
+		u = n.cross(Vector3.RIGHT)
+	u = u.normalized()
+	var v := n.cross(u)
+	var hu := 0.0
+	var hv := 0.0
+	var hn := 0.0
+	for i in 8:
+		var q := reg.get_endpoint(i) - c
+		hu = maxf(hu, absf(q.dot(u)))
+		hv = maxf(hv, absf(q.dot(v)))
+		hn = maxf(hn, absf(q.dot(n)))
+	var margin := clampf(float(def.length) * 0.012, 1.0, 4.0)
+	hu = maxf(hu, margin)
+	hv = maxf(hv, margin)
+	# Torn through (the joint spans this side's breadth: a hull torn in two, a
+	# pod torn from its mount) or torn off it (a pod's mounting torn out of
+	# the hull, which keeps its pressure hull behind the gouge).
+	var through := true
+	if lay.sec_has[side]:
+		var sz2: Vector3 = (lay.sec_boxes[side] as AABB).size
+		through = 2.0 * hu >= 0.75 * u.abs().dot(sz2) and 2.0 * hv >= 0.75 * v.abs().dot(sz2)
+	return {"c": c, "n": n, "u": u, "v": v, "hu": hu, "hv": hv, "hn": hn, "margin": margin, "through": through,
+		"hab": through and habitable(def, lay, side) and minf(hu, hv) >= 2.5}
+
+
+## Whether section `si` has crew stations, quarters or a CIC in it.
+static func habitable(def: Dictionary, lay: Dictionary, si: int) -> bool:
+	for k in def.crew.size():
+		if lay.crew_section[k] == si:
+			return true
+	for md in def.modules:
+		if md.type in HAB_TYPES and lay.module_section[md.id] == si:
+			return true
+	return false
+
+
+## Centre of section `si`'s hull near `reg`.
+static func _near_centroid(lay: Dictionary, si: int, reg: AABB) -> Vector3:
+	var reach := reg.grow(maxf(reg.get_longest_axis_size(), 4.0))
+	var c := Vector3.ZERO
+	var w := 0.0
+	for i in lay.boxes.size():
+		if lay.box_section[i] != si:
+			continue
+		var b: AABB = lay.boxes[i]
+		if not b.intersects(reach):
+			continue
+		var x := b.intersection(reach)
+		var vol := x.get_volume() + 1e-3 * x.size.length() + 1e-6
+		c += x.get_center() * vol
+		w += vol
+	if w > 0.0:
+		return c / w
+	return (lay.sec_boxes[si] as AABB).get_center() if lay.sec_has[si] else reg.get_center()
+
+
+func _init(def: Dictionary, sec_surf: Array, lay: Dictionary, mask: int, detail := 1.0) -> void:
+	_def = def
+	_livery = def.livery
+	_lay = lay
+	_sec_surf = sec_surf
+	for ji in torn_joints(lay, mask):
+		var jd: Dictionary = lay.joints[ji]
+		var side: int = jd.a if mask & (1 << jd.a) != 0 else jd.b
+		if not _cuts.has(side):
+			_cuts[side] = []
+		_cuts[side].append(_make_cut(def, lay, jd, ji, side, detail))
+	for si: int in _cuts:
+		_setup_section(si)
+		var pk: Dictionary = sec_surf[si]
+		for key: String in pk:
+			var ntri: int = (pk[key][0] as PackedVector3Array).size() / 3
+			var t0 := 0
+			while t0 < ntri:
+				_tasks.append(_skin.bind(si, key, t0, mini(t0 + SKIN_BATCH, ntri)))
+				t0 += SKIN_BATCH
+		for cut: Dictionary in _cuts[si]:
+			var g := _grid(si, cut)
+			if not g.is_empty():
+				for k in g.nz:
+					_tasks.append(_classify.bind(g, k))
+				for k in g.nz:
+					_tasks.append(_furnish.bind(g, k))
+			_tasks.append(_stubs.bind(si, cut))
+		_tasks.append(_machinery.bind(si))
+
+
+## Nothing in the mask is torn.
+func idle() -> bool:
+	return _cuts.is_empty()
+
+
+## Builds for about `budget_usec` (0: to the end). True once done.
+func run(budget_usec := 0) -> bool:
+	var t0 := Time.get_ticks_usec()
+	while _next < _tasks.size():
+		_tasks[_next].call()
+		_next += 1
+		if budget_usec > 0 and Time.get_ticks_usec() - t0 >= budget_usec:
+			break
+	return _next >= _tasks.size()
+
+
+# --- The tear -----------------------------------------------------------------
+
+func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: int, detail: float) -> Dictionary:
+	var cut := tear_frame(def, lay, jd, side)
+	var hu: float = cut.hu
+	var hv: float = cut.hv
+	var L := 2.0 * sqrt(hu * hv)
+	var hab: bool = cut.hab
+	cut["L"] = L
+	cut["seed"] = hash([def.id, ji, side])
+	if hab:
+		cut["d0"] = clampf(L * 0.14, 2.5, 14.0)
+		cut["amp"] = clampf(L * 0.13, 1.2, 11.0)
+		cut["depth"] = clampf(L * 0.3, 7.0, 16.0)
+	elif cut.through:
+		cut["d0"] = clampf(L * 0.09, 0.8, 7.0)
+		cut["amp"] = clampf(L * 0.12, 0.7, 8.0)
+		cut["depth"] = clampf(L * 0.28, 3.0, 14.0)
+	else:
+		# Torn off it: a shallow gouge where the mounting was.
+		cut["d0"] = clampf(L * 0.04, 0.6, 3.0)
+		cut["amp"] = clampf(L * 0.06, 0.5, 3.5)
+		cut["depth"] = clampf(L * 0.1, 2.0, 6.0)
+	cut["t"] = clampf(L * 0.012, 0.25, 1.0)
+	var cell := clampf(L / 15.0, 1.4, 4.0) / maxf(detail, 0.25)
+	cut["cell"] = cell
+	cut["pitch"] = clampf(cell * 1.35, 2.8, 4.4)
+	var pos_ext: float = cut.hn + cut.amp + cut.margin * 2.0 + 2.0
+	cut["big"] = cut.d0 + cut.amp + pos_ext + 6.0
+	var nz := FastNoiseLite.new()
+	nz.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	nz.fractal_type = FastNoiseLite.FRACTAL_NONE
+	nz.frequency = 1.0
+	nz.seed = cut.seed
+	cut["noise"] = nz
+	cut["f1"] = 2.2 / L
+	cut["f2"] = 7.0 / L
+	cut["f3"] = 21.0 / L
+	# Everything the tear can reach: the field is FAR outside it.
+	var c: Vector3 = cut.c
+	var n: Vector3 = cut.n
+	var back: float = cut.d0 + cut.amp + cut.depth + cell * 2.0
+	var box := AABB(c, Vector3.ZERO)
+	for dn: float in [-back, pos_ext]:
+		for du: float in [-1.25, 1.25]:
+			for dv: float in [-1.25, 1.25]:
+				box = box.expand(c + n * dn + cut.u * hu * du + cut.v * hv * dv)
+	cut["box"] = box
+	return cut
+
+
+## Signed distance (roughly) past the tear surface of `cut`: below zero is
+## what is left of the piece. The surface sits d0 back from the joint, ragged
+## by amp: broad lobes, sharp torn points and fine teeth, and outside the
+## joint's breadth it swings out past everything, leaving that hull whole.
+##
+## `smooth`: the tear through the interior, which plates and frames tear
+## along in broad ragged lobes that differ deck to deck, not the plating's
+## fine teeth.
+static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
+	var q := p - (cut.c as Vector3)
+	var a := q.dot(cut.u)
+	var b := q.dot(cut.v)
+	var nz: FastNoiseLite = cut.noise
+	var f1: float = cut.f1
+	var f2: float = cut.f2
+	var j: float
+	if smooth:
+		j = 0.75 * nz.get_noise_3d(a * f1 * 1.3, b * f1 * 1.3, q.dot(cut.n) * f1 * 1.5) \
+			+ 0.3 * (2.0 * absf(nz.get_noise_3d(a * f2 * 0.8 + 31.7, b * f2 * 0.8 - 17.3, q.dot(cut.n) * f2)) - 1.0)
+	else:
+		var f3: float = cut.f3
+		j = 0.55 * nz.get_noise_2d(a * f1, b * f1) \
+			+ 0.35 * (2.0 * absf(nz.get_noise_2d(a * f2 + 31.7, b * f2 - 17.3)) - 1.0) \
+			+ 0.1 * nz.get_noise_2d(a * f3 - 57.1, b * f3 + 11.9)
+	var ea := absf(a) / float(cut.hu)
+	var eb := absf(b) / float(cut.hv)
+	ea *= ea
+	eb *= eb
+	var e := sqrt(sqrt(ea * ea + eb * eb)) + 0.06 * nz.get_noise_2d(a * f1 * 0.8 + 101.0, b * f1 * 0.8 - 77.0)
+	var s := q.dot(cut.n) + float(cut.d0) + float(cut.amp) * j
+	if e > 1.0:
+		s -= minf((e - 1.0) / 0.12, 1.0) * float(cut.big)
+	return s
+
+
+## The tear field of section `si` at `p`: the worst of its tears.
+func _S(si: int, p: Vector3, smooth := false) -> float:
+	var cache: Dictionary = _scache[si][1 if smooth else 0]
+	var hit: Variant = cache.get(p)
+	if hit != null:
+		return hit
+	var s := FAR
+	for cut: Dictionary in _cuts[si]:
+		if (cut.box as AABB).has_point(p):
+			s = maxf(s, _field(cut, p, smooth))
+	cache[p] = s
+	return s
+
+
+func _setup_section(si: int) -> void:
+	_scache[si] = [{}, {}]
+	var emax := INF
+	var band := 0.0
+	var fine := 0.0
+	var ao := 0.0
+	for cut: Dictionary in _cuts[si]:
+		emax = minf(emax, float(cut.cell) * 0.55)
+		fine = maxf(fine, float(cut.amp) * 0.8 + 2.5)
+		band = maxf(band, float(cut.d0) + float(cut.amp) + float(cut.depth) + float(cut.cell) * 2.0)
+		ao = maxf(ao, float(cut.depth) * 0.8)
+	_emax[si] = emax
+	_band[si] = band
+	_fine[si] = fine
+	_ao[si] = ao
+	# Hull pieces of the section, for telling inside from out.
+	var solids: Array = []
+	for pi in _def.parts.size():
+		var part: Dictionary = _def.parts[pi]
+		if _lay.part_section[pi] != si or not part.collide or part.get("hollow", false) or part.get("open", false):
+			continue
+		var secs: Array = part.sections
+		var inv: Transform3D = (part.xf as Transform3D).affine_inverse()
+		var boxes := ShipBuilder._loft_boxes(part)
+		for k in boxes.size():
+			solids.append([boxes[k], inv, secs[k], secs[k + 1], part.round, part.chamfer])
+	_solids[si] = solids
+	var mods: Array = []
+	for mi in _def.modules.size():
+		var md: Dictionary = _def.modules[mi]
+		if _lay.module_section[md.id] != si:
+			continue
+		var t: String = md.type
+		if t == "railgun" and (md.size as Vector3).x * md.size.y * md.size.z < 60.0:
+			continue   # turret mounts sit on the hull, not in it
+		if t in MACH_TYPES or t in HAB_TYPES:
+			mods.append([AABB(md.center - md.size * 0.5, md.size), mi, t])
+	_mods[si] = mods
+	var sb: AABB = _lay.sec_boxes[si] if _lay.sec_has[si] else AABB()
+	_axis[si] = Vector2(sb.get_center().x, sb.get_center().y)
+
+
+## Whether `p` is inside section `si`'s hull, `inset` in from its plating
+## (and `zin` in from the ends of each hull piece).
+func _inside(si: int, p: Vector3, inset: float, zin := 0.0) -> bool:
+	for e: Array in _solids[si]:
+		if not (e[0] as AABB).has_point(p):
+			continue
+		var lp: Vector3 = (e[1] as Transform3D) * p
+		var s0: Array = e[2]
+		var s1: Array = e[3]
+		var z0: float = s0[0]
+		var z1: float = s1[0]
+		if lp.z < minf(z0, z1) + zin or lp.z > maxf(z0, z1) - zin:
+			continue
+		var f := 0.0 if absf(z1 - z0) < 1e-5 else (lp.z - z0) / (z1 - z0)
+		var w := lerpf(maxf(s0[1], 0.02), maxf(s1[1], 0.02), f) * 0.5 - inset
+		var h := lerpf(maxf(s0[2], 0.02), maxf(s1[2], 0.02), f) * 0.5 - inset
+		if w <= 0.0 or h <= 0.0:
+			continue
+		var dx := absf(lp.x - lerpf(s0[4], s1[4], f))
+		var dy := absf(lp.y - lerpf(s0[3], s1[3], f))
+		if int(e[4]) > 0:
+			if (dx * dx) / (w * w) + (dy * dy) / (h * h) <= 1.0:
+				return true
+		elif dx <= w and dy <= h and (float(e[5]) <= 0.0 or dx + dy <= w + h - float(e[5]) * minf(w, h)):
+			return true
+	return false
+
+
+# --- Cutting ------------------------------------------------------------------
+
+## Splits triangle `t` [a, b, c, na, nb, nc, ca, cb, cc] of section `si` finely
+## near its tear and cuts it back to what is left. The pieces kept go to
+## `kept` as t + [sa, sb, sc, whether the tear cut it]; the line the tear left
+## across each to `segs` as [from, to, face normal, toward the torn-away
+## side, colour].
+func _cut_tri(si: int, t: Array, emax: float, kept: Array, segs: Array, smooth := false) -> void:
+	# The interior tears in smooth lobes: no fine teeth or soot band to resolve.
+	var band: float = 0.0 if smooth else _fine[si]
+	var lip := 1.5 if smooth else 2.0
+	var stack: Array = [t]
+	while not stack.is_empty():
+		var x: Array = stack.pop_back()
+		var a: Vector3 = x[0]
+		var b: Vector3 = x[1]
+		var c: Vector3 = x[2]
+		var sa := _S(si, a, smooth)
+		var sb := _S(si, b, smooth)
+		var sc := _S(si, c, smooth)
+		var lab := a.distance_squared_to(b)
+		var lbc := b.distance_squared_to(c)
+		var lca := c.distance_squared_to(a)
+		var l2 := maxf(lab, maxf(lbc, lca))
+		if l2 > emax * emax:
+			var lm := sqrt(l2) * lip
+			var smax := maxf(sa, maxf(sb, sc))
+			var split := false
+			if smax <= FAR * 0.5:
+				var bb := AABB(a, Vector3.ZERO).expand(b).expand(c)
+				for cut: Dictionary in _cuts[si]:
+					if (cut.box as AABB).intersects(bb):
+						split = true
+						break
+			else:
+				# Only where the tear may cross it (the field changes at most
+				# about twice as fast as distance), and finer in the soot band.
+				split = smax > -(lm + (band if l2 > 4.0 * emax * emax else 0.0)) and minf(sa, minf(sb, sc)) < lm
+			if split:
+				_halve(x, stack)
+				continue
+		if sa >= 0.0 and sb >= 0.0 and sc >= 0.0:
+			continue
+		if sa < 0.0 and sb < 0.0 and sc < 0.0:
+			kept.append([a, b, c, x[3], x[4], x[5], x[6], x[7], x[8], sa, sb, sc, false])
+			continue
+		_clip_leaf(x, [sa, sb, sc], kept, segs)
+
+
+## Splits piece `x` ([a, b, c, normals, colours]) in two across its longest
+## edge, into `out`.
+static func _halve(x: Array, out: Array) -> void:
+	var a: Vector3 = x[0]
+	var b: Vector3 = x[1]
+	var c: Vector3 = x[2]
+	var na: Vector3 = x[3]
+	var nb: Vector3 = x[4]
+	var nc: Vector3 = x[5]
+	var ca: Color = x[6]
+	var cb: Color = x[7]
+	var cc: Color = x[8]
+	var lab := a.distance_squared_to(b)
+	var lbc := b.distance_squared_to(c)
+	var lca := c.distance_squared_to(a)
+	if lab >= lbc and lab >= lca:
+		var m := (a + b) * 0.5
+		var nm := _mid_n(na, nb)
+		var cm := ca.lerp(cb, 0.5)
+		out.append([a, m, c, na, nm, nc, ca, cm, cc])
+		out.append([m, b, c, nm, nb, nc, cm, cb, cc])
+	elif lbc >= lca:
+		var m := (b + c) * 0.5
+		var nm := _mid_n(nb, nc)
+		var cm := cb.lerp(cc, 0.5)
+		out.append([a, b, m, na, nb, nm, ca, cb, cm])
+		out.append([a, m, c, na, nm, nc, ca, cm, cc])
+	else:
+		var m := (c + a) * 0.5
+		var nm := _mid_n(nc, na)
+		var cm := cc.lerp(ca, 0.5)
+		out.append([a, b, m, na, nb, nm, ca, cb, cm])
+		out.append([m, b, c, nm, nb, nc, cm, cb, cc])
+
+
+static func _max_edge2(x: Array) -> float:
+	var a: Vector3 = x[0]
+	var b: Vector3 = x[1]
+	var c: Vector3 = x[2]
+	return maxf(a.distance_squared_to(b), maxf(b.distance_squared_to(c), c.distance_squared_to(a)))
+
+
+static func _mid_n(a: Vector3, b: Vector3) -> Vector3:
+	var m := a + b
+	return m.normalized() if m.length_squared() > 1e-8 else a
+
+
+static func _clip_leaf(x: Array, s: Array, kept: Array, segs: Array) -> void:
+	var pp: Array = []
+	var nn: Array = []
+	var cc: Array = []
+	var ss: Array = []
+	var cross: Array = []
+	var outp := Vector3.ZERO
+	var nout := 0
+	for i in 3:
+		var j := (i + 1) % 3
+		var si: float = s[i]
+		var sj: float = s[j]
+		var pi: Vector3 = x[i]
+		if si < 0.0:
+			pp.append(pi)
+			nn.append(x[3 + i])
+			cc.append(x[6 + i])
+			ss.append(si)
+		else:
+			outp += pi
+			nout += 1
+		if (si < 0.0) != (sj < 0.0):
+			var f := si / (si - sj)
+			var q := pi.lerp(x[j], f)
+			pp.append(q)
+			nn.append(_mid_n((x[3 + i] as Vector3).lerp(x[3 + j], f), x[3 + i]))
+			cc.append((x[6 + i] as Color).lerp(x[6 + j], f))
+			ss.append(0.0)
+			cross.append(q)
+	for k in range(1, pp.size() - 1):
+		kept.append([pp[0], pp[k], pp[k + 1], nn[0], nn[k], nn[k + 1], cc[0], cc[k], cc[k + 1], ss[0], ss[k], ss[k + 1], true])
+	if cross.size() != 2 or nout == 0:
+		return
+	var q0: Vector3 = cross[0]
+	var q1: Vector3 = cross[1]
+	var fn: Vector3 = ((x[3] as Vector3) + x[4] + x[5]).normalized()
+	var e := q1 - q0
+	if e.length_squared() < 1e-10:
+		return
+	e = e.normalized()
+	var od := outp / float(nout) - (q0 + q1) * 0.5
+	od -= e * od.dot(e)
+	od -= fn * od.dot(fn)
+	if od.length_squared() < 1e-10:
+		return
+	segs.append([q0, q1, fn, od.normalized(), cc[0]])
+
+
+# --- Plating ------------------------------------------------------------------
+
+func _skin_chunk(si: int, key: String) -> Array:
+	var sk: Dictionary = result.skin
+	if not sk.has(si):
+		sk[si] = {}
+	var d: Dictionary = sk[si]
+	if not d.has(key):
+		d[key] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]
+	return d[key]
+
+
+func _chunk(key: String) -> Array:
+	var ex: Dictionary = result.extra
+	if not ex.has(key):
+		ex[key] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]
+	return ex[key]
+
+
+## Triangles [t0, t1) of section `si`'s `key` plating: copied where no tear
+## comes near, else cut back, scorched, lined inside, edged hot and peeled.
+func _skin(si: int, key: String, t0: int, t1: int) -> void:
+	var src: Array = _sec_surf[si][key]
+	var verts: PackedVector3Array = src[0]
+	var norms: PackedVector3Array = src[1]
+	var out := _skin_chunk(si, key)
+	var base: Color = ShipBuilder._merge_bucket(_livery, key)[1]
+	var cuts: Array = _cuts[si]
+	var todo: Array = []
+	var run := -1
+	for t in range(t0, t1):
+		var a := verts[t * 3]
+		var b := verts[t * 3 + 1]
+		var c := verts[t * 3 + 2]
+		var bb := AABB(a, Vector3.ZERO).expand(b).expand(c)
+		var near := false
+		for cut: Dictionary in cuts:
+			if (cut.box as AABB).intersects(bb):
+				near = true
+				break
+		if not near:
+			if run < 0:
+				run = t
+			continue
+		if run >= 0:
+			_copy_run(out, verts, norms, run, t, base)
+			run = -1
+		var col := Color.WHITE
+		todo.append([a, b, c, norms[t * 3], norms[t * 3 + 1], norms[t * 3 + 2], col, col, col])
+	if run >= 0:
+		_copy_run(out, verts, norms, run, t1, base)
+	# The plating the tear may reach, cut back a few pieces per task (big
+	# panels first broken up, so no one task runs long where it is time-sliced).
+	var lim2: float = pow(float(_emax[si]) * 8.0, 2.0)
+	var pieces: Array = []
+	while not todo.is_empty():
+		var x: Array = todo.pop_back()
+		if _max_edge2(x) > lim2:
+			_halve(x, todo)
+		else:
+			pieces.append(x)
+	var at := _next + 1
+	var i := 0
+	while i < pieces.size():
+		_tasks.insert(at, _skin_tris.bind(si, out, base, pieces.slice(i, i + SKIN_PIECES)))
+		at += 1
+		i += SKIN_PIECES
+
+
+static func _copy_run(out: Array, verts: PackedVector3Array, norms: PackedVector3Array, t0: int, t1: int, base: Color) -> void:
+	# (Typed locals share the array; an `as` cast would copy it.)
+	var ov: PackedVector3Array = out[0]
+	var on: PackedVector3Array = out[1]
+	ov.append_array(verts.slice(t0 * 3, t1 * 3))
+	on.append_array(norms.slice(t0 * 3, t1 * 3))
+	var cols: PackedColorArray = out[2]
+	var add := PackedColorArray()
+	add.resize((t1 - t0) * 3)
+	add.fill(base)
+	cols.append_array(add)
+
+
+func _skin_tris(si: int, out: Array, base: Color, ts: Array) -> void:
+	for t: Array in ts:
+		_skin_tri(si, out, base, t)
+
+
+func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
+	if _inside(si, ((t[0] as Vector3) + t[1] + t[2]) / 3.0, 0.3, 0.3):
+		return   # buried in the hull (the ends of bands and plates): would show in the tear
+	var kept: Array = []
+	var segs: Array = []
+	_cut_tri(si, t, _emax[si], kept, segs)
+	var ov: PackedVector3Array = out[0]
+	var on: PackedVector3Array = out[1]
+	var ot: PackedColorArray = out[2]
+	var inner := _chunk(INTERIOR)
+	var cut0: Dictionary = _cuts[si][0]
+	var th: float = cut0.t
+	var scorch: float = cut0.amp * 0.8 + 2.5
+	var band: float = _band[si]
+	for k: Array in kept:
+		for v in 3:
+			var s: float = k[9 + v]
+			var p: Vector3 = k[v]
+			var m := 0.0
+			if s > FAR * 0.5:
+				m = clampf(1.0 + s / scorch, 0.0, 1.0)
+				m = m * m * clampf(0.45 + 0.6 * (cut0.noise as FastNoiseLite).get_noise_3d(p.x * 0.4, p.y * 0.4, p.z * 0.4), 0.15, 0.85)
+			ov.append(p)
+			on.append(k[3 + v])
+			ot.append(base.lerp(SOOT, m))
+		var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
+		if smax > -band:
+			# The back of the plating, seen through the tear.
+			for v: int in [0, 2, 1]:
+				var n: Vector3 = k[3 + v]
+				_put(inner, (k[v] as Vector3) - n * th, -n, _shade(C_INNER, k[9 + v], _ao[si]))
+	if segs.is_empty():
+		return
+	var tear: Array = result.tear
+	var emax: float = _emax[si]
+	for sg: Array in segs:
+		var q0: Vector3 = sg[0]
+		var q1: Vector3 = sg[1]
+		var fn: Vector3 = sg[2]
+		var od: Vector3 = sg[3]
+		var h0 := _heat(cut0, q0)
+		var h1 := _heat(cut0, q1)
+		_quad_raw(tear, q0, q1, q1 - fn * th, q0 - fn * th, od, Color(h0, _hp(q0, 9), 0), Color(h1, _hp(q1, 9), 0))
+		# Plating peeled out by the blast.
+		var mid := (q0 + q1) * 0.5
+		if _hp(mid, 11) < 0.12 and q0.distance_to(q1) > emax * 0.25:
+			var ln := emax * (0.6 + 1.2 * _hp(mid, 13))
+			var tip := mid + od * ln + fn * ln * (0.1 + 0.6 * _hp(mid, 17)) + (q1 - q0).normalized() * ln * (_hp(mid, 19) - 0.5) * 0.6
+			var w0 := mid.lerp(q0, 2.4)
+			var w1 := mid.lerp(q1, 2.4)
+			var pn := (w1 - w0).cross(tip - w0).normalized()
+			if pn.dot(fn) < 0.0:
+				pn = -pn
+			_tri_put(out, w0, w1, tip, pn, base.lerp(SOOT, 0.3), base.lerp(SOOT, 0.3), base.lerp(SOOT, 0.65))
+			var bc := C_INNER * 1.3
+			_tri_put(inner, w0 - pn * 0.02, w1 - pn * 0.02, tip - pn * 0.02, -pn, bc, bc, bc)
+			_tri_put(tear, w0, w1, w0.lerp(tip, 0.1).lerp(w1.lerp(tip, 0.1), 0.5), od, Color(h0, 0.5, 0), Color(h1, 0.5, 0), Color((h0 + h1) * 0.5, 0.5, 0))
+
+
+## How hot the plating tore at `p`: in patches along the edge, some of it dark.
+static func _heat(cut: Dictionary, p: Vector3) -> float:
+	var nz: FastNoiseLite = cut.noise
+	var f: float = float(cut.f2) * 0.8
+	var h := clampf(0.45 + 0.9 * nz.get_noise_3d(p.x * f + 7.0, p.y * f - 3.0, p.z * f), 0.0, 1.0)
+	return h * h * (0.75 + 0.25 * _hp(p, 7))
+
+
+## Interior colour `col` darkened deeper behind the tear and sooted at it.
+static func _shade(col: Color, s: float, ao_len: float) -> Color:
+	if s <= FAR * 0.5:
+		return col * 0.3
+	var f := lerpf(1.0, 0.45, clampf(-s / maxf(ao_len, 0.1), 0.0, 1.0))
+	var m := clampf(1.0 + s / 1.6, 0.0, 1.0) * 0.75
+	var c := col.lerp(SOOT, m) * f
+	return c
+
+
+## A stable 0..1 hash of point `p`.
+static func _hp(p: Vector3, salt: int) -> float:
+	return _h(int(floor(p.x * 7.0)), int(floor(p.y * 7.0)), int(floor(p.z * 7.0)), salt)
+
+
+static func _h(i: int, j: int, k: int, s: int) -> float:
+	var x := (i * 73856093) ^ (j * 19349663) ^ (k * 83492791) ^ (s * 2654435761)
+	x = (x ^ (x >> 13)) * 1274126177
+	x = x ^ (x >> 16)
+	return float(x & 0xFFFFFF) / 16777216.0
+
+
+static func _put(ch: Array, p: Vector3, n: Vector3, c: Color) -> void:
+	var cv: PackedVector3Array = ch[0]
+	var cn: PackedVector3Array = ch[1]
+	var cc: PackedColorArray = ch[2]
+	cv.append(p)
+	cn.append(n)
+	cc.append(c)
+
+
+## One triangle facing `n` (Godot: clockwise front faces).
+static func _tri_put(ch: Array, a: Vector3, b: Vector3, c: Vector3, n: Vector3, ca: Color, cb: Color, cc: Color) -> void:
+	if (b - a).cross(c - a).dot(n) > 0.0:
+		var t := b
+		b = c
+		c = t
+		var tc := cb
+		cb = cc
+		cc = tc
+	_put(ch, a, n, ca)
+	_put(ch, b, n, cb)
+	_put(ch, c, n, cc)
+
+
+## Quad facing `n`, coloured c0 at p0 and p3, c1 at p1 and p2.
+static func _quad_raw(ch: Array, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, n: Vector3, c0: Color, c1: Color) -> void:
+	_tri_put(ch, p0, p1, p2, n, c0, c1, c1)
+	_tri_put(ch, p0, p2, p3, n, c0, c1, c0)
+
+
+# --- Interior pieces ----------------------------------------------------------
+# Pieces are triangles [a, b, c, na, nb, nc, ca, cb, cc], cut back with the
+# plating (_emit).
+
+static func _quad(out: Array, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, n: Vector3, col: Color) -> void:
+	if (p1 - p0).cross(p2 - p0).dot(n) > 0.0:
+		var t := p1
+		p1 = p3
+		p3 = t
+	out.append([p0, p1, p2, n, n, n, col, col, col])
+	out.append([p0, p2, p3, n, n, n, col, col, col])
+
+
+## Box at `c`, half-size `h` along the axes of `bs`; `faces` bits: -x +x -y +y -z +z.
+static func _box(out: Array, c: Vector3, h: Vector3, col: Color, faces := 63, bs := Basis.IDENTITY) -> void:
+	for ax in 3:
+		for sg in 2:
+			if faces & (1 << (ax * 2 + sg)) == 0:
+				continue
+			var n: Vector3 = bs[ax] * (1.0 if sg == 1 else -1.0)
+			var u: Vector3 = bs[(ax + 1) % 3] * h[(ax + 1) % 3]
+			var w: Vector3 = bs[(ax + 2) % 3] * h[(ax + 2) % 3]
+			var fc := c + n * h[ax]
+			_quad(out, fc - u - w, fc + u - w, fc + u + w, fc - u + w, n, col)
+
+
+## Box from `a` to `b`, `w` across.
+static func _beam(out: Array, a: Vector3, b: Vector3, w: float, col: Color, faces := 63) -> void:
+	var d := b - a
+	var ln := d.length()
+	if ln < 1e-4:
+		return
+	var z := d / ln
+	var x := z.cross(Vector3.UP if absf(z.y) < 0.9 else Vector3.RIGHT).normalized()
+	_box(out, (a + b) * 0.5, Vector3(w * 0.5, w * 0.5, ln * 0.5), col, faces, Basis(x, z.cross(x), z))
+
+
+static func _cyl(out: Array, a: Vector3, b: Vector3, r: float, sides: int, col: Color, caps := true) -> void:
+	var d := b - a
+	var ln := d.length()
+	if ln < 1e-4 or r <= 0.0:
+		return
+	var z := d / ln
+	var u := z.cross(Vector3.UP if absf(z.y) < 0.9 else Vector3.RIGHT).normalized()
+	var v := z.cross(u)
+	for i in sides:
+		var a0 := TAU * float(i) / float(sides)
+		var a1 := TAU * float(i + 1) / float(sides)
+		var d0 := u * cos(a0) + v * sin(a0)
+		var d1 := u * cos(a1) + v * sin(a1)
+		var p0 := a + d0 * r
+		var p1 := a + d1 * r
+		var p2 := b + d1 * r
+		var p3 := b + d0 * r
+		var fn := d0 + d1
+		if (p1 - p0).cross(p2 - p0).dot(fn) > 0.0:
+			out.append([p0, p3, p2, d0, d0, d1, col, col, col])
+			out.append([p0, p2, p1, d0, d1, d1, col, col, col])
+		else:
+			out.append([p0, p1, p2, d0, d1, d1, col, col, col])
+			out.append([p0, p2, p3, d0, d1, d0, col, col, col])
+		if caps:
+			for e: Array in [[a, -z], [b, z]]:
+				var cpt: Vector3 = e[0]
+				var cn: Vector3 = e[1]
+				var q0 := cpt + d0 * r
+				var q1 := cpt + d1 * r
+				if (q0 - cpt).cross(q1 - cpt).dot(cn) > 0.0:
+					out.append([cpt, q1, q0, cn, cn, cn, col, col, col])
+				else:
+					out.append([cpt, q0, q1, cn, cn, cn, col, col, col])
+
+
+## Cuts pieces `tris` back with section `si`'s plating and adds them to `key`,
+## darker deeper in. Cut-open pieces (`inner`) show their dark insides, and
+## plates `edge` thick a torn edge.
+## _emit, as tasks run() does next (a few pieces each), so no one task runs
+## long where it is time-sliced.
+func _emit_later(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax := 0.0) -> void:
+	var at := _next + 1
+	var i := 0
+	while i < tris.size():
+		_tasks.insert(at, _emit.bind(si, tris.slice(i, i + EMIT_BATCH), key, edge, inner, emax))
+		at += 1
+		i += EMIT_BATCH
+
+
+func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax := 0.0) -> void:
+	if tris.is_empty():
+		return
+	var ch := _chunk(key)
+	var kept: Array = []
+	var segs: Array = []
+	if emax <= 0.0:
+		emax = _emax[si] * 1.3
+	for t: Array in tris:
+		_cut_tri(si, t, emax, kept, segs, true)
+	var ao: float = _ao[si]
+	var glow := key == GLOW
+	var inside := _chunk(INTERIOR) if inner else []
+	for k: Array in kept:
+		for v in 3:
+			var col: Color = k[6 + v]
+			_put(ch, k[v], k[3 + v], col if glow else _shade(col, k[9 + v], ao))
+		if inner and not glow and (bool(k[12]) or maxf(float(k[9]), maxf(float(k[10]), float(k[11]))) > -emax * 1.5):
+			for v: int in [0, 2, 1]:
+				_put(inside, k[v], -(k[3 + v] as Vector3), _shade((k[6 + v] as Color) * 0.3, k[9 + v], ao))
+	if edge > 0.0:
+		for sg: Array in segs:
+			var q0: Vector3 = sg[0]
+			var q1: Vector3 = sg[1]
+			var fn: Vector3 = sg[2]
+			var col := _shade((sg[4] as Color) * 0.85, -2.0, ao)
+			_quad_raw(ch if not glow else _chunk(INTERIOR), q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], col, col)
+
+
+# --- Decks, corridors and frames ----------------------------------------------
+
+## The grid of cells (decks along z, like the ship's thrust decks) that a tear
+## of section `si` opens up.
+func _grid(si: int, cut: Dictionary) -> Dictionary:
+	var zone: AABB = cut.box
+	if _lay.sec_has[si]:
+		zone = zone.intersection((_lay.sec_boxes[si] as AABB).grow(float(cut.cell)))
+	if not zone.has_volume():
+		return {}
+	var ax: Vector2 = _axis[si]
+	var cs: float = cut.cell
+	var pz: float = cut.pitch
+	var g := {}
+	for attempt in 8:
+		var i0 := floori((zone.position.x - ax.x) / cs)
+		var i1 := ceili((zone.end.x - ax.x) / cs)
+		var j0 := floori((zone.position.y - ax.y) / cs)
+		var j1 := ceili((zone.end.y - ax.y) / cs)
+		var k0 := floori(zone.position.z / pz)
+		var k1 := ceili(zone.end.z / pz) - 1
+		g = {"si": si, "cut": cut, "cs": cs, "pz": pz, "ax": ax, "i0": i0, "j0": j0, "k0": k0,
+			"nx": i1 - i0 + 1, "ny": j1 - j0 + 1, "nz": k1 - k0 + 1, "hab": cut.hab,
+			"ts": clampf(cs * 0.12, 0.2, 0.45), "tw": clampf(cs * 0.06, 0.1, 0.22),
+			"ring": clampi(roundi(9.0 / cs), 3, 5)}
+		if int(g.nx) * int(g.ny) * int(g.nz) <= MAX_CELLS:
+			break
+		cs *= 1.2
+		pz = clampf(cs * 1.35, 2.8, 4.4)
+	var n: int = int(g.nx) * int(g.ny) * int(g.nz)
+	var st := PackedByteArray()
+	st.resize(n)
+	var md := PackedInt32Array()
+	md.resize(n)
+	md.fill(-1)
+	var sv := PackedFloat32Array()
+	sv.resize(n)
+	g["st"] = st
+	g["mod"] = md
+	g["s"] = sv
+	return g
+
+
+func _cell_p(g: Dictionary, i: int, j: int, k: int) -> Vector3:
+	var ax: Vector2 = g.ax
+	return Vector3(ax.x + float(int(g.i0) + i) * float(g.cs), ax.y + float(int(g.j0) + j) * float(g.cs),
+		(float(int(g.k0) + k) + 0.5) * float(g.pz))
+
+
+func _classify(g: Dictionary, k: int) -> void:
+	var si: int = g.si
+	var cut: Dictionary = g.cut
+	var cs: float = g.cs
+	var hz: float = float(g.pz) * 0.5 - 0.1
+	var th: float = cut.t
+	var depth: float = cut.depth
+	var nx: int = g.nx
+	var ny: int = g.ny
+	var st: PackedByteArray = g.st
+	var md: PackedInt32Array = g.mod
+	var sv: PackedFloat32Array = g.s
+	var mods: Array = _mods[si]
+	var hc := cs * 0.5
+	for j in ny:
+		for i in nx:
+			var p := _cell_p(g, i, j, k)
+			var idx := (k * ny + j) * nx + i
+			if not _inside(si, p, th + 0.1) or not _inside(si, p + Vector3(-hc, -hc, 0), th * 0.5) \
+					or not _inside(si, p + Vector3(hc, -hc, 0), th * 0.5) or not _inside(si, p + Vector3(-hc, hc, 0), th * 0.5) \
+					or not _inside(si, p + Vector3(hc, hc, 0), th * 0.5) or not _inside(si, p + Vector3(0, 0, -hz), th) \
+					or not _inside(si, p + Vector3(0, 0, hz), th):
+				continue
+			var s := _S(si, p, true)
+			sv[idx] = s
+			st[idx] = GONE if s > cs * 1.8 else (SOLID if s < -depth else OPEN)
+			for m: Array in mods:
+				if (m[0] as AABB).has_point(p):
+					md[idx] = m[1]
+					if m[2] in MACH_TYPES:
+						break
+
+
+func _state(g: Dictionary, i: int, j: int, k: int) -> int:
+	if i < 0 or j < 0 or k < 0 or i >= int(g.nx) or j >= int(g.ny) or k >= int(g.nz):
+		return OUT
+	return (g.st as PackedByteArray)[(k * int(g.ny) + j) * int(g.nx) + i]
+
+
+func _role(g: Dictionary, i: int, j: int, k: int) -> int:
+	var m: int = (g.mod as PackedInt32Array)[(k * int(g.ny) + j) * int(g.nx) + i]
+	if m >= 0 and _def.modules[m].type in MACH_TYPES:
+		return R_MACH + m
+	if not g.hab:
+		return R_FRAME
+	var di: int = int(g.i0) + i
+	var dj: int = int(g.j0) + j
+	if di == 0 and dj == 0:
+		return R_SHAFT
+	if di == 0 or dj == 0:
+		return R_CORR
+	if maxi(absi(di), absi(dj)) % int(g.ring) == 0:
+		return R_CORR
+	return R_ROOM
+
+
+## Which room a room cell is in: blocks of one to three cells between corridors.
+func _room(g: Dictionary, i: int, j: int, k: int) -> int:
+	var di: int = int(g.i0) + i
+	var dj: int = int(g.j0) + j
+	var ring: int = g.ring
+	var band := (maxi(absi(di), absi(dj))) / ring
+	var q := (2 if di > 0 else 0) + (1 if dj > 0 else 0)
+	var kk: int = int(g.k0) + k
+	var cabin: bool = (g.mod as PackedInt32Array)[(k * int(g.ny) + j) * int(g.nx) + i] >= 0
+	var rw := 1 + int(_h(band, q, kk, 5) * (2.0 if cabin else 3.0))
+	return hash([q, band, absi(di) / rw, absi(dj) / rw, kk])
+
+
+func _furnish(g: Dictionary, k: int) -> void:
+	var si: int = g.si
+	var cs: float = g.cs
+	var pz: float = g.pz
+	var ts: float = g.ts
+	var tw: float = g.tw
+	var hab: bool = g.hab
+	var nx: int = g.nx
+	var ny: int = g.ny
+	var sv: PackedFloat32Array = g.s
+	var kk: int = int(g.k0) + k
+	var z0 := float(kk) * pz
+	var z1 := z0 + pz
+	var hc := cs * 0.5
+	var tris: Array = []       # plates and frames, torn along the interior tear
+	var thin: Array = []       # walls and fittings: standing whole, or gone with their cell
+	var glow: Array = []
+	for j in ny:
+		for i in nx:
+			var s0 := _state(g, i, j, k)
+			if s0 == OUT:
+				continue
+			var idx := (k * ny + j) * nx + i
+			var p := _cell_p(g, i, j, k)
+			var role := _role(g, i, j, k) if s0 != SOLID else 0
+			var keep0 := s0 == OPEN and sv[idx] < -0.1
+			# Walls toward +x and +y, where either side still stands.
+			for dirn in 2:
+				var ni := i + (1 if dirn == 0 else 0)
+				var nj := j + (1 if dirn == 1 else 0)
+				var s1 := _state(g, ni, nj, k)
+				if s1 == OUT or s0 == SOLID or s1 == SOLID:
+					continue
+				var nidx := (k * ny + nj) * nx + ni
+				var keep1 := s1 == OPEN and sv[nidx] < -0.1
+				if not keep0 and not keep1:
+					continue
+				var r1 := _role(g, ni, nj, k)
+				var door := _h(i + int(g.i0), j + int(g.j0), kk, 23 + dirn) < 0.3
+				var wall := false
+				var col := C_WALL
+				if role >= R_MACH or r1 >= R_MACH:
+					wall = role != r1 and hab
+					door = false
+					col = C_BULK
+				elif role == R_FRAME or r1 == R_FRAME:
+					wall = false
+				elif role == R_SHAFT or r1 == R_SHAFT:
+					wall = true
+					col = C_SHAFT
+					door = door or _h(i, j, kk, 29) < 0.5
+				elif role == R_CORR and r1 == R_CORR:
+					wall = false
+				elif role == R_ROOM and r1 == R_ROOM:
+					wall = _room(g, i, j, k) != _room(g, ni, nj, k)
+					col = C_CABIN if (g.mod as PackedInt32Array)[idx] >= 0 else C_WALL
+					door = door and _h(i, j, kk, 31) < 0.5
+				else:
+					wall = true
+				if wall:
+					var ax := Vector3.RIGHT if dirn == 0 else Vector3.UP
+					var along := Vector3.UP if dirn == 0 else Vector3.RIGHT
+					var wc := p + ax * hc
+					_wall(thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
+					if col == C_SHAFT:
+						_box(thin, Vector3(wc.x, wc.y, z1 - ts - 0.2), Vector3(tw, tw, 0.2) + along.abs() * (hc - 0.02), C_HAZARD)
+					_add_whole(si, thin, INTERIOR, minf(sv[idx] if keep0 else 0.0, sv[nidx] if keep1 else 0.0))
+			if s0 != OPEN:
+				continue
+			# Bulkheads closing off the hull behind the opening.
+			for e: Array in DIRS6:
+				if _state(g, i + int(e[1]), j + int(e[2]), k + int(e[3])) == SOLID:
+					var dn: Vector3 = e[0]
+					var half := Vector3(hc, hc, pz * 0.5)
+					var fc := p + dn * half
+					var u := Vector3(dn.y, dn.z, dn.x).abs() * half
+					var w := Vector3(dn.z, dn.x, dn.y).abs() * half
+					_quad(tris, fc - u - w, fc + u - w, fc + u + w, fc - u + w, -dn, C_BULK if hab else C_BULK * 0.75)
+			match role:
+				R_SHAFT:
+					# Keel lift: guide rails and ladder rungs; now and then the car.
+					for sx: float in [-1.0, 1.0]:
+						_box(thin, Vector3(p.x + sx * hc * 0.55, p.y + hc * 0.7, (z0 + z1) * 0.5), Vector3(0.08, 0.08, pz * 0.5), C_FRAME)
+					var r := z0 + 0.2
+					while r < z1:
+						_box(thin, Vector3(p.x, p.y - hc * 0.75, r), Vector3(hc * 0.4, 0.04, 0.04), C_FRAME, 60)
+						r += 0.45
+					if _h(i, j, kk, 41) < 0.12:
+						_box(thin, Vector3(p.x, p.y, z1 - 1.4), Vector3(hc * 0.8, hc * 0.8, 1.2), C_SHAFT * 0.8)
+				R_CORR, R_ROOM:
+					_deck(g, tris, i, j, k, p, z1, ts)
+					if role == R_CORR:
+						_corridor(g, thin, glow, i, j, k, p, z0, z1)
+					else:
+						_room_fittings(g, thin, glow, i, j, k, p, z0, z1)
+				R_FRAME:
+					_frame(g, tris, thin, i, j, k, p, z0, z1)
+			if keep0:
+				_add_whole(si, thin, INTERIOR, sv[idx])
+				_add_whole(si, glow, GLOW, sv[idx])
+			else:
+				thin.clear()
+				glow.clear()
+	_emit_later(si, tris, INTERIOR, ts, true, cs * 1.1)   # (the interior tears in broad lobes)
+
+
+## Adds pieces `tris` to `key` whole, shaded as at tear field `s`, and clears them.
+func _add_whole(si: int, tris: Array, key: String, s: float) -> void:
+	if tris.is_empty():
+		return
+	var ch := _chunk(key)
+	var glow := key == GLOW
+	var ao: float = _ao[si]
+	for t: Array in tris:
+		for v in 3:
+			var col: Color = t[6 + v]
+			_put(ch, t[v], t[3 + v], col if glow else _shade(col, s, ao))
+	tris.clear()
+
+
+## The deck plate under a cell (toward the drive, +z, is down under thrust).
+func _deck(g: Dictionary, tris: Array, i: int, j: int, k: int, p: Vector3, z1: float, ts: float) -> void:
+	var hc: float = float(g.cs) * 0.5
+	var faces := 48   # top and bottom
+	var sides := [[0, -1, 0], [1, 1, 0], [2, 0, -1], [3, 0, 1]]
+	for e in sides:
+		var ni: int = i + int(e[1])
+		var nj: int = j + int(e[2])
+		var ns := _state(g, ni, nj, k)
+		var nr := _role(g, ni, nj, k) if ns == OPEN or ns == GONE else 0
+		if ns == OUT or ns == SOLID or nr == R_SHAFT or nr >= R_MACH:
+			faces |= 1 << int(e[0])
+	var top := C_FLOOR.lerp(Color(0.3, 0.3, 0.28), _h(i, j, k, 3) * 0.5)
+	_box(tris, Vector3(p.x, p.y, z1 - ts * 0.5), Vector3(hc, hc, ts * 0.5), top, faces)
+
+
+static func _wall(out: Array, c: Vector3, ax: Vector3, along: Vector3, w: float, z0: float, z1: float, tw: float, door: bool, col: Color) -> void:
+	var h := z1 - z0
+	if h <= 0.1:
+		return
+	var base := Vector3(c.x, c.y, 0.0)
+	# (No top or bottom faces: they are against the deck plates.)
+	if not door or w < 1.6 or h < 2.3:
+		_box(out, base + Vector3(0, 0, (z0 + z1) * 0.5), ax.abs() * tw * 0.5 + along.abs() * w * 0.5 + Vector3(0, 0, h * 0.5), col, 15)
+		return
+	# A doorway in it: jambs either side and a lintel.
+	var dw := 1.0
+	var dh := minf(2.1, h - 0.3)
+	var side := (w - dw) * 0.5
+	for sg: float in [-1.0, 1.0]:
+		var cc := base + along * sg * (dw * 0.5 + side * 0.5) + Vector3(0, 0, (z0 + z1) * 0.5)
+		_box(out, cc, ax.abs() * tw * 0.5 + along.abs() * side * 0.5 + Vector3(0, 0, h * 0.5), col, 15)
+	var lc := base + Vector3(0, 0, z0 + (h - dh) * 0.5)
+	_box(out, lc, ax.abs() * tw * 0.5 + along.abs() * dw * 0.5 + Vector3(0, 0, (h - dh) * 0.5), col, 47)
+
+
+func _corridor(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: int, p: Vector3, z0: float, z1: float) -> void:
+	var hc: float = float(g.cs) * 0.5
+	var kk: int = int(g.k0) + k
+	var di: int = int(g.i0) + i
+	var along := Vector3.UP if di == 0 else Vector3.RIGHT
+	if _h(i, j, kk, 43) < 0.8:
+		var lc: Color = L_EMERG if _h(i, j, kk, 47) < 0.7 else L_WORK
+		_box(glow, Vector3(p.x, p.y, z0 + 0.08), along.abs() * hc * 0.7 + Vector3(0.12, 0.12, 0.05) - along.abs() * 0.12, lc, 32)
+	# Cable tray along the ceiling and a pipe run in the corner.
+	var side := Vector3(along.y, along.x, 0)
+	_box(thin, p + side * hc * 0.7 + Vector3(0, 0, z0 + 0.25 - p.z), along.abs() * hc + side.abs() * 0.25 + Vector3(0, 0, 0.06), C_FRAME, 47)
+	if _h(i, j, kk, 53) < 0.45:
+		var pc: Color = C_PIPES[int(_h(i, j, 0, 59) * 4.0)]
+		var pp := Vector3(p.x, p.y, 0) - side * hc * 0.75 + along * hc * 0.8
+		_cyl(thin, pp + Vector3(0, 0, z0), pp + Vector3(0, 0, z1), clampf(hc * 0.08, 0.07, 0.18), 6, pc, false)
+
+
+func _room_fittings(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: int, p: Vector3, z0: float, z1: float) -> void:
+	var hc: float = float(g.cs) * 0.5
+	var ts: float = g.ts
+	var kk: int = int(g.k0) + k
+	var floor_z := z1 - ts
+	var m: int = (g.mod as PackedInt32Array)[(k * int(g.ny) + j) * int(g.nx) + i]
+	var r := _h(i, j, kk, 61)
+	if _h(i, j, kk, 67) < 0.35:
+		_box(glow, Vector3(p.x, p.y, z0 + 0.06), Vector3(hc * 0.3, hc * 0.3, 0.04), L_EMERG if r < 0.6 else L_WORK, 32)
+	if m >= 0 and _def.modules[m].type == "cic":
+		# Consoles with their screens still lit.
+		if r < 0.6:
+			var cc := Vector3(p.x, p.y, floor_z - 0.55)
+			_box(thin, cc, Vector3(hc * 0.55, 0.35, 0.55), C_STEEL)
+			_box(glow, cc + Vector3(0, -0.36, -0.15), Vector3(hc * 0.45, 0.02, 0.3), L_SCREEN, 4)
+	elif m >= 0:
+		# Quarters: bunks against the floor plate, lockers.
+		if r < 0.55:
+			var ax := Vector3.RIGHT if _h(i, j, kk, 71) < 0.5 else Vector3.UP
+			var oth := Vector3(ax.y, ax.x, 0)
+			var bl := minf(2.0, hc * 1.8)
+			var bc := Vector3(p.x, p.y, floor_z - 0.22) + oth * (hc - 0.55)
+			_box(thin, bc, ax * bl * 0.5 + oth * 0.45 + Vector3(0, 0, 0.22), C_FRAME)
+			_box(thin, bc + Vector3(0, 0, -0.27), ax * (bl * 0.5 - 0.05) + oth * 0.4 + Vector3(0, 0, 0.06), C_COUCH)
+		elif r < 0.75:
+			_box(thin, Vector3(p.x + hc * 0.6, p.y, (z0 + floor_z) * 0.5 + 0.2), Vector3(0.3, hc * 0.5, (floor_z - z0) * 0.5 - 0.2), C_CRATES[1])
+	else:
+		# Stores and workshops.
+		if r < 0.4:
+			var sz := Vector3(0.4 + 0.6 * _h(i, j, kk, 73), 0.4 + 0.6 * _h(i, j, kk, 79), 0.35 + 0.5 * _h(i, j, kk, 83))
+			sz = sz.min(Vector3(hc * 0.9, hc * 0.9, (floor_z - z0) * 0.45))
+			var off := Vector3((_h(i, j, kk, 89) - 0.5) * hc, (_h(i, j, kk, 97) - 0.5) * hc, 0)
+			_box(thin, Vector3(p.x, p.y, floor_z - sz.z) + off, sz, C_CRATES[int(r * 10.0) % 4])
+
+
+## Unpressurised structure: ring frames and longerons inside the plating,
+## conduits down the middle.
+func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: Vector3, z0: float, z1: float) -> void:
+	var hc: float = float(g.cs) * 0.5
+	var ts: float = g.ts
+	var kk: int = int(g.k0) + k
+	var di: int = int(g.i0) + i
+	var dj: int = int(g.j0) + j
+	var shell := Vector3.ZERO
+	var rim := false
+	for e: Array in [[-1, 0], [1, 0], [0, -1], [0, 1]]:
+		if _state(g, i + int(e[0]), j + int(e[1]), k) == OUT:
+			shell += Vector3(e[0], e[1], 0)
+		elif _state(g, i + 2 * int(e[0]), j + 2 * int(e[1]), k) == OUT:
+			rim = true
+	if (shell != Vector3.ZERO or rim) and kk % 2 == 0:
+		# Ring frame, two cells deep.
+		_box(tris, Vector3(p.x, p.y, z0 + ts * 0.5), Vector3(hc, hc, ts * 0.5), C_FRAME, 48)
+	if shell != Vector3.ZERO:
+		if _h(di, dj, 0, 101) < 0.35:
+			var lc := Vector3(p.x, p.y, 0) + shell.normalized() * hc * 0.45
+			_box(thin, lc + Vector3(0, 0, (z0 + z1) * 0.5), Vector3(hc * 0.22, hc * 0.22, float(g.pz) * 0.5), C_FRAME * 1.1, 15)
+		return
+	if absi(di) <= 1 and absi(dj) <= 1:
+		if (di + dj) % 2 != 0:
+			var pc: Color = C_PIPES[(di + 2 * dj + 4) % 4]
+			_cyl(thin, Vector3(p.x, p.y, z0), Vector3(p.x, p.y, z1), clampf(hc * 0.3, 0.15, 0.7), 8, pc, false)
+		return
+	if posmod(di, 3) == 1 and posmod(dj, 3) == 1:
+		# Propellant tank filling the block of cells around this one.
+		var fits := true
+		for e: Vector2i in [Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(1, 1)]:
+			if _state(g, i + e.x, j + e.y, k) == OUT:
+				fits = false
+		if fits:
+			var tc := C_TANK.lerp(C_STEEL, _h(di, dj, 0, 109) * 0.6)
+			_cyl(tris, Vector3(p.x, p.y, z0), Vector3(p.x, p.y, z1), hc * 2.5, 16, tc, false)
+			if posmod(kk, 3) == 0:
+				_cyl(tris, Vector3(p.x, p.y, z0), Vector3(p.x, p.y, z0 + 0.35), hc * 2.58, 16, C_HAZARD, false)
+			return
+	if kk % 2 == 0 and _h(di, dj, kk, 103) < 0.2:
+		# Cross bracing between the frames.
+		_beam(thin, Vector3(p.x - hc, p.y - hc, z0 + ts), Vector3(p.x + hc, p.y + hc, z0 + ts), clampf(hc * 0.15, 0.1, 0.35), C_FRAME)
+
+
+# --- Machinery ----------------------------------------------------------------
+
+## Reactors, drives, magazines and keel guns the tears of section `si` cut
+## through, and the crash couches near them.
+func _machinery(si: int) -> void:
+	var tris: Array = []
+	var glow: Array = []
+	var near := func(b: AABB) -> bool:
+		for cut: Dictionary in _cuts[si]:
+			if (cut.box as AABB).intersects(b):
+				return true
+		return false
+	for m: Array in _mods[si]:
+		var bx: AABB = m[0]
+		var t: String = m[2]
+		if not t in MACH_TYPES or not near.call(bx):
+			continue
+		var c := bx.get_center()
+		var sz := bx.size
+		var rr := minf(sz.x, sz.y) * 0.5
+		var hz := sz.z * 0.5
+		match t:
+			"reactor":
+				var r := rr * 0.8
+				_cyl(tris, c - Vector3(0, 0, hz * 0.85), c + Vector3(0, 0, hz * 0.85), r, 20, C_STEEL)
+				for f: float in [-0.6, -0.2, 0.2, 0.6]:
+					var zc := c.z + f * hz
+					_cyl(tris, Vector3(c.x, c.y, zc - sz.z * 0.04), Vector3(c.x, c.y, zc + sz.z * 0.04), r * 1.12, 20, C_COPPER)
+				for f: float in [-0.4, 0.4]:
+					var zc := c.z + f * hz
+					_cyl(glow, Vector3(c.x, c.y, zc - sz.z * 0.012), Vector3(c.x, c.y, zc + sz.z * 0.012), r * 1.02, 20, L_CORE, false)
+				for e: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+					var a := Vector3(c.x + e.x * r * 0.7, c.y + e.y * r * 0.7, c.z)
+					_beam(tris, a, Vector3(c.x + e.x * sz.x * 0.48, c.y + e.y * sz.y * 0.48, c.z), rr * 0.12, C_FRAME)
+			"drive":
+				var r := rr * 0.84
+				_cyl(tris, c - Vector3(0, 0, hz * 0.9), c + Vector3(0, 0, hz * 0.9), r, 20, C_STEEL * 0.8)
+				for f: float in [-0.5, 0.0, 0.5]:
+					var zc := c.z + f * hz
+					_cyl(tris, Vector3(c.x, c.y, zc - sz.z * 0.03), Vector3(c.x, c.y, zc + sz.z * 0.03), r * 1.1, 20, C_FRAME)
+				for e: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+					var a := Vector3(c.x + e.x * sz.x * 0.4, c.y + e.y * sz.y * 0.4, c.z)
+					_cyl(tris, a - Vector3(0, 0, hz), a + Vector3(0, 0, hz), rr * 0.08, 8, C_PIPES[0 if e.x > 0 else 1], false)
+			"magazine":
+				var sp := clampf(minf(sz.x, sz.y) / 3.0, 1.0, 2.4)
+				var tr := sp * 0.33
+				var tl := clampf(sp * 4.5, 4.0, 10.0)
+				var nxr := maxi(1, int(sz.x / sp))
+				var nyr := maxi(1, int(sz.y / sp))
+				for ix in nxr:
+					for iy in nyr:
+						var x := bx.position.x + (float(ix) + 0.5) * sz.x / float(nxr)
+						var y := bx.position.y + (float(iy) + 0.5) * sz.y / float(nyr)
+						var z := bx.position.z + 0.3
+						while z + tl <= bx.end.z:
+							var tb := AABB(Vector3(x - tr, y - tr, z), Vector3(tr * 2.0, tr * 2.0, tl))
+							if near.call(tb):
+								_cyl(tris, Vector3(x, y, z + tl * 0.18), Vector3(x, y, z + tl), tr, 8, C_TORP)
+								_cyl(tris, Vector3(x, y, z), Vector3(x, y, z + tl * 0.18), tr * 0.75, 8, C_TORP_BAND)
+							z += tl + 0.6
+					_box(tris, Vector3(bx.position.x + (float(ix) + 1.0) * sz.x / float(nxr), c.y, c.z),
+						Vector3(0.06, sz.y * 0.5, hz), C_FRAME, 3)
+			"railgun":
+				# Keel gun: the rails and the coils along them.
+				var w := sz.x
+				for sx: float in [-1.0, 1.0]:
+					_box(tris, c + Vector3(sx * w * 0.2, 0, 0), Vector3(w * 0.06, sz.y * 0.28, hz), C_STEEL * 1.3)
+				var z := bx.position.z + 1.0
+				while z < bx.end.z:
+					var rb := AABB(Vector3(c.x - rr, c.y - rr, z - 0.2), Vector3(rr * 2.0, rr * 2.0, 0.4))
+					if near.call(rb):
+						_cyl(tris, Vector3(c.x, c.y, z - 0.15), Vector3(c.x, c.y, z + 0.15), rr * 0.92, 12, C_COPPER)
+					z += 2.5
+	for k in _def.crew.size():
+		if _lay.crew_section[k] != si:
+			continue
+		var cp: Vector3 = _def.crew[k].pos
+		if not near.call(AABB(cp - Vector3.ONE, Vector3.ONE * 2.0)):
+			continue
+		# Crash couch, lying back toward the drive.
+		_box(tris, cp + Vector3(0, 0, 0.35), Vector3(0.38, 0.95, 0.12), C_FRAME)
+		_box(tris, cp + Vector3(0, 0, 0.18), Vector3(0.34, 0.9, 0.08), C_COUCH)
+		_box(tris, cp + Vector3(0, 0.85, 0.05), Vector3(0.3, 0.12, 0.2), C_COUCH)
+	_emit_later(si, tris, INTERIOR)
+	_emit_later(si, glow, GLOW)
+
+
+# --- Wreckage -----------------------------------------------------------------
+
+## Girders, pipes and cable runs torn off with ragged ends, sticking out of
+## the break. Their ends glow with the plating's edge.
+func _stubs(si: int, cut: Dictionary) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(cut.seed) + 17
+	var cs: float = cut.cell
+	var hu: float = cut.hu
+	var hv: float = cut.hv
+	var want := clampi(int(hu * hv * 4.0 / (cs * cs) * 0.06), 6, 36)
+	var tris: Array = []
+	var hot: Array = []
+	var n: Vector3 = cut.n
+	var u: Vector3 = cut.u
+	var v: Vector3 = cut.v
+	var made := 0
+	for attempt in want * 4:
+		if made >= want:
+			break
+		var p: Vector3 = (cut.c as Vector3) + u * rng.randf_range(-0.95, 0.95) * hu + v * rng.randf_range(-0.95, 0.95) * hv - n * float(cut.d0)
+		for it in 4:
+			p -= n * _field(cut, p)
+		if absf(_field(cut, p)) > 0.3 or not _inside(si, p - n * 1.2, float(cut.t) + 0.3):
+			continue
+		made += 1
+		var kind := rng.randf()
+		var dir := (n + u * rng.randf_range(-0.25, 0.25) + v * rng.randf_range(-0.25, 0.25)).normalized()
+		var start := p - dir * rng.randf_range(2.0, 5.0)
+		var pts: Array = [start, p]
+		var segs := 2 if kind < 0.8 else 5
+		var out_len := rng.randf_range(0.4, 1.0) * (float(cut.amp) * 0.6 + 1.0) * (1.8 if kind >= 0.8 else 1.0)
+		var bend_ax := dir.cross(u if absf(dir.dot(u)) < 0.9 else v).normalized().rotated(dir, rng.randf() * TAU)
+		var bend := rng.randf_range(0.1, 0.5) * (2.2 if kind >= 0.8 else 1.0)
+		var d := dir
+		var q := p
+		for s in segs:
+			d = d.rotated(bend_ax, bend / float(segs) * (1.0 + float(s)))
+			q += d * out_len / float(segs)
+			pts.append(q)
+		var col: Color
+		var w: float
+		if kind < 0.45:
+			col = C_FRAME
+			w = clampf(float(cut.L) * 0.012, 0.25, 0.8)
+		elif kind < 0.8:
+			col = C_PIPES[rng.randi() % 4]
+			w = clampf(float(cut.L) * 0.01, 0.15, 0.6)
+		else:
+			col = C_CABLE
+			w = clampf(float(cut.L) * 0.004, 0.06, 0.2)
+		for s in range(pts.size() - 1):
+			var a: Vector3 = pts[s]
+			var b: Vector3 = pts[s + 1]
+			var last := s == pts.size() - 2
+			var tip := b if not last else a.lerp(b, 0.75)
+			if kind < 0.45 or kind >= 0.8:
+				_beam(tris, a, tip, w, col)
+			else:
+				_cyl(tris, a, tip, w * 0.5, 6, col, false)
+			if last:
+				_beam(hot, tip, b, w * (0.9 if kind < 0.45 or kind >= 0.8 else 0.8), col)
+	var ch := _chunk(INTERIOR)
+	var ao: float = _ao[si]
+	for t: Array in tris:
+		for k in 3:
+			_put(ch, t[k], t[3 + k], _shade(t[6 + k], minf(_S(si, t[k], true), -0.5), ao))
+	var tear: Array = result.tear
+	for t: Array in hot:
+		for k in 3:
+			_put(tear, t[k], t[3 + k], Color(0.6 + 0.4 * _hp(t[k], 107), 0.3, 0))

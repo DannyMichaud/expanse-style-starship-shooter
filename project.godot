@@ -14,6 +14,11 @@ config/icon="res://icon.svg"
 Game="*res://scripts/game.gd"
 Net="*res://scripts/net/net_manager.gd"
 
+[audio]
+
+general/default_playback_type.web=0
+driver/output_latency.web=120
+
 [display]
 
 window/size/viewport_width=1600
@@ -36,5 +41,6 @@ battle_now={
 
 [rendering]
 
+renderer/rendering_method.web="gl_compatibility"
 anti_aliasing/quality/msaa_3d=1
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)

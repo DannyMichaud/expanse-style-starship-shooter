@@ -13,7 +13,7 @@ const RANGE_TORP_ACQ_SQ := (6000.0 * 1.3) * (6000.0 * 1.3)
 const RANGE_SHIP := 3500.0
 const ALIGN_COS := 0.99955       # cos(0.03 rad) — tight lock on small torpedoes
 const ALIGN_COS_HULL := 0.9985   # ~3.1 deg — smooth continuous stitching across enemy hulls
-const ALIGN_COS_MANUAL := 0.996  # ~5 deg tolerance for responsive manual fire
+const ALIGN_COS_MANUAL := 0.9925 # ~7 deg tolerance for responsive manual fire during high-G runs
 const PEN := 120.0              # 40 mm tungsten AP: through escort and frigate armor
 const DMG := 9.0
 const SPREAD := 0.0022
@@ -155,7 +155,7 @@ func commit_visuals() -> void:
 				var sc := 0.6 + float(_flash_rng & 1023) * (0.65 / 1023.0)
 				var wp := ship.sim_pos + ship.sim_basis * (_rig.muzzle_local(aim_local) + aim_local * (_scale * 0.6))
 				ship.battle.effects.pdc_flash(wp, ship.velocity, _scale * 2.5 * sc)
-	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow
+	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and not ship.pdc_manual_override and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func set_lod_near(near: bool) -> void:
@@ -173,7 +173,7 @@ static func update_all(mounts: Array[PDC], dt: float, gb := Basis.IDENTITY, pos 
 		return
 	var sh := mounts[0].ship
 	var out := sh.is_out()
-	var manual := sh.pdc_mode == Ship.PdcMode.MANUAL and not out
+	var manual := (sh.pdc_mode == Ship.PdcMode.MANUAL or sh.pdc_manual_override) and not out
 	if manual:
 		sh.pdc_manual_arcs = 0
 	var no_targets := not manual and sh.threats.is_empty() and (not sh.pdc_offensive or sh.close_enemies.is_empty())
@@ -212,14 +212,14 @@ static func update_all(mounts: Array[PDC], dt: float, gb := Basis.IDENTITY, pos 
 
 ## `xf` is the ship's global transform and `inv` its basis' inverse.
 func update(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
-	if ship.pdc_mode == Ship.PdcMode.MANUAL:
+	if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override:
 		_update_manual(dt, xf, inv, parallel)
 	else:
 		_update_gun(dt, xf, inv, parallel)
 	if not parallel:
 		commit_visuals()
 	else:
-		_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and target_torp == null and target_ship == null and aim_local == _stow
+		_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and not ship.pdc_manual_override and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
@@ -243,7 +243,7 @@ func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -
 		want = Ballistics.lead_dir(mp, sh_vel, aim_torp.sim_pos, aim_torp.velocity, aim_torp.accel_vec, MUZZLE)
 		dist = mp.distance_to(aim_torp.sim_pos)
 	elif aim_ship != null and ship.pdc_manual_snap:
-		var ap := aim_ship.aim_point()
+		var ap := aim_ship.aim_point_for(ship.target_subsystem, ship.sensor_quality(), ship.target_aim_local, ship.target_has_custom_aim) if (aim_ship == ship.target and ship.target_subsystem != "auto") else aim_ship.aim_point()
 		want = Ballistics.lead_dir(mp, sh_vel, ap, aim_ship.velocity, aim_ship.accel, MUZZLE)
 		dist = mp.distance_to(ap)
 	if want == Vector3.ZERO:
@@ -469,6 +469,21 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 					target_ship = prev_ship
 					return
 	_retarget_ship_cd = 0.55
+	# For the player's ship in auto-offensive modes, prioritize their locked target
+	# when it is in range, in arc, and unmasked (makes PDC strafing runs feel sharp).
+	if ship.is_player:
+		var ptgt := ship.target
+		if ptgt != null and not ptgt.is_out() and ptgt.faction_id != ship.faction_id and not ptgt.hidden:
+			if skip0 == 0 or ptgt.get_instance_id() != skip0:
+				var trel := ptgt.sim_pos - mp
+				var tmax_r := RANGE_SHIP + ptgt.radius * 0.5
+				var td2 := trel.length_squared()
+				if td2 > 1.0 and td2 < tmax_r * tmax_r:
+					var traw := sqrt(td2)
+					var tld := inv * (trel / traw)
+					if tld.dot(normal) >= ARC_COS and _rig.line_clear(ship, tld, traw):
+						target_ship = ptgt
+						return
 	# Pick the closest 2 in-arc close enemies first, then test line_clear (avoids
 	# running TriangleMesh raycasts against 15+ distant ships in a dense brawl).
 	var best_d := RANGE_SHIP

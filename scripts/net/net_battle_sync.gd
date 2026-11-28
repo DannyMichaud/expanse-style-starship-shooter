@@ -393,6 +393,7 @@ func on_peer_disconnected(peer_id: int) -> void:
 		s.owner_peer_id = 0
 		s.is_player = false
 		s.pdc_manual_fire = false
+		s.pdc_manual_override = false
 		Net.broadcast_battle_event("ownership", {"net_id": s.net_id, "owner_peer": 0, "old_owner": peer_id})
 		battle.log_event("%s returned to AI command (pilot disconnected)" % s.ship_name, 4, s)
 
@@ -418,6 +419,7 @@ func handle_take_ship(peer_id: int, target_net_id: int) -> void:
 		old_ship.owner_peer_id = 0
 		old_ship.is_player = false
 		old_ship.pdc_manual_fire = false
+		old_ship.pdc_manual_override = false
 		Net.broadcast_battle_event("ownership", {"net_id": old_ship.net_id, "owner_peer": 0, "old_owner": peer_id})
 	_bind_owner_server(peer_id, target)
 	Net.broadcast_battle_event("ownership", {"net_id": target.net_id, "owner_peer": peer_id, "old_owner": 0})
@@ -1041,7 +1043,7 @@ func _send_client_input_frame() -> void:
 	if fa.cruise_burn: flags |= 8
 	if fa.evasive_jink: flags |= 16
 	if (mouse_ok and Input.is_action_pressed("fire_railgun")) or _mp_test_fire_rail: flags |= 32
-	if mouse_ok and Input.is_action_pressed("fire_pdc"): flags |= 64
+	if Input.is_action_pressed("fire_pdc"): flags |= 64
 	if ctl.zoom: flags |= 128
 	if battle.player_autopilot: flags |= 256
 	buf.put_u16(flags)
@@ -1495,6 +1497,8 @@ func on_peer_detail(pkt: PackedByteArray) -> void:
 			if hp > 0.0:
 				worst_g = maxf(worst_g, gs)
 	s.max_g_stress = worst_g
+	if s.crew_sys != null:
+		s.crew_sys._refresh_cache()
 	var n_sec := buf.get_u8()
 	for i in n_sec:
 		var pr := float(buf.get_u8()) / 255.0

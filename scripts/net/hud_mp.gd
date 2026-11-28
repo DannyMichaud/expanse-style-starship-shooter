@@ -132,7 +132,7 @@ func _draw_squadron_roster(hud: Hud, ci: CanvasItem, pl: Ship, pal: Dictionary) 
 			break
 		if s.squadron_idx != last_sq:
 			last_sq = s.squadron_idx
-			hud._txt(Vector2(x, y + 12.0), "▸  %s" % (s.squadron_name if s.squadron_name != "" else "SQUADRON"), 13, pal.accent_hi)
+			hud._txt(Vector2(x, y + 12.0), ">  %s" % (s.squadron_name if s.squadron_name != "" else "SQUADRON"), 13, pal.accent_hi)
 			y += 22.0
 			if y + row_h > r.end.y - 16.0:
 				break
@@ -150,7 +150,7 @@ func _draw_squadron_roster(hud: Hud, ci: CanvasItem, pl: Ship, pal: Dictionary) 
 
 		var btn_r := Rect2(rr.end.x - 166.0, y + 2.0, 160.0, rr.size.y - 4.0)
 		if is_mine:
-			hud._txt(Vector2(btn_r.position.x, y + 17.5), "★ YOUR COMMAND", 12, pal.good, HORIZONTAL_ALIGNMENT_CENTER, btn_r.size.x)
+			hud._txt(Vector2(btn_r.position.x, y + 17.5), "* YOUR COMMAND", 12, pal.good, HORIZONTAL_ALIGNMENT_CENTER, btn_r.size.x)
 		elif s.owner_peer_id > 0:
 			var pname := String(Net.players.get(s.owner_peer_id, {}).get("name", "PLAYER"))
 			hud._txt(Vector2(btn_r.position.x, y + 17.5), "PILOT: %s" % pname.left(12), 12, pal.cyan, HORIZONTAL_ALIGNMENT_CENTER, btn_r.size.x)
@@ -158,7 +158,7 @@ func _draw_squadron_roster(hud: Hud, ci: CanvasItem, pl: Ship, pal: Dictionary) 
 			var hov := btn_r.has_point(_hover_pos)
 			ci.draw_rect(btn_r, Color(pal.cyan, 0.38 if hov else 0.20))
 			ci.draw_rect(btn_r, Color(pal.cyan.lightened(0.2) if hov else pal.cyan, 0.90), false, 1.1)
-			hud._txt(Vector2(btn_r.position.x, y + 17.0), "▸ TAKE COMMAND", 12, Color.WHITE if hov else pal.cyan, HORIZONTAL_ALIGNMENT_CENTER, btn_r.size.x)
+			hud._txt(Vector2(btn_r.position.x, y + 17.0), "> TAKE COMMAND", 12, Color.WHITE if hov else pal.cyan, HORIZONTAL_ALIGNMENT_CENTER, btn_r.size.x)
 			_take_btns.append([btn_r, s.net_id])
 		y += row_h
 

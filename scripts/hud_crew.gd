@@ -474,27 +474,27 @@ static func _format_task(c: CrewMember) -> String:
 		var lbl := c.task_label
 		if lbl != "":
 			if lbl.begins_with("To "):
-				return "→ " + lbl.substr(3)
-			if lbl.begins_with("→"):
+				return "-> " + lbl.substr(3)
+			if lbl.begins_with("->"):
 				return lbl
-			return "→ " + lbl
+			return "-> " + lbl
 		match task:
 			"transit":
 				return "In Transit"
 			"repair":
-				return "→ Repairing"
+				return "-> Repairing"
 			"brace_joint":
-				return "→ Bracing Hull"
+				return "-> Bracing Hull"
 			"seal":
-				return "→ Sealing Hull"
+				return "-> Sealing Hull"
 			"triage":
-				return "→ Triage"
+				return "-> Triage"
 			"patch_suit":
-				return "→ Suit Patch"
+				return "-> Suit Patch"
 			"brace":
-				return "→ Crash Couch"
+				return "-> Crash Couch"
 	if c.role != c.base_role and Ship.STATIONS.has(c.role):
-		return "→ " + str(STATION_SHORT.get(c.role, ShipDefs.ROLE_TITLE.get(c.role, c.role)))
+		return "-> " + str(STATION_SHORT.get(c.role, ShipDefs.ROLE_TITLE.get(c.role, c.role)))
 	return str(STATION_SHORT.get(c.base_role, ShipDefs.ROLE_TITLE.get(c.base_role, c.base_role)))
 
 
@@ -779,7 +779,7 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 				ltxt = "%s %s" % [tag, _format_task(c)]
 				lcol = _task_color(c)
 			elif c.role != c.base_role and Ship.STATIONS.has(c.role):
-				ltxt = "%s→%s" % [tag, ROLE_TAG.get(c.role, c.role.to_upper())]
+				ltxt = "%s>%s" % [tag, ROLE_TAG.get(c.role, c.role.to_upper())]
 				lcol = COL_TRANSIT
 			ltxt = hud._fit(ltxt, 92.0, 9)
 			var tw := hud._str_width(ltxt, 9)

@@ -632,31 +632,38 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 	var pips_w := maxf(36.0, w - spc_w - salvo_w - ammo_w - 18.0)
 
 	var n_tubes := pl.tubes.size()
+	var torp_st: String = str(fc_st.get("torp_status", ""))
 	if n_tubes > 0:
-		var fc_prog: Variant = fc_st.get("tube_progress")
-		var use_fc_prog := fc_prog is PackedFloat32Array and (fc_prog as PackedFloat32Array).size() == n_tubes
-		var pgap := 4.0
-		var pip_w := minf(26.0, (pips_w - pgap * float(n_tubes - 1)) / float(n_tubes))
-		var pip_h := 18.0
-		var pip_y := row2_y + 4.0
-		for ti in n_tubes:
-			var frac: float
-			if use_fc_prog:
-				frac = clampf((fc_prog as PackedFloat32Array)[ti], 0.0, 1.0)
-			else:
-				var cd: float = pl.tube_cd[ti] if ti < pl.tube_cd.size() else 0.0
-				frac = clampf(1.0 - cd / TORP_RELOAD_S, 0.0, 1.0)
-			var pr := Rect2(pips_x + float(ti) * (pip_w + pgap), pip_y, pip_w, pip_h)
-			ci.draw_rect(pr, Color(0.05, 0.08, 0.12, 0.92))
-			if not torp_ok or pl.torpedoes_left <= 0:
-				ci.draw_rect(pr, Color(COL_MUTED, 0.40), false, 1.0)
-			elif frac >= 0.995:
-				ci.draw_rect(Rect2(pr.position.x + 1.5, pr.position.y + 1.5, pr.size.x - 3.0, pr.size.y - 3.0), COL_CYAN)
-				ci.draw_rect(pr, Color(0.75, 0.98, 1.0, 0.95), false, 1.2)
-			else:
-				var fill_h := (pr.size.y - 3.0) * frac
-				ci.draw_rect(Rect2(pr.position.x + 1.5, pr.end.y - 1.5 - fill_h, pr.size.x - 3.0, fill_h), COL_WARN)
-				ci.draw_rect(pr, Color(COL_WARN, 0.72), false, 1.0)
+		if not torp_ok:
+			var bad_lbl := torp_st if (torp_st == "MAG OUT" or torp_st == "CREW DOWN" or torp_st == "EMPTY" or torp_st == "NO TUBES") else ("EMPTY" if pl.torpedoes_left <= 0 else "OFFLINE")
+			var bad_col := COL_DANGER if bad_lbl != "EMPTY" else COL_WARN
+			var br := Rect2(pips_x, row2_y + 4.0, pips_w, 18.0)
+			ci.draw_rect(br, Color(bad_col, 0.16))
+			ci.draw_rect(br, Color(bad_col, 0.62), false, 1.0)
+			hud._txt(Vector2(br.position.x + 2.0, row2_y + 17.5), hud._fit(bad_lbl, pips_w - 4.0, 10), 10, bad_col.lightened(0.12), HORIZONTAL_ALIGNMENT_CENTER, pips_w - 4.0)
+		else:
+			var fc_prog: Variant = fc_st.get("tube_progress")
+			var use_fc_prog := fc_prog is PackedFloat32Array and (fc_prog as PackedFloat32Array).size() == n_tubes
+			var pgap := 4.0
+			var pip_w := minf(26.0, (pips_w - pgap * float(n_tubes - 1)) / float(n_tubes))
+			var pip_h := 18.0
+			var pip_y := row2_y + 4.0
+			for ti in n_tubes:
+				var frac: float
+				if use_fc_prog:
+					frac = clampf((fc_prog as PackedFloat32Array)[ti], 0.0, 1.0)
+				else:
+					var cd: float = pl.tube_cd[ti] if ti < pl.tube_cd.size() else 0.0
+					frac = clampf(1.0 - cd / TORP_RELOAD_S, 0.0, 1.0)
+				var pr := Rect2(pips_x + float(ti) * (pip_w + pgap), pip_y, pip_w, pip_h)
+				ci.draw_rect(pr, Color(0.05, 0.08, 0.12, 0.92))
+				if frac >= 0.995:
+					ci.draw_rect(Rect2(pr.position.x + 1.5, pr.position.y + 1.5, pr.size.x - 3.0, pr.size.y - 3.0), COL_CYAN)
+					ci.draw_rect(pr, Color(0.75, 0.98, 1.0, 0.95), false, 1.2)
+				else:
+					var fill_h := (pr.size.y - 3.0) * frac
+					ci.draw_rect(Rect2(pr.position.x + 1.5, pr.end.y - 1.5 - fill_h, pr.size.x - 3.0, fill_h), COL_WARN)
+					ci.draw_rect(pr, Color(COL_WARN, 0.72), false, 1.0)
 	else:
 		hud._txt(Vector2(pips_x, row2_y + 17.5), "NO TUBES", 11, COL_MUTED)
 
@@ -716,12 +723,15 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 	var r_pdc := Rect2(x, row3_y, pdc_w, row3_h)
 	_reg_hit(r_pdc, "pdc_mode")
 	_draw_pill(hud, ci, r_pdc, "V", pdc_lbl, true, pdc_col, compact, _is_hovered(r_pdc))
-	var h_key := "Z" if pl.pdc_mode == Ship.PdcMode.MANUAL else "H"
-	var h_txt := "FIRE" if (pl.pdc_mode == Ship.PdcMode.MANUAL and pl.pdc_manual_fire) else vip_lbl
+	var strafing := pl.pdc_manual_override
+	var h_key := "Z" if (pl.pdc_mode == Ship.PdcMode.MANUAL or strafing) else "H"
+	var h_txt := "STRAFE %d/%d" % [pl.pdc_manual_arcs, pdc_ok] if strafing else ("FIRE" if (pl.pdc_mode == Ship.PdcMode.MANUAL and pl.pdc_manual_fire) else vip_lbl)
+	var h_active := strafing or vip_active
+	var h_col := COL_CYAN if strafing else (COL_WARN if vip_active else COL_MUTED)
 	var r_vip := Rect2(x + pdc_w + 5.0, row3_y, vip_w, row3_h)
-	if pl.pdc_mode != Ship.PdcMode.MANUAL:
+	if pl.pdc_mode != Ship.PdcMode.MANUAL and not strafing:
 		_reg_hit(r_vip, "pdc_vip")
-	_draw_pill(hud, ci, r_vip, h_key, h_txt, vip_active, COL_WARN if vip_active else COL_MUTED, compact, _is_hovered(r_vip))
+	_draw_pill(hud, ci, r_vip, h_key, h_txt, h_active, h_col, compact, _is_hovered(r_vip))
 
 
 func _draw_systems_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, _ctl: PlayerController,
@@ -798,6 +808,8 @@ func _resolve_rail_state(pl: Ship, ctl: PlayerController, rg: Railgun, fc_st: Di
 			return ["MASKED", Color(1.0, 0.56, 0.22)]
 		if u.begins_with("OUT OF") or u.begins_with("OUT RNG"):
 			return ["OUT RNG", COL_WARN]
+		if u.begins_with("CREW"):
+			return ["CREW OUT", COL_DANGER]
 		if u.begins_with("OFFLINE"):
 			return ["OFFLINE", COL_DANGER]
 		if u.begins_with("CHARGING"):

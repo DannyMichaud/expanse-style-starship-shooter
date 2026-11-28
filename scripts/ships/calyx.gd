@@ -15,10 +15,14 @@ static func build() -> Dictionary:
 	]
 	_section(d, "spire", "Central Spire")
 	_in_section(d, "spire")
-	_loft(d, spire, "hull", Transform3D.IDENTITY, {"round": 6, "greeble": 14})
-	_band(d, spire, -72.0, -56.0, "stripe", 0.25, 0.2)
-	_band(d, spire, -18.0, -14.0, "accent", 0.35, 0.2)
-	_band(d, spire, 32.0, 36.0, "accent", 0.35, 0.2)
+	_loft(d, spire, "hull", Transform3D.IDENTITY, {"round": 18, "greeble": 14})
+	_collar(d, spire, -75.0, -56.0, 0.2, "stripe", 18)
+	_collar(d, spire, -57.0, -56.0, 0.32, "glow", 18)
+	for z: float in [-18.0, 32.0]:
+		_collar(d, spire, z, z + 4.0, 0.35, "hull2", 18)
+		_collar(d, spire, z + 1.6, z + 2.4, 0.5, "glow", 18)
+	_shell(d, spire, -50.0, -20.0, PI * 0.5, 0.5, 0.8, "hull3")
+	_shell(d, spire, -12.0, 30.0, -PI * 0.5, 0.5, 0.8, "hull3")
 	# 3 radial swept petal pods (each is its own breakable structural section!)
 	for k in 3:
 		var a := PI * 0.5 + k * TAU / 3.0
@@ -32,10 +36,17 @@ static func build() -> Dictionary:
 			_sec(18.0, 15.0, 12.0, 28.0), _sec(46.0, 10.0, 9.0, 24.0),
 		]
 		_loft(d, petal, "hull2", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.28, "greeble": 10})
-		_fin(d, rad * 12.0 + Vector3(0, 0, -4.0), rad, 14.0, 42.0, 2.2, "stripe")
+		_fin(d, rad * 12.0 + Vector3(0, 0, -4.0), rad, 14.0, 42.0, 2.2, "hull3")
+		_seam(d, spire, -54.0, 58.0, a + PI / 3.0, 0.5, "glow")
+		# Lit spine along the petal's outer face.
+		var g0 := rad * 31.1 + Vector3(0, 0, -40.0)
+		var g1 := rad * 34.1 + Vector3(0, 0, 18.0)
+		var g2 := rad * 28.6 + Vector3(0, 0, 45.0)
+		_strip(d, g0, g1, rad, 0.2, 0.6, "glow")
+		_strip(d, g1, g2, rad, 0.2, 0.6, "glow")
 		_fin(d, rad * 32.0 + Vector3(0, 0, -24.0), rad + Vector3(0, 0, -0.35), 16.0, 26.0, 1.4, "accent")
 		# 2 forward launch tubes per petal (6 total!)
-		for off_r in [23.0, 29.0]:
+		for off_r: float in [23.0, 29.0]:
 			var tp: Vector3 = rad * float(off_r) + Vector3(0, 0, -45.0)
 			_box(d, tp, Vector3(2.8, 2.8, 1.0), "dark")
 			_tube(d, tp + Vector3(0, 0, -1.0))
@@ -47,11 +58,12 @@ static func build() -> Dictionary:
 		# Outboard drive thruster on each petal
 		var dp := rad * 22.0
 		_bell(d, dp, [[44.0, 4.2], [50.0, 5.2], [56.0, 6.0]], "engine", Basis.IDENTITY, 16)
+		_ring(d, dp, [[51.0, 5.4], [51.8, 5.6]], "glow", Basis.IDENTITY, 16)
 		_drive(d, dp + Vector3(0, 0, 56.0), 5.0)
 	_in_section(d, "spire")
 	# Main central drive bell + 1 dorsal nose PDC + keel sniper gun
 	_bell(d, Vector3.ZERO, [[62.0, 6.8], [69.0, 8.0], [76.0, 9.2]], "engine", Basis.IDENTITY, 20)
-	_ring(d, Vector3.ZERO, [[70.0, 8.3], [71.5, 8.6]], "accent", Basis.IDENTITY, 20)
+	_ring(d, Vector3.ZERO, [[70.4, 8.4], [71.0, 8.5]], "glow", Basis.IDENTITY, 20)
 	_drive(d, Vector3(0, 0, 76.0), 7.8)
 	_pdc(d, Vector3(0, 9.5, -40.0), Vector3.UP)
 	_railgun(d, "keel", Vector3(0, -2.0, -76.0), Vector3.FORWARD, RAIL_KEEL,

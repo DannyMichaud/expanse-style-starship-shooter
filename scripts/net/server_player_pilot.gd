@@ -118,10 +118,20 @@ func handle_action(action_name: String, arg: Variant, battle: Node, sync: Node) 
 	match action_name:
 		"launch_torpedo":
 			var tgt := ship.target
+			if (tgt == null or tgt.is_out()) and (arg is int or arg is float) and int(arg) > 0:
+				var c: Ship = sync.get_ship_by_net_id(int(arg))
+				if c != null and not c.is_out() and c.faction_id != ship.faction_id and not c.hidden:
+					ship.target = c
+					tgt = c
 			if tgt != null and not tgt.is_out() and ship.can_launch_torpedo() and ship.torpedoes_left > 0:
 				ship.launch_torpedo(tgt)
 		"torpedo_salvo":
 			var tgt := ship.target
+			if (tgt == null or tgt.is_out()) and (arg is int or arg is float) and int(arg) > 0:
+				var c: Ship = sync.get_ship_by_net_id(int(arg))
+				if c != null and not c.is_out() and c.faction_id != ship.faction_id and not c.hidden:
+					ship.target = c
+					tgt = c
 			if tgt != null and not tgt.is_out() and ship.can_launch_torpedo() and ship.torpedoes_left > 0:
 				var preset: int = FireControl.SALVO_PRESETS[clampi(salvo_mode, 0, FireControl.SALVO_PRESETS.size() - 1)]
 				var want := maxi(ship.tubes.size(), 2) if preset <= 0 else preset
@@ -159,6 +169,7 @@ func step(dt: float, battle: Node) -> void:
 		return
 	if autopilot:
 		ship.pdc_manual_fire = false
+		ship.pdc_manual_override = false
 		match_state = "IDLE"
 		return
 
@@ -199,14 +210,16 @@ func step(dt: float, battle: Node) -> void:
 				r.fire(want)
 				_trigger_buf = 0.0
 
-	# 3. Manual PDC Aiming & Firing (Server-Authoritative)
-	if ship.pdc_mode == Ship.PdcMode.MANUAL:
+	# 3. Manual PDC Aiming & Firing (Server-Authoritative; Z overrides any mode)
+	ship.pdc_manual_override = fire_pdc and ship.pdc_mode != Ship.PdcMode.MANUAL
+	if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override:
 		_update_manual_pdc(aim_dir, battle)
 	else:
 		ship.pdc_manual_fire = false
 		ship.pdc_manual_snap = false
 		ship.pdc_manual_torp = null
 		ship.pdc_manual_ship = null
+		ship.pdc_manual_arcs = 0
 
 
 func _rail_aim_dir(r: Railgun, aim_dir: Vector3, tgt: Ship) -> Vector3:
@@ -276,20 +289,52 @@ func _update_manual_pdc(aim: Vector3, battle: Node) -> void:
 			if tt >= 0.0:
 				ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, best_t.accel_vec, tt)
 	else:
+		var ship_max_r2 := (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35)
+		var cand: Ship = null
+		var cand_ap := Vector3.ZERO
 		var tgt := ship.target
-		if tgt != null and not tgt.is_out() and tgt.faction_id != fid:
-			var ap := tgt.aim_point()
-			if spos.distance_squared_to(ap) < (PDC.RANGE_SHIP * 1.2) * (PDC.RANGE_SHIP * 1.2):
+		if tgt != null and not tgt.is_out() and tgt.faction_id != fid and not tgt.hidden:
+			var ap := FireControl.target_aim_point(ship, tgt)
+			var d2 := spos.distance_squared_to(ap)
+			if d2 < ship_max_r2:
 				var lead := Ballistics.lead_dir(spos, svel, ap, tgt.velocity, tgt.accel, PDC.MUZZLE)
-				if lead != Vector3.ZERO and aim.angle_to(lead) < 0.07:
-					ship.pdc_manual_ship = tgt
-					ship.pdc_manual_snap = true
-					var rp := ap - spos
-					var rv := tgt.velocity - svel
-					var tt := Ballistics.intercept_time(rp, rv, tgt.accel, PDC.MUZZLE)
-					if tt >= 0.0:
-						ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, tgt.accel, tt)
-	ship.pdc_manual_fire = fire_pdc or fire_railgun
+				var rel_s := ap - spos
+				var a_hull := aim.angle_to(rel_s.normalized()) if rel_s.length_squared() > 1.0 else PI
+				var a_lead := aim.angle_to(lead) if lead != Vector3.ZERO else PI
+				if a_lead < 0.11 or a_hull < 0.09:
+					cand = tgt
+					cand_ap = ap
+				elif a_hull < 0.35:
+					ship.pdc_manual_point = spos + aim * clampf(sqrt(d2), 200.0, 4000.0)
+		if cand == null:
+			var best_ship_ang := 0.11
+			for s in battle.ships:
+				var e: Ship = s
+				if e == ship or e.faction_id == fid or e.gone():
+					continue
+				var ap := e.aim_point()
+				if spos.distance_squared_to(ap) >= ship_max_r2:
+					continue
+				var lead := Ballistics.lead_dir(spos, svel, ap, e.velocity, e.accel, PDC.MUZZLE)
+				var rel_s := ap - spos
+				var a_hull := aim.angle_to(rel_s.normalized()) if rel_s.length_squared() > 1.0 else PI
+				var a_lead := aim.angle_to(lead) if lead != Vector3.ZERO else PI
+				var ang := minf(a_lead, a_hull)
+				if ang < best_ship_ang:
+					best_ship_ang = ang
+					cand = e
+					cand_ap = ap
+		if cand != null:
+			ship.pdc_manual_ship = cand
+			ship.pdc_manual_snap = true
+			var rp := cand_ap - spos
+			var rv := cand.velocity - svel
+			var tt := Ballistics.intercept_time(rp, rv, cand.accel, PDC.MUZZLE)
+			if tt >= 0.0:
+				ship.pdc_manual_point = spos + Ballistics.aim_offset(rp, rv, cand.accel, tt)
+			else:
+				ship.pdc_manual_point = cand_ap
+	ship.pdc_manual_fire = fire_pdc or (fire_railgun and ship.pdc_mode == Ship.PdcMode.MANUAL)
 
 
 func _apply_flip_match() -> void:

@@ -17,10 +17,17 @@ static func build() -> Dictionary:
 	_section(d, "ring_top", "Dorsal Launch Ring", "spire", 2.4)
 	_section(d, "ring_bot", "Ventral Launch Ring", "spire", 2.4)
 	_in_section(d, "spire")
-	_loft(d, spire, "hull", Transform3D.IDENTITY, {"round": 8, "greeble": 36})
-	_band(d, spire, -172.0, -144.0, "stripe", 0.5, 0.2)
-	_band(d, spire, -60.0, -52.0, "accent", 0.9, 0.2)
-	_band(d, spire, 58.0, 66.0, "accent", 0.9, 0.2)
+	_loft(d, spire, "hull", Transform3D.IDENTITY, {"round": 24, "greeble": 36})
+	_collar(d, spire, -180.0, -146.0, 0.4, "stripe")
+	_collar(d, spire, -147.5, -146.0, 0.7, "glow")
+	for z: float in [-60.0, 58.0]:
+		_collar(d, spire, z, z + 8.0, 1.0, "hull2")
+		_collar(d, spire, z + 3.4, z + 4.6, 1.4, "glow")
+	_shell(d, spire, -140.0, -66.0, PI * 0.5, 0.5, 1.6, "hull3")
+	_shell(d, spire, 70.0, 150.0, PI * 0.5, 0.5, 1.4, "hull3")
+	_shell(d, spire, -130.0, 50.0, -PI * 0.5, 0.5, 1.4, "hull3")
+	for a: float in [PI * 0.2, PI * 0.8, -PI * 0.2, -PI * 0.8]:
+		_seam(d, spire, -140.0, 150.0, a, 0.6, "glow")
 	# Hexagonal Orbital Arsenal Ring at z = -30 .. +35 (radius ~86m!)
 	for k in 6:
 		var a := PI * 0.5 + k * PI / 3.0
@@ -42,10 +49,18 @@ static func build() -> Dictionary:
 		var seg_mid := (p0 + p1) * 0.5
 		var seg_dir := (p1 - p0).normalized()
 		var seg_len := p0.distance_to(p1)
-		_box(d, seg_mid, Vector3(14.0, 12.0, seg_len), "stripe", false, axes(Vector3.BACK, seg_dir))
-		_box(d, seg_mid + Vector3(0, 0, -8.0), Vector3(10.0, 4.0, seg_len * 0.85), "accent", false, axes(Vector3.BACK, seg_dir))
+		var seg_b := axes(Vector3.BACK, seg_dir)
+		var nm := Vector3(seg_mid.x, seg_mid.y, 0.0).normalized()
+		_box(d, seg_mid, Vector3(14.0, 12.0, seg_len), "hull", false, seg_b)
+		_box(d, seg_mid + nm * 6.2, Vector3(10.0, 0.6, seg_len * 0.8), "hull3", false, seg_b)
+		_box(d, seg_mid + Vector3(0, 0, -7.4), Vector3(1.0, 8.0, seg_len * 0.9), "hull2", false, seg_b)
+		_strip(d, p0 + nm * 6.6, p1 + nm * 6.6, nm, 0.3, 1.2, "glow")
+		# Missile cells across the ring's forward face.
+		for c in 6:
+			var cp := p0.lerp(p1, (float(c) + 1.0) / 7.0)
+			_box(d, Vector3(cp.x, cp.y, -12.0), Vector3(3.2, 3.2, 0.6), "dark")
 		# 2 forward torpedo launch tubes per ring bastion (12 tubes total — massive swarm volleys!)
-		for off_r in [78.0, 88.0]:
+		for off_r: float in [78.0, 88.0]:
 			var tp: Vector3 = rad * float(off_r) + Vector3(0, 0, -37.0)
 			_box(d, tp, Vector3(4.5, 4.5, 1.2), "dark")
 			_tube(d, tp + Vector3(0, 0, -1.5))
@@ -57,7 +72,7 @@ static func build() -> Dictionary:
 	_in_section(d, "spire")
 	_railgun(d, "turret", Vector3(0, 22.0, -102.0), Vector3.UP, RAIL_MEDIUM, Vector3(0, 26.0, -102.0), Vector3(16, 9, 28), 380.0)
 	_railgun(d, "turret", Vector3(0, -22.0, -102.0), Vector3.DOWN, RAIL_MEDIUM, Vector3(0, -26.0, -102.0), Vector3(16, 9, 28), 380.0)
-	for side in [-1.0, 1.0]:
+	for side: float in [-1.0, 1.0]:
 		_pdc(d, Vector3(side * 22.0, 0.0, -120.0), Vector3(side, 0, -0.2))
 		_pdc(d, Vector3(side * 24.0, 0.0, 110.0), Vector3(side, 0, 0.3))
 	_pdc(d, Vector3(0, 22.0, 130.0), Vector3(0, 0.8, 0.6))
@@ -67,7 +82,7 @@ static func build() -> Dictionary:
 		var a := PI * 0.5 + k * TAU / 3.0
 		var dp := Vector3(cos(a), sin(a), 0.0) * 18.0
 		_bell(d, dp, [[164.0, 10.5], [174.0, 12.5], [184.0, 14.5]], "engine", Basis.IDENTITY, 18)
-		_ring(d, dp, [[175.0, 12.8], [177.5, 13.3]], "accent", Basis.IDENTITY, 18)
+		_ring(d, dp, [[175.6, 12.9], [176.6, 13.1]], "glow", Basis.IDENTITY, 18)
 		_drive(d, dp + Vector3(0, 0, 184.0), 12.5)
 	_in_section(d, "")
 	# Modules & crew

@@ -15,6 +15,11 @@ static var _drive_glow_mat: StandardMaterial3D
 static var _plume_meshes_hi: Dictionary = {}
 static var _plume_meshes_lo: Dictionary = {}
 static var _unit_quad: QuadMesh
+static var _frac_jobs: Array = []   # torn hulls being built: [geometry, livery, mask, HullFracture, task or -1, surfaces]
+
+const TEAR_SHADER := preload("res://shaders/torn_metal.gdshader")
+## Buckets drawn with vertex colours (each vertex its own colour).
+const VC_BUCKETS := ["_hull_panel", "_paint", "_nav_light", "_interior", "_alien"]
 
 
 ## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB,
@@ -53,7 +58,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
-		"sec_surf": packed, "masks": {}, "tris": {}}
+		"sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
 	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
 	_geom_cache[def.id] = g
 	return g
@@ -69,9 +74,102 @@ static func triangle_mesh(def: Dictionary) -> TriangleMesh:
 	return g.tris[full]
 
 
-## The drawn hull of the sections in bitmask `mask` (cached per mask).
+## The drawn hull of the sections in bitmask `mask` (cached per mask). Where
+## the mask leaves a joint torn, the hull is torn open there (HullFracture):
+## that is built in the background, and until it is done the mesh shows the
+## plain sections. It is rebuilt in place when it is, so whoever holds the
+## mesh needn't ask again.
 static func section_mesh(def: Dictionary, mask: int) -> ArrayMesh:
-	return _mask_mesh(get_geometry(def), def.livery, mask)
+	var g := get_geometry(def)
+	_start_fracture(def, g, mask)
+	return _mask_mesh(g, def.livery, mask)
+
+
+## The hot torn edges of section_mesh(def, mask), to draw with tear_material()
+## (empty until the torn hull is built, or if nothing in the mask is torn).
+static func tear_mesh(def: Dictionary, mask: int) -> ArrayMesh:
+	var g := get_geometry(def)
+	if not g.tears.has(mask):
+		var m := ArrayMesh.new()
+		g.tears[mask] = m
+		var res: Variant = g.frac.get(mask)
+		if res is Dictionary:
+			_fill_tear_mesh(m, res)
+	return g.tears[mask]
+
+
+## The torn edges of section_mesh(def, mask) as a node: glowing hot from
+## battle time `now` (when it tore), cooling over the next half minute.
+static func tear_glow(def: Dictionary, mask: int, now: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = tear_mesh(def, mask)
+	var m := ShaderMaterial.new()
+	m.shader = TEAR_SHADER
+	m.set_shader_parameter(&"break_time", now)
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 9000.0
+	return mi
+
+
+## Torn hulls are drawn only where something is drawn at all.
+static func fracture_enabled() -> bool:
+	return DisplayServer.get_name() != "headless"
+
+
+## Starts building the torn hulls for the masks a ship may soon break into
+## (ShipStructure, as a joint weakens), so they are ready when it does.
+static func prefetch_fracture(def: Dictionary, masks: Array) -> void:
+	var g := get_geometry(def)
+	for m: int in masks:
+		_start_fracture(def, g, m)
+
+
+static func _start_fracture(def: Dictionary, g: Dictionary, mask: int) -> void:
+	if g.frac.has(mask) or not fracture_enabled():
+		return
+	var web := OS.has_feature("web")
+	var hf := HullFracture.new(def, g.sec_surf, g.struct, mask, 0.6 if web else 1.0)
+	if hf.idle():
+		g.frac[mask] = null
+		return
+	var livery: String = def.livery
+	var sec_surf: Array = g.sec_surf
+	var job := [g, livery, mask, hf, -1, null]
+	g.frac[mask] = true   # (pending; not the job: g -> job -> g would never be freed)
+	if not web:
+		# Surfaces merged on the worker too: putting them in place is then
+		# only the upload.
+		job[4] = WorkerThreadPool.add_task(func() -> void:
+			hf.run(0)
+			job[5] = _merged(sec_surf, livery, mask, hf.result), false, "hull fracture")
+	_frac_jobs.append(job)
+
+
+## Puts the torn hulls that have been built in place; where there are no
+## threads, builds them about `budget_usec` per call. Call once per frame.
+static func pump_fractures(budget_usec := 3000) -> void:
+	var i := 0
+	while i < _frac_jobs.size():
+		var job: Array = _frac_jobs[i]
+		var hf: HullFracture = job[3]
+		if job[4] >= 0:
+			if not WorkerThreadPool.is_task_completed(job[4]):
+				i += 1
+				continue
+			WorkerThreadPool.wait_for_task_completion(job[4])
+		elif not hf.run(budget_usec):
+			return
+		_frac_jobs.remove_at(i)
+		var g: Dictionary = job[0]
+		var mask: int = job[2]
+		g.frac[mask] = hf.result
+		if g.masks.has(mask):
+			var merged: Dictionary = job[5] if job[5] != null else _merged(g.sec_surf, job[1], mask, hf.result)
+			_set_surfaces(g.masks[mask], job[1], merged)
+		if g.tears.has(mask):
+			_fill_tear_mesh(g.tears[mask], hf.result)
+		return   # one upload per frame
 
 
 ## Triangle BVH of section_mesh(def, mask). The first call starts building it
@@ -83,6 +181,17 @@ static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMe
 	var t: Variant = g.tris.get(mask)
 	if t is TriangleMesh:
 		return t
+	if OS.has_feature("web"):
+		var faces := PackedVector3Array()
+		var sec_surf: Array = g.sec_surf
+		for si in sec_surf.size():
+			if mask & (1 << si) != 0:
+				for key in sec_surf[si]:
+					faces.append_array(sec_surf[si][key][0])
+		var tm := TriangleMesh.new()
+		tm.create_from_faces(faces)
+		g.tris[mask] = tm
+		return tm
 	if t == null:
 		var job := {"tri": null}
 		var sec_surf: Array = g.sec_surf
@@ -94,7 +203,7 @@ static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMe
 						faces.append_array(sec_surf[si][key][0])
 			var tm := TriangleMesh.new()
 			tm.create_from_faces(faces)
-			job.tri = tm)
+			job.tri = tm, true, "section bvh")   # high priority: never queued behind torn hulls (low priority)
 		g.tris[mask] = job
 		t = job
 	if wait:
@@ -108,6 +217,10 @@ static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMe
 ## section_tri jobs before engine shutdown so static refs never outlive
 ## RenderingServer or WorkerThreadPool.
 static func clear_render_cache() -> void:
+	for job: Array in _frac_jobs:
+		if job[4] >= 0:
+			WorkerThreadPool.wait_for_task_completion(job[4])
+	_frac_jobs.clear()
 	for g_v in _geom_cache.values():
 		var g: Dictionary = g_v
 		var tris: Dictionary = g.tris
@@ -148,6 +261,13 @@ static func _merge_bucket(livery: String, key: String) -> Array:
 			return ["_nav_light", Color(0.1, 1.0, 0.2)]
 		"light_white":
 			return ["_nav_light", Color(1.0, 1.0, 1.0)]
+		"glow":
+			# Lit seams and veins in the livery's own glow colour.
+			return ["_nav_light", info.get("glow", Color(0.3, 0.6, 1.0))]
+		"alien":
+			return ["_alien", info.get("alien", info.hull2)]
+		"alien2":
+			return ["_alien", (info.get("alien", info.hull2) as Color).lightened(0.06)]
 		_:
 			return [key, Color.WHITE]
 
@@ -155,35 +275,44 @@ static func _merge_bucket(livery: String, key: String) -> Array:
 static func _mask_mesh(g: Dictionary, livery: String, mask: int) -> ArrayMesh:
 	if g.masks.has(mask):
 		return g.masks[mask]
-	var merged := {}   # bucket_key -> [PackedVector3Array verts, PackedVector3Array norms, PackedColorArray cols or null]
-	for si in g.sec_surf.size():
+	var mesh := ArrayMesh.new()
+	_fill_mask_mesh(mesh, g, livery, mask)
+	g.masks[mask] = mesh
+	return mesh
+
+
+## (Re)builds `mesh` as the sections in `mask`, torn open where the mask
+## tears them if that has been built.
+static func _fill_mask_mesh(mesh: ArrayMesh, g: Dictionary, livery: String, mask: int) -> void:
+	var frac: Variant = g.frac.get(mask)
+	_set_surfaces(mesh, livery, _merged(g.sec_surf, livery, mask, frac if frac is Dictionary else {}))
+
+
+## The surfaces of the sections in `mask` (per section `sec_surf`), torn
+## open as HullFracture result `frac` has them if given: bucket key ->
+## [verts, normals, colours or null]. Plain arrays only (runs on workers).
+static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary) -> Dictionary:
+	var skin: Dictionary = frac.get("skin", {})
+	var merged := {}
+	for si in sec_surf.size():
 		if mask & (1 << si) == 0:
 			continue
-		var pk: Dictionary = g.sec_surf[si]
-		for key_v in pk:
-			var key: String = key_v
-			var mb: Array = _merge_bucket(livery, key)
-			var bkey: String = mb[0]
-			var bcol: Color = mb[1]
-			var use_vc: bool = bkey != key
-			var verts: PackedVector3Array = pk[key][0]
-			var norms: PackedVector3Array = pk[key][1]
-			if not merged.has(bkey):
-				merged[bkey] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray() if use_vc else null]
-			var dst: Array = merged[bkey]
-			dst[0].append_array(verts)
-			dst[1].append_array(norms)
-			if use_vc:
-				var vc: PackedColorArray = dst[2]
-				var old_n: int = vc.size()
-				var add_n: int = verts.size()
-				vc.resize(old_n + add_n)
-				for k in range(old_n, old_n + add_n):
-					vc[k] = bcol
-	var mesh := ArrayMesh.new()
+		var pk: Dictionary = skin.get(si, sec_surf[si])
+		for key: String in pk:
+			_merge_chunk(merged, livery, key, pk[key])
+	var extra: Dictionary = frac.get("extra", {})
+	for key: String in extra:
+		_merge_chunk(merged, livery, key, extra[key])
+	return merged
+
+
+static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -> void:
+	mesh.clear_surfaces()
 	for bkey_v in merged:
 		var bkey: String = bkey_v
 		var dst: Array = merged[bkey]
+		if (dst[0] as PackedVector3Array).is_empty():
+			continue
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = dst[0]
@@ -192,8 +321,47 @@ static func _mask_mesh(g: Dictionary, livery: String, mask: int) -> ArrayMesh:
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
-	g.masks[mask] = mesh
-	return mesh
+
+
+## Adds surface arrays `src` ([verts, normals] or [verts, normals, colours])
+## of material `key` to its bucket in `merged`; vertex-coloured buckets take
+## the colours given, else the bucket's own.
+static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: Array) -> void:
+	var mb: Array = _merge_bucket(livery, key)
+	var bkey: String = mb[0]
+	var use_vc: bool = bkey in VC_BUCKETS
+	var verts: PackedVector3Array = src[0]
+	var norms: PackedVector3Array = src[1]
+	if not merged.has(bkey):
+		merged[bkey] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray() if use_vc else null]
+	var dst: Array = merged[bkey]
+	var dv: PackedVector3Array = dst[0]   # (typed locals share the array; `as` would copy it)
+	var dn: PackedVector3Array = dst[1]
+	dv.append_array(verts)
+	dn.append_array(norms)
+	if not use_vc:
+		return
+	var vc: PackedColorArray = dst[2]
+	if src.size() > 2 and (src[2] as PackedColorArray).size() == verts.size():
+		vc.append_array(src[2])
+	else:
+		var add := PackedColorArray()
+		add.resize(verts.size())
+		add.fill(mb[1])
+		vc.append_array(add)
+
+
+static func _fill_tear_mesh(mesh: ArrayMesh, res: Dictionary) -> void:
+	mesh.clear_surfaces()
+	var t: Array = res.tear
+	if (t[0] as PackedVector3Array).is_empty():
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = t[0]
+	arrays[Mesh.ARRAY_NORMAL] = t[1]
+	arrays[Mesh.ARRAY_COLOR] = t[2]
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
 # --- Structure ----------------------------------------------------------------
@@ -589,7 +757,7 @@ static func glow_texture() -> Texture2D:
 static func material(livery: String, key: String) -> Material:
 	# Livery-independent materials are shared across all factions to maximize
 	# GPU batching and minimize material state switches.
-	var ck := (":" + key) if key in ["_paint", "_nav_light", "metal", "engine", "dark", "window", "windows", "light_red", "light_green", "light_white"] else (livery + ":" + key)
+	var ck := (":" + key) if key in ["_paint", "_nav_light", "_interior", "_alien", "metal", "engine", "dark", "window", "windows", "light_red", "light_green", "light_white"] else (livery + ":" + key)
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
@@ -599,20 +767,38 @@ static func material(livery: String, key: String) -> Material:
 			m.albedo_color = Color.WHITE
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
-			m.metallic = 0.3
-			m.roughness = info.roughness
-			m.albedo_texture = panel_texture()
-			m.roughness_texture = panel_texture()
-			m.uv1_triplanar = true
-			m.uv1_scale = Vector3.ONE / 22.0
-			m.uv1_offset = Vector3(0.37, 0.61, 0.23)
-			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			_hull_finish(m, info)
 		"_paint":
 			m.albedo_color = Color.WHITE
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
 			m.metallic = 0.1
 			m.roughness = 0.6
+		"_alien":
+			# Protomolecule-grown carbon-silicate: seamless, glossy, faintly
+			# iridescent at grazing angles (colour per vertex).
+			m.albedo_color = Color.WHITE
+			m.vertex_color_use_as_albedo = true
+			m.vertex_color_is_srgb = true
+			m.metallic = 0.4
+			m.roughness = 0.38
+			m.clearcoat_enabled = true
+			m.clearcoat = 0.35
+			m.clearcoat_roughness = 0.2
+			m.rim_enabled = true
+			m.rim = 0.35
+			m.rim_tint = 0.8
+		"_interior":
+			# Inside a torn hull: decks, bulkheads, machinery (colour per vertex).
+			m.albedo_color = Color.WHITE
+			m.vertex_color_use_as_albedo = true
+			m.vertex_color_is_srgb = true
+			m.metallic = 0.35
+			m.roughness = 0.8
+			m.albedo_texture = panel_texture()
+			m.uv1_triplanar = true
+			m.uv1_scale = Vector3.ONE / 6.0
+			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		"_nav_light":
 			m.albedo_color = Color(11.0, 11.0, 11.0).linear_to_srgb()
 			m.vertex_color_use_as_albedo = true
@@ -620,15 +806,7 @@ static func material(livery: String, key: String) -> Material:
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		"hull", "hull2", "hull3", "accent":
 			m.albedo_color = info.hull.lightened(info.trim) if key == "hull3" else info[key]
-			m.metallic = 0.3
-			m.roughness = info.roughness
-			m.albedo_texture = panel_texture()
-			m.roughness_texture = panel_texture()
-			m.uv1_triplanar = true
-			m.uv1_scale = Vector3.ONE / 22.0
-			# Keep tile seams off the hull's symmetry planes.
-			m.uv1_offset = Vector3(0.37, 0.61, 0.23)
-			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			_hull_finish(m, info)
 		"text", "stripe":
 			# Painted livery: lettering and hazard/trim banding.
 			m.albedo_color = info[key]
@@ -678,6 +856,19 @@ static func material(livery: String, key: String) -> Material:
 			m.albedo_color = Color(1, 0, 1)
 	_mat_cache[ck] = m
 	return m
+
+
+## Panelled hull plating in livery `info`'s finish ("metallic", "roughness").
+static func _hull_finish(m: StandardMaterial3D, info: Dictionary) -> void:
+	m.metallic = info.get("metallic", 0.3)
+	m.roughness = info.roughness
+	m.albedo_texture = panel_texture()
+	m.roughness_texture = panel_texture()
+	m.uv1_triplanar = true
+	m.uv1_scale = Vector3.ONE / 22.0
+	# Keep tile seams off the hull's symmetry planes.
+	m.uv1_offset = Vector3(0.37, 0.61, 0.23)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 
 ## MultiMesh pool of `count` instances (3D transforms, optional custom data)

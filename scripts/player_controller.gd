@@ -220,11 +220,13 @@ func control(dt: float) -> void:
 		return
 	if not ship.alive or ship.derelict:
 		ship.pdc_manual_fire = false
+		ship.pdc_manual_override = false
 		flight_assist.reset()
 		fire_control.update(dt, self, ship, battle, false)
 		return
 	if battle.player_autopilot:
 		ship.pdc_manual_fire = false
+		ship.pdc_manual_override = false
 		aim_basis = aim_basis.slerp(Basis.looking_at(ship.forward(), ship.global_basis.y), minf(1.0, dt * 2.0))
 		flight_assist.apply(dt, self, ship)
 		fire_control.update(dt, self, ship, battle, false)
@@ -245,15 +247,15 @@ func _cycle_pdc_mode() -> void:
 	match next:
 		Ship.PdcMode.NET_AUTO:
 			if ship.pdc_net_node != null:
-				msg = "PDCs: NETWORKED AUTO — linked to %s (%s)" % [
+				msg = "PDCs: NETWORKED AUTO — linked to %s (%s) · hold Z to strafe" % [
 					ship.pdc_net_node.cmd_ship.ship_name,
 					PdcNetwork.POLICY_LABELS.get(ship.pdc_net_node.cover_policy, "AUTO DOCTRINE")]
 			else:
-				msg = "PDCs: NETWORKED AUTO — local fallback (no command datalink)"
+				msg = "PDCs: NETWORKED AUTO — local fallback · hold Z to strafe"
 		Ship.PdcMode.FULL_AUTO:
-			msg = "PDCs: FULL AUTO — autonomous defense + close hull engagement"
+			msg = "PDCs: FULL AUTO — defense + close hull engagement · hold Z to strafe"
 		Ship.PdcMode.DEFENSIVE:
-			msg = "PDCs: DEFENSIVE ONLY — anti-torpedo %s" % ("(networked)" if ship.pdc_net_node != null else "(local)")
+			msg = "PDCs: DEFENSIVE ONLY — anti-torpedo %s · hold Z to strafe" % ("(networked)" if ship.pdc_net_node != null else "(local)")
 		Ship.PdcMode.MANUAL:
 			msg = "PDCs: MANUAL — aim with crosshair, fire with Z or LMB"
 	battle.hud.flash(msg)
@@ -392,13 +394,11 @@ func _torpedo_ready() -> bool:
 	if ship.is_out():
 		return false
 	if ship.target == null or ship.target.is_out():
-		battle.hud.flash("No target locked (T / Y / middle mouse)")
-		return false
-	if ship.torpedoes_left <= 0:
-		battle.hud.flash("Torpedo magazine empty")
+		battle.hud.flash("No target locked — aim at an enemy or press T / Y / MMB")
 		return false
 	if not ship.can_launch_torpedo():
-		battle.hud.flash("Torpedoes unavailable — magazines or weapons station out")
+		var reason := ship.torpedo_block_reason()
+		battle.hud.flash(reason if not reason.is_empty() else "Torpedoes unavailable")
 		return false
 	return true
 

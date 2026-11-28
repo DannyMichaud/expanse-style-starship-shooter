@@ -117,34 +117,43 @@ const LIVERIES := {
 		"greebles": ["hull2", "hull", "dark"],
 	},
 	"LACONIA": {
-		# Iridescent bone-pearl carbon-silicate hull, deep indigo ribs, bioluminescent violet-cobalt seams.
-		"hull": Color(0.72, 0.74, 0.79),
-		"hull2": Color(0.16, 0.17, 0.24),
-		"accent": Color(0.34, 0.44, 0.96),
-		"stripe": Color(0.58, 0.36, 0.94),
-		"text": Color(0.12, 0.13, 0.22),
-		"trim": 0.16, "roughness": 0.38,
-		"greebles": ["hull2", "accent", "metal"],
+		# Grown carbon-silicate: seamless lacquered blue-black hull, pale bone
+		# Ex-MCRN yards: gunmetal plating, imperial-blue paint, silver lettering.
+		# "alien" is the protomolecule's grown carbon-silicate (Magnetar hulls,
+		# growths on the human-built classes); "glow" its cold blue light.
+		"hull": Color(0.2, 0.21, 0.23),
+		"hull2": Color(0.1, 0.105, 0.115),
+		"accent": Color(0.27, 0.31, 0.38),
+		"stripe": Color(0.13, 0.22, 0.45),
+		"text": Color(0.8, 0.83, 0.88),
+		"glow": Color(0.13, 0.32, 0.56),
+		"alien": Color(0.06, 0.07, 0.095),
+		"trim": 0.12, "roughness": 0.6,
+		"greebles": ["hull2", "metal", "hull3"],
 	},
 	"JOVIAN": {
-		# Heavy forged iron-olive slag armor, dark gunmetal trusses, high-vis industrial hazard gold.
-		"hull": Color(0.27, 0.29, 0.24),
-		"hull2": Color(0.14, 0.15, 0.13),
-		"accent": Color(0.90, 0.68, 0.14),
-		"stripe": Color(0.74, 0.32, 0.09),
-		"text": Color(0.95, 0.88, 0.62),
-		"trim": 0.16, "roughness": 0.86,
-		"greebles": ["hull2", "metal", "accent"],
+		# Foundry iron: worn olive slag-composite armour over dark gunmetal
+		# frames, rust trim, hazard gold kept to markings.
+		"hull": Color(0.3, 0.31, 0.26),
+		"hull2": Color(0.13, 0.135, 0.12),
+		"accent": Color(0.8, 0.58, 0.12),
+		"stripe": Color(0.5, 0.22, 0.08),
+		"text": Color(0.92, 0.86, 0.62),
+		"glow": Color(0.6, 0.32, 0.08),
+		"trim": 0.12, "roughness": 0.86,
+		"greebles": ["hull2", "metal", "hull3"],
 	},
 	"CHORUS": {
-		# Deep abyssal-teal carbon lattice, ivory-ceramic nose shells, vivid jade-emerald sensor veins.
-		"hull": Color(0.14, 0.25, 0.27),
-		"hull2": Color(0.08, 0.14, 0.16),
-		"accent": Color(0.12, 0.78, 0.62),
-		"stripe": Color(0.86, 0.91, 0.88),
-		"text": Color(0.88, 0.96, 0.94),
-		"trim": 0.20, "roughness": 0.50,
-		"greebles": ["hull2", "stripe", "accent"],
+		# Deep-teal carbon lattice, grey ceramic nose shells and collars,
+		# fine jade light along its seams.
+		"hull": Color(0.12, 0.2, 0.22),
+		"hull2": Color(0.06, 0.1, 0.115),
+		"accent": Color(0.1, 0.3, 0.28),
+		"stripe": Color(0.34, 0.37, 0.36),   # ceramic (matte paint)
+		"text": Color(0.75, 0.88, 0.85),
+		"glow": Color(0.03, 0.22, 0.16),
+		"trim": 0.14, "roughness": 0.42, "metallic": 0.35,
+		"greebles": ["hull2", "hull2", "hull3"],
 	},
 }
 
@@ -466,6 +475,149 @@ static func hull_corner(sections: Array, z: float, sx: float, sy: float, chamfer
 	return Vector3(e[3] + sx * (w - c * 0.5 + out * 0.7071), e[2] + sy * (h - c * 0.5 + out * 0.7071), z)
 
 
+# --- Organic hulls (smooth lofts, seams and shells) -------------------------------
+
+## Loft sections running smoothly through `keys` (sections as _sec makes
+## them), `steps` per span: Catmull-Rom on the shape, z evenly between keys.
+## For hulls that read as grown rather than plated.
+static func _smooth(keys: Array, steps := 4) -> Array:
+	var out: Array = []
+	var n := keys.size()
+	for i in n - 1:
+		var p0: Array = keys[maxi(i - 1, 0)]
+		var p1: Array = keys[i]
+		var p2: Array = keys[i + 1]
+		var p3: Array = keys[mini(i + 2, n - 1)]
+		for st in steps:
+			var t := float(st) / float(steps)
+			var sec: Array = [lerpf(p1[0], p2[0], t)]
+			for f in range(1, 5):
+				sec.append(_catmull(p0[f], p1[f], p2[f], p3[f], t))
+			sec[1] = maxf(sec[1], 0.05)
+			sec[2] = maxf(sec[2], 0.05)
+			out.append(sec)
+	out.append((keys[n - 1] as Array).duplicate())
+	return out
+
+
+static func _catmull(a: float, b: float, c: float, d: float, t: float) -> float:
+	var t2 := t * t
+	return 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t2 * t)
+
+
+## The part of loft `sections` between z0 and z1, as its own sections (to
+## split one smooth hull between structural sections).
+static func _span(sections: Array, z0: float, z1: float) -> Array:
+	var out: Array = []
+	for z: float in _knots(sections, z0, z1):
+		var e := hull_extent(sections, z)
+		out.append(_sec(z, e[0], e[1], e[2], e[3]))
+	return out
+
+
+## Sleeve round loft `sections` from z0 to z1, `out` proud of its skin:
+## collars, ceramic nose caps, lit rings.
+static func _collar(d: Dictionary, sections: Array, z0: float, z1: float, out: float, mat: String, round := 24) -> void:
+	var secs := _span(sections, z0, z1)
+	for s: Array in secs:
+		s[1] += out * 2.0
+		s[2] += out * 2.0
+	_loft(d, secs, mat, Transform3D.IDENTITY, {"round": round, "collide": false})
+
+
+## Point on the surface of round loft `sections` at z, `ang` round its axis
+## (0 = starboard, PI/2 = top), pushed `out` beyond it.
+static func round_point(sections: Array, z: float, ang: float, out := 0.0) -> Vector3:
+	var e := hull_extent(sections, z)
+	return Vector3(e[3] + cos(ang) * (e[0] * 0.5 + out), e[2] + sin(ang) * (e[1] * 0.5 + out), z)
+
+
+## Bead hugging round loft `sections` along `ang` from z0 to z1, `size` thick,
+## tapering off at both ends; `lift` raises it off the hull (a ridge rather
+## than an inlaid seam). With mat "glow" it is a lit seam.
+static func _seam(d: Dictionary, sections: Array, z0: float, z1: float, ang: float, size: float, mat: String,
+		lift := 0.0, steps := 14) -> void:
+	var secs: Array = []
+	for i in steps + 1:
+		var t := float(i) / float(steps)
+		var z := lerpf(z0, z1, t)
+		var p := round_point(sections, z, ang, lift)
+		var k := maxf(pow(sin(PI * t), 0.4), 0.12)
+		secs.append(_sec(z, size * k, size * k, p.y, p.x))
+	_loft(d, secs, mat, Transform3D.IDENTITY, {"round": 6, "collide": false})
+
+
+## Carapace plate over round loft `sections` from z0 to z1 on the face at
+## `ang` (a multiple of PI/2): `span` of the hull's breadth there, `thick`
+## proud of it at the middle, thinning to its tapered ends. Overlapping
+## these reads as grown armour scales.
+static func _shell(d: Dictionary, sections: Array, z0: float, z1: float, ang: float, span: float, thick: float,
+		mat: String, steps := 10) -> void:
+	var secs: Array = []
+	var vert := absf(sin(ang)) > 0.5
+	for i in steps + 1:
+		var t := float(i) / float(steps)
+		var z := lerpf(z0, z1, t)
+		var e := hull_extent(sections, z)
+		var k := pow(sin(PI * clampf(t * 1.15, 0.0, 1.0)), 0.5)   # blunt trailing edge
+		var p := round_point(sections, z, ang, -thick * 0.35)
+		var across: float = (e[0] if vert else e[1]) * span * maxf(k, 0.2)
+		var th := thick * maxf(k, 0.15) * 2.0
+		secs.append(_sec(z, across if vert else th, th if vert else across, p.y, p.x))
+	_loft(d, secs, mat, Transform3D.IDENTITY, {"round": 12, "collide": false})
+
+
+## Blade wing grown out of round loft `body` on `side` (-1 port, 1 starboard):
+## `keys` [[z, span past the hull, thickness], ...] smoothed, so its plan is
+## swept by how the span grows and falls along z. `dy` drops it below the
+## hull's centre line.
+static func _wing(d: Dictionary, body: Array, side: float, keys: Array, mat: String, dy := 0.0, opts := {}) -> Array:
+	var ks: Array = []
+	for k in keys:
+		ks.append(_sec(k[0], k[1], k[2]))
+	var secs: Array = []
+	for k: Array in _smooth(ks, 4):
+		var e := hull_extent(body, k[0])
+		var root: float = e[0] * 0.5 * 0.75
+		var w: float = k[1] + e[0] * 0.5 * 0.25
+		secs.append(_sec(k[0], w, k[2], e[2] + dy, e[3] + side * (root + w * 0.5)))
+	var o := {"round": 10, "collide": false}
+	o.merge(opts, true)
+	_loft(d, secs, mat, Transform3D.IDENTITY, o)
+	return secs
+
+
+# --- Industrial detail ---------------------------------------------------------
+
+## Hazard chevrons: `count` diagonal stripes alternating `mat` and dark
+## across a `width` x `height` patch centred at `c` on a face with normal `n`,
+## `along` its long side.
+static func _chevrons(d: Dictionary, c: Vector3, n: Vector3, along: Vector3, width: float, height: float,
+		count: int, mat := "accent") -> void:
+	var a := along.normalized()
+	var up := n.cross(a).normalized()
+	var step := width / float(count)
+	for i in count:
+		var x := -width * 0.5 + (float(i) + 0.5) * step
+		var p0 := c + a * (x - height * 0.35) - up * height * 0.5
+		var p1 := c + a * (x + height * 0.35) + up * height * 0.5
+		_strip(d, p0, p1, n, 0.12, step * 0.5, mat if i % 2 == 0 else "dark")
+
+
+## Radiator: a row of `count` thin vanes standing `height` off a face at
+## `base` (normal `n`), spaced `pitch` along `along`, each `length` long
+## across it.
+static func _radiator(d: Dictionary, base: Vector3, n: Vector3, along: Vector3, count: int, pitch: float,
+		height: float, length: float, mat := "metal") -> void:
+	var a := along.normalized()
+	var nn := n.normalized()
+	var across := a.cross(nn).normalized()   # (right-handed with a, nn)
+	for i in count:
+		var p := base + a * (float(i) - float(count - 1) * 0.5) * pitch + nn * height * 0.5
+		_box(d, p, Vector3(maxf(0.15, pitch * 0.12), height, length), mat, false, Basis(a, nn, across))
+	_box(d, base + nn * 0.2, Vector3(pitch * float(count), 0.4, length * 0.4), "hull2", false, Basis(a, nn, across))
+
+
 ## Section z-values of a loft strictly inside (z0, z1), bracketed by z0 and z1.
 static func _knots(sections: Array, z0: float, z1: float) -> Array:
 	var zs: Array = [z0]
@@ -487,17 +639,54 @@ static func _strip(d: Dictionary, p0: Vector3, p1: Vector3, normal: Vector3, thi
 ## z1, spanning t0..t1 across the face. Used for armor, deck plating and paint.
 static func _plate(d: Dictionary, sections: Array, z0: float, z1: float, face: String, t0: float, t1: float,
 		thick: float, mat: String, chamfer := 0.3, collide := false) -> void:
+	_face_loft(d, sections, _knots(sections, z0, z1), face, t0, t1, thick, chamfer, false, mat,
+		{"chamfer": 0.35, "collide": collide})
+
+
+## Protomolecule growth spreading over one face of a plated loft: a smooth
+## "alien" blister from z0 to z1 across t0..t1, swelling to `thick` and
+## tapering to nothing at its ends and edges.
+static func _growth(d: Dictionary, sections: Array, z0: float, z1: float, face: String, t0: float, t1: float,
+		thick: float, chamfer := 0.3, steps := 10) -> void:
+	var zs: Array = []
+	for i in steps + 1:
+		zs.append(lerpf(z0, z1, float(i) / float(steps)))
+	_face_loft(d, sections, zs, face, t0, t1, thick, chamfer, true, "alien", {"round": 12, "collide": false})
+
+
+## Loft hugging `face` of `sections` at each z in `zs` across t0..t1, `thick`
+## proud of it; `taper` swells it from nothing at the ends.
+static func _face_loft(d: Dictionary, sections: Array, zs: Array, face: String, t0: float, t1: float, thick: float,
+		chamfer: float, taper: bool, mat: String, opts: Dictionary) -> void:
 	var n: Vector3 = FACE_NORMALS[face]
 	# Build in a frame rotated about Z so the face normal is local +Y.
 	var rot := Basis(Vector3.BACK, atan2(-n.x, n.y))
 	var inv := rot.inverse()
 	var secs: Array = []
-	for z in _knots(sections, z0, z1):
-		var a := inv * hull_point(sections, z, face, t0, chamfer, thick * 0.5 - 0.1)
-		var b := inv * hull_point(sections, z, face, t1, chamfer, thick * 0.5 - 0.1)
+	for i in zs.size():
+		var z: float = zs[i]
+		var k := maxf(pow(sin(PI * float(i) / float(zs.size() - 1)), 0.5), 0.08) if taper else 1.0
+		var th := thick * k
+		var tm := (t0 + t1) * 0.5
+		var a := inv * hull_point(sections, z, face, lerpf(tm, t0, k), chamfer, th * 0.5 - 0.1)
+		var b := inv * hull_point(sections, z, face, lerpf(tm, t1, k), chamfer, th * 0.5 - 0.1)
 		var m := (a + b) * 0.5
-		secs.append(_sec(z, absf(b.x - a.x), thick, m.y, m.x))
-	_loft(d, secs, mat, Transform3D(rot, Vector3.ZERO), {"chamfer": 0.35, "collide": collide})
+		secs.append(_sec(z, maxf(absf(b.x - a.x), 0.05), th, m.y, m.x))
+	_loft(d, secs, mat, Transform3D(rot, Vector3.ZERO), opts)
+
+
+## Lit vein meandering along `face` of a plated loft from z0 to z1 about
+## t, `amp` either side, `waves` times.
+static func _vein(d: Dictionary, sections: Array, z0: float, z1: float, face: String, t: float, amp: float,
+		chamfer: float, size: float, waves := 2.0, phase := 0.0, steps := 16) -> void:
+	var n: Vector3 = FACE_NORMALS[face]
+	var prev := Vector3.ZERO
+	for i in steps + 1:
+		var u := float(i) / float(steps)
+		var p := hull_point(sections, lerpf(z0, z1, u), face, t + amp * sin(waves * TAU * u + phase), chamfer, 0.05)
+		if i > 0:
+			_strip(d, prev, p, n, size * 0.5, size * (0.4 + 0.6 * sin(PI * u)), "glow")
+		prev = p
 
 
 ## Superstructure deck rising from the top (dir=1) or bottom (dir=-1) of a loft.
@@ -656,6 +845,10 @@ const GLYPHS := {
 	"R": [0, 0, 0, 5, 0, 5, 3, 5, 3, 5, 3, 2.5, 3, 2.5, 0, 2.5, 1, 2.5, 3, 0],
 	"S": [3, 5, 0, 5, 0, 5, 0, 2.5, 0, 2.5, 3, 2.5, 3, 2.5, 3, 0, 3, 0, 0, 0],
 	"T": [0, 5, 3, 5, 1.5, 5, 1.5, 0],
+	"J": [3, 5, 3, 0, 3, 0, 0, 0, 0, 0, 0, 1.5],
+	"F": [0, 0, 0, 5, 0, 5, 3, 5, 0, 2.5, 2, 2.5],
+	"L": [0, 5, 0, 0, 0, 0, 3, 0],
+	"P": [0, 0, 0, 5, 0, 5, 3, 5, 3, 5, 3, 2.5, 3, 2.5, 0, 2.5],
 	"U": [0, 5, 0, 0, 0, 0, 3, 0, 3, 0, 3, 5],
 	"V": [0, 5, 1.5, 0, 1.5, 0, 3, 5],
 	"Y": [0, 5, 1.5, 2.5, 3, 5, 1.5, 2.5, 1.5, 2.5, 1.5, 0],

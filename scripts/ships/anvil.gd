@@ -15,8 +15,12 @@ static func build() -> Dictionary:
 	_section(d, "stbd_hull", "Stbd Coilgun Pontoon", "bridge", 1.8)
 	_in_section(d, "bridge")
 	_loft(d, bridge, "hull2", Transform3D.IDENTITY, {"chamfer": 0.12, "greeble": 18})
-	_band(d, bridge, -4.0, 2.0, "accent", 0.3, 0.12)
-	for side in [-1.0, 1.0]:
+	_band(d, bridge, -1.0, -0.4, "accent", 0.3, 0.12)
+	_plate(d, bridge, 4.0, 22.0, "top", -0.7, 0.7, 0.5, "hull", 0.12)
+	# Cockpit block with a lit visor slot up front.
+	_tier(d, bridge, [[-12.0, 6.0, 0.2], [-10.5, 8.0, 2.0], [-3.0, 8.5, 2.2], [-1.5, 6.0, 0.3]], 1.0, "hull", {"chamfer": 0.25})
+	_strip(d, Vector3(-3.0, 6.4, -10.6), Vector3(3.0, 6.4, -10.6), Vector3(0, 0.4, -1), 0.12, 0.5, "window")
+	for side: float in [-1.0, 1.0]:
 		_in_section(d, "port_hull" if side < 0 else "stbd_hull")
 		var pon := [
 			_sec(-34.0, 7.2, 8.6, 0.0, side * 10.5),
@@ -25,10 +29,21 @@ static func build() -> Dictionary:
 			_sec(28.0, 8.0, 9.4, 0.0, side * 10.5),
 		]
 		_loft(d, pon, "hull", Transform3D.IDENTITY, {"chamfer": 0.16, "greeble": 14})
-		# Thick industrial hazard-gold bow ram-shield plate
-		_box(d, Vector3(side * 10.5, 0.0, -34.2), Vector3(8.4, 9.6, 1.4), "accent", true)
-		_band(d, pon, -24.0, -21.0, "stripe", 0.35, 0.16)
-		_band(d, pon, 10.0, 13.0, "accent", 0.35, 0.16)
+		var outer := "left" if side < 0 else "right"
+		# Stepped slag-tungsten ram over the bow, chevrons across its face.
+		var ram := [_sec(-37.0, 6.0, 7.0, 0.0, side * 10.5), _sec(-35.0, 9.0, 10.4, 0.0, side * 11.0),
+			_sec(-30.0, 10.4, 12.0, 0.0, side * 11.0), _sec(-27.0, 10.4, 12.0, 0.0, side * 11.0)]
+		_loft(d, ram, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "collide": true})
+		_chevrons(d, Vector3(side * 10.5, -2.4, -37.08), Vector3.FORWARD, Vector3.RIGHT, 5.4, 1.0, 5)
+		# Armour belts and markings.
+		_plate(d, pon, -25.0, -4.0, outer, -0.75, 0.75, 0.6, "hull3", 0.16)
+		_plate(d, pon, 0.0, 24.0, outer, -0.8, 0.5, 0.5, "hull2", 0.16)
+		_plate(d, pon, -24.0, 8.0, "top", -0.7, 0.7, 0.4, "hull3", 0.16)
+		_band(d, pon, -22.0, -21.3, "stripe", 0.35, 0.16)
+		_band(d, pon, 25.0, 25.6, "accent", 0.35, 0.16)
+		_windows(d, pon, -22.0, 20.0, [0.35], 0.35, 0.16, int(side + 2.0))
+		_text(d, "JFS", hull_point(pon, -14.0, outer, 0.45, 0.16, 0.7), Vector3(side, 0, 0), Vector3.UP, 1.6)
+		_radiator(d, hull_point(pon, 16.0, "top", 0.0, 0.16, 0.0), Vector3.UP, Vector3.BACK, 6, 1.4, 2.0, 5.0)
 		# Truss struts joining pontoon to central bridge
 		_truss(d, Vector3(side * 6.0, 3.0, -4.0), Vector3(side * 6.0, 3.0, 14.0), Vector3(0, 1, 0), 2.5, 0.5, 4.0)
 		# Heavy twin external coilgun barrel running along each pontoon's inner flank!
@@ -38,7 +53,8 @@ static func build() -> Dictionary:
 		# Twin industrial drive bells (one per pontoon!)
 		var dp := Vector3(side * 10.5, 0.0, 0.0)
 		_bell(d, dp, [[27.0, 3.8], [31.0, 4.6], [34.0, 5.2]], "engine", Basis.IDENTITY, 16)
-		_ring(d, dp, [[31.5, 4.8], [32.3, 5.0]], "accent", Basis.IDENTITY, 16)
+		_bell(d, dp, [[26.0, 4.4], [28.0, 4.7], [28.6, 4.0]], "hull2", Basis.IDENTITY, 16)
+		_ring(d, dp, [[31.5, 4.8], [32.0, 4.9]], "metal", Basis.IDENTITY, 16)
 		_drive(d, dp + Vector3(0, 0, 34.0), 4.4)
 		# Torpedo tube + side PDCs
 		_box(d, Vector3(side * 10.5, 4.2, -29.0), Vector3(2.0, 2.0, 0.8), "dark")

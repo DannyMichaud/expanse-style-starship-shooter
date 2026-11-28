@@ -15,27 +15,32 @@ static func build() -> Dictionary:
 	]
 	_section(d, "core", "Needle Core")
 	_in_section(d, "core")
-	_loft(d, needle, "hull", Transform3D.IDENTITY, {"round": 6, "greeble": 10})
-	_band(d, needle, -28.0, -18.0, "stripe", 0.14, 0.2)
-	_band(d, needle, -5.0, -2.5, "accent", 0.22, 0.2)
-	_band(d, needle, 14.0, 16.5, "accent", 0.22, 0.2)
+	_loft(d, needle, "hull", Transform3D.IDENTITY, {"round": 14, "greeble": 10})
+	_collar(d, needle, -29.0, -19.0, 0.1, "stripe", 14)
+	_collar(d, needle, -19.4, -18.8, 0.16, "glow", 14)
+	_collar(d, needle, -4.0, -2.6, 0.15, "hull2", 14)
+	_collar(d, needle, 14.0, 15.2, 0.15, "hull2", 14)
+	_collar(d, needle, 14.4, 14.8, 0.22, "glow", 14)
+	_shell(d, needle, -16.0, 12.0, PI * 0.5, 0.42, 0.35, "hull3")
 	# 3 radial swept delta wings (120 degrees apart) with ceramic trim & torpedo pods
 	for k in 3:
 		var a := PI * 0.5 + k * TAU / 3.0
 		var rad := Vector3(cos(a), sin(a), 0.0)
 		_fin(d, rad * 4.4 + Vector3(0, 0, -2.0), rad + Vector3(0, 0, 0.42), 14.5, 24.0, 1.1, "hull")
-		_fin(d, rad * 4.8 + Vector3(0, 0, 1.0), rad + Vector3(0, 0, 0.5), 11.5, 16.0, 0.55, "stripe")
+		_fin(d, rad * 4.8 + Vector3(0, 0, 1.0), rad + Vector3(0, 0, 0.5), 11.5, 16.0, 0.55, "hull3")
+		_seam(d, needle, -17.0, 20.0, a + PI / 3.0, 0.22, "glow")
 		# Wing-root torpedo launcher pod
 		var tp := rad * 6.8 + Vector3(0, 0, -6.0)
 		_bell(d, tp, [[-4.0, 1.3], [5.0, 1.5], [7.0, 1.1]], "hull2", Basis.IDENTITY, 10)
-		_ring(d, tp, [[-3.5, 1.4], [-2.5, 1.4]], "accent", Basis.IDENTITY, 10)
+		_ring(d, tp, [[-3.3, 1.38], [-2.9, 1.4]], "glow", Basis.IDENTITY, 10)
 		_tube(d, tp + Vector3(0, 0, -4.5))
 		_pdc(d, rad * 5.2 + Vector3(0, 0, 12.0), rad + Vector3(0, 0, 0.25))
 		_light(d, rad * 18.0 + Vector3(0, 0, 8.0), "green" if k == 0 else ("red" if k == 1 else "white"), 0.35)
 	_pdc(d, Vector3(0, 0, -12.0) + Vector3(0, 4.4, 0), Vector3.UP)
 	# High-output Epstein bell
 	_bell(d, Vector3.ZERO, [[23.0, 3.2], [26.0, 4.0], [29.0, 4.8]], "engine", Basis.IDENTITY, 18)
-	_ring(d, Vector3.ZERO, [[26.5, 4.2], [27.3, 4.4]], "accent", Basis.IDENTITY, 18)
+	_bell(d, Vector3.ZERO, [[21.0, 3.6], [23.5, 3.9], [24.0, 3.2]], "hull2", Basis.IDENTITY, 18)
+	_ring(d, Vector3.ZERO, [[26.6, 4.25], [27.0, 4.35]], "glow", Basis.IDENTITY, 18)
 	_drive(d, Vector3(0, 0, 29.0), 4.0)
 	# Light nose sniper railgun
 	_bell(d, Vector3(0, -1.0, -29.0), [[-1.5, 0.45], [0.5, 0.55]], "metal", Basis.IDENTITY, 8)
