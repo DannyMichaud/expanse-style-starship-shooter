@@ -57,6 +57,13 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		# Major fittings get first pick of each facet. Smaller covers must
 		# not occupy a tray or overlap each other on this loft.
 		var cells := reserved.duplicate() if fabricated and part.greeble > 0 else reserved
+		if part.has("port"):
+			_emit_port(hardware, Transform3D(part.xf.basis, part.port))
+		if part.has("coupling"):
+			_emit_coupling(hardware, part.coupling)
+		if part.has("raceways"):
+			for run: Dictionary in part.raceways:
+				_emit_raceway(hardware, run)
 		if part.has("saddle"):
 			_emit_saddles(hardware, part)
 		if part.has("fin_pitch"):
@@ -758,12 +765,12 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := f
 			_tri(sf, xf, ctr, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k2].x, ring[k2].y, zc), out)
 
 
-static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: Vector3) -> void:
+static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: Vector3, compact_caps := false) -> void:
 	var part := {
 		"sections": [[-size.z * 0.5, size.x, size.y, 0.0, 0.0], [size.z * 0.5, size.x, size.y, 0.0, 0.0]],
 		"xf": xf, "mat": key, "chamfer": 0.0, "round": 0, "collide": false,
 	}
-	_emit_loft(surfaces, part)
+	_emit_loft(surfaces, part, compact_caps)
 
 
 ## The glyphs are defined as strips, with local X along the projection ray.
@@ -829,6 +836,13 @@ static func _clip_stroke(poly: Array, axis: Vector3, boundary: float) -> Array:
 static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
 	var boxes: Array[AABB] = []
 	for part: Dictionary in def.parts:
+		if part.has("coupling"):
+			boxes.append(part.coupling * AABB(Vector3(-3.3, -0.35, -5.9), Vector3(6.6, 2.2, 11.8)))
+		if part.has("raceways"):
+			for run: Dictionary in part.raceways:
+				# Reserve just the exposed flanges. The buried foot would also
+				# exclude cover plates on the neighbouring flat.
+				boxes.append(run.xf * AABB(Vector3(-run.w * 0.5, 0, 0), Vector3(run.w, 1.14 * run.h, run.span)))
 		if part.mat in ["text", "windows", "window", "dark"]:
 			boxes.append_array(_loft_boxes(part))
 	for m: Dictionary in def.modules:
@@ -1086,7 +1100,7 @@ static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float
 
 static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: float,
 		pipes: bool, fabricated: bool) -> void:
-	_emit_box(surfaces, "dark", xf.translated_local(Vector3.UP * u * 0.62), Vector3(4.5 * u, 1.5 * u, span))
+	_emit_box(surfaces, "dark", xf.translated_local(Vector3.UP * u * 0.62), Vector3(4.5 * u, 1.5 * u, span), fabricated)
 	if pipes:
 		for side in [-1.0, 1.0]:
 			var pipe := xf.translated_local(Vector3(side * u, 1.65 * u, 0))
@@ -1099,7 +1113,7 @@ static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: fl
 		var count := clampi(roundi(span / (u * 14.0)), 3, 7)
 		for s in count:
 			var dz := span * (float(s) / (count - 1) - 0.5) * 0.92
-			_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, 1.33 * u, dz)), Vector3(4.8, 2.45, 1.25) * u)
+			_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, 1.33 * u, dz)), Vector3(4.8, 2.45, 1.25) * u, fabricated)
 	else:
 		_emit_exchanger(surfaces, xf, span, u, fabricated)
 
@@ -1125,20 +1139,20 @@ static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, 
 		_tri(armor, xf, cap[0], cap[i], cap[i + 1], Vector3.UP)
 	# A guide strip between two narrow raised lips, with a key at its end.
 	var guide := xf.translated_local(Vector3(0, 2.48 * u, z))
-	_emit_box(surfaces, "dark", guide, Vector3(1.05 * u, 0.074 * u, length * 0.75))
+	_emit_box(surfaces, "dark", guide, Vector3(1.05 * u, 0.074 * u, length * 0.75), fabricated)
 	for side: float in [-1.0, 1.0]:
 		var strip := guide.translated_local(Vector3(side * 0.49, 0.087, 0) * u)
-		_emit_box(surfaces, "metal", strip, Vector3(0.19 * u, 0.24 * u, length * 0.76))
+		_emit_box(surfaces, "metal", strip, Vector3(0.19 * u, 0.24 * u, length * 0.76), fabricated)
 		var rail := xf.translated_local(Vector3(1.96 * side * u, 1.62 * u, (end + split) * 0.5))
-		_emit_box(surfaces, "hull", rail, Vector3(0.49 * u, 1.56 * u, end - split))
+		_emit_box(surfaces, "hull", rail, Vector3(0.49 * u, 1.56 * u, end - split), fabricated)
 	var lock := guide.translated_local(Vector3(0, 0.16 * u, length * 0.28))
-	_emit_box(surfaces, "hull3", lock, Vector3(1.73, 0.26, 0.72) * u)
+	_emit_box(surfaces, "hull3", lock, Vector3(1.73, 0.26, 0.72) * u, fabricated)
 	var count := clampi(roundi((end - split) / (1.32 * u)), 6, 13)
 	var pitch := (end - split) / count
 	var banks := 2 if fabricated else 1
 	if fabricated:
 		var spine := xf.translated_local(Vector3(0, 1.81 * u, (end + split) * 0.5))
-		_emit_box(surfaces, "metal", spine, Vector3(0.24 * u, 1.14 * u, end - split))
+		_emit_box(surfaces, "metal", spine, Vector3(0.24 * u, 1.14 * u, end - split), fabricated)
 		pitch = (end - split) / (count + 0.27)
 	for bank in banks:
 		var across := Vector3.RIGHT * (3.62 * u / banks)
@@ -1154,6 +1168,106 @@ static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, 
 			_tri(metal, xf, b + across, c, c + across, Vector3.UP)
 			_tri(armor, xf, c, d, c + across, Vector3.UP)
 			_tri(armor, xf, c + across, d, d + across, Vector3.UP)
+
+
+## Recessed crew port with an overhanging coaming and shaded mullions.
+static func _emit_port(surfaces: Dictionary, xf: Transform3D) -> void:
+	var outer := _panel_loop(2.25, 4.35, -0.32)
+	var rim := _panel_loop(1.72, 3.45, 0.47)
+	var bed := _panel_loop(0.88, 2.67, 0.18)
+	_panel_band(_surf(surfaces, "hull2"), xf, outer, rim)
+	_panel_band(_surf(surfaces, "metal"), xf, rim, bed)
+	var dark := _surf(surfaces, "dark")
+	for i in range(1, 7):
+		_tri(dark, xf, bed[0], bed[i], bed[i + 1], Vector3.UP)
+	for i in [-1, 0, 1]:
+		var pane := xf.translated_local(Vector3(0, 0.18, i * 0.71))
+		_emit_box(surfaces, "window", pane, Vector3(0.46, 0.08, 0.56), true)
+
+
+## A personnel transfer collar. Keep the 2.1 m door and four docking
+## shoes the same size on every hull, with the face set below the seal.
+static func _emit_coupling(surfaces: Dictionary, xf: Transform3D) -> void:
+	var metal := _surf(surfaces, "metal")
+	var dark := _surf(surfaces, "dark")
+	var door := _surf(surfaces, "hull3")
+	var rim := _surf(surfaces, "hull2")
+	var base := _panel_loop(6.6, 11.8, -0.35)
+	var lip := _panel_loop(6.2, 11.2, 0.36)
+	var deck := _panel_loop(5.35, 10.22, 0.85)
+	_panel_band(dark, xf, base, lip)
+	_panel_band(rim, xf, lip, deck)
+	for i in range(1, 7):
+		_tri(rim, xf, deck[0], deck[i], deck[i + 1], Vector3.UP)
+	var socket := xf.translated_local(Vector3.FORWARD * 1.95)
+	var edge := [Vector2(2.30, 0.8), Vector2(1.94, 1.35), Vector2(1.81, 1.59),
+		Vector2(1.32, 1.59), Vector2(1.16, 1.1), Vector2(1.05, 1.15)]
+	var bands := [dark, metal, door, metal, dark]
+	for i in 16:
+		var a := Vector3.RIGHT.rotated(Vector3.UP, (i - 0.5) * TAU / 16)
+		var b := Vector3.RIGHT.rotated(Vector3.UP, (i + 0.5) * TAU / 16)
+		for j in bands.size():
+			var lo: Vector2 = edge[j]
+			var hi: Vector2 = edge[j + 1]
+			var p := a * lo.x + Vector3.UP * lo.y
+			var q := b * lo.x + Vector3.UP * lo.y
+			var r := a * hi.x + Vector3.UP * hi.y
+			var s := b * hi.x + Vector3.UP * hi.y
+			var normal := (a + b).normalized() * (hi.y - lo.y) + Vector3.UP * (lo.x - hi.x)
+			var finish: Array = metal if j == 2 and i % 4 == 0 else bands[j]
+			_tri(finish, socket, p, q, r, normal)
+			_tri(finish, socket, r, q, s, normal)
+		var center := Vector3.UP * 1.15
+		_tri(door, socket, center, center + a * 1.05, center + b * 1.05, Vector3.UP)
+		if i % 4 == 0:
+			var shoe := socket * Transform3D(Basis(a, Vector3.UP, a.cross(Vector3.UP)), a * 1.83 + Vector3.UP * 1.46)
+			_emit_box(surfaces, "stripe", shoe, Vector3(0.69, 0.51, 0.38), true)
+	_emit_box(surfaces, "dark", socket.translated_local(Vector3.UP * 1.15), Vector3(0.06, 0.08, 2.08), true)
+	var hatch := xf.translated_local(Vector3.BACK * 2.47 + Vector3.UP * 0.83)
+	_emit_service_bay(surfaces, hatch, 3.35, 3.54, 0.57, 1)
+
+
+## Fold two unequal flanges over a recessed metal conduit. Carry their
+## profile down the end ramps so the channel closes into the parent skin.
+## The notch makes the end caps concave. Triangulate the profile once.
+static func _emit_raceway(surfaces: Dictionary, run: Dictionary) -> void:
+	var w: float = run.w
+	var h: float = run.h
+	var span: float = run.span
+	var xf: Transform3D = run.xf
+	var dark := _surf(surfaces, "dark")
+	var metal := _surf(surfaces, "metal")
+	var shell := _surf(surfaces, run.mat)
+	var profile := PackedVector2Array([
+		Vector2(-0.46, -0.24), Vector2(-0.50, 0.23), Vector2(-0.46, 0.54),
+		Vector2(-0.32, 0.92), Vector2(-0.12, 1.0), Vector2(-0.1, 0.43),
+		Vector2(-0.055, 0.43), Vector2(-0.038, 0.67), Vector2(0.038, 0.67),
+		Vector2(0.055, 0.43), Vector2(0.10, 0.43), Vector2(0.13, 0.86),
+		Vector2(0.26, 0.86), Vector2(0.47, 0.49), Vector2(0.5, 0.23), Vector2(0.46, -0.24)])
+	var finishes := [dark, metal, shell, shell, dark, dark, metal, metal, metal, dark, dark, shell, shell, shell, dark, dark]
+	var cap := Geometry2D.triangulate_polygon(profile)
+	var prev := PackedVector3Array()
+	for step: Vector3 in [Vector3(0.53, 0.23, 0), Vector3(1, 1, 0.18), Vector3(1, 1, 0.87), Vector3(0.72, 0.46, 1)]:
+		var ring := PackedVector3Array()
+		for p in profile:
+			ring.append(Vector3(p.x * w * step.x, p.y * h * step.y, step.z * span))
+		for i in profile.size():
+			var j := (i + 1) % profile.size()
+			if not prev.is_empty():
+				var out := Vector3.BACK.cross(ring[j] - ring[i])
+				_tri(finishes[i], xf, prev[i], prev[j], ring[j], out)
+				_tri(finishes[i], xf, prev[i], ring[j], ring[i], out)
+		if step.z == 0.0 or step.z == 1.0:
+			var out := Vector3.FORWARD if step.z == 0.0 else Vector3.BACK
+			for i in range(0, cap.size(), 3):
+				_tri(shell, xf, ring[cap[i]], ring[cap[i + 1]], ring[cap[i + 2]], out)
+		prev = ring
+	# Clamps are separate raised bridges with their feet inside the flanges.
+	var length := minf(w * 0.19, span * 0.053)
+	for t: float in [0.245, 0.735]:
+		var mount := xf.translated_local(Vector3(-0.03 * w, h * 0.88, t * span))
+		_emit_loft(surfaces, {"xf": mount, "mat": run.clips, "round": 0, "chamfer": 0.68, "sections": [
+			[-length * 0.5, 0.72 * w, 0.5 * h, 0.0, 0.0], [length * 0.5, 0.72 * w, 0.5 * h, 0.0, 0.0]]}, true)
 
 
 ## Eight edges around a panel on the local XZ mounting plane. A clipped

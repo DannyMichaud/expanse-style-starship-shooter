@@ -61,7 +61,20 @@ static func build() -> Dictionary:
 	_plate(d, tower, -134.0, -52.0, "bottom", -0.45, 0.45, 1.4, "hull3", ch)
 	_in_section(d, "tower")
 	for f in ["left", "right"]:
-		_plate(d, tower, -128.0, -100.0, f, -0.4, 0.4, 0.8, "accent", ch)
+		# The docking sponson rolls back into the pressure hull before
+		# the collar. Keep its flat centre clear for the transfer seal.
+		var n: Vector3 = FACE_NORMALS[f]
+		var frame := Transform3D(Basis(n.cross(Vector3.BACK), n, Vector3.BACK), Vector3.ZERO)
+		_loft(d, [_sec(-132, 7, 0.95, 28), _sec(-124, 16, 2.5, 28.9),
+			_sec(-108, 19, 2.5, 28.9), _sec(-101, 12, 1.1, 28)], "accent", frame,
+			{"chamfer": 0.73, "collide": false})
+		_coupling(d.parts[-1], frame * Vector3(0, 30.15, -115.4), n)
+		# Wrap the long shoulders above and below the service deck.
+		for corner in ["top_" + f, "bottom_" + f]:
+			_raceway(d.parts[-1], hull_point(tower, -132, corner, 0, ch), hull_point(tower, -101, corner, 0, ch),
+				FACE_NORMALS[corner], 8.7, 3.1, "hull3", "hull")
+			_raceway(d.parts[-1], hull_point(tower, -91, corner, 0, ch), hull_point(tower, -54, corner, 0, ch),
+				FACE_NORMALS[corner], 8.7, 2.55, "hull", "hull3")
 		_dock(d, -1.0 if f == "left" else 1.0)
 	_tower(d)
 	_in_section(d, "")
@@ -157,18 +170,18 @@ static func _dock(d: Dictionary, side: float) -> void:
 	_box(d, xf * Vector3(0, 0.6, 0), Vector3(23, 1.8, 40), "dark", false, b)
 	for s: float in [-1, 1]:
 		# The dark backing stays visible through the seal and behind the runners.
-		_box(d, xf * Vector3(0, 1.7, s * 8.9), Vector3(18.8, 0.9, 16.8), "hull2", false, b)
+		_casting(d, xf * Vector3(0, 1.7, s * 8.9), Vector3(18.8, 0.9, 16.8), "hull2", b)
 		_box(d, xf * Vector3(0, 2.25, s * 1.2), Vector3(18.8, 1.2, 1.9), "metal", false, b)
 		for i in 3:
 			_box(d, xf * Vector3(0, 2.4, s * (4 + i * 5)), Vector3(18, 1.1, 0.6), "metal", false, b)
-		_box(d, xf * Vector3(0, 2, s * 19.5), Vector3(25, 5.5, 4.5), "hull", false, b)
-		_box(d, xf * Vector3(0, 5, s * 19.5), Vector3(16, 1.1, 3.5), "accent", false, b)
+		_casting(d, xf * Vector3(0, 2, s * 19.5), Vector3(25, 5.5, 4.5), "hull", b)
+		_casting(d, xf * Vector3(0, 5, s * 19.5), Vector3(16, 1.1, 3.5), "accent", b)
 		# Stepped rail fairings and short tangential locking teeth.
 		_loft(d, [_sec(-22, 2.5, 2, 1, s * 11), _sec(-17, 4, 6, 2.6, s * 11.5),
 			_sec(15, 4, 6, 2.6, s * 11.5), _sec(23, 2.5, 2, 1, s * 10)],
 			"hull3", xf, {"collide": false, "chamfer": 0.56})
 		for z: float in [-15, -8, 8, 15]:
-			_box(d, xf * Vector3(s * 10.5, 4, z), Vector3(4.8, 4.2, 1.5), "metal", false, b)
+			_casting(d, xf * Vector3(s * 10.5, 4, z), Vector3(4.8, 4.2, 1.5), "metal", b)
 		_box(d, xf * Vector3(s * 9.6, 4.3, 0), Vector3(0.6, 0.48, 12), "windows", false, b)
 		_chevrons(d, xf * Vector3(s * 11.6, 5.7, 0), n, Vector3.BACK, 11, 1.6, 10, "stripe")
 
@@ -189,7 +202,7 @@ static func _tower(d: Dictionary) -> void:
 			var foot := xf * Vector3(side * 10.5, 29, -95)
 			_truss(d, foot, foot + Vector3.BACK * 52, b.y, 7.5, 1.4, 8, b.x)
 			_strip(d, foot + b.y * 7.5, foot + b.y * 7.5 + Vector3.BACK * 52, b.y, 2.5, 3, "hull3")
-			_box(d, xf * Vector3(side * 10.5, 32, -43), Vector3(5, 9, 5), "metal", false, b)
+			_casting(d, xf * Vector3(side * 10.5, 32, -43), Vector3(5, 9, 5), "metal", b)
 	# Alternating pressure doors and projecting service hoods on each beam.
 	for side: float in [-1, 1]:
 		var n := Vector3(side, 0, 0)
@@ -197,21 +210,21 @@ static func _tower(d: Dictionary) -> void:
 		var xf := Transform3D(b, Vector3.ZERO)
 		_box(d, xf * Vector3(0, 28.5, -75), Vector3(20, 2, 37), "dark", false, b)
 		for z: float in [-82, -66]:
-			_box(d, xf * Vector3(0, 30, z), Vector3(16, 2.3, 13), "hull2", false, b)
-			_box(d, xf * Vector3(0, 31.3, z), Vector3(11, 1.6, 9), "hull", false, b)
+			_casting(d, xf * Vector3(0, 30, z), Vector3(16, 2.3, 13), "hull2", b)
+			_casting(d, xf * Vector3(0, 31.3, z), Vector3(11, 1.6, 9), "hull", b)
 		for s: float in [-1, 1]:
 			_loft(d, [_sec(-95, 4, 2, 29, s * 8), _sec(-91, 5, 6, 31, s * 9),
 				_sec(-68, 5, 7, 31, s * 9), _sec(-57, 4, 3, 29, s * 9)], "hull",
 				xf, {"chamfer": 0.58, "collide": false})
-		_box(d, xf * Vector3(0, 31, -75), Vector3(22, 5, 3), "metal", false, b)
-		_box(d, xf * Vector3(0, 33.6, -75), Vector3(16, 1, 2), "stripe", false, b)
+		_casting(d, xf * Vector3(0, 31, -75), Vector3(22, 5, 3), "metal", b)
+		_casting(d, xf * Vector3(0, 33.6, -75), Vector3(16, 1, 2), "stripe", b)
 	# Segmented tension blocks bridge the tower and armored collar.
 	for i in 12:
 		var rb := Basis(Vector3.BACK, (i + 0.5) * TAU / 12.0)
 		_loft(d, [_sec(-19, 5, 2, 28), _sec(-12, 7, 6, 32), _sec(-4, 9, 5, 39),
 			_sec(7, 9, 5, 39), _sec(15, 6, 4, 30)], "hull2", Transform3D(rb, Vector3.ZERO),
 			{"collide": false, "chamfer": 0.4})
-		_box(d, rb * Vector3(0, 41.2, 1.5), Vector3(6, 1.3, 7.5), "hull", false, rb)
+		_casting(d, rb * Vector3(0, 41.2, 1.5), Vector3(6, 1.3, 7.5), "hull", rb)
 
 
 ## Six identical drive cradles. Flared shells and radial ribs follow the
@@ -222,7 +235,7 @@ static func _cradle(d: Dictionary, rb: Basis) -> void:
 	# Broad shoe at the leading edge of the outboard fairing.
 	_loft(d, [_sec(62, 13, 5, 47), _sec(73, 28, 8, 57),
 		_sec(86, 29, 7, 60), _sec(90, 24, 3, 61)], "hull3", xf, shell)
-	_box(d, xf * Vector3(0, 63, 82), Vector3(20, 2.5, 5.5), "accent", false, rb)
+	_casting(d, xf * Vector3(0, 63, 82), Vector3(20, 2.5, 5.5), "accent", rb)
 	# Keep the center of the deck clear for the outboard mounts.
 	_loft(d, [_sec(82, 14, 4, 60), _sec(97, 18, 5, 62),
 		_sec(146, 19, 4, 62.6), _sec(154, 12, 4, 58)], "hull2", xf, shell)
@@ -236,7 +249,7 @@ static func _cradle(d: Dictionary, rb: Basis) -> void:
 		_loft(d, [_sec(88, 4, 3, 61, side * 12), _sec(96, 6, 5, 64, side * 12),
 			_sec(138, 6, 5, 65, side * 12), _sec(149, 5, 4, 61, side * 12)], "hull3", xf, shell)
 		for z: float in [96, 107, 137]:
-			_box(d, xf * Vector3(12 * side, 64, z), Vector3(7, 8, 2), "stripe" if z == 107 else "metal", false, rb)
+			_casting(d, xf * Vector3(12 * side, 64, z), Vector3(7, 8, 2), "stripe" if z == 107 else "metal", rb)
 		_strip(d, xf * Vector3(21 * side, 44, 85), xf * Vector3(22 * side, 45, 142), rb.x * side, 2, 8, "hull2")
 		_strip(d, xf * Vector3(22 * side, 44, 87), xf * Vector3(23 * side, 45, 114), rb.x * side, 1.2, 4, "accent")
 

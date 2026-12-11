@@ -178,6 +178,12 @@ static func _spine_gallery(d: Dictionary, side: float) -> void:
 		_loft(d, [_sec(z0, 7, 2, 40, edge * 12), _sec(z0 + 8, 18, 8, 43, edge * 15),
 			_sec(-88, 20, 9, 43.5, edge * 15), _sec(z1 - 7, 15, 6, 42, edge * 14),
 			_sec(z1, 7, 2, 40, edge * 10)], "hull", xf, shell)
+		# Return the two gallery trunks down the slope of each cheek.
+		var crest := xf * Vector3(edge * 12.3, 47.94, -88)
+		_raceway(d.parts[-1], xf * Vector3(edge * 12.3, 46.98, z0 + 8), crest + Vector3.FORWARD * 0.72,
+			n, 7.3, 3.05, "hull3", "metal")
+		_raceway(d.parts[-1], crest + Vector3.BACK * 0.72, xf * Vector3(edge * 11.3, 44.92, z1 - 7),
+			n, 6.6, 2.65, "hull2", "metal")
 		_strip(d, xf * Vector3(edge * 5, 43, z0 + 8), xf * Vector3(edge * 5, 43, z1 - 7), n, 2, 1.3, "metal")
 		# A copper return around the open edge of each shield.
 		_loft(d, [_sec(z0 + 8, 1.8, 2, 46.5, edge * 17), _sec(-88, 2.3, 2, 47.5, edge * 17),
@@ -187,8 +193,8 @@ static func _spine_gallery(d: Dictionary, side: float) -> void:
 	_strip(d, n * 41.7 + Vector3(0, 2, -118), n * 41.7 + Vector3(0, 2, -47), n, 0.5, 1.1, "windows")
 	_truss(d, n * 43 + Vector3(0, -2, -118), n * 43 + Vector3(0, -2, -47), n, 7.5, 1.1, 9, Vector3.UP)
 	for z: float in [-118, -87, -51]:
-		_box(d, xf * Vector3(0, 45, z), Vector3(10, 9, 5), "metal", false, basis)
-		_box(d, xf * Vector3(0, 50.2, z), Vector3(7, 2.1, 3), "stripe", false, basis)
+		_casting(d, xf * Vector3(0, 45, z), Vector3(10, 9, 5), "metal", basis)
+		_casting(d, xf * Vector3(0, 50.2, z), Vector3(7, 2.1, 3), "stripe", basis)
 	_loft(d, [_sec(-121, 2.5, 2.5, 48), _sec(-108, 6.5, 4, 51),
 		_sec(-88, 6.5, 4, 51), _sec(-77, 5, 3, 50), _sec(-47, 3.5, 3, 50)], "hull3", xf, shell)
 
@@ -208,7 +214,7 @@ static func _shoulders(d: Dictionary, basis: Basis, deck: float) -> void:
 		_strip(d, p0, p1, n, 1.1, 3.4, "stripe")
 		_strip(d, p1, p2, n, 1.1, 3.4, "stripe")
 		for shoe: Vector3 in [p0, p1, p1.lerp(p2, 0.81)]:
-			_box(d, shoe, Vector3(9, 3.1, 2), "metal", false, basis)
+			_casting(d, shoe, Vector3(9, 3.1, 2), "metal", basis)
 		_strip(d, xf * Vector3(side * 9, deck + 43.2, -9), xf * Vector3(side * 13.7, deck + 60, 69), n, 1.3, 1.2, "metal")
 	# An interrupted armored sill closes the aft edge of the letter panel.
 	_loft(d, [_sec(62, 27, 2, deck + 59), _sec(67, 37, 7, deck + 63),
@@ -225,13 +231,13 @@ static func _engineering(d: Dictionary, basis: Basis, deck: float) -> void:
 		var pipe := xf * Vector3(side * 18.5, deck + 69, 0)
 		_bell(d, pipe, [[88, 2.1], [97, 4.8], [184, 4.8], [213, 3.3]], "metal", basis, 10)
 		for z: float in [99, 139, 180, 201]:
-			_box(d, pipe + Vector3(0, 0, z), Vector3(11.4, 12, 3.2), "hull", false, basis)
+			_casting(d, pipe + Vector3(0, 0, z), Vector3(11.4, 12, 3.2), "hull", basis)
 		# The space behind each rail remains open between its supports.
 		var p := xf * Vector3(side * 24, deck + 69, 90)
 		_truss(d, p, p + Vector3.BACK * 123, n, 16, 2.6, 20, basis.x)
 		_strip(d, p + n * 16, p + n * 16 + Vector3.BACK * 123, n, 3, 5, "hull3")
 		for z: float in [90, 149, 213]:
-			_box(d, xf * Vector3(side * 24, deck + 75, z), Vector3(7, 23, 7), "hull2", false, basis)
+			_casting(d, xf * Vector3(side * 24, deck + 75, z), Vector3(7, 23, 7), "hull2", basis)
 	for z: float in [132, 166, 200]:
 		var foot := xf * Vector3(0, deck + 66.7, z)
 		_radiator(d, foot, n, Vector3.BACK, 8, 3.4, 7, 24)
@@ -239,8 +245,8 @@ static func _engineering(d: Dictionary, basis: Basis, deck: float) -> void:
 			_box(d, foot + basis.x * s * 12.5 + n * 3.4, Vector3(1.8, 8, 28), "hull", false, basis)
 	# Removable crossheads over the return pipes.
 	for z: float in [149, 214]:
-		_box(d, xf * Vector3(0, deck + 81, z), Vector3(49, 5, 6), "hull", false, basis)
-		_box(d, xf * Vector3(0, deck + 84, z), Vector3(36, 1.8, 3.6), "stripe", false, basis)
+		_casting(d, xf * Vector3(0, deck + 81, z), Vector3(49, 5, 6), "hull", basis)
+		_casting(d, xf * Vector3(0, deck + 84, z), Vector3(36, 1.8, 3.6), "stripe", basis)
 
 
 ## Heat shields, recessed couplings and attachment shoes at the roots

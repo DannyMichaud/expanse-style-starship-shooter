@@ -296,6 +296,41 @@ static func _box(d: Dictionary, center: Vector3, size: Vector3, mat: String, col
 		Transform3D(basis, center), {"chamfer": 0.0, "collide": collide})
 
 
+## A formed cover or retaining shoe. Keep a flat mounting face along
+## local -Y, with a clipped end return and bevels on the exposed edges.
+static func _casting(d: Dictionary, center: Vector3, size: Vector3, mat: String, basis := Basis.IDENTITY) -> void:
+	var end := size.z * 0.5
+	# On short clamps the silhouette is all in the transverse cut.
+	if size.z < minf(size.x, size.y) or maxf(size.x, size.y) < 8.0:
+		_loft(d, [_sec(-end, size.x, size.y), _sec(end, size.x, size.y)], mat, Transform3D(basis, center),
+			{"chamfer": 0.55, "collide": false})
+		return
+	var cut := minf(minf(size.x, size.y) * 0.26, end * 0.44)
+	var lip := minf(cut * 0.93, size.y * 0.24)
+	_loft(d, [_sec(-end, size.x - 2.0 * cut, size.y - lip, -lip * 0.5),
+		_sec(-end + cut, size.x, size.y), _sec(end - cut, size.x, size.y),
+		_sec(end, size.x - 2.0 * cut, size.y - lip, -lip * 0.5)], mat, Transform3D(basis, center),
+		{"chamfer": 0.46, "collide": false})
+
+
+## A folded channel sitting directly on its parent loft. Keeping the run
+## with that part binds the whole assembly to one structural section.
+static func _raceway(part: Dictionary, a: Vector3, b: Vector3, normal: Vector3,
+		width: float, height: float, mat: String, clips := "metal") -> void:
+	var axis := (b - a).normalized()
+	var across := normal.cross(axis).normalized()
+	var xf := Transform3D(Basis(across, axis.cross(across), axis), a)
+	if not part.has("raceways"):
+		part["raceways"] = []
+	part.raceways.append({"xf": xf, "w": width, "h": height, "span": a.distance_to(b), "mat": mat, "clips": clips})
+
+
+## The service collar is referenced to the deck, independent of ship size.
+static func _coupling(part: Dictionary, center: Vector3, normal: Vector3) -> void:
+	var across := normal.cross(Vector3.BACK).normalized()
+	part["coupling"] = Transform3D(Basis(across, normal, across.cross(normal)), center)
+
+
 ## Round loft along the Z axis rotated by `basis`. rings: [[z, radius], ...]
 static func _bell(d: Dictionary, center: Vector3, rings: Array, mat: String, basis := Basis.IDENTITY, sides := 16) -> void:
 	var secs: Array = []

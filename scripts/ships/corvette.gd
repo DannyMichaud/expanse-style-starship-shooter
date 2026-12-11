@@ -68,12 +68,20 @@ static func build() -> Dictionary:
 		_text(d, letters[i], hull_point(sh, -4.6 + i * 1.9, "top", 0.0, ch, 0.08), Vector3.UP, Vector3.FORWARD, 1.35)
 	for side in [-1.0, 1.0]:
 		_text(d, "158", hull_point(sh, -2.0, "top", 0.72 * side, ch, 0.08), Vector3.UP, Vector3(side, 0, 0), 0.7)
-		var pad := [_sec(-7.6, 0.6, 5.6, 0, 5.9 * side), _sec(-6.4, 1.6, 7.6, 0, 6.3 * side),
-			_sec(1.8, 1.6, 7.6, 0, 6.3 * side), _sec(3.0, 0.6, 5.6, 0, 5.9 * side)]
-		_loft(d, pad, "accent", Transform3D.IDENTITY, {"chamfer": 0.3, "collide": false})
+		# The backing shoe sinks into the diagonal hull facets. Its outer
+		# face stays flat for the lettering between two folded shoulders.
+		var pad := [_sec(-7.76, 1.55, 3.7, 0, 5.38 * side), _sec(-7.16, 1.92, 5.48, 0, 5.67 * side),
+			_sec(-6.0, 2.64, 7.48, 0, 5.78 * side), _sec(0.94, 2.64, 7.48, 0, 5.78 * side),
+			_sec(2.31, 2.2, 6.34, 0, 5.73 * side), _sec(3.18, 1.64, 3.94, 0, 5.26 * side)]
+		_loft(d, pad, "accent", Transform3D.IDENTITY, {"chamfer": 0.59, "collide": false})
+		for sy: float in [-1, 1]:
+			var n := Vector3(side, sy, 0).normalized()
+			var root := Vector3(6.64 * side, 3.4 * sy, 0)
+			_raceway(d.parts[-1], root + Vector3.FORWARD * 5.97, root + Vector3.BACK * 0.91,
+				n, 1.39, 0.59, "accent", "hull2")
 		var f := "left" if side < 0 else "right"
-		_plate(d, pad, -5.0, 0.4, f, -0.75, 0.75, 0.12, "hull2", 0.3)
-		_text(d, "NAVY", hull_point(pad, -0.5, f, 0.0, 0.3, 0.06), Vector3(side, 0, 0), Vector3.UP, 0.8)
+		_plate(d, pad, -5.32, 0.92, f, -0.75, 0.75, 0.15, "hull2", 0.59)
+		_text(d, "NAVY", hull_point(pad, -0.5, f, 0.0, 0.59, 0.06), Vector3(side, 0, 0), Vector3.UP, 0.8)
 	# Waist: machinery bay with orange side panels and the lower airlock
 	for f in ["left", "right"]:
 		_plate(d, waist, 4.2, 11.4, f, -0.8, 0.8, 0.2, "accent", ch)

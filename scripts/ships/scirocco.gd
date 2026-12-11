@@ -33,6 +33,14 @@ static func build() -> Dictionary:
 		_plate(d, body, -82.0, -48.0, fu, -0.9, 0.9, 0.3, "hull2", ch)
 		_plate(d, spine, -99.0, 54.0, fu, -0.95, -0.55, 0.3, "accent", 0.6)
 		_plate(d, spine, -84.0, 54.0, f, -0.9, 0.9, 0.3, "hull2", 0.6)
+		var wall := Vector3(side, 0, -2.0 / 141.0).normalized()
+		_coupling(d.parts[-1], hull_point(spine, -61, f, 0.0, 0.6, 0.2), wall)
+		# Independent service runs rise from the roots of the upper spine.
+		var n: Vector3 = FACE_NORMALS[fu]
+		_raceway(d.parts[-1], hull_point(spine, -83, fu, 0.27, 0.6), hull_point(spine, -28, fu, 0.27, 0.6),
+			n, 6.8, 2.45, "hull2", "metal")
+		_raceway(d.parts[-1], hull_point(spine, -26, fu, 0.27, 0.6), hull_point(spine, 9, fu, 0.27, 0.6),
+			n, 6.8, 2.85, "hull3", "accent")
 		_plate(d, sh, 19.0, 47.0, f, -0.85, 0.85, 0.4, "hull2", shc)
 		_plate(d, sh, 19.0, 47.0, fl, -0.9, -0.6, 0.4, "accent", shc)
 		_text(d, "SCIROCCO", hull_point(body, -60.0, fu, 0.0, ch, 0.25), FACE_NORMALS[fu], Vector3.UP, 3.6)
@@ -49,6 +57,7 @@ static func build() -> Dictionary:
 		for i in 4:
 			var wz := -30.0 + i * 10.0
 			_plate(d, body, wz, wz + 3.0, fu, 0.2, 0.55, 0.35, "dark", ch)
+			d.parts[-1]["port"] = hull_point(body, wz + 1.5, fu, 0.375, ch, 0.25)
 	_plate(d, spine, -84.0, 54.0, "top", -0.7, 0.7, 0.3, "hull3", 0.6)
 	_plate(d, spine, -99.0, -86.0, "top", -0.9, 0.9, 0.3, "hull3", 0.6)
 	_band(d, body, -83.0, -81.0, "accent", 0.5, ch)
