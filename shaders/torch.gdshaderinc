@@ -140,6 +140,11 @@ void fragment() {
 	float feather = 1.0 - smoothstep(0.58, 0.96, abs(offset));
 	float strands = smoothstep(0.26, 0.90, 0.73 * wisps + 0.27 * fine);
 	float flux = smoothstep(0.17, 0.83, pulse + 0.24 * pressure);
+	// The outer, slower strands cool first. Break the shared end plane
+	// into tongues of different lengths using the advected density field.
+	float reach = clamp(0.74 + 0.14 * pressure + 0.18 * flux + 0.13 * strands
+		- 0.35 * abs(shroud), 0.43, 1.0);
+	fade *= 1.0 - smoothstep(0.17, reach, a);
 	float ion = 1.0 - smoothstep(0.017, 0.23, a);
 	float lace = gas * gas * (0.42 + 2.45 * strands) * (0.63 + 0.87 * flux);
 	vec3 sheath = mix(edge_color, core_color, 0.11 * ion + 0.07 * strands) * density * feather

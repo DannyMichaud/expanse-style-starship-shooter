@@ -98,15 +98,22 @@ void fragment() {
 	// Keep the coordinates independent of the mip-filtered panel values
 	// so the wear stays attached as the camera pulls back.
 	float depth = dot(point, face_normal);
+	// The individual sheets belong to a much larger run of stock. As
+	// their seams disappear, hand off to continuous variation in the
+	// finish instead of leaving a checkerboard of averaged panel colors.
+	float distance_fade = smoothstep(1.8, 7.0, pixel);
+	panel.r = mix(panel.r, 0.85, 0.56 * distance_fade * plating);
+	panel.g = mix(panel.g, 0.6, 0.35 * distance_fade * plating);
 	// Larger pressure-hull plates remain readable after the individual
 	// access covers disappear. Discard fine fasteners on this scale.
 	float bay_weight = plating * smoothstep(12.0, 40.0, abs(depth))
 		* smoothstep(0.7, 8.0, pixel) * (1.0 - smoothstep(39.0, 90.0, pixel));
 	if (bay_weight > 0.0) {
-		vec2 bay = side / vec2(63.0, 91.0) + depth * vec2(0.029, -0.021);
+		vec2 bay = side / vec2(51.0, 119.0) + depth * vec2(0.029, -0.021);
 		vec3 stock = textureLod(plates, bay, log2(max(0.2 * pixel, 5.0))).rgb;
-		float tone = 0.82 * (stock.r - 0.84) + 0.20 * (smoothstep(0.74, 0.96, stock.r) - 0.55);
-		panel.r *= 1.0 + bay_weight * tone * (OUTPUT_IS_SRGB ? 0.5 : 0.95);
+		float tone = 0.58 * (stock.r - 0.84) + 0.12 * (smoothstep(0.74, 0.96, stock.r) - 0.55);
+		float refinished = smoothstep(0.18, 0.68, texture(grain, bay * vec2(0.18, 0.23)).r);
+		panel.r *= 1.0 + bay_weight * tone * refinished * (OUTPUT_IS_SRGB ? 0.52 : 1.0);
 		panel.g += bay_weight * 0.72 * (stock.g - 0.6);
 	}
 	vec2 mill = side * vec2(0.134, 0.092) + depth * vec2(0.21, -0.34);

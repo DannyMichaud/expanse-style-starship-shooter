@@ -45,7 +45,8 @@ void fragment() {
 	float grain = 3.1 * (texture(damage_noise, p * 2.7 + seed).r - 0.5);
 	grain += 1.6 * (texture(damage_noise, p * 6.4 - seed).r - 0.5);
 	grain = clamp(grain, -1.0, 1.0);
-	float ripple = sin(31.0 * a + seed + 1.2 * sin(23.0 * a));
+	// Suppress polar aliasing where every angular ridge meets at the centre.
+	float ripple = sin(31.0 * a + seed + 1.2 * sin(23.0 * a)) * smoothstep(0.025,0.13,r);
 	float edge = r - 0.012 * detail * (grain + ripple);
 	float hole = (1.0 - smoothstep(0.23, 0.252 + pixel, edge)) * smoothstep(0.0, 0.36, size);
 	// Follow individual splits from the folded rim out into the paint.
@@ -60,7 +61,8 @@ void fragment() {
 	float chip = smoothstep(0.48, 0.88, grain + ripple * 0.18) * reach * detail;
 	float metal = clamp((root + chip * 0.37) * (1.0 - crack), 0.0, 1.0);
 	float soot = 1.0 - smoothstep(0.43, 0.89 + 0.06 * sin(a * 11.0 + seed) + 0.04 * grain, r);
-	float fraction = clamp((battle_now - custom.x) / max(custom.w, 0.001), 0.0, 1.0);
+	float elapsed = battle_now - custom.x;
+	float fraction = clamp(elapsed / max(abs(custom.w), 0.001), 0.0, 1.0);
 	float heat = max(0.0, 1.0 - fraction * (1.34 + 0.26 * grain + 0.22 * cos(turn)));
 	float glow = root * root * (0.12 + 0.88 * smoothstep(-0.49, 0.64, grain + 0.56 * sin(turn)));
 	vec3 steel = mix(vec3(0.17,0.082,0.041), vec3(0.24,0.25,0.27), smoothstep(0.12, 0.81, fraction));
@@ -99,7 +101,7 @@ void fragment() {
 		// off axis. No marching or extra samples of the camera buffer.
 		vec2 ray = -vec2(dot(VIEW,across),dot(VIEW,along)*aspect) * (0.235/plane);
 		float radius = 0.248 + 0.011*detail*(grain+ripple);
-		float taper = 0.081 + 0.018*sin(3.0*a+seed);
+		float taper = 0.081 + 0.018*sin(3.0*a+seed)*smoothstep(0.02,0.14,r);
 		float b = dot(p,ray) + radius*taper;
 		float c = max(0.0,radius*radius - r*r);
 		float disc = max(0.0,b*b + c*(dot(ray,ray) - taper*taper));
@@ -122,5 +124,13 @@ void fragment() {
 		ROUGHNESS = mix(ROUGHNESS,0.98-0.39*occlusion,hole);
 		float embers = occlusion * (0.046 + 1.35*seam_light) * oxide;
 		EMISSION = mix(EMISSION,hot * embers * heat * heat * size, hole);
+		// Keep the brief electrical bloom inside the cavity. The far wall
+		// masks its core, while exposed seams catch some light at a slant.
+		if (custom.w < 0.0 && elapsed > 0.2 && elapsed < 0.8) {
+			float pulse = smoothstep(0.2,0.28,elapsed) * (1.0-smoothstep(0.26,0.8,elapsed));
+			float core = (1.0-side) * (1.0-smoothstep(0.05,0.25,r));
+			float spill = occlusion * (0.13 + 0.24*seam_light + 0.11*oxide);
+			EMISSION += vec3(0.18,0.49,0.71) * (0.53*core + spill) * pulse * hole;
+		}
 	}
 }

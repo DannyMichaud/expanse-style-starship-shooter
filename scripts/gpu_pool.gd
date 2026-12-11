@@ -6,6 +6,7 @@ extends RefCounted
 ## it is spawned or freed, never per tick.
 
 var mm: MultiMesh
+var _renderer: MultiMeshInstance3D
 var _free := PackedInt32Array()
 var _used := 0   # slots handed out so far (the drawn range)
 
@@ -13,6 +14,7 @@ var _used := 0   # slots handed out so far (the drawn range)
 func _init(parent: Node3D, mesh: Mesh, count: int, colors := false) -> void:
 	mm = ShipBuilder.pooled_multimesh(mesh, count, true, colors)
 	var mmi := MultiMeshInstance3D.new()
+	_renderer = mmi
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# Instances move in the shader: the node can't bound them.
@@ -51,8 +53,18 @@ func close(s: int) -> void:
 func cycle(xform: Transform3D, custom: Color) -> int:
 	var s := _used % mm.instance_count
 	_used += 1
+	if _used == 1:
+		_renderer.show()
 	if _used <= mm.instance_count:
 		mm.visible_instance_count = _used
 	mm.set_instance_transform(s, xform)
 	mm.set_instance_custom_data(s, custom)
 	return s
+
+
+## Reset a round-robin pool after its last live slot expires. Each slot
+## must be rewritten by cycle() before it can become visible again.
+func clear_cycle() -> void:
+	_renderer.hide()
+	mm.visible_instance_count = 0
+	_used = 0

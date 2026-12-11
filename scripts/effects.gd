@@ -23,7 +23,6 @@ const RAIL_ARC_AFTER := 0.6      # s of lightning over the mount after a shot
 const RAIL_ARC_CHARGE := 0.8     # charge from which arcs crawl along the rails
 const RAIL_ARC_HOLD := 1.0       # s they keep crawling once the gun is fully charged
 const RAIL_ARC_RANGE := 300.0    # arcs are drawn within this many barrel lengths of the camera
-const RAIL_HIT_DELAY := 0.2      # s before the glow inside a holed hull blooms
 const RAIL_VIOLET := Color(0.59, 0.45, 0.78)
 const RAIL_ARC_CORE := Color(0.91, 0.89, 1.0)
 const RAIL_ARC_GLOW := Color(0.42, 0.3, 0.75)
@@ -44,6 +43,8 @@ const CHERENKOV_GLOW := Color(0.24, 0.66, 1.0)
 const PDC_HEAT_RANGE := 420.0
 const VENT_CULL_RANGE := 7500.0
 const MAX_VENTS := 48
+const VAPOR_LIFE := 0.87
+const VAPOR_COUNT := 28
 const SCARS_MIN := 48            # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
 const SCAR_COOL_TIME := 12.0
@@ -77,9 +78,10 @@ var _cold_puffs: GpuPool
 var _ignitions: GpuPool
 var _flashes: GpuPool
 var _next_trail_id := 0
-var _vents: Array = []             # [CPUParticles3D, time_left, ice_cd]
-var _vent_mesh: QuadMesh
-var _vent_gradient: Gradient
+var _vents: Array[Vent] = []
+var _vapor: GpuPool
+var _vapor_left := 0.0
+var _mist_rng := RandomNumberGenerator.new()
 var _scar_mesh: ArrayMesh
 var _scars: Dictionary = {}        # Ship -> {"mm": MultiMesh, "mmi": MultiMeshInstance3D, "next": int}
 var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
@@ -99,6 +101,21 @@ var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range,
 var _light_scored: Array = []      # reused scratch array for sorting active lights
 var _dead_keys: Array = []         # reused scratch array for dict erasures
 var _vfx_rng := RandomNumberGenerator.new()
+
+
+## Only the opening follows the hull. Material that has already left it
+## keeps its release velocity even when the section breaks away.
+class Vent:
+	var source: Node3D
+	var point: Vector3
+	var normal: Vector3
+	var section: int
+	var size: float
+	var remaining: float
+	var range_sq: float
+	var pressure := 1.0
+	var ice_cd := 0.0
+	var mist_cd := 0.0
 
 
 func _ready() -> void:
@@ -127,15 +144,16 @@ func _ready() -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
 	add_child(mi)
-	_vent_mesh = QuadMesh.new()
-	_vent_mesh.size = Vector2.ONE
+	_mist_rng.seed = 0xEC1453
+	var vent_mesh := QuadMesh.new()
+	vent_mesh.size = Vector2.ONE
 	var vm := ShaderMaterial.new()
 	vm.shader = preload("res://shaders/hull_vent.gdshader")
+	vm.render_priority = 1 # Mist in front of the transparent scar still tests against solid hull depth.
 	vm.set_shader_parameter(&"vapor", preload("res://scripts/hull_finish.gd").noise_map())
-	_vent_mesh.material = vm
-	_vent_gradient = Gradient.new()
-	_vent_gradient.set_color(0, Color(0.86, 0.94, 1.0, 0.62))
-	_vent_gradient.set_color(1, Color(0.72, 0.84, 0.96, 0.0))
+	vent_mesh.material = vm
+	_vapor = GpuPool.new(self, vent_mesh, MAX_VENTS * VAPOR_COUNT)
+	_vapor.clear_cycle()
 	_scar_mesh = _scar_disc()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256
@@ -246,10 +264,8 @@ func clear_all() -> void:
 		if g != null and is_instance_valid(g):
 			g.queue_free()
 	_breach_fx.clear()
-	for v in _vents:
-		var vn: Node = v[0]
-		if vn != null and is_instance_valid(vn):
-			vn.queue_free()
+	_vapor.clear_cycle()
+	_vapor_left = 0.0
 	_vents.clear()
 	for k in _scars:
 		var mmi: Node = (_scars[k] as Dictionary).get("mmi")
@@ -460,23 +476,6 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
 		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
-	# The glow shows through the entry and exit holes.
-	# Keep the discharge against the actual facet. From oblique angles a
-	# free billboard several metres off the skin drifts clear of the hole.
-	var size := diameter * 1.12
-	var glows := [entry + mark[1] * (diameter * 0.03)]
-	if not ex.is_empty():
-		glows.append(exit + ex[1] * (diameter * 0.04))
-	for p: Vector3 in glows:
-		if _items.size() > MAX_ACTIVE:
-			return
-		var glow := Sprite3D.new()
-		glow.texture = ShipBuilder.glow_texture()
-		glow.material_override = ShipBuilder.glow_sprite_material(RAIL_HIT_GLOW, 0.0)
-		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		glow.position = p
-		ship.add_child(glow)
-		_items.append([glow, 0.0, RAIL_HIT_DELAY + 0.6, "rail_glow", {"mat": glow.material_override, "size": size}])
 
 
 ## Glancing orange-white ricochet spark streaks bouncing off sloped armor.
@@ -550,37 +549,25 @@ func _lens_streak(parent: Node3D, pos: Vector3, w: float, h: float, color: Color
 ## Atmosphere venting from a hull breach at a ship-local point: pressurized
 ## backlit vacuum mist plus glinting frozen ice crystals stepped in _step_vents.
 func vent(ship: Ship, local_p: Vector3, local_n: Vector3, duration := 18.0) -> void:
-	if not ship.structure.has_section(ship.structure.section_at(local_p)):
-		return   # (nothing left there to vent from)
-	_add_vent(ship, ship.length, local_p, local_n, duration)
+	var section := ship.structure.section_at(local_p)
+	if ship.structure.has_section(section):
+		_add_vent(ship, ship.length, local_p, local_n, duration, section)
 
 
-## Venting from `parent` (a ship, or a piece torn off one: `length` long) at
-## its local point `local_p`, outward along `local_n`.
-func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3, duration: float) -> void:
-	if _vents.size() >= MAX_VENTS:
+func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3,
+		duration: float, section: int) -> void:
+	if _vents.size() >= MAX_VENTS or local_n.is_zero_approx():
 		return
-	var p := CPUParticles3D.new()
-	p.mesh = _vent_mesh
-	p.amount = 28
-	p.lifetime = 0.87
-	p.local_coords = true
-	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	p.visibility_range_end = clampf(length * 40.0, 5500.0, 10000.0)
-	p.position = local_p + local_n * 0.06
-	p.direction = local_n
-	p.particle_flag_align_y = true
-	p.spread = 14.0
-	p.gravity = Vector3.ZERO
-	var s := clampf(length * 0.02, 1.5, 8.0)
-	p.initial_velocity_min = s * 5.0
-	p.initial_velocity_max = s * 11.0
-	p.scale_amount_min = s * 0.44
-	p.scale_amount_max = s * 1.25
-	p.color_ramp = _vent_gradient
-	parent.add_child(p)
-	p.emitting = true
-	_vents.append([p, duration, _vfx_rng.randf_range(0.04, 0.14)])
+	var v := Vent.new()
+	v.source = parent
+	v.section = section
+	v.normal = local_n.normalized()
+	v.point = local_p + v.normal * 0.06
+	v.remaining = duration
+	v.range_sq = clampf(length * 40.0, 5500.0, VENT_CULL_RANGE) ** 2
+	v.size = clampf(length * 0.02, 1.5, 8.0)
+	v.ice_cd = _vfx_rng.randf_range(0.04, 0.14)
+	_vents.append(v)
 
 
 ## Concentrate the same triangle budget on the cut face and crest. A
@@ -660,7 +647,12 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	mm.visible_instance_count = mini(entry.next, mm.instance_count)
 	mm.set_instance_transform(idx, Transform3D(b, local_p + n * clampf(0.007 * size, 0.008, 0.045)))
 	var seed := _vfx_rng.randf()
-	mm.set_instance_custom_data(idx, Color(battle.time, seed, hole, minf(SCAR_COOL_TIME, size * 4.0)))
+	# A negative cooling interval enables the brief internal discharge
+	# on full cut-throughs. It follows this mark onto any released piece.
+	var cooling := minf(SCAR_COOL_TIME, size * 4.0)
+	if absf(hole) >= 1.0 and not travel.is_zero_approx():
+		cooling = -cooling
+	mm.set_instance_custom_data(idx, Color(battle.time, seed, hole, cooling))
 	# Scars are fixed in ship space: no interpolating in from whatever the
 	# recycled slot held before.
 	mm.reset_instance_physics_interpolation(idx)
@@ -782,11 +774,8 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 		n.visible = true
 		n.reparent(f.body, false)
 	for v in _vents:
-		if not is_instance_valid(v[0]):
-			continue
-		var p: CPUParticles3D = v[0]
-		if p.get_parent() == ship and mask & (1 << ship.structure.section_at(p.position)) != 0:
-			p.reparent(f.body, false)
+		if v.source == ship and mask & (1 << v.section) != 0:
+			v.source = f.body
 	_move_scars(ship, mask, f.body)
 	f.reset_physics_interpolation()
 	fragments.append(f)
@@ -900,7 +889,7 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 	var depth := minf(float(tf.hu), float(tf.hv)) * 0.15
 	var c: Vector3 = tf.c - n * depth
 	if tf.hab:
-		_add_vent(node, ship.length, c, n, 30.0)
+		_add_vent(node, ship.length, c, n, 30.0, side)
 	if _tear_fx.size() < MAX_TEAR_FX:
 		_tear_fx.append([node, c, n, tf.u, tf.v, tf.hu, tf.hv, TEAR_FX_TIME, 0.0])
 
@@ -1233,53 +1222,65 @@ func _step_debris(dt: float) -> void:
 
 
 func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
-	if _vents.is_empty():
-		return
-	var cull_sq := VENT_CULL_RANGE * VENT_CULL_RANGE
-	var i := 0
-	while i < _vents.size():
-		var v: Array = _vents[i]
-		if not is_instance_valid(v[0]):
+	if _vapor_left > 0.0:
+		_vapor_left -= dt
+		if _vapor_left <= 0.0:
+			_vapor.clear_cycle()
+	for i in range(_vents.size() - 1, -1, -1):
+		var v := _vents[i]
+		v.remaining -= dt
+		if not is_instance_valid(v.source) or v.remaining <= 0.0:
 			_vents.remove_at(i)
 			continue
-		var p: CPUParticles3D = v[0]
-		v[1] -= dt
-		if v[1] < -2.0:
-			p.queue_free()
+		var node := v.source
+		if node is Ship:
+			var crew := (node as Ship).crew_sys
+			if crew != null:
+				v.pressure = crew.section_pressure[v.section] if crew.section_breaches[v.section] > 0 else 0.0
+		else:
+			# Torn-off cabins have no simulated air supply. Bleed away
+			# their residual mist quickly, without touching crew state.
+			v.pressure *= exp(-dt * 0.92)
+		if v.pressure < 0.025:
 			_vents.remove_at(i)
 			continue
-		if v[1] <= 0.0 and p.emitting:
-			p.emitting = false
-		var par := p.get_parent() as Node3D
-		if par is Ship and p.emitting:
-			var ship := par as Ship
-			var si := ship.structure.section_at(p.position)
-			var crew := ship.crew_sys
-			if crew != null and (crew.section_pressure[si] < 0.025 or crew.section_breaches[si] == 0):
-				p.emitting = false
-				v[1] = 0.0
-		var is_near := draw and par != null and par.visible and par.global_position.distance_squared_to(cp) <= cull_sq
-		if p.visible != is_near:
-			p.visible = is_near
-		if is_near and p.emitting:
-			# Glinting frozen ice crystals sparkling inside the venting vacuum plume
-			# (uses local _vfx_rng so camera LOD never disturbs global simulation RNG).
-			v[2] -= dt
-			if v[2] <= 0.0:
-				v[2] = _vfx_rng.randf_range(0.08, 0.18)
-				var wdir := (par.global_basis * p.direction).normalized()
-				var wp := par.global_transform * p.position
-				var dist := _vfx_rng.randf_range(2.0, p.initial_velocity_max * 0.75)
-				var off := wdir * dist + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * (dist * 0.13)
-				var sz := clampf(p.scale_amount_min * _vfx_rng.randf_range(0.17, 0.44), 0.21, 1.5)
-				var drift := off.normalized() * (p.initial_velocity_max * 0.63)
-				if par is Ship:
-					drift += (par as Ship).velocity
-				elif par.get_parent() is ShipFragment:
-					drift += (par.get_parent() as ShipFragment).velocity
-				_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * sz, drift, Vector3.BACK), wp + off),
-					Color(battle.time, _vfx_rng.randf_range(0.12, 0.28), 0.0, 0.0))
-		i += 1
+		if not draw or not node.is_visible_in_tree() or node.global_position.distance_squared_to(cp) > v.range_sq:
+			continue
+		v.mist_cd -= dt
+		v.ice_cd -= dt
+		if v.mist_cd > 0.0 and v.ice_cd > 0.0:
+			continue
+		var point := node.global_transform * v.point
+		var normal := node.global_basis * v.normal
+		var drift := Vector3.ZERO
+		if node is Ship:
+			var ship := node as Ship
+			drift = ship.velocity + ship.ang_vel.cross(point - ship.global_position)
+		elif node.get_parent() is ShipFragment:
+			var piece := node.get_parent() as ShipFragment
+			drift = piece.velocity + piece.ang_vel.cross(point - piece.global_position)
+		var flow := sqrt(v.pressure) * minf(1.0, v.remaining)
+		if v.mist_cd <= 0.0:
+			var interval := VAPOR_LIFE / VAPOR_COUNT
+			var late := minf(-v.mist_cd, interval)
+			# Seed each packet at the sub-tick release point. A fast
+			# ship can travel many times its length in a puff's lifetime.
+			var seed := _mist_rng.randf()
+			var offset := Vector3(_mist_rng.randfn(), _mist_rng.randfn(), _mist_rng.randfn())
+			var lateral := offset.slide(normal) * 0.12
+			var jet := (normal + lateral) * (v.size * lerpf(11.0, 5.0, seed))
+			var size := v.size * _mist_rng.randf_range(0.44, 1.25)
+			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
+			_vapor.cycle(xf, Color(battle.time - late, VAPOR_LIFE, flow, seed))
+			_vapor_left = VAPOR_LIFE + dt
+			v.mist_cd = interval - late
+		if v.ice_cd <= 0.0:
+			v.ice_cd = _vfx_rng.randf_range(0.08, 0.18) / maxf(0.2, flow)
+			var scatter := Vector3(_vfx_rng.randfn(0, 0.13), _vfx_rng.randfn(0, 0.13), _vfx_rng.randfn(0, 0.13))
+			var vel := drift + (normal + scatter) * (v.size * _vfx_rng.randf_range(5.4, 8.9))
+			var size := clampf(v.size * _vfx_rng.randf_range(0.029, 0.073), 0.05, 0.45) * flow
+			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * size, vel, Vector3.BACK), point),
+				Color(battle.time, _vfx_rng.randf_range(0.24, 0.61), 0.0, 0.0))
 
 
 ## Multi-stage visual buildup during reactor containment failure (pulsing
@@ -1817,12 +1818,4 @@ func step(dt: float) -> void:
 				node.position += (data.drift as Vector3) * dt
 				var sm: ShaderMaterial = data.mat
 				sm.set_shader_parameter(&"progress", t)
-			"rail_glow":
-				# Dark while the slug's energy spreads, then a quick bloom that fades.
-				var at: float = it[1] - RAIL_HIT_DELAY
-				var m: StandardMaterial3D = data.mat
-				var g: float = 0.0 if at < 0.0 else minf(at / 0.08, 1.0) * (1.0 - at / (it[2] - RAIL_HIT_DELAY))
-				m.albedo_color = Color(RAIL_HIT_GLOW * (g * 0.83), 1.0)
-				var sp := node as Sprite3D
-				sp.pixel_size = float(data.size) * (0.5 + 0.5 * clampf(at * 3.0, 0.0, 1.0)) / 128.0
 		i += 1
