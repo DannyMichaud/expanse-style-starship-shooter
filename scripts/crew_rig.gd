@@ -21,6 +21,7 @@ const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JF
 static var _shape: SphereMesh
 static var _close_shape: SphereMesh
 var _helmet: MeshInstance3D
+var _controls: MeshInstance3D
 var _close := false
 var _branch: int
 var _plate: Color
@@ -55,7 +56,17 @@ static func _id_tapes() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
-func set_closeup(enabled: bool) -> void:
+func set_closeup(enabled: bool, member: CrewMember = null) -> void:
+	if enabled:
+		if _controls == null:
+			var panel := preload("res://scripts/suit_panel.gd").new()
+			_controls = MeshInstance3D.new()
+			_controls.mesh = panel.model()
+			_controls.material_override = panel.finish(_trim, 5.4)
+			add_child(_controls)
+		if member != null:
+			var material := _controls.material_override as ShaderMaterial
+			material.set_shader_parameter(&"reserves", Vector2(member.oxygen, member.suit_integrity))
 	if enabled == _close:
 		return
 	_close = enabled
@@ -68,6 +79,7 @@ func set_closeup(enabled: bool) -> void:
 		add_child(_helmet)
 	if _helmet != null:
 		_helmet.visible = enabled
+		_controls.visible = enabled
 	if enabled and _close_shape == null:
 		_close_shape = SphereMesh.new()
 		_close_shape.radius = 1.0
@@ -111,13 +123,21 @@ func _init(role: String, index: int, faction: String) -> void:
 
 
 func _part(p: Vector3, r: Vector3, color: Color, rot := Basis.IDENTITY, curve := 0.68,
-		rough := 0.54, metal := 0.12, light := 0.0, tape := false) -> void:
+		rough := 0.54, metal := 0.12, light := 0.0, tape := false, sleeve := false) -> void:
 	multimesh.set_instance_transform(_count, Transform3D(rot * Basis.from_scale(r), p))
 	if not _ready_parts:
 		# Opaque surfaces use the spare alpha channel to distinguish paint,
 		# woven pressure garment, and rubber seals from bare hardware.
 		var tint := color.srgb_to_linear()
-		if tape:
+		if sleeve:
+			# Sew the stripe to the deformed sleeve. Its otherwise constant
+			# material parameters store the faction colour for this part.
+			tint.a = 0.59
+			var pigment := _trim.srgb_to_linear()
+			rough = pigment.r
+			metal = pigment.g
+			light = pigment.b
+		elif tape:
 			tint.a = 0.025 + float(_branch) * 0.035
 		elif color == _plate:
 			tint.a = 0.25
@@ -181,7 +201,10 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var breath := 0.0 if limp else sin(time * 2.3) * 0.006
 	var swing := sin(_phase if moving else time * 1.35)
 	var lean := 0.42 if limp else (0.25 if working else (-0.12 if buckled else 0.0))
-	var torso := Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, swing * (0.12 if moving else 0.035))
+	# Transfer weight over the planted foot. Counter-rotate the upper
+	# body against the pelvis, with a small delay in the head movement.
+	var roll := 0.057 * cos(_phase - 0.38) if walking else 0.0
+	var torso := Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, swing * (0.12 if moving else 0.035))
 	var chest := torso * Vector3(0, 0.36 + breath, 0)
 	_part(Vector3.ZERO, Vector3(0.177, 0.147, 0.124), _cloth)
 	_part(Vector3(0, 0.108, 0), Vector3(0.188, 0.037, 0.142), SEAL)
@@ -194,10 +217,13 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		_part(chest + torso * Vector3(0.0, -0.183 - i * 0.013, -0.239 + 0.004 * i),
 			Vector3(0.093 - 0.023 * i, 0.004, 0.005), _trim, torso, 0.39)
 	_part(chest - torso.z * 0.24, Vector3(0.138, 0.175, 0.04), _plate, torso, 0.4)
-	_part(chest + torso.z * 0.176, Vector3(0.087, 0.064, 0.021), SEAL, torso, 0.32)
-	for i in 3:
-		_part(chest + torso * Vector3(-0.016, (i - 1) * 0.023, 0.199), Vector3(0.044, 0.004, 0.004),
-			LAMP if i != 2 else _stripe, torso, 0.32, 0.4, 0.0, 1.6)
+	if _close:
+		_controls.transform = Transform3D(torso, chest)
+	else:
+		_part(chest + torso.z * 0.176, Vector3(0.087, 0.064, 0.021), SEAL, torso, 0.32)
+		for i in 3:
+			_part(chest + torso * Vector3(-0.016, (i - 1) * 0.023, 0.199), Vector3(0.044, 0.004, 0.004),
+				LAMP if i != 2 else _stripe, torso, 0.32, 0.4, 0.0, 1.6)
 	# Battery latches, heat exchanger and a recessed pressure indicator.
 	for i in 5:
 		_part(chest + torso * Vector3(0.0, -0.098 + i * 0.024, -0.28),
@@ -205,7 +231,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	_part(chest + torso * Vector3(0, 0.091, -0.279), Vector3(0.11, 0.038, 0.006), SEAL, torso, 0.32)
 	_part(chest + torso * Vector3(0, 0.091, -0.286), Vector3(0.098, 0.029, 0.004), WEAVE,
 		torso * Basis(Vector3.UP, PI), 0.22, 0.74, 0.0, 0.0, true)
-	_part(chest + torso * Vector3(0.052, 0.0, 0.199), Vector3(0.01, 0.03, 0.004), _stripe, torso, 0.4)
+	if not _close:
+		_part(chest + torso * Vector3(0.052, 0.0, 0.199), Vector3(0.01, 0.03, 0.004), _stripe, torso, 0.4)
 	_part(chest + torso * Vector3(0.0, 0.101, 0.155), Vector3(0.079, 0.024, 0.007),
 		WEAVE, torso, 0.24, 0.72, 0.0, 0.0, true)
 	# Segmented abdominal bellows follow the bending torso under the breastplate.
@@ -215,7 +242,12 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	_part(neck, Vector3(0.152, 0.053, 0.144), SEAL, torso)
 	_part(neck + torso.y * 0.024, Vector3(0.159, 0.014, 0.152), METAL, torso, 0.65, 0.28, 0.68)
 	_part(neck - torso.y * 0.008, Vector3(0.158, 0.008, 0.151), _trim, torso, 0.7)
-	var head := torso * Basis(Vector3.UP, 0.0 if limp else sin(time * 1.3) * 0.28) * Basis(Vector3.RIGHT,
+	var gaze := sin(time * 1.3) * 0.28
+	if walking:
+		gaze = -sin(_phase - 0.19) * 0.087 + sin(time * 1.15) * 0.11
+	elif working:
+		gaze = swing * 0.13 + 0.11 * sin(time * 3.1 - 0.4)
+	var head := Basis(Vector3.BACK, -roll * 0.81) * torso * Basis(Vector3.UP, 0.0 if limp else gaze) * Basis(Vector3.RIGHT,
 		0.49 if limp else (0.09 + 0.064 * sin(time * 1.9) if buckled or working else -0.11))
 	var helmet := neck + head.y * 0.174
 	if _close:
@@ -294,19 +326,27 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		# Keep the sleeve's cross-section aligned with its band when the
 		# wearer twists a raised arm. A shortest-arc link can roll here.
 		_part((shoulder + elbow) * 0.5, Vector3(0.086, 0.17, 0.086), _cloth,
-			upper * Basis(Vector3.RIGHT, PI), 0.55)
+			upper * Basis(Vector3.RIGHT, PI), 0.55, 0.54, 0.12, 0.0, false, true)
 		_part(shoulder + upper.x * side * 0.017, Vector3(0.088, 0.097, 0.11), _plate, upper, 0.62)
-		_part(shoulder - upper.y * 0.126, Vector3(0.101, 0.015, 0.101), _trim, upper, 0.39)
 		_part(elbow, Vector3.ONE * 0.084, SEAL)
 		_part((elbow+wrist)*0.5, Vector3(0.078,0.156,0.078), _cloth, fore * Basis(Vector3.RIGHT, PI), 0.58)
 		_part(elbow - fore.y * 0.131 + fore.z * 0.045, Vector3(0.074, 0.105, 0.039), _plate, fore, 0.5)
 		_part(elbow - fore.y * 0.06, Vector3(0.081, 0.014, 0.082), SEAL, fore, 0.41)
 		_part(wrist + fore.y * 0.038, Vector3(0.089, 0.028, 0.089), SEAL, fore, 0.45)
-		_part(wrist - fore.y * 0.057, Vector3(0.062, 0.094, 0.056), _cloth, fore)
-		_part(wrist - fore.y * 0.053 + fore.z * 0.05, Vector3(0.031, 0.05, 0.027), SEAL, fore)
+		# Turn both wrists inward and curl the fingertips around a grip.
+		var grip := 0.58 + 0.24 * cycle if working else (0.26 if loose or limp else 0.65)
+		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
+		_part(wrist - hand.y * 0.053, Vector3(0.054, 0.069, 0.036), _cloth, hand)
+		_part(wrist + hand * Vector3(-side * 0.043, -0.062, 0.027), Vector3(0.019, 0.046, 0.02),
+			SEAL, hand * Basis(Vector3.RIGHT, -0.69))
 		for finger in 4:
-			var pad := Vector3((finger - 1.5) * 0.027, -0.129 + absf(finger - 1.5) * 0.008, 0.027)
-			_part(wrist + fore * pad, Vector3(0.015, 0.045, 0.022), SEAL, fore, 0.66)
+			var pad := Vector3((finger - 1.5) * 0.025, -0.102 + absf(finger - 1.5) * 0.006, 0.008)
+			var phalanx := hand * Basis(Vector3.RIGHT, -grip - 0.12 * finger)
+			var joint := wrist + hand * pad
+			_part(joint - phalanx.y * 0.021, Vector3(0.013, 0.028, 0.015), WEAVE, phalanx, 0.66)
+			if _close:
+				var tip := phalanx * Basis(Vector3.RIGHT, -grip * 1.53)
+				_part(joint - phalanx.y * 0.041 - tip.y * 0.018, Vector3(0.012, 0.024, 0.014), SEAL, tip)
 		_part(shoulder + upper * Vector3(0.102 * side, 0, 0), Vector3(0.009, 0.044, 0.051), SEAL, upper, 0.35)
 		for chevron in 3:
 			_part(shoulder + upper * Vector3(0.113 * side, (chevron - 1) * 0.019, 0),

@@ -43,6 +43,8 @@ func step(dt: float, camera_pos: Vector3) -> void:
 	basis = Basis(_spin.normalized(), _spin.length() * age) * _rotation
 	member.update_medical(dt, true)
 	if _rig != null and (_tracked or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
+		if _tracked:
+			_rig.set_closeup(true, member)
 		_rig.pose(age, "adrift" if member.capable() else "down", false)
 
 
@@ -55,5 +57,5 @@ func follow(enabled: bool) -> void:
 		return
 	_tracked = enabled
 	if _rig != null:
-		_rig.set_closeup(enabled)
+		_rig.set_closeup(enabled, member)
 		_rig.pose(age, "adrift" if member.capable() else "down", false)

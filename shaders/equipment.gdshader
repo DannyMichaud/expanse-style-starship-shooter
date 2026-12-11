@@ -4,6 +4,7 @@ uniform sampler2D coating : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D scuff : filter_linear_mipmap, repeat_enable;
 uniform vec4 trim : source_color = vec4(0.87, 0.32, 0.12, 1.0);
 uniform float pressure = 1.0;
+uniform vec2 reserves = vec2(1.0);
 uniform float detail_scale = 1.0;
 varying vec3 part;
 varying vec3 face;
@@ -39,6 +40,25 @@ vec3 instrument(vec2 uv, float id) {
 	return blue * (0.042 + grid * 0.055 + reticle + bars * 0.9) + amber * (rule + scan * 1.9);
 }
 
+// The upper bar is oxygen, the lower bar is suit integrity. Their
+// segmentation stays legible in a portrait even with a shallow focus.
+vec3 suit_display(vec2 uv) {
+	vec2 q = uv * vec2(1.76, 1.0);
+	float y = q.y < 0.5 ? 0.3 : 0.7;
+	float level = q.y < 0.5 ? reserves.x : reserves.y;
+	float x = q.x - 0.48;
+	float tick = floor(x * 10.0);
+	float mask = step(0.0, tick) * step(tick, 11.0) * (1.0 - smoothstep(0.09, 0.13, abs(q.y-y)));
+	float bar = mask * (1.0 - smoothstep(0.31, 0.46, abs(fract(x * 10.0) - 0.5)));
+	float r = length(q - vec2(0.25,y));
+	float ring = line(r - 0.124, 0.014) + 0.5 * line(r - 0.06, 0.016);
+	vec3 ink = q.y < 0.5 ? vec3(0.23, 0.67, 0.88) : vec3(0.28, 0.79, 0.57);
+	if (level < 0.35) {
+		ink = vec3(1.0, 0.18, 0.035);
+	}
+	return ink * (0.026 + ring + bar * (0.09 + step(tick + 0.5, level * 12.0)));
+}
+
 void fragment() {
 	vec3 n = abs(face);
 	vec2 uv = (n.z > max(n.x,n.y) ? part.xy : vec2(n.y > n.x ? part.x : part.y, part.z)) * detail_scale;
@@ -52,7 +72,11 @@ void fragment() {
 	ALBEDO = (id > 0.85 ? trim.rgb : COLOR.rgb) * clamp(1.0 + 4.4 * (grain.g - 0.244), 0.46, 1.65);
 	ROUGHNESS = clamp(0.41 + 1.44 * smudge, 0.2, 0.74);
 	METALLIC = 0.27;
-	if (id < 0.05 || id > 0.85) {
+	if (id > 0.93) {
+		ALBEDO = vec3(0.009, 0.015, 0.022);
+		EMISSION = suit_display(UV) * step(0.99, face.z);
+		ROUGHNESS = 0.16;
+	} else if (id < 0.05 || id > 0.85) {
 		ALBEDO = mix(ALBEDO, vec3(0.29), wear * 0.68);
 		METALLIC += wear * 0.48;
 	} else if (id < 0.15) {

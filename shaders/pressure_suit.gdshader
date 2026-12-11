@@ -19,9 +19,10 @@ void vertex() {
 	if (COLOR.a > 0.52 && COLOR.a < 0.61) {
 		float y = VERTEX.y;
 		float fold = 19.0 * y + 3.7 * VERTEX.x + 4.7 * VERTEX.z + 2.9 * sin(y * 3.7 + VERTEX.x * 3.0);
-		float scale = 1.01 - 0.104 * y + 0.056 * sin(fold) + 0.027 * sin(2.2 * fold);
+		float gathered = COLOR.a > 0.57 ? smoothstep(0.06, 0.23, abs(y + 0.15)) : 1.0;
+		float scale = 1.01 - 0.104 * y + gathered * (0.056 * sin(fold) + 0.027 * sin(2.2 * fold));
 		VERTEX.xz *= scale;
-		NORMAL.y += 0.072 - 0.31 * cos(fold) - 0.12 * cos(2.2 * fold);
+		NORMAL.y += 0.072 - gathered * (0.31 * cos(fold) + 0.12 * cos(2.2 * fold));
 		NORMAL = normalize(NORMAL);
 	}
 	finish = INSTANCE_CUSTOM.yzw;
@@ -40,14 +41,21 @@ void fragment() {
 	float grit = texture(textile, uv * 1.33).r - 0.5;
 	float stain = texture(textile, uv * 0.27).r - 0.5;
 	ALBEDO = COLOR.rgb;
-	ROUGHNESS = finish.x;
+	bool sleeve = COLOR.a > 0.57 && COLOR.a < 0.61;
+	if (sleeve) {
+		float edge = abs(p.y + 0.15);
+		float stripe = 1.0 - smoothstep(0.078, 0.08 + d.y, edge);
+		float stitched = groove(edge - 0.065, 0.004, d.y) * weight;
+		ALBEDO = mix(ALBEDO, finish * (1.0 - 0.46 * stitched), stripe);
+	}
+	ROUGHNESS = sleeve ? 0.79 : finish.x;
 	METALLIC = finish.y;
-	EMISSION = COLOR.rgb * finish.z;
+	EMISSION = sleeve ? vec3(0.0) : COLOR.rgb * finish.z;
 	if (OUTPUT_IS_SRGB) {
 		ALBEDO = pow(ALBEDO, vec3(1.0 / 2.2));
 		EMISSION = pow(EMISSION, vec3(1.0 / 2.2));
 	}
-	if (finish.x < 0.2) {
+	if (!sleeve && finish.x < 0.2) {
 		// The visor reflects the deck radiance indoors and Earth outside.
 		float rim = pow(1.0 - clamp(dot(VIEW, NORMAL), 0.0, 1.0), 3.0);
 		CLEARCOAT = 0.87;

@@ -277,7 +277,7 @@ func _process(dt: float) -> void:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
 			rig.visible = rig.visible and not climbing and not c.buckled and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
-		rig.set_closeup(rig.visible and c == _focus and close)
+		rig.set_closeup(rig.visible and c == _focus and close, c)
 		if not rig.visible:
 			# Next time this sailor enters the bay, start at their live
 			# position without blending from a different deck.
