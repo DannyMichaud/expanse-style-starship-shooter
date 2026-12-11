@@ -63,20 +63,27 @@ static func apply_lighting(env: Environment) -> void:
 	# The blue Earth fills a large solid angle. Retain a diffuse contribution
 	# outside its direct reflection, especially on leeward armor.
 	env.ambient_light_color = Color("95add2")
-	env.ambient_light_sky_contribution = 0.51
-	env.ambient_light_energy = 1.08
+	env.ambient_light_sky_contribution = 0.65
+	env.ambient_light_energy = 0.94
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Leave headroom for grazing metal highlights before the glow pass.
 	env.tonemap_agx_white = 23.0
-	env.tonemap_agx_contrast = 1.20
-	env.tonemap_exposure = 1.08
+	env.tonemap_agx_contrast = 1.17
+	env.tonemap_exposure = 0.98
 	env.glow_enabled = true
 	env.glow_intensity = 0.525
 	env.glow_bloom = 0.008
 	env.glow_hdr_threshold = 1.45
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		# Bounce color between neighboring panels. Use a short radius so
+		# a nearby bright ship cannot illuminate a distant formation.
+		env.ssil_enabled = true
+		env.ssil_radius = 3.8
+		env.ssil_intensity = 0.91
+		env.ssil_sharpness = 0.92
+		env.ssil_normal_rejection = 1.0
 		env.ssao_enabled = true
 		env.ssao_radius = 1.8
 		env.ssao_intensity = 3.0

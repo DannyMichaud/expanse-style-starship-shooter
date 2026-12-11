@@ -57,9 +57,9 @@ void vertex() {
 	float ripple = sin(phase * 5.7 + seed * 3.1) * sin(phase * 2.1 - seed * 8.3);
 	pressure = nozzle.y - 0.5 + 0.36 * ripple;
 	// A cooler, shorter jet loses its visible outer sheath first.
-	spread = 0.53 + 0.28 * nozzle.z + 0.38 * throttle - 0.10 * pressure;
+	spread = 0.47 + 0.51 * nozzle.z + 0.38 * throttle - 0.15 * pressure;
 	// Scale about the nozzle plane, inside the original culling volume.
-	float reach = 0.80 + 0.15 * throttle + 0.21 * pressure - 0.18 * damage;
+	float reach = 0.70 + 0.17 * throttle + 0.36 * pressure - 0.18 * damage;
 	VERTEX.y = 0.5 - along * min(1.0, reach);
 #endif
 	// Subtle magnetic-bottle pinch shimmer & shock diamonds along the cone.
@@ -71,8 +71,8 @@ void vertex() {
 	float rad_mod = neck * (1.0 + pinch_wave * pinch_strength * (0.4 + 0.6 * throttle) * (1.0 - along * 0.45) + dmg_jitter);
 #ifdef INSTANCED_TORCH
 	// The collimated jet gradually expands into a diffuse outer wake.
-	rad_mod *= 0.88 + 0.09 * smoothstep(0.0, 0.09, along)
-		+ (spread - 0.54) * smoothstep(0.08, 0.61, along);
+	rad_mod *= 0.89 + 0.15 * smoothstep(0.0, 0.09, along)
+		+ (spread - 0.36) * smoothstep(0.06, 0.68, along);
 #endif
 	VERTEX.x *= rad_mod;
 	VERTEX.z *= rad_mod;
@@ -127,23 +127,34 @@ void fragment() {
 	vec2 path = vec2(a * 0.79 - flow_time * 0.63, seed + 0.18 * offset) + section * vec2(0.04, 0.14);
 	float coarse = texture(flow, path).r;
 	float fine = texture(flow, path * vec2(2.76, 3.11) + vec2(flow_time * 0.84, coarse * 0.08)).r;
-	float wisps = texture(flow, vec2(a * 1.16 - flow_time * 1.02, seed + offset * 0.97 + 0.17 * coarse)).r;
+	float wisps = texture(flow, vec2(a * 0.81 - flow_time * 0.83, seed + offset * 0.74 + 0.09 * coarse)).r;
 	float gas = clamp(0.68 * coarse + 0.32 * fine, 0.0, 1.0);
-	float mixing = smoothstep(0.005, 0.19, a);
-	float shroud = offset + (gas - 0.5) * (0.13 + 0.71 * a);
-	float density = exp(-shroud * shroud * 3.9 / spread);
+	// The wind leaves the collimated core at different speeds around
+	// the lip. Carry each high-density patch downstream as a streak,
+	// then let it diffuse into the broader wake. Sample the axial path
+	// separately so the whole cross section responds to a pressure dip.
+	float pulse = texture(flow, vec2(a * 0.34 - flow_time * 0.36, seed * 0.71)).r;
+	float mixing = smoothstep(0.018, 0.32, a);
+	float shroud = offset + (gas - 0.5) * (0.12 + 0.83 * a);
+	float density = exp(-shroud * shroud * (5.5 - 2.8 * mixing) / spread);
 	float feather = 1.0 - smoothstep(0.58, 0.96, abs(offset));
-	float lace = gas * gas * (0.28 + 3.15 * wisps);
-	float ion = 1.0 - smoothstep(0.004, 0.27, a);
-	vec3 sheath = mix(edge_color, core_color, 0.23 * ion) * density * feather
-		* (0.057 + 0.53 * lace) * (1.0 + pressure * mixing * 0.43)
-		* (0.42 + 0.58 * throttle);
-	float centre = offset + (coarse - 0.5) * (0.065 + a * 0.17);
-	float hot = exp(-centre * centre * (22.0 + 38.0 * a));
-	float cooling = smoothstep(0.015, 0.39, a);
-	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * (7.8 - 1.4 * throttle - 2.7 * pressure))
-		* (0.8 + throttle * 0.71) * (0.42 + 1.07 * fine) * mix(1.0, 0.53, mixing) * tip_kill;
-	throat_glow *= (0.22 + 0.33 * fine) * density;
+	float strands = smoothstep(0.26, 0.90, 0.73 * wisps + 0.27 * fine);
+	float flux = smoothstep(0.17, 0.83, pulse + 0.24 * pressure);
+	float ion = 1.0 - smoothstep(0.017, 0.23, a);
+	float lace = gas * gas * (0.42 + 2.45 * strands) * (0.63 + 0.87 * flux);
+	vec3 sheath = mix(edge_color, core_color, 0.11 * ion + 0.07 * strands) * density * feather
+		* (0.078 + 0.53 * lace) * (0.42 + 0.58 * throttle);
+	// A narrow hot boundary follows the edge of the confined flow.
+	// Its two lines merge as soon as the jet starts to spread.
+	float skin = abs(shroud) - (0.27 - 0.11 * mixing + 0.07 * (pulse - 0.5));
+	sheath += mix(edge_color, core_color, 0.3) * exp(-skin * skin * 380.0)
+		* (0.5 + 0.5 * strands) * ion * throttle;
+	float centre = offset + (coarse - 0.5) * (0.049 + a * 0.23);
+	float hot = exp(-centre * centre * (23.0 + 66.0 * a - 10.0 * flux));
+	float cooling = smoothstep(0.014, 0.255 + 0.09 * pressure, a);
+	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * (10.8 - 1.7 * throttle - 4.3 * pressure))
+		* (1.32 + throttle * 1.06) * (0.56 + 0.91 * fine) * mix(1.0, 0.19 + flux, mixing) * tip_kill;
+	throat_glow *= (0.34 + 0.49 * fine) * density;
 #else
 	float angle_rad = atan(radial.y, radial.x + 1e-6);
 	float core_len = exp(-a * 4.7) * (1.0 - smoothstep(0.43, 1.0, a));

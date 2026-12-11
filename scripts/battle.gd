@@ -208,9 +208,9 @@ func _ready() -> void:
 	# Faint key light riding with the camera so hulls on the night side of the
 	# sun still read as shapes instead of silhouettes. Kept well under the sun.
 	var fill := DirectionalLight3D.new()
-	fill.light_energy = 0.105
+	fill.light_energy = 0.058
 	fill.light_color = Color(0.75, 0.82, 1.0)
-	fill.light_specular = 0.15
+	fill.light_specular = 0.0
 	fill.shadow_enabled = false
 	fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	fill.basis = Basis(Vector3.UP, deg_to_rad(-20.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0))
@@ -298,8 +298,10 @@ func _build_environment() -> void:
 	sun.light_energy = 4.7
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		sun.light_angular_distance = 0.53
 	sun.shadow_bias = 0.045
-	sun.shadow_normal_bias = 0.75
+	sun.shadow_normal_bias = 0.51
 	sun.directional_shadow_max_distance = 3000.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_web else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_split_1 = 0.025
@@ -308,9 +310,12 @@ func _build_environment() -> void:
 	sun.directional_shadow_blend_splits = true
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
+	# The planet subtends a broad patch of sky. Leave the narrow specular
+	# reflections to the sky map and the sun, including during a roll.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.84
-	earthshine.light_color = Color(0.45, 0.6, 1.0)
+	earthshine.light_energy = 0.54
+	earthshine.light_specular = 0.12
+	earthshine.light_color = Color(0.61, 0.76, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	add_child(earthshine)
