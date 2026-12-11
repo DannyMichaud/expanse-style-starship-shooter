@@ -13,6 +13,8 @@ const POOL_SIZE := 20
 const INTAKES := [preload("res://assets/suit/intake_a.wav"), preload("res://assets/suit/intake_b.wav")]
 const RETURNS := [preload("res://assets/suit/return_a.wav"), preload("res://assets/suit/return_b.wav")]
 const HITS := ["hull_hit", "hull_hit_skin", "hull_hit_brace"]
+const DISCHARGES := ["railgun", "railgun_b", "railgun_c"]
+const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
 const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
 	preload("res://assets/hull/brace.wav")]
 const STRAIN := preload("res://assets/hull/strain.wav")
@@ -63,6 +65,7 @@ const ALL_KINDS := [
 	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
 	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
 	"hull_hit_skin", "hull_hit_brace",
+	"railgun_b", "railgun_c", "torpedo_launch_b", "torpedo_launch_c",
 ]
 
 static var _streams: Dictionary = {}
@@ -96,6 +99,8 @@ var _distance_filters: Array[AudioEffectLowPassFilter] = []
 var _variation := RandomNumberGenerator.new()
 var _rr := 0
 var _hit_take := 0
+var _last_discharge := -1
+var _last_launch := -1
 var _ratchet_return := false
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
@@ -273,6 +278,12 @@ func stop_all() -> void:
 
 # --- Internals ----------------------------------------------------------------
 
+func _alternate(previous: int, count: int) -> int:
+	if previous < 0:
+		return _variation.randi_range(0, count - 1)
+	return (previous + _variation.randi_range(1, count - 1)) % count
+
+
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearing := 0.0, distance := 0.0) -> void:
 	if _pool.is_empty():
 		return
@@ -288,6 +299,12 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	if kind == "hull_hit":
 		take = HITS[_hit_take]
 		_hit_take = (_hit_take + 1) % HITS.size()
+	elif kind == "railgun":
+		_last_discharge = _alternate(_last_discharge, DISCHARGES.size())
+		take = DISCHARGES[_last_discharge]
+	elif kind == "torpedo_launch":
+		_last_launch = _alternate(_last_launch, LAUNCHES.size())
+		take = LAUNCHES[_last_launch]
 	elif kind == "brace_ratchet":
 		if _ratchet_return:
 			take = "brace_ratchet_b"
@@ -475,8 +492,8 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
-		"railgun": st = _to_stream(_gen_railgun())
-		"torpedo_launch": st = _to_stream(_gen_torpedo())
+		"railgun", "railgun_b", "railgun_c": st = _to_stream(_gen_railgun(DISCHARGES.find(kind)))
+		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
 		"explosion_small": st = _to_stream(_gen_explosion_small())
 		"explosion_large": st = _to_stream(_gen_explosion_large())
 		"hull_hit", "hull_hit_skin", "hull_hit_brace": st = _to_stream(_gen_hull_hit(HITS.find(kind)))
@@ -633,66 +650,73 @@ static func _gen_pdc_loop() -> PackedFloat32Array:
 	return b
 
 
-static func _gen_railgun() -> PackedFloat32Array:
-	var b := _buf(1.15)
-	var nlp := 0.0
-	var blp := 0.0
-	var a_hp := _lp_coef(1500.0)
-	var a_b := _lp_coef(400.0)
-	var ph_c := 0.0
-	var ph_t := 0.0
-	var ph_w := 0.0
+## Keep the pilot's charge tone on its own loop. Distant ships leave a short
+## snap, a low shudder and a succession of darker, uneven returns through
+## the structure. All of these layers travel through one positional voice.
+static func _gen_railgun(take: int) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 10391 + 137 * take
+	var size: float = [1.0, 0.82, 1.21][take]
+	var b := _buf(1.36 * size)
+	var low := 0.0
+	var mid := 0.0
+	var high := 0.0
+	var phase := 0.0
+	var frame := 0.0
 	for i in b.size():
-		var t := float(i) / RATE
-		var w := randf_range(-1.0, 1.0)
-		nlp += a_hp * (w - nlp)
-		blp += a_b * (w - blp)
-		var v := 0.0
-		# Crack: high-passed noise + falling chirp.
-		if t < 0.08:
-			v += (w - nlp) * exp(-t * 90.0)
-			ph_c += TAU * (150.0 + 3500.0 * exp(-t * 60.0)) / RATE
-			v += sin(ph_c) * exp(-t * 50.0) * 0.6
-		# Thump through the hull.
-		ph_t += TAU * (45.0 + 60.0 * exp(-t * 18.0)) / RATE
-		v += sin(ph_t) * (1.0 - exp(-t * 400.0)) * exp(-t * 5.0) * 0.9
-		v += blp * exp(-t * 9.0) * 1.2
-		# Capacitor recharge whine.
-		if t > 0.12:
-			var u := minf((t - 0.12) / 0.95, 1.0)
-			var fw := 700.0 + 2200.0 * pow(u, 0.7)
-			ph_w += TAU * fw / RATE
-			var env := pow(sin(PI * u), 2.0) * 0.1
-			v += (sin(ph_w) + sin(ph_w * 2.0) * 0.25) * env
-		b[i] = v
+		var t := float(i) / (RATE * size)
+		var w := rng.randf_range(-1.0, 1.0)
+		low += 0.037 * (w - low)
+		mid += 0.162 * (w - mid)
+		high += 0.55 * (w - high)
+		phase += TAU * (39.0 + 50.0 * exp(-t * 20.0)) / (RATE * size)
+		frame += 0.056 * (low - frame)
+		var shock := sin(phase) * (1.0 - exp(-t * 270.0)) * exp(-t * 8.0)
+		var snap := (w - high) * exp(-t * 159.0) + (high - mid) * exp(-t * 51.0)
+		var body := 2.8 * frame + 1.95 * (low - frame) + 0.69 * (mid - low) * exp(-t * 5.6)
+		b[i] = 0.83 * shock + 1.34 * snap + body * exp(-t * 3.8)
+	_contact(b, CONTACTS[take], 0.84)
+	# Feed progressively darker copies of the initial transient into the
+	# delayed frame response. Read only from the original attack.
+	for j in 5:
+		var delay := (0.034 + 0.031 * j + 0.011 * j * j) * size * rng.randf_range(0.83, 1.15)
+		var start := roundi(RATE * delay)
+		var gain := rng.randf_range(0.27, 0.49) * exp(-delay * 6.0)
+		var return_sample := 0.0
+		var count := roundi(RATE * 0.023 * size)
+		for i in count:
+			return_sample += (0.53 / (j + 1.0)) * (b[i] - return_sample)
+			b[start + i] += return_sample * gain * (1.0 - float(i) / count)
 	return b
 
 
-static func _gen_torpedo() -> PackedFloat32Array:
+static func _gen_torpedo(take: int) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 27907 - 21 * take
+	var release: float = [0.043, 0.083, 0.027][take]
+	var length: float = [0.53, 0.41, 0.73][take]
 	var b := _buf(1.1)
-	var nlp := 0.0
-	var hlp := 0.0
-	var hs := 0.0
-	var a_n := _lp_coef(300.0)
-	var a_h := _lp_coef(1200.0)
-	var a_s := _lp_coef(5000.0)
-	var ph := 0.0
+	var low := 0.0
+	var mid := 0.0
+	var high := 0.0
+	var phase := 0.0
+	var flow := 0.0
+	var flutter := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
-		var w := randf_range(-1.0, 1.0)
-		nlp += a_n * (w - nlp)
-		hlp += a_h * (w - hlp)
-		hs += a_s * ((w - hlp) - hs)
-		ph += TAU * (55.0 + 25.0 * exp(-t * 10.0)) / RATE
-		var v := sin(ph) * exp(-t * 14.0)
-		v += nlp * exp(-t * 25.0) * 2.0
-		v += sin(TAU * 420.0 * t) * exp(-t * 18.0) * 0.25 + sin(TAU * 1130.0 * t) * exp(-t * 30.0) * 0.12
-		# Pneumatic hiss.
-		var hiss_env := 0.0
-		if t > 0.03:
-			hiss_env = minf((t - 0.03) / 0.05, 1.0) * exp(-maxf(t - 0.08, 0.0) * 3.5)
-		v += hs * hiss_env * 0.9
-		b[i] = v
+		var w := rng.randf_range(-1.0, 1.0)
+		low += 0.047 * (w - low)
+		mid += 0.20 * (w - mid)
+		high += 0.58 * (w - high)
+		phase += TAU * (49.0 + 8.0 * take + 28.0 * exp(-t * 24.0)) / RATE
+		var thunk := (sin(phase) * 0.69 + low * 2.7) * exp(-t * 14.0)
+		var u := maxf(t - release, 0.0) / length
+		if i % 128 == 0:
+			flutter = rng.randf_range(0.53, 1.31)
+		flow += 0.008 * (flutter - flow)
+		var gas := 2.35 * low + (mid - low) + (high - mid) * 0.68 * exp(-u * 4.3)
+		b[i] = thunk + gas * flow * (1.0 - exp(-u * 25.0)) * exp(-u * 2.98)
+	_contact(b, CONTACTS[(take + 1) % CONTACTS.size()], 0.91)
 	return b
 
 
@@ -1080,58 +1104,49 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 
 ## Visceral penetrating railgun slug impact: hull punch, metallic shred & spall.
 static func _gen_rail_pen() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 94705
 	var b := _buf(1.45)
-	var nlp := 0.0
-	var hlp := 0.0
-	var a_n := _lp_coef(320.0)
-	var a_h := _lp_coef(1800.0)
-	var ph := 0.0
-	var inv_r := 1.0 / RATE
-	const W0 := TAU * 148.0
-	const W1 := TAU * 368.0
-	const W2 := TAU * 742.0
-	const W3 := TAU * 1390.0
+	var low := 0.0
+	var high := 0.0
+	var body := 0.0
+	var phase := 0.0
 	for i in b.size():
-		var t := float(i) * inv_r
-		var w := randf_range(-1.0, 1.0)
-		nlp += a_n * (w - nlp)
-		hlp += a_h * (w - hlp)
-		ph += TAU * (34.0 + 48.0 * exp(-t * 16.0)) * inv_r
-		var v := sin(ph) * (1.0 - exp(-t * 450.0)) * exp(-t * 4.5) * 1.15
-		v += nlp * exp(-t * 8.5) * 2.4
-		v += (w - hlp) * exp(-t * 55.0) * 0.85
-		v += sin(W0 * t) * exp(-t * 3.2) * 0.26
-		v += sin(W1 * t) * exp(-t * 4.8) * 0.20
-		v += sin(W2 * t) * exp(-t * 7.5) * 0.14
-		v += sin(W3 * t) * exp(-t * 11.0) * 0.09
-		b[i] = tanh(v * 1.15)
+		var t := float(i) / RATE
+		var w := rng.randf_range(-1.0, 1.0)
+		low += 0.081 * (w - low)
+		high += 0.46 * (w - high)
+		body += 0.028 * (low - body)
+		phase += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / RATE
+		var thump := sin(phase) * (1.0 - exp(-t * 450.0)) + low * 1.83 + 3.4 * body
+		var rasp := (w - high) * exp(-t * 55.0) + (high - low) * exp(-t * 10.5)
+		b[i] = tanh(thump * exp(-t * 4.5) + rasp)
+	_contact(b, CONTACTS[2], 1.31)
+	_contact(b, STRAIN, 0.61)
 	return b
 
 
-## Armor non-penetration / ricochet: sharp metallic clang + glancing slug zing.
+## A scrape skates across the surface. Successive contacts excite shorter,
+## brighter vibrations, leaving a light metallic tail.
 static func _gen_rail_ricochet() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 64971
 	var b := _buf(0.95)
-	var ph_z := 0.0
-	var nlp := 0.0
-	var a_n := _lp_coef(900.0)
-	var inv_r := 1.0 / RATE
-	const W0 := TAU * 468.0
-	const W1 := TAU * 912.0
-	const W2 := TAU * 1485.0
-	const W3 := TAU * 2310.0
-	for i in b.size():
-		var t := float(i) * inv_r
-		var w := randf_range(-1.0, 1.0)
-		nlp += a_n * (w - nlp)
-		var v := (w - nlp) * exp(-t * 110.0) * 0.75
-		v += sin(W0 * t) * exp(-t * 5.5) * 0.34
-		v += sin(W1 * t) * exp(-t * 6.8) * 0.26
-		v += sin(W2 * t) * exp(-t * 8.5) * 0.18
-		v += sin(W3 * t) * exp(-t * 11.5) * 0.11
-		# Deflection zing sweeping downward.
-		ph_z += TAU * (900.0 + 2100.0 * exp(-t * 5.2)) * inv_r
-		v += sin(ph_z) * (1.0 - exp(-t * 180.0)) * exp(-t * 6.5) * 0.38
-		b[i] = v
+	_contact(b, CONTACTS[1], 1.12)
+	for j in 17:
+		var start := roundi(RATE * j * (0.004 + j * 0.00061))
+		var freq := rng.randf_range(430.0, 1520.0) + j * 57.0
+		var decay := rng.randf_range(11.0, 34.0) + j * 2.1
+		var gain := (1.12 if j == 0 else rng.randf_range(0.21, 0.62)) * exp(-j * 0.16)
+		var low := 0.0
+		for i in int(RATE * 6.0 / decay):
+			var t := float(i) / RATE
+			var w := rng.randf_range(-1.0, 1.0)
+			low += 0.24 * (w - low)
+			var angle := TAU * freq * (t + 0.00031 * (1.0 - exp(-t * 236.0)))
+			var scrape := (w - low) * exp(-t * 88.0)
+			var ring := sin(angle) + 0.65 * sin(angle * 1.74) + 0.43 * sin(angle * 2.19)
+			b[start + i] += (scrape + 0.17 * ring * exp(-t * decay)) * gain
 	return b
 
 

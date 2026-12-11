@@ -26,7 +26,8 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace",
-				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click"]:
+				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click",
+				"rail_pen", "rail_ricochet"] + mix.DISCHARGES + mix.LAUNCHES:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and not stream.stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
@@ -39,8 +40,14 @@ func _process(_dt: float) -> bool:
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
-		for i in mix.HITS.size():
-			_check(mix.stream(mix.HITS[i]).data != mix.stream(mix.HITS[i-1]).data, "Identical hull takes")
+		for takes: Array in [mix.HITS, mix.DISCHARGES, mix.LAUNCHES]:
+			for i in takes.size():
+				_check(mix.stream(takes[i]).data != mix.stream(takes[i-1]).data, "Identical takes for " + takes[0])
+			var last := -1
+			for i in 32:
+				var next: int = mix._alternate(last, takes.size())
+				_check(next >= 0 and next < takes.size() and next != last, "Repeated take for " + takes[0])
+				last = next
 		for takes: Array in [mix.INTAKES, mix.RETURNS]:
 			_check(takes[0].data != takes[1].data, "Repeated identical breaths")
 			for take: AudioStreamWAV in takes:
