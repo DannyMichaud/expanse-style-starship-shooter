@@ -7,7 +7,6 @@ static var _geom_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
 static var _finish := preload("res://scripts/hull_finish.gd").new()
 static var _glow_tex: Texture2D
-static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
 static var _epstein_plume_mat: ShaderMaterial
 static var _drive_flare_mat: ShaderMaterial
@@ -76,6 +75,8 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		_emit_loft(sf, part, fabricated and not part.collide)
 		if part.collide:
 			armor_faces[lay.part_section[pi]].append_array(PackedVector3Array(verts.slice(first)))
+		if part.mat == "windows":
+			_emit_sills(sf, part)
 		if part.mat == "engine" and part.hollow and part.round > 0:
 			_emit_liner(sf, part)
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
@@ -405,6 +406,8 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -
 		arrays[Mesh.ARRAY_NORMAL] = dst[1]
 		if dst[2] != null:
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
+		if bkey == "windows":
+			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
 
@@ -1497,18 +1500,36 @@ static func _foot(sections: Array, z: float, normal: Vector3, across: Vector3, t
 
 # --- Materials -------------------------------------------------------------
 
-## 1-D pane pattern for window strips: lit panes separated by dark mullions.
-static func window_texture() -> ImageTexture:
-	if _window_tex:
-		return _window_tex
-	var img := Image.create(32, 4, false, Image.FORMAT_RGB8)
-	for x in 32:
-		var lit := x >= 8 and x < 20
-		for y in 4:
-			img.set_pixel(x, y, Color.WHITE if lit else Color(0.02, 0.02, 0.02))
-	img.generate_mipmaps()
-	_window_tex = ImageTexture.create_from_image(img)
-	return _window_tex
+## Fold a sunshade and a lower lip over each gallery, in the same
+## section as the window. Recess the glass between the two returns.
+static func _emit_sills(surfaces: Dictionary, part: Dictionary) -> void:
+	var xf: Transform3D = part.xf
+	var size: Array = part.sections[0]
+	var height: float = size[2]
+	var length: float = part.sections[1][0] - size[0]
+	for side: float in [-1.0,1.0]:
+		var depth := minf(0.245, height * (0.29 if side > 0 else 0.18))
+		var centre := xf * Vector3(0, side * height * 0.467, 0)
+		_emit_box(surfaces, "dark", Transform3D(xf.basis,centre),
+			Vector3(size[1] + depth,height * 0.112,length),true)
+
+
+## Keep the pane lines in metres even across successive angled segments.
+## Transverse rows use X, longitudinal rows use Z. Exclude the narrow caps.
+static func _window_uv(vertices: PackedVector3Array, normals: PackedVector3Array) -> PackedVector2Array:
+	var uv := PackedVector2Array()
+	uv.resize(vertices.size())
+	for i in range(0, vertices.size(), 3):
+		var axis := 0 if absf(normals[i].z) > absf(normals[i].x) else 2
+		var a := vertices[i]
+		var b := vertices[i+1]
+		var c := vertices[i+2]
+		var span := maxf(a[axis], maxf(b[axis], c[axis])) - minf(a[axis], minf(b[axis], c[axis]))
+		var mid := 0.5 * (maxf(a.y, maxf(b.y,c.y)) + minf(a.y, minf(b.y,c.y)))
+		for j in range(i, i+3):
+			var v := 1.0 if vertices[j].y > mid else 0.0
+			uv[j] = Vector2(vertices[j][axis], -1.0 if span < 0.64 or absf(normals[i].y) > 0.65 else v)
+	return uv
 
 
 static func glow_texture() -> Texture2D:
@@ -1574,6 +1595,11 @@ static func material(livery: String, key: String) -> Material:
 			coating.set_shader_parameter(&"panel_depth", 0.035)
 			coating.set_shader_parameter(&"heat_treated", key == "engine")
 		return _mat_cache[ck]
+	if key == "windows":
+		var glass := ShaderMaterial.new()
+		glass.shader = preload("res://shaders/gallery.gdshader")
+		_mat_cache[ck] = glass
+		return glass
 	if key == "_alien":
 		var composite := ShaderMaterial.new()
 		composite.shader = preload("res://shaders/grown_shell.gdshader")
@@ -1601,18 +1627,6 @@ static func material(livery: String, key: String) -> Material:
 			m.emission_enabled = true
 			m.emission = Color(1.0, 0.8, 0.5)
 			m.emission_energy_multiplier = 4.0
-		"windows":
-			# Dashed strip: the texture varies along the hull (triplanar u = z on
-			# the flanks), so any strip reads as a row of separate panes.
-			m.albedo_color = Color(0.9, 0.8, 0.6)
-			m.albedo_texture = window_texture()
-			m.emission_enabled = true
-			m.emission = Color(1.0, 0.78, 0.48)
-			m.emission_texture = window_texture()
-			m.emission_energy_multiplier = 1.5
-			m.uv1_triplanar = true
-			m.uv1_scale = Vector3.ONE / 1.8
-			m.roughness = 0.3
 		"light_red", "light_green", "light_white":
 			var c := Color(1, 0.1, 0.05)
 			if key == "light_green":
