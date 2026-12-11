@@ -25,8 +25,10 @@ func _process(_dt: float) -> bool:
 			mix._setup_buses()
 		mix.stop_all()
 		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop",
-				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace"]:
+				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace",
+				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
+			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and not stream.stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
 			var peak := 0
 			for i in range(0, bytes.size(), 2):
@@ -50,6 +52,7 @@ func _process(_dt: float) -> bool:
 				_check(peak >= 25000 and peak < 28000, "Breath is silent or clipped")
 				_check(absi(bytes.decode_s16(0)) < 8 and absi(bytes.decode_s16(bytes.size()-2)) < 8, "Breath has a hard edge")
 		_check(mix.stream("boot").data != mix.stream("boot_r").data, "Repeated identical footfalls")
+		_check(mix.stream("brace_ratchet").data != mix.stream("brace_ratchet_b").data, "Repeated identical strokes")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
@@ -128,7 +131,18 @@ func _process(_dt: float) -> bool:
 		_check(mix._loop_target.heartbeat_loop > 0.7, "Pilot pulse failed to return")
 		mix.set_heartbeat(0.0)
 		mix.play("joint_tear")
-	if frames == 210:
+	if frames == 154 or frames == 168:
+		mix.play("brace_ratchet")
+		var stroke := "brace_ratchet" if frames == 154 else "brace_ratchet_b"
+		_check(mix._pool[mix._rr - 1].stream == mix.stream(stroke), "Incorrect ratchet stroke")
+		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Ratchet bypassed compartment acoustics")
+	if frames == 181:
+		mix.play("seal_roller")
+		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Roller bypassed compartment acoustics")
+	if frames == 212:
+		mix.play("slate_click")
+		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Slate bypassed compartment acoustics")
+	if frames == 218:
 		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()

@@ -9,4 +9,15 @@ These edits use the public high-quality Freesound previews. Each author released
 | brace.wav | [R09-01-Metal Door Slam.wav by craigsmith](https://freesound.org/people/craigsmith/sounds/483191/) | 1.023 | 0.70 | 78 / 3900 | 0.98 |
 | strain.wav | [Metallic Groan by hinchinbrook](https://freesound.org/people/hinchinbrook/sounds/496836/) | 5.480 | 0.76 | 99 / 3100 | 1.08 |
 
-Each edit fades in over 1 ms (75 ms for the groan), decays over its last 55% and peaks near −1.5 dBFS. Keep the Godot import at uncompressed 16-bit mono PCM at 22,050 Hz. The mixer reads these samples directly at startup to build the cached sounds.
+## Crew tools
+
+Two strokes alternate on successive pulls. A short rolling pass and a separate contact from the same recording accompany the seal tool and the slate.
+
+| File | Recording | Start (s) | Speed | High / low pass (Hz) | Output (s) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ratchet_a.wav | [Ratchet Wrench Slow Multiple by Rudmer_Rotteveel](https://freesound.org/people/Rudmer_Rotteveel/sounds/591528/) | 0.891 | 0.87 | 130 / 6800 | 0.40 |
+| ratchet_b.wav | [Ratchet Wrench Slow Multiple by Rudmer_Rotteveel](https://freesound.org/people/Rudmer_Rotteveel/sounds/591528/) | 1.744 | 0.73 | 130 / 6800 | 0.40 |
+| roller.wav | [Small wooden cart by Sonicquinn](https://freesound.org/people/Sonicquinn/sounds/518790/) | 0.126 | 1.88 | 180 / 4800 | 0.95 |
+| slate.wav | [Small wooden cart by Sonicquinn](https://freesound.org/people/Sonicquinn/sounds/518790/) | 2.541 | 1.15 | 180 / 4100 | 0.092 |
+
+Each edit fades in over 1 ms (75 ms for the groan) and peaks near −1.5 dBFS. Hull contacts decay over the last 55% of the clip and crew tools over the last 9%. Keep the Godot import at uncompressed 16-bit mono PCM at 22,050 Hz. The mixer reads the hull samples directly at startup to build the cached sounds.

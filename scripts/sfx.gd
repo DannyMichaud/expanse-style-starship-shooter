@@ -24,6 +24,7 @@ const PEAK := 0.84  # -1.5 dBFS
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
 	"tester_clip": -10.0, "tester_draw": -16.0, "tester_seat": -10.5,
+	"brace_ratchet": -14.5, "seal_roller": -16.0, "slate_click": -19.0,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
@@ -55,6 +56,7 @@ const LOOP_FADE := {
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := [
 	"tester_clip", "tester_draw", "tester_seat",
+	"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click",
 	"frame_shock", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
@@ -94,6 +96,7 @@ var _distance_filters: Array[AudioEffectLowPassFilter] = []
 var _variation := RandomNumberGenerator.new()
 var _rr := 0
 var _hit_take := 0
+var _ratchet_return := false
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
 var _loop_gain: Dictionary = {}       # name -> current linear gain
@@ -277,6 +280,10 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	if kind == "hull_hit":
 		take = HITS[_hit_take]
 		_hit_take = (_hit_take + 1) % HITS.size()
+	elif kind == "brace_ratchet":
+		if _ratchet_return:
+			take = "brace_ratchet_b"
+		_ratchet_return = not _ratchet_return
 	var st := _ensure_stream(take)
 	if st == null:
 		push_warning("Sfx: unknown sound '%s'" % kind)
@@ -453,6 +460,10 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
 		"boot", "boot_r": st = _to_stream(_gen_boot(kind == "boot_r"))
 		"tester_clip", "tester_draw", "tester_seat": st = _to_stream(_gen_tester(kind))
+		"brace_ratchet": st = preload("res://assets/hull/ratchet_a.wav")
+		"brace_ratchet_b": st = preload("res://assets/hull/ratchet_b.wav")
+		"seal_roller": st = preload("res://assets/hull/roller.wav")
+		"slate_click": st = preload("res://assets/hull/slate.wav")
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
