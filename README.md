@@ -8,7 +8,7 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 ./run.sh            # or: godot --path .
 ```
 
-`run.sh` imports the project once on a fresh checkout so the `class_name` scripts are registered. Set `GODOT=/path/to/godot` if the binary is not on `PATH`.
+`run.sh` imports the project on a fresh checkout or when an existing checkout is missing the Earth textures in Godot's cache. Set `GODOT=/path/to/godot` if the binary is not on `PATH`.
 
 ## What's simulated
 

@@ -1,9 +1,18 @@
 #!/usr/bin/env sh
-# Launch the game. On a fresh checkout Godot must scan the project once so
-# the global script classes (class_name) are registered before running.
+# A checkout from before the Earth maps can have registered script
+# classes but no imported textures for SpaceSky's preloads.
 cd "$(dirname "$0")" || exit 1
 GODOT="${GODOT:-godot}"
-if [ ! -f .godot/global_script_class_cache.cfg ]; then
-	"$GODOT" --headless --path . --import >/dev/null 2>&1
+needs_import() {
+	[ -f .godot/global_script_class_cache.cfg ] || return 0
+	for image in assets/earth/*.jpg; do
+		# Godot appends the source path hash to the imported file name.
+		set -- .godot/imported/"${image##*/}"-*.ctex
+		[ -f "$1" ] || return 0
+	done
+	return 1
+}
+if needs_import; then
+	"$GODOT" --headless --path . --import >/dev/null || exit 1
 fi
 exec "$GODOT" --path . "$@"
