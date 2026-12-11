@@ -37,12 +37,16 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	rng.seed = hash(def.id)
 	var reserved := _fixture_clearance(def)
 	var strokes := []
+	var fittings := []
+	for si in sec_surf.size():
+		fittings.append({})
 	for pi in def.parts.size():
 		var part: Dictionary = def.parts[pi]
 		if part.has("stencil"):
 			strokes.append(part)
 			continue
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
+		var hardware: Dictionary = fittings[lay.part_section[pi]]
 		var verts: Array = _surf(sf, part.mat)[0]
 		var first := verts.size()
 		_emit_loft(sf, part)
@@ -51,10 +55,18 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.mat == "engine" and part.hollow and part.round > 0:
 			_emit_liner(sf, part)
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
-			_emit_fittings(sf, part, def.length, reserved)
+			_emit_fittings(hardware, part, def.length, reserved)
 		if part.greeble > 0:
-			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, reserved)
+			_emit_greebles(hardware, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, reserved)
 	_paint_letters(sec_surf, strokes, def.length)
+	# Keep the finish flag with the section through fracturing. Final
+	# batching folds the covers back into the same coloured hull surface.
+	for si in fittings.size():
+		for key: String in fittings[si]:
+			var src: Array = fittings[si][key]
+			var dst := _surf(sec_surf[si], "cover_" + key if key in ["hull","hull2","hull3","accent"] else key)
+			dst[0].append_array(src[0])
+			dst[1].append_array(src[1])
 	for l in def.lights:
 		var s: float = l.size * 0.72
 		_emit_box(sec_surf[_item_section(lay, l, "pos")], "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
@@ -273,6 +285,9 @@ static func clear_render_cache() -> void:
 ## hull draw calls & render objects across 100 ships).
 static func _merge_bucket(livery: String, key: String) -> Array:
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
+	if key.begins_with("cover_"):
+		var painted := _merge_bucket(livery, key.trim_prefix("cover_"))
+		return [painted[0], Color(painted[1], 0.0)]
 	match key:
 		"hull":
 			return ["_hull_panel", info.hull]
@@ -876,6 +891,31 @@ static func _panel_band(sf: Array, xf: Transform3D, a: PackedVector3Array, b: Pa
 		_tri(sf, xf, a[j], b[i], b[j], out)
 
 
+## A flush receiver, two feet and the raised bail of a handhold. In front
+## of it a painted triangular service mark and three inventory bars.
+## The grip and lettering stay within the parent lid's mounting footprint.
+static func _lid_detail(sf: Dictionary, xf: Transform3D, w: float, l: float) -> void:
+	var u := minf(0.34, minf(w, l) * 0.145)
+	if u < 0.061:
+		return
+	var grip := xf.translated_local(Vector3(0.0, 0.0, 0.23 * l))
+	_emit_box(sf, "dark", grip, Vector3(2.41,0.073,0.83) * u)
+	for side: float in [-1.0,1.0]:
+		var at := grip.translated_local(Vector3(0.86 * side,0.19,0) * u)
+		_emit_box(sf,"metal",at,Vector3(0.36,0.38,0.56) * u)
+	var rail := grip.translated_local(Vector3.UP * (0.371 * u))
+	_emit_box(sf,"hull3",rail,Vector3(2.07,0.15,0.23) * u)
+	var tag := xf.translated_local(Vector3(-0.24 * w,0.035 * u,-0.29 * l))
+	var paint := _surf(sf, "stripe")
+	_tri(paint, tag, Vector3(-0.42,0,0.32) * u, Vector3(0.42,0,0.32) * u, Vector3(0,0,-0.43) * u, Vector3.UP)
+	for j in 3:
+		var x := Vector3.RIGHT * (1.45 - 0.29 * j) * u
+		var z := Vector3.BACK * (0.115 * u)
+		var a := Vector3(0.61,0,-0.3+j*0.23) * u
+		_tri(paint,tag,a,a+x,a+z,Vector3.UP)
+		_tri(paint,tag,a+z,a+x,a+x+z,Vector3.UP)
+
+
 ## Unequal overlapping armor scales with a dark undercut and a rolled edge.
 static func _emit_armor_plates(surfaces: Dictionary, xf: Transform3D, mat: String, w: float, l: float, h: float) -> void:
 	var shell := _surf(surfaces, mat)
@@ -891,6 +931,8 @@ static func _emit_armor_plates(surfaces: Dictionary, xf: Transform3D, mat: Strin
 		_panel_band(shell, xf, shoulder, rim)
 		for i in range(1, 7):
 			_tri(shell, xf, rim[0], rim[i], rim[i + 1], Vector3.UP)
+		if aft == 0:
+			_lid_detail(surfaces, xf.translated_local(Vector3(0,lift,z)), w - h * 0.8, span - h)
 
 
 ## A raised armored surround with a real recessed well, bolted cover or
@@ -1010,6 +1052,8 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 		_panel_band(skin, base, shoulder, lid)
 		for j in range(1, 7):
 			_tri(skin, base, lid[0], lid[j], lid[j + 1], Vector3.UP)
+		if i % 3 == 0:
+			_lid_detail(surfaces, base.translated_local(Vector3.UP*h), w*0.86, l*0.88)
 
 
 static func _foot(sections: Array, z: float, normal: Vector3, across: Vector3, t: float) -> Vector3:
@@ -1090,11 +1134,12 @@ static func material(livery: String, key: String) -> Material:
 		_mat_cache[ck] = _finish.material(base, rough, metal, vc, span)
 		var coating := _mat_cache[ck] as ShaderMaterial
 		if key == "_interior":
-			coating.set_shader_parameter(&"panel_depth", 0.29)
+			coating.set_shader_parameter(&"panel_depth", 0.12)
 		elif key == "_paint":
 			coating.set_shader_parameter(&"panel_depth", 0.56)
-		elif key == "engine":
-			coating.set_shader_parameter(&"heat_treated", true)
+		elif key in ["engine", "metal"]:
+			coating.set_shader_parameter(&"panel_depth", 0.035)
+			coating.set_shader_parameter(&"heat_treated", key == "engine")
 		return _mat_cache[ck]
 	if key == "_alien":
 		var composite := ShaderMaterial.new()

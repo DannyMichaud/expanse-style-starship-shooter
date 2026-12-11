@@ -48,17 +48,21 @@ void fragment() {
 	float marks = texture(abrasion, side * 0.27 + p * 0.056).r;
 	float scoring = texture(abrasion, side.yx * vec2(-0.12, 0.78)).r;
 	float scratch = max(marks, scoring * 0.7);
-	panel = mix(vec3(0.91, 0.63, 0.0), panel, panel_depth);
-	bump *= panel_depth;
+	// A separate fitting interrupts the underlying armour seams. Store
+	// that flag in vertex alpha to avoid adding a draw call per hull.
+	float plating = panel_depth * (vertex_paint ? COLOR.a : 1.0);
+	panel = mix(vec3(0.91, 0.63, 0.0), panel, plating);
+	bump *= plating;
 	// Keep the 3D armour plates legible from a distance. Fade the very
 	// narrow panel lips as their footprint drops below a pixel.
 	float pixel = max(length(dFdx(uv)), length(dFdy(uv))) * 1024.0;
 	float detail = 1.0 - smoothstep(1.2, 9.0, pixel);
-	float relief_scale = 1.0 - smoothstep(4.0, 24.0, pixel);
+	float relief_scale = 1.0 - smoothstep(4.0, 16.0, pixel);
 	panel = mix(vec3(0.85, 0.6, 0.0), panel, relief_scale);
 	bump *= relief_scale;
 	float edge = clamp(length(bump) * 1.12, 0.0, 1.0);
 	vec2 mill = side * vec2(0.134, 0.092) + vec2(0.27, 0.64);
+	mill += (1.0 - plating) * (vec2(0.17, 0.28) + 0.28 * mill);
 	vec3 sheet = texture(coating, mill).rgb;
 	// Resolve corrosion at arm's length. At fleet scale only long, uneven
 	// runs of paint and residue remain visible.
@@ -67,7 +71,7 @@ void fragment() {
 	vec2 tooth = texture(rolled, mill).xy * 2.0 - 1.0;
 	float chips = smoothstep(0.20, 0.52, sheet.r + 0.055 * (dust - 0.5));
 	float wear = smoothstep(0.61, 0.86, pits + 0.44 * (dust - 0.5));
-	float bare = clamp(chips * 0.84 + (panel.b + edge * wear * 0.19 + scratch * 0.34) * detail, 0.0, 1.0);
+	float bare = clamp(chips * (0.28 + 0.48 * detail) + (panel.b + edge * wear * 0.19 + scratch * 0.34) * detail, 0.0, 1.0);
 	vec3 steel = OUTPUT_IS_SRGB ? vec3(0.59, 0.62, 0.65) : vec3(0.30, 0.34, 0.38);
 	float age = 0.52 * dust + 0.39 * polish + 0.09 * pits;
 	float stain = smoothstep(0.56, 0.84, age + 0.19 * edge);
@@ -80,6 +84,9 @@ void fragment() {
 	float value = 1.0 + mix(1.1, 3.6, relief_scale) * (sheet.g - 0.244);
 	value += clamp(3.1 * (wash.g - 0.244), -0.19, 0.22) + 0.55 * (age - 0.5);
 	value = clamp(value, 0.43, 1.6);
+	// Stencil paint still wears through to darker primer.
+	float chalk = smoothstep(0.38, 0.68, min(paint.r, min(paint.g, paint.b)));
+	paint *= 1.0 - chalk * 0.5 * smoothstep(0.56, 0.74, pits + 0.18 * (polish - 0.5));
 	ALBEDO = mix(paint * panel.r * value, steel, bare);
 	ROUGHNESS = clamp(finish.x * (0.44 + panel.g * 0.54) + 0.96 * sheen + 0.18 * (0.5 - polish) - 0.16 * bare + 0.12 * stain, 0.22, 0.92);
 	METALLIC = mix(finish.y, 0.83, bare);
