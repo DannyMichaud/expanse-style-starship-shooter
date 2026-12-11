@@ -280,7 +280,9 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	names.shuffle()
 	var i := 0
 	for cd in def.crew:
+		# Keep the ship manifest index stable across losses and network updates.
 		var c := CrewMember.new(names[i % names.size()], cd.role, _spread_crew_pos(cd.pos, i), faction)
+		c.slot = i
 		crew.append(c)
 		if stations.has(cd.role) and stations[cd.role] == null:
 			stations[cd.role] = c

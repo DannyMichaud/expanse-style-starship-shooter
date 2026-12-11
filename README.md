@@ -35,6 +35,10 @@ In the ship selection menu, drag to orbit, scroll to zoom and double-click to re
 
 The cutaway uses the same hull, machinery and crew station locations as combat. Decks are stacked along the thrust axis. In battle, **Tab** shows crew movement, section pressure and the breach each repair team is heading toward.
 
+Press **F6** in combat to follow a crew member on the current ship. Use **← / →** to change people, the wheel to zoom and the mouse to orbit. **F6** returns to the exterior. The battle continues while you watch. In multiplayer the crew camera follows your own ship.
+
+The cutaway brings the occupied aisle forward to the open face so people remain visible. Station crews work from crash couches. Unrestrained crew use lift shafts and connecting sections to reach damaged systems. A large opening in a pressurized deck can sweep people nearby into space. Suits retain their oxygen and damage state as they drift. The camera can follow them for up to two minutes.
+
 ## Controls
 
 | Key | Action |
@@ -50,6 +54,7 @@ The cutaway uses the same hull, machinery and crew station locations as combat. 
 | T / Y / MMB | Cycle target / nearest enemy / target under crosshair |
 | V | PDC mode |
 | J | Juice |
+| F6 / ← / → | Crew camera / previous crew member / next crew member |
 | Tab / M / C | X-ray / tactical map / free look |
 | P | Fleet autopilot |
 | F1 / Esc / F11 | Help / pause / fullscreen |

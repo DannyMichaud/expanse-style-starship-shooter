@@ -252,6 +252,7 @@ func _setup_input() -> void:
 	_key("observer_cam", KEY_O)
 	_key("fullscreen", KEY_F11)
 	_key("mp_squadrons", KEY_F4)
+	_key("crew_view", KEY_F6)
 
 
 func _key(action: String, keycode: Key) -> void:

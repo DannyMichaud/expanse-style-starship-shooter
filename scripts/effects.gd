@@ -84,6 +84,7 @@ var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
 var _scar_prune_t := 0.0
 var _sparks: GpuPool
 var _wakes: GpuPool
+var adrift: Dictionary = {}  # CrewMember -> CrewDrift
 var fragments: Array[ShipFragment] = []   # torn-off pieces still in the field (hittable)
 var fragments_ver := 0                      # bumped whenever `fragments` changes
 const WRECK_CELL := 1000.0                  # coarse grid torpedoes look wreckage up in
@@ -219,7 +220,17 @@ func _process(dt: float) -> void:
 		RenderLod.update(battle, dt)
 
 
+func eject_crew(c: CrewMember, faction: String, launch: Dictionary) -> void:
+	var body := CrewDrift.new(c, faction, launch)
+	add_child(body)
+	body.reset_physics_interpolation()
+	adrift[c] = body
+
+
 func clear_all() -> void:
+	for body: CrewDrift in adrift.values():
+		body.queue_free()
+	adrift.clear()
 	for it in _items:
 		var n: Node = it[0] if (it is Array and not it.is_empty()) else null
 		if n != null and is_instance_valid(n):
@@ -266,6 +277,7 @@ func clear_all() -> void:
 
 func _exit_tree() -> void:
 	RenderLod.cleanup()
+	adrift.clear()
 	_items.clear()
 	_debris_pools.clear()
 	_debris_meshes.clear()
@@ -1556,6 +1568,13 @@ func step(dt: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	var draw := cam != null
 	var cp := cam.global_position if draw else Vector3.ZERO
+	if not adrift.is_empty():
+		for c: CrewMember in adrift.keys():
+			var body: CrewDrift = adrift[c]
+			body.step(dt, cp)
+			if body.age >= 120.0:
+				body.queue_free()
+				adrift.erase(c)
 	_step_debris(dt)
 	_step_vents(dt, cp, draw)
 	_step_tear_fx(dt, cp, draw)

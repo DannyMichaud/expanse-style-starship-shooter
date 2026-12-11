@@ -23,8 +23,9 @@ func _process(_delta: float) -> bool:
 		return false
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
-	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) and not _failed:
-		print("Hull, cutaway, damage and separation checks passed.")
+	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
+			and _check_crew(current_scene) and not _failed:
+		print("Hull, cutaway, damage, joint and crew checks passed.")
 		quit(0)
 	else:
 		quit(1)
@@ -186,4 +187,86 @@ func _check_failures(battle: Node) -> bool:
 	weak._update_breach(0.11)
 	_check(seam.hp == 0.0 and weak.structure.broken_up(), "Blast did not finish a weakened joint")
 	_check(battle.effects.fragments.size() == before + 2, "Wrong number of ruptured joints")
+	return not _failed
+
+
+func _check_crew(battle: Node) -> bool:
+	var s = _fresh_ship(battle, "corvette")
+	var cs = s.crew_sys
+	var tech = s.crew.back()
+	tech.dest_pos = Vector3(1.3, 0.8, -13)
+	tech.buckled = false
+	cs._route(tech)
+	_check(tech.route.size() >= 4, "Cross-deck trip skipped the lift")
+	for i in 150:
+		cs._step_movement(tech, 0.1, 0.0)
+	_check(tech.pos.is_equal_approx(tech.dest_pos), "Crew got stranded in transit")
+	var c = s.crew[0]
+	var helper = s.crew[1]
+	var sealed = s.crew[2]
+	var far = s.crew[3]
+	var site := Vector3(5.2, 0, 7.9)
+	for person in [c, helper, sealed]:
+		person.pos = site - Vector3.RIGHT
+		person.section_idx = s.structure.section_at(person.pos)
+	c.dest_pos = site
+	c.buckled = false
+	c.task = "transit"
+	var old: Vector3 = c.pos
+	cs._step_movement(c, 0.05, 0.0)
+	_check(c.pos.x > old.x and c.section_idx == s.structure.section_at(site), "Crew failed to move toward repair")
+	sealed.buckled = false
+	sealed.pos.z += 3.0
+	far.buckled = false
+	far.pos = Vector3(-4, 0, 7.9)
+	var count: int = battle.effects.adrift.size()
+	cs.on_penetration(site, 300.0)
+	_check(s.crew.has(c) and battle.effects.adrift.size() == count, "Small puncture expelled crew")
+	cs.section_pressure[c.section_idx] = 0.0
+	cs.blast_opening(site, 5.0, 380.0, false)
+	_check(s.crew.has(c), "An evacuated compartment expelled crew")
+	cs.section_pressure[c.section_idx] = 1.0
+	s.velocity = Vector3(100, -500, 0)
+	s.ang_vel = Vector3(0, 0, 0.1)
+	s.take_blast(site, 1.9, 225.0, null)
+	_check(battle.effects.adrift.size() == count + 1 and battle.effects.adrift.has(c), "Expected one crew member overboard")
+	_check(s.crew.has(helper) and s.crew.has(sealed) and s.crew.has(far), "Belt, deck or distance failed to protect crew")
+	_check(s.stations.captain == null and not s.crew.has(c), "Ejected crew still assigned")
+	if _failed:
+		return false
+	var drift = battle.effects.adrift[c]
+	_check(drift.velocity.x > s.velocity.x and drift.velocity.y > s.velocity.y, "Lost pressure impulse or parent rotation")
+	drift.step(1.0, Vector3.ZERO)
+	var prior: Transform3D = drift.transform
+	drift.step(0.5, Vector3.ZERO)
+	_check((drift.position - prior.origin).distance_to(drift.velocity * 0.5) < 0.01, "Drift is not inertial")
+	_check(drift.basis != prior.basis and drift.basis.is_conformal(), "Suit did not tumble rigidly")
+
+	# Open an actual structural seam rather than an explosive hole.
+	var torn = _fresh_ship(battle, "corvette")
+	var free = torn.crew.back()
+	free.buckled = false
+	free.pos = Vector3(0, 0, 4.5)
+	free.section_idx = torn.structure.section_at(free.pos)
+	var joint = torn.structure.joints[1]
+	torn.structure.damage(joint, joint.hp, [])
+	torn.structure.flush()
+	_check(battle.effects.adrift.has(free), "Torn pressure deck did not expel unrestrained crew")
+
+	# A moving articulated rig keeps finite, independent transforms. The
+	# couch disappears as its occupant leaves the station.
+	var rig = load("res://scripts/crew_rig.gd").new("engineer", 2, "MCRN")
+	var seated: int = rig.multimesh.visible_instance_count
+	rig.aboard(Vector3.ZERO, Vector3.UP, "transit", false, 0.8, 1.0, 0.1, false)
+	var first: float = rig._phase
+	var elbow: Transform3D = rig.multimesh.get_instance_transform(36)
+	rig.aboard(Vector3.UP * 0.32, Vector3.UP, "transit", false, 0.8, 1.1, 0.1, false)
+	_check(rig.multimesh.visible_instance_count < seated, "Crew carried the couch on a repair")
+	_check(rig._phase > first and rig.position.y > 0, "Gait did not advance with transit")
+	# The dummy headless renderer always returns identity transforms.
+	if DisplayServer.get_name() != "headless":
+		_check(elbow != rig.multimesh.get_instance_transform(36), "No articulation during transit")
+	for i in rig.multimesh.visible_instance_count:
+		_check(rig.multimesh.get_instance_transform(i).is_finite(), "Non-finite suit geometry")
+	rig.free()
 	return not _failed

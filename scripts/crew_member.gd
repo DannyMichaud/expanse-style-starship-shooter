@@ -19,11 +19,14 @@ const HYPOXIA_UNCONSCIOUS := 0.25
 const BLEED_THRESHOLD := 0.05
 
 var name: String
+var slot := -1                   # stable manifest index, including after a section tears away
 var base_role: String
 var role: String                # station currently manned ("" = none / damage control)
 var pos: Vector3                # ship-local current physical position
 var home_pos: Vector3           # ship-local home station / crash couch
 var dest_pos: Vector3           # ship-local movement target
+var route: Array[Vector3] = []
+var route_goal := Vector3.INF
 var hp := 100.0
 var g_stress := 0.0
 var unconscious := false
@@ -162,6 +165,10 @@ static func station_label_for(r: String) -> String:
 			return "Engineering"
 		_:
 			return "Standby"
+
+
+func waypoint() -> Vector3:
+	return route[0] if not route.is_empty() and route_goal == dest_pos else dest_pos
 
 
 func dead() -> bool:

@@ -546,6 +546,7 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 	var report: Array = []
 	var shield := 1.0 if internal else clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
 	if ship.crew_sys != null:
+		ship.crew_sys.blast_opening(local_p, radius, dmg * shield, internal)
 		ship.crew_sys.on_penetration(local_p, dmg * shield, true)
 	for m in ship.modules:
 		var d := Ship.aabb_distance(m.aabb, local_p)

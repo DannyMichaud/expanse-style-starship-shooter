@@ -12,6 +12,8 @@ var _sun: DirectionalLight3D
 var _cutaway := false
 var _slice_job: HullFracture
 var _slice_mesh: MeshInstance3D
+var _suits: Array[CrewRig] = []
+var _crew_clock := 0.0
 var _inspect_zoom := 1.0
 var _pan := Vector2.ZERO
 var _inspect_button: Button
@@ -178,9 +180,18 @@ func _process(delta: float) -> void:
 		var geo := ShipBuilder.get_geometry(_cur_def)
 		ShipBuilder._set_surfaces(mesh, _cur_def.livery, ShipBuilder._merged(geo.sec_surf, _cur_def.livery, mask, _slice_job.result))
 		_slice_mesh.mesh = mesh
+		for i in _cur_def.crew.size():
+			var suit := CrewRig.new(_cur_def.crew[i].role, i, _cur_def.faction)
+			_slice_mesh.add_child(suit)
+			_suits.append(suit)
 		_slice_job = null
 		_backdrop_hud.queue_redraw()
 	if _cutaway:
+		_crew_clock += delta
+		for i in _suits.size():
+			var cd: Dictionary = _cur_def.crew[i]
+			var p: Vector3 = cd.pos
+			_suits[i].aboard(p, p, "station", true, 0.0, _crew_clock, delta, true)
 		var width := maxf(260.0, _right_panel.position.x - _left_panel.get_rect().end.x - 40.0)
 		var span := float(_cur_def.length) * 1.16 * size.y / width / _inspect_zoom
 		var target := Vector3(0, _pan.y, _pan.x)
@@ -264,6 +275,7 @@ func _build_preview() -> void:
 
 
 func _show_ship(def: Dictionary) -> void:
+	_suits.clear()
 	for c in _ship_root.get_children():
 		c.queue_free()
 	var ship := Node3D.new()

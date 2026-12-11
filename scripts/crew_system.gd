@@ -338,8 +338,105 @@ func on_crew_hit(c: CrewMember, amount: float, source: Ship, report: Array, is_s
 	_refresh_cache()
 
 
+## Locate an actual opening, avoiding internal caps where lofts meet.
+## Ordinary penetrations can vent air without opening a suit-sized gap.
+func blast_opening(p: Vector3, radius: float, dmg: float, internal: bool) -> void:
+	if dmg < 150.0 or radius < 0.65 or ship.net_remote or ship.crew.is_empty():
+		return
+	var si := ship.structure.section_at(p)
+	var pressure := section_pressure[si]
+	if pressure < 0.25 or not ship.structure.has_section(si):
+		return
+	var best := radius
+	var opening := Vector3.ZERO
+	var normal := Vector3.ZERO
+	var box: AABB = ship.structure.layout.sec_boxes[si]
+	var dirs: Array[Vector3] = [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN]
+	if not internal:
+		dirs = [(p - box.get_center()).normalized()]
+	for axis in dirs:
+		var hit := ship.armor_hit(p + axis * (ship.radius * 2.2), p - axis * radius)
+		if hit.is_empty() or ship.structure.section_at(hit.point) != si:
+			continue
+		var d := p.distance_to(hit.point)
+		if d < best:
+			best = d
+			opening = hit.point
+			normal = hit.normal
+	if normal == Vector3.ZERO:
+		return
+	var aperture := minf(0.33 * (radius - best), 0.085 * sqrt(dmg))
+	if aperture >= 0.55:
+		_expose(si, opening, normal, aperture, pressure)
+
+
+## A narrow breach only catches someone right beside it. A severed deck
+## exposes a wider area, but a pressure bulkhead still blocks the flow.
+func _expose(si: int, opening: Vector3, normal: Vector3, aperture: float, pressure: float) -> void:
+	if pressure < 0.25:
+		return
+	var reach := minf(aperture * 2.4, 7.0) * sqrt(pressure)
+	for c: CrewMember in ship.crew.duplicate():
+		if c.buckled or c.pinned or c.dead() or ship.structure.section_at(c.pos) != si:
+			continue
+		var offset: Vector3 = c.pos - opening
+		var depth := -offset.dot(normal)
+		var lateral := offset + normal * depth
+		if depth < -0.45 or depth > reach or lateral.length() > aperture + 0.4 * reach:
+			continue
+		# Side openings cannot pull people through the deck above or below.
+		var pitch := HullFracture.deck_pitch(ship.length)
+		if absf(normal.z) >= 0.5 and depth > pitch:
+			continue
+		if absf(normal.z) < 0.5 and floori(c.pos.z / pitch) != floori(opening.z / pitch):
+			continue
+		var mouth := opening + lateral.limit_length(aperture - 0.32) + normal * 0.45
+		var out := (normal * 0.7 + c.pos.direction_to(mouth) * 0.3).normalized()
+		var coast := ship.velocity + ship.ang_vel.cross(ship.global_basis * mouth)
+		var speed := (5.0 + 3.0 * minf(aperture, 4.0)) * sqrt(pressure) * (1.0 - 0.5 * maxf(0.0, depth) / reach)
+		var spin := Vector3(0.75, sin(float(c.slot + 1)), -0.61) + lateral.cross(normal).limit_length(1.0)
+		var launch := {"slot": c.slot, "start": ship.global_transform * c.pos,
+			"exit": ship.global_transform * mouth, "coast": coast,
+			"velocity": coast + ship.global_basis * out * speed, "rotation": ship.global_basis,
+			"spin": ship.ang_vel + ship.global_basis * spin}
+		leave_ship(c, launch)
+		if ship.net_id > 0 and ship.battle.net_sync != null:
+			ship.battle.net_sync.server_on_ejection(ship, launch)
+		ship._log("%s — %s swept overboard from %s" % [ship.ship_name, c.title(), section_name(si)], 3 if ship.is_player else 1)
+
+
+## Remove this person from station duty, triage and collision searches.
+## Their suit and medical state continue independently outside the hull.
+func leave_ship(c: CrewMember, launch: Dictionary) -> void:
+	_clear_crew_job(c)
+	for helper in _job_target.keys():
+		if _job_target[helper] is CrewMember and _job_target[helper] == c:
+			_clear_crew_job(helper)
+	for st in Ship.STATIONS:
+		if ship.stations[st] == c:
+			ship.stations[st] = null
+	ship.crew.erase(c)
+	c.role = ""
+	c.task = "adrift"
+	c.task_label = "Overboard"
+	c.buckled = false
+	c.in_vacuum = true
+	if not launch.is_empty():
+		ship.battle.effects.eject_crew(c, ship.faction, launch)
+	_refresh_cache()
+
+
 ## Called by Ship.break_away when sections tear off the ship. Returns crew lost per piece.
 func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> PackedInt32Array:
+	if not ship.net_remote:
+		var lay := ship.structure.layout
+		for j in torn:
+			for si: int in [j.a, j.b]:
+				if section_pressure[si] < 0.25:
+					continue
+				var frame := HullFracture.tear_frame(ship.def, lay, lay.joints[j.index], si)
+				if frame.hab:
+					_expose(si, frame.c, frame.n, minf(frame.hu, frame.hv), section_pressure[si])
 	var crew_lost := PackedInt32Array()
 	crew_lost.resize(group_count)
 	var kept_crew: Array[CrewMember] = []
@@ -347,6 +444,7 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 		var si := ship.structure.section_at(c.pos)
 		var gi := piece[si]
 		if gi < 0:
+			c.route_goal = Vector3.INF
 			c.section_idx = si
 			kept_crew.append(c)
 		else:
@@ -839,6 +937,51 @@ func _do_repair_module(helper: CrewMember, m: ShipModule, dt: float, tech_rep: f
 
 # --- Movement, Atmosphere & Station Helpers -----------------------------------
 
+## Deck changes go by the local lift shaft. To enter another section,
+## route through the intervening intact joint centres in order. Rebuild
+## only when assigned a different destination or after a separation.
+func _route(c: CrewMember) -> void:
+	c.route.clear()
+	c.route_goal = c.dest_pos
+	var from := ship.structure.section_at(c.pos)
+	var to := ship.structure.section_at(c.dest_pos)
+	var path: Array[Vector3] = []
+	if from != to:
+		var pending := [from]
+		var back := {from: null}
+		while not pending.is_empty() and not back.has(to):
+			var si: int = pending.pop_front()
+			for j in ship.structure.joints:
+				if j.hp <= 0.0 or (j.a != si and j.b != si):
+					continue
+				var next := j.b if j.a == si else j.a
+				if not back.has(next):
+					back[next] = j
+					pending.append(next)
+		while back.has(to) and to != from:
+			var j: ShipStructure.Joint = back[to]
+			path.push_front(ship.structure.layout.joints[j.index].center)
+			to = j.b if j.a == to else j.a
+	path.append(c.dest_pos)
+	var start := c.pos
+	var pitch := HullFracture.deck_pitch(ship.length)
+	for end in path:
+		if absf(start.z - end.z) > pitch:
+			var section := ship.structure.section_at(start.lerp(end, 0.5))
+			var bounds: AABB = ship.structure.layout.sec_boxes[section]
+			var shaft := Vector3.ZERO.clamp(bounds.position, bounds.end)
+			# Offset nacelles have their own local shaft.
+			for axis in 2:
+				if not is_zero_approx(shaft[axis]):
+					shaft[axis] = bounds.get_center()[axis]
+			shaft.z = start.z
+			c.route.append(shaft)
+			shaft.z = end.z
+			c.route.append(shaft)
+		c.route.append(end)
+		start = end
+
+
 func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 	if c.unconscious or c.hp <= CrewMember.INCAP_HP:
 		return
@@ -872,7 +1015,16 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 		g_mult = lerpf(0.50, 0.12, clampf((g - 1.2) / (CrewMember.PIN_G - 1.2), 0.0, 1.0))
 	var wound_mult := 0.7 if c.hp < 70.0 else 1.0
 	var spd := base_spd * g_mult * wound_mult * (1.0 - c.fatigue * 0.2)
-	c.pos = c.pos.move_toward(c.dest_pos, spd * dt)
+	if c.route_goal != c.dest_pos:
+		_route(c)
+	var distance := spd * dt
+	while not c.route.is_empty() and distance > 0.0:
+		var goal := c.route[0]
+		var leg := c.pos.distance_to(goal)
+		c.pos = c.pos.move_toward(goal, distance)
+		if leg <= distance:
+			c.route.pop_front()
+		distance -= leg
 	c.section_idx = ship.structure.section_at(c.pos)
 	if c.task == "brace" and c.pos.distance_squared_to(c.dest_pos) <= _arrive_dist_sq:
 		c.buckled = true

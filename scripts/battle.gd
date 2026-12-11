@@ -223,6 +223,10 @@ func _ready() -> void:
 	hud.name = "Hud"
 	layer.add_child(hud)
 	hud.setup(self)
+	if not Net.is_dedicated_server():
+		var crew_view := preload("res://scripts/crew_view.gd").new()
+		crew_view.name = "CrewView"
+		hud.add_child(crew_view)
 	crew_comms = CrewComms.new()
 	if ResourceLoader.exists("res://scripts/render_lod.gd"):
 		_render_lod = load("res://scripts/render_lod.gd")

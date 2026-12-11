@@ -345,6 +345,7 @@ func _ship_spawn_dict(s: Ship) -> Dictionary:
 		"rot": s.global_basis.get_rotation_quaternion(),
 		"alive": s.alive,
 		"attached": s.structure.attached,
+		"manifest": _manifest(s),
 		"derelict": s.derelict,
 	}
 
@@ -718,8 +719,31 @@ func server_on_torpedo_hit(t: Torpedo, target: Ship, report: Array, local_point:
 	})
 
 
+## Station changes and deck transit can put a person on a different side
+## of a tear than their original couch. Replicate the actual survivors.
+static func _manifest(s: Ship) -> Dictionary:
+	var roster := {}
+	for c in s.crew:
+		roster[c.slot] = c.pos
+	return roster
+
+
+static func _sync_manifest(s: Ship, roster: Dictionary) -> void:
+	for c: CrewMember in s.crew.duplicate():
+		if roster.has(c.slot):
+			c.pos = roster[c.slot]
+			c.section_idx = s.structure.section_at(c.pos)
+		else:
+			s.crew_sys.leave_ship(c, {})
+
+
+func server_on_ejection(s: Ship, launch: Dictionary) -> void:
+	Net.broadcast_battle_event("crew_overboard", {"nid": s.net_id, "launch": launch})
+
+
 func server_on_breakup(s: Ship, motion: Dictionary) -> void:
-	Net.broadcast_battle_event("breakup", {"nid": s.net_id, "attached": s.structure.attached, "motion": motion})
+	Net.broadcast_battle_event("breakup", {"nid": s.net_id, "attached": s.structure.attached,
+		"motion": motion, "manifest": _manifest(s)})
 
 
 func server_on_ship_destroyed(s: Ship, source: Ship, kind: String, origin: Vector3, reach: float) -> void:
@@ -844,6 +868,9 @@ func _begin_snap_chunk(chunk_idx: int, total_chunks: int) -> StreamPeerBuffer:
 	return buf
 
 
+const CREW_TASKS := ["station", "transit", "repair", "brace_joint", "seal", "triage", "patch_suit", "brace", "kia", "down"]
+
+
 func _send_all_peer_details() -> void:
 	for pid in Net.players:
 		if pid == 1 or bool(Net.players[pid].get("dedicated", false)):
@@ -916,6 +943,16 @@ func _send_all_peer_details() -> void:
 		else:
 			buf.put_u16(0)
 			buf.put_u8(0)
+		# Append the local crew's ship-space pose to the existing packet.
+		# Only the local ship needs per-frame crew animation data.
+		buf.put_u8(s.crew.size())
+		for c in s.crew:
+			buf.put_u8(c.slot)
+			buf.put_u8(maxi(0, CREW_TASKS.find(c.task)))
+			for v: Vector3 in [c.pos, c.waypoint()]:
+				buf.put_16(clampi(roundi(v.x * 64.0), -32768, 32767))
+				buf.put_16(clampi(roundi(v.y * 64.0), -32768, 32767))
+				buf.put_16(clampi(roundi(v.z * 64.0), -32768, 32767))
 		Net.send_peer_detail(pid, buf.data_array)
 
 
@@ -1538,6 +1575,18 @@ func on_peer_detail(pkt: PackedByteArray) -> void:
 			var tfr := float(buf.get_u8()) / 255.0
 			if tgt != null and i < tgt.modules.size():
 				tgt.modules[i].hp = tfr * tgt.modules[i].max_hp
+	if buf.get_available_bytes() > 0:
+		var count := buf.get_u8()
+		if buf.get_available_bytes() < count * 14 or count != s.crew.size():
+			return
+		for c in s.crew:
+			if buf.get_u8() != c.slot:
+				return
+			c.task = CREW_TASKS[mini(buf.get_u8(), CREW_TASKS.size() - 1)]
+			c.task_label = CrewMember.station_label_for(c.role) if c.task == "station" else c.task.capitalize()
+			c.pos = Vector3(buf.get_16() / 64.0, buf.get_16() / 64.0, buf.get_16() / 64.0)
+			c.dest_pos = Vector3(buf.get_16() / 64.0, buf.get_16() / 64.0, buf.get_16() / 64.0)
+			c.section_idx = s.structure.section_at(c.pos)
 
 
 func on_pdc_batch(pkt: PackedByteArray) -> void:
@@ -1684,9 +1733,18 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 				battle.controller.add_impact_jolt((tgt.position - hp).normalized(), 1.35)
 				battle.hud.damage_flash(0.95, (tgt.position - hp).normalized())
 				battle.hud.hit_report("TORPEDO IMPACT: %s" % rep, Color(1.0, 0.35, 0.3))
+		"crew_overboard":
+			var s: Ship = _ships_by_id.get(data.nid)
+			if s != null:
+				for c in s.crew:
+					if c.slot == data.launch.slot:
+						s.crew_sys.leave_ship(c, data.launch)
+						break
 		"breakup":
 			var s: Ship = _ships_by_id.get(data.nid)
 			if s != null:
+				if data.has("manifest"):
+					_sync_manifest(s, data.manifest)
 				s.structure.apply_remote_break(data.attached, data.motion)
 		"ship_destroyed":
 			var nid: int = int(data.get("nid", 0))
@@ -1772,6 +1830,8 @@ func _spawn_client_ship(sd: Dictionary) -> Ship:
 	s.battle_idx = battle.ships.size()
 	battle.ships.append(s)
 	_ships_by_id[nid] = s
+	if sd.has("manifest"):
+		_sync_manifest(s, sd.manifest)
 	s.structure.apply_remote_break(sd.get("attached", s.structure.attached), {})
 	if not s.alive:
 		s.power_down_wreck()

@@ -7,11 +7,13 @@ static func bay_width(length: float) -> float:
 	return clampf(length * 0.012, 1.92, 4.5)
 
 
-func _init(def: Dictionary, geo: Dictionary) -> void:
+func _init(def: Dictionary, geo: Dictionary, attached := -1) -> void:
 	super(def, geo.sec_surf, geo.struct, (1 << geo.struct.sections.size()) - 1)
 	var cell := bay_width(def.length)
 	for si in _sec_surf.size():
 		result.skin[si] = {}
+		if attached & (1 << si) == 0:
+			continue
 		for key: String in _sec_surf[si]:
 			_tasks.append(_slice.bind(si, key))
 		var bounds: AABB = _lay.sec_boxes[si]
