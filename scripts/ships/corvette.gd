@@ -18,10 +18,19 @@ static func build() -> Dictionary:
 	var sh := [_sec(-8.4, 11.8, 10.6), _sec(-7.2, 12.0, 11.6), _sec(2.6, 12.0, 11.6), _sec(3.6, 11.0, 10.6)]
 	var waist := [_sec(3.4, 10.4, 10.0), _sec(12.2, 10.4, 10.0)]
 	var skirt := [_sec(11.9, 11.0, 10.6), _sec(12.8, 12.6, 12.2), _sec(19.4, 12.6, 12.2), _sec(20.6, 10.4, 10.0)]
+	_section(d, "bow", "Flight Deck", "shoulders")
+	_section(d, "shoulders", "Crew Deck", "waist")
+	_section(d, "waist", "Engineering")
+	_section(d, "skirt", "Drive Skirt", "waist")
+	_in_section(d, "bow")
 	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 10})
+	_in_section(d, "shoulders")
 	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": ch})
+	_in_section(d, "waist")
 	_loft(d, waist, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 34})
+	_in_section(d, "skirt")
 	_loft(d, skirt, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 8})
+	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Prow: black decks framed by orange on the outer facets and nose rim
 	_band(d, fwd, -22.0, -21.2, "accent", 0.12, ch)

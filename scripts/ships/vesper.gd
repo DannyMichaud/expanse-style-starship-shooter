@@ -14,21 +14,26 @@ static func build() -> Dictionary:
 		_sec(14.0, 9.2, 9.2), _sec(24.0, 6.8, 6.8),
 	]
 	_section(d, "core", "Needle Core")
-	_in_section(d, "core")
-	_loft(d, needle, "hull", Transform3D.IDENTITY, {"round": 14, "greeble": 10})
+	_section(d, "fore", "Cockpit", "core")
+	_section(d, "aft", "Drive Mount", "core")
+	_loft(d, needle.slice(0, 3), "hull", Transform3D.IDENTITY, {"round": 14, "greeble": 4, "section": "fore"})
+	_loft(d, needle.slice(2, 4), "hull", Transform3D.IDENTITY, {"round": 14, "greeble": 4, "section": "core"})
+	_loft(d, needle.slice(3), "hull", Transform3D.IDENTITY, {"round": 14, "greeble": 2, "section": "aft"})
 	_collar(d, needle, -29.0, -19.0, 0.1, "stripe", 14)
 	_collar(d, needle, -19.4, -18.8, 0.16, "glow", 14)
 	_collar(d, needle, -4.0, -2.6, 0.15, "hull2", 14)
 	_collar(d, needle, 14.0, 15.2, 0.15, "hull2", 14)
 	_collar(d, needle, 14.4, 14.8, 0.22, "glow", 14)
-	_shell(d, needle, -16.0, 12.0, PI * 0.5, 0.42, 0.35, "hull3")
+	_shell(d, needle, -16.0, -4.0, PI * 0.5, 0.42, 0.35, "hull3")
+	_shell(d, needle, -4.0, 12.0, PI * 0.5, 0.42, 0.35, "hull3")
 	# 3 radial swept delta wings (120 degrees apart) with ceramic trim & torpedo pods
 	for k in 3:
 		var a := PI * 0.5 + k * TAU / 3.0
 		var rad := Vector3(cos(a), sin(a), 0.0)
 		_fin(d, rad * 4.4 + Vector3(0, 0, -2.0), rad + Vector3(0, 0, 0.42), 14.5, 24.0, 1.1, "hull")
 		_fin(d, rad * 4.8 + Vector3(0, 0, 1.0), rad + Vector3(0, 0, 0.5), 11.5, 16.0, 0.55, "hull3")
-		_seam(d, needle, -17.0, 20.0, a + PI / 3.0, 0.22, "glow")
+		for span in [[-17.0, -4.0], [-4.0, 14.0], [14.0, 20.0]]:
+			_seam(d, needle, span[0], span[1], a + PI / 3.0, 0.22, "glow")
 		# Wing-root torpedo launcher pod
 		var tp := rad * 6.8 + Vector3(0, 0, -6.0)
 		_bell(d, tp, [[-4.0, 1.3], [5.0, 1.5], [7.0, 1.1]], "hull2", Basis.IDENTITY, 10)

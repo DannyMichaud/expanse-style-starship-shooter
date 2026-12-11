@@ -392,7 +392,10 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			sph.radial_segments = 8; sph.rings = 4
 			var mi_ex := MeshInstance3D.new()
 			mi_ex.mesh = sph
-			mi_ex.material_override = ShipBuilder.additive_material(Color.ORANGE, 2.0)
+			var cloud := ShaderMaterial.new()
+			cloud.shader = Effects.EJECTA_SHADER
+			cloud.set_shader_parameter(&"turbulence", Effects.NOISE.noise_map())
+			mi_ex.material_override = cloud
 			root.add_child(mi_ex)
 			var vm := StandardMaterial3D.new()
 			vm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

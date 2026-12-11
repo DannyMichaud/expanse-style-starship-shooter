@@ -44,3 +44,24 @@ static func _set_scene(mat: ShaderMaterial, sun_dir: Vector3, earth_dir: Vector3
 	mat.set_shader_parameter("sun_dir", sun_dir.normalized())
 	mat.set_shader_parameter("earth_dir", earth_dir.normalized())
 	mat.set_shader_parameter("earth_ang_radius", earth_ang_radius)
+
+
+## Keep paint, shadow contrast and optical bloom consistent from the
+## inspection orbit to combat. Contact shading needs the Forward+ renderer.
+static func apply_lighting(env: Environment) -> void:
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.48
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 0.96
+	env.glow_enabled = true
+	env.glow_intensity = 0.82
+	env.glow_bloom = 0.015
+	env.glow_hdr_threshold = 1.25
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		env.ssao_enabled = true
+		env.ssao_radius = 1.8
+		env.ssao_intensity = 3.0
+		env.ssao_power = 1.55
+		env.ssao_light_affect = 0.55

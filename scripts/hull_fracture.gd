@@ -91,6 +91,11 @@ var _axis := {}       # section -> Vector2: x, y of its lift shaft / deck grid
 var _rng := RandomNumberGenerator.new()
 
 
+## A common thrust-deck datum for the viewer, schematic and exposed rooms.
+static func deck_pitch(length: float) -> float:
+	return clampf(length * 0.012 * 1.38, 2.9, 4.0)
+
+
 ## Sections in `mask` torn from one outside it (joint indices into lay.joints).
 static func torn_joints(lay: Dictionary, mask: int) -> PackedInt32Array:
 	var out := PackedInt32Array()
@@ -252,7 +257,7 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	cut["t"] = clampf(L * 0.012, 0.25, 1.0)
 	var cell := clampf(L / 15.0, 1.4, 4.0) / maxf(detail, 0.25)
 	cut["cell"] = cell
-	cut["pitch"] = clampf(cell * 1.35, 2.8, 4.4)
+	cut["pitch"] = deck_pitch(def.length)
 	var pos_ext: float = cut.hn + cut.amp + cut.margin * 2.0 + 2.0
 	cut["big"] = cut.d0 + cut.amp + pos_ext + 6.0
 	var nz := FastNoiseLite.new()
@@ -1159,32 +1164,49 @@ func _room_fittings(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: 
 	var floor_z := z1 - ts
 	var m: int = (g.mod as PackedInt32Array)[(k * int(g.ny) + j) * int(g.nx) + i]
 	var r := _h(i, j, kk, 61)
-	if _h(i, j, kk, 67) < 0.35:
-		_box(glow, Vector3(p.x, p.y, z0 + 0.06), Vector3(hc * 0.3, hc * 0.3, 0.04), L_EMERG if r < 0.6 else L_WORK, 32)
-	if m >= 0 and _def.modules[m].type == "cic":
-		# Consoles with their screens still lit.
-		if r < 0.6:
-			var cc := Vector3(p.x, p.y, floor_z - 0.55)
-			_box(thin, cc, Vector3(hc * 0.55, 0.35, 0.55), C_STEEL)
-			_box(glow, cc + Vector3(0, -0.36, -0.15), Vector3(hc * 0.45, 0.02, 0.3), L_SCREEN, 4)
-	elif m >= 0:
-		# Quarters: bunks against the floor plate, lockers.
-		if r < 0.55:
-			var ax := Vector3.RIGHT if _h(i, j, kk, 71) < 0.5 else Vector3.UP
-			var oth := Vector3(ax.y, ax.x, 0)
-			var bl := minf(2.0, hc * 1.8)
-			var bc := Vector3(p.x, p.y, floor_z - 0.22) + oth * (hc - 0.55)
-			_box(thin, bc, ax * bl * 0.5 + oth * 0.45 + Vector3(0, 0, 0.22), C_FRAME)
-			_box(thin, bc + Vector3(0, 0, -0.27), ax * (bl * 0.5 - 0.05) + oth * 0.4 + Vector3(0, 0, 0.06), C_COUCH)
-		elif r < 0.75:
-			_box(thin, Vector3(p.x + hc * 0.6, p.y, (z0 + floor_z) * 0.5 + 0.2), Vector3(0.3, hc * 0.5, (floor_z - z0) * 0.5 - 0.2), C_CRATES[1])
-	else:
-		# Stores and workshops.
-		if r < 0.4:
-			var sz := Vector3(0.4 + 0.6 * _h(i, j, kk, 73), 0.4 + 0.6 * _h(i, j, kk, 79), 0.35 + 0.5 * _h(i, j, kk, 83))
-			sz = sz.min(Vector3(hc * 0.9, hc * 0.9, (floor_z - z0) * 0.45))
-			var off := Vector3((_h(i, j, kk, 89) - 0.5) * hc, (_h(i, j, kk, 97) - 0.5) * hc, 0)
-			_box(thin, Vector3(p.x, p.y, floor_z - sz.z) + off, sz, C_CRATES[int(r * 10.0) % 4])
+	# Recessed work strip, with the fittings tied to the module under it.
+	var service := bool(m >= 0 and _def.modules[m].type == "cic")
+	var station := Vector3(p.x, p.y, floor_z)
+	var task_light := Color(0.22, 0.31, 0.38) if service else Color(0.36, 0.25, 0.14)
+	var height := floor_z - z0
+	var rack := Vector3(p.x - hc * 0.66, p.y, floor_z - height * 0.48)
+	if service or m >= 0 or r < 0.48:
+		var lamp := Vector3(p.x + hc * 0.74, p.y, z0 + 0.12)
+		_box(thin, lamp, Vector3(0.08, hc * 0.79, 0.08), C_FRAME)
+		_box(glow, lamp + Vector3(0.065, 0, 0.04), Vector3(0.03, hc * 0.7, 0.045), task_light)
+	if service:
+		# Ops rack with split displays, recessed controls and a foot rail.
+		_box(thin, rack, Vector3(hc * 0.26, hc * 0.82, height * 0.46), C_SHAFT)
+		for sy: float in [-1.0, 1.0]:
+			var screen := rack + Vector3(hc * 0.27, sy * hc * 0.39, -0.34)
+			_box(glow, screen, Vector3(0.015, hc * 0.35, 0.29), Color(0.06, 0.21, 0.31))
+			for row in 3:
+				_box(glow, screen + Vector3(0.025, 0, row * 0.075 - 0.15), Vector3(0.009, hc * (0.24 - row * 0.04), 0.012), Color(0.22, 0.41, 0.45), 2)
+		_box(thin, rack + Vector3(hc * 0.45, 0, 0.16), Vector3(hc * 0.24, hc * 0.82, 0.06), C_FRAME)
+		_box(thin, station + Vector3(0, 0, -0.12), Vector3(0.04, hc * 0.75, 0.04), C_HAZARD)
+	elif m >= 0 and _def.modules[m].id == "quarters":
+		# Stacked berths, padded liners and retaining straps.
+		for level in 2:
+			var bed := station + Vector3(-hc * 0.18, 0, -0.22 - level * 1.04)
+			var half_len := minf(1.0, hc * 0.91)
+			_box(thin, bed, Vector3(0.44, half_len, 0.075), C_FRAME)
+			_box(thin, bed + Vector3.FORWARD * 0.16, Vector3(0.41, half_len * 0.93, 0.09), C_COUCH)
+			for sg: float in [-1.0, 1.0]:
+				_box(thin, bed + Vector3(0.42, sg * half_len * 0.58, -0.15), Vector3(0.025, 0.046, 0.16), C_HAZARD)
+	elif m >= 0 or r < 0.24:
+		# Color-coded service cabinets, handholds and paired status lamps.
+		_box(thin, rack, Vector3(0.27, hc * 0.78, height * 0.47), C_SHAFT)
+		for row in 3:
+			var drawer := rack + Vector3(0.28, 0, height * (row - 1) * 0.29)
+			_box(thin, drawer, Vector3(0.055, hc * 0.72, height * 0.126), C_CRATES[(row + k) % 4])
+			_box(thin, drawer + Vector3.RIGHT * 0.085, Vector3(0.04, hc * 0.25, 0.035), C_FRAME)
+			_box(glow, drawer + Vector3(0.06, -hc * 0.55, -0.08), Vector3(0.02, 0.075, 0.025), L_SCREEN, 2)
+	elif r < 0.72:
+		var sz := Vector3(0.45, hc * 0.68, height * 0.27)
+		var crate := station - Vector3.BACK * sz.z
+		_box(thin, crate, sz, C_CRATES[int(r * 10.0) % 4])
+		for sg: float in [-1.0, 1.0]:
+			_box(thin, crate + Vector3(0.45, sg * sz.y * 0.7, 0), Vector3(0.04, 0.07, sz.z), C_FRAME)
 
 
 ## Unpressurised structure: ring frames and longerons inside the plating,
@@ -1236,7 +1258,7 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 
 ## Reactors, drives, magazines and keel guns the tears of section `si` cut
 ## through, and the crash couches near them.
-func _machinery(si: int) -> void:
+func _machinery(si: int, open_x := INF) -> void:
 	var tris: Array = []
 	var glow: Array = []
 	var near := func(b: AABB) -> bool:
@@ -1257,6 +1279,10 @@ func _machinery(si: int) -> void:
 			"reactor":
 				var r := rr * 0.8
 				_cyl(tris, c - Vector3(0, 0, hz * 0.85), c + Vector3(0, 0, hz * 0.85), r, 20, C_STEEL)
+				for i in 12:
+					var radial := Vector3(cos(i * TAU / 12), sin(i * TAU / 12), 0)
+					var p := c + radial * r * 1.15
+					_cyl(tris, p - Vector3.BACK * hz * 0.77, p + Vector3.BACK * hz * 0.77, r * 0.042, 6, C_FRAME)
 				for f: float in [-0.6, -0.2, 0.2, 0.6]:
 					var zc := c.z + f * hz
 					_cyl(tris, Vector3(c.x, c.y, zc - sz.z * 0.04), Vector3(c.x, c.y, zc + sz.z * 0.04), r * 1.12, 20, C_COPPER)
@@ -1292,8 +1318,10 @@ func _machinery(si: int) -> void:
 								_cyl(tris, Vector3(x, y, z + tl * 0.18), Vector3(x, y, z + tl), tr, 8, C_TORP)
 								_cyl(tris, Vector3(x, y, z), Vector3(x, y, z + tl * 0.18), tr * 0.75, 8, C_TORP_BAND)
 							z += tl + 0.6
-					_box(tris, Vector3(bx.position.x + (float(ix) + 1.0) * sz.x / float(nxr), c.y, c.z),
-						Vector3(0.06, sz.y * 0.5, hz), C_FRAME, 3)
+					# Omit partitions on the open side of a clean inspection cut.
+					var divider := bx.position.x + (float(ix) + 1.0) * sz.x / float(nxr)
+					if divider < open_x:
+						_box(tris, Vector3(divider, c.y, c.z), Vector3(0.06, sz.y * 0.5, hz), C_FRAME, 3)
 			"railgun":
 				# Keel gun: the rails and the coils along them.
 				var w := sz.x
@@ -1315,6 +1343,12 @@ func _machinery(si: int) -> void:
 		_box(tris, cp + Vector3(0, 0, 0.35), Vector3(0.38, 0.95, 0.12), C_FRAME)
 		_box(tris, cp + Vector3(0, 0, 0.18), Vector3(0.34, 0.9, 0.08), C_COUCH)
 		_box(tris, cp + Vector3(0, 0.85, 0.05), Vector3(0.3, 0.12, 0.2), C_COUCH)
+		for side: float in [-1.0, 1.0]:
+			_beam(tris, cp + Vector3(0.3 * side, 0.69, 0.08), cp + Vector3(0.09 * side, -0.16, 0.04), 0.065, C_HAZARD)
+			_box(tris, cp + Vector3(0.38 * side, 0, -0.04), Vector3(0.065, 0.39, 0.12), C_SHAFT)
+		_box(tris, cp + Vector3(0.0, -0.35, -0.55), Vector3(0.36, 0.16, 0.045), C_SHAFT)
+		_box(glow, cp + Vector3(0.0, -0.35, -0.49), Vector3(0.31, 0.125, 0.02), L_SCREEN)
+		_beam(tris, cp + Vector3(0.35, -0.35, 0.12), cp + Vector3(0.35, -0.35, -0.55), 0.06, C_FRAME)
 	_emit_later(si, tris, INTERIOR)
 	_emit_later(si, glow, GLOW)
 

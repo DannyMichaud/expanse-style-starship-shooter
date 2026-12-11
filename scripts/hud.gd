@@ -1771,7 +1771,7 @@ func _draw_intro() -> void:
 	_txt(Vector2(cx - 380, y), "BATTLE ABOVE EARTH", 30, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	if pl == null:
 		var n: int = battle.ships.size() / 2
-		_txt(Vector2(cx - 380, y + 28), "Observing: MCRN fleet (%d ships) vs UNN home fleet (%d ships)" % [n, n], 16, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
+		_txt(Vector2(cx - 380, y + 28), "%s fleet (%d ships) vs %s fleet (%d ships)" % [battle.team_factions[0], n, battle.team_factions[1], n], 16, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 		_txt(Vector2(cx - 380, y + 52), "The camera follows the heaviest fighting.", 13, Color(DIM, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 		return
 	var fcol: Color = _fac_colors[pl.faction_id]

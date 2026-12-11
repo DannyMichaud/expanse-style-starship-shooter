@@ -629,6 +629,7 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 	var box_sec_n := box_sec.size()
 
 	# 1. Hull boxes shaded by per-section atmospheric pressure.
+	var pitch := HullFracture.deck_pitch(s.length)
 	_sec_rects.clear()
 	for bi in hull_boxes.size():
 		var b: AABB = hull_boxes[bi]
@@ -658,6 +659,11 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 		else:
 			ci.draw_rect(rr, Color(0.48, 0.66, 0.84, 0.11))
 			ci.draw_rect(rr, Color(0.50, 0.68, 0.85, 0.36), false, 1.0)
+
+		if pitch * sc >= 6.0:
+			for deck in range(ceili(bp.z / pitch), ceili(be.z / pitch)):
+				var x := cx + deck * pitch * sc
+				ci.draw_line(Vector2(x, ay0), Vector2(x, ay1), Color(0.6, 0.8, 1.0, 0.22))
 
 	# 2. Internal modules.
 	for m in s.modules:
@@ -695,6 +701,15 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 		var jsince := btime - j.last_hit
 		if jsince < 2.5:
 			ci.draw_rect(rr.grow(2.0), Color(1, 1, 1, 1.0 - jsince * 0.4), false, 1.5)
+
+	# Mark the same breach the damage control team is heading toward.
+	for si in sb_n:
+		if sb[si] <= 0 or not s.structure.has_section(si):
+			continue
+		var leak := cs._breach_pos[si]
+		var point := Vector2(cx + leak.z * sc, cy - (leak.y if is_side else leak.x) * sc)
+		ci.draw_circle(point, 3.0, COL_BLEED)
+		ci.draw_arc(point, 5.0 + 2.0 * pulse, 0, TAU, 16, Color(COL_BLEED, 1.0 - 0.5 * pulse), 1.5)
 
 	# 4. Section atmospheric labels (on SIDE view, only for breached/depressurized sections).
 	_xray_placed.clear()

@@ -17,6 +17,8 @@ var parent: Ship = null             # torn from this ship; it ignores the piece 
 var mass_t := 1.0
 var hull_boxes: Array[AABB] = []    # in this node's space
 var hull_bounds := AABB()
+var _armor_mesh: TriangleMesh
+var _hull_origin := Vector3.ZERO
 var radius := 0.0
 var prev_position := Vector3.ZERO   # at the start of the last step()
 var inertia := 1.0                  # t*m^2, as a uniform sphere of `radius`
@@ -28,7 +30,9 @@ func _init() -> void:
 
 ## Sets the piece's hit boxes (`boxes` in the space of the ship it came from,
 ## whose `com` this node sits on) and its mass.
-func set_hull(boxes: Array[AABB], com: Vector3, p_mass_t: float) -> void:
+func set_hull(boxes: Array[AABB], com: Vector3, p_mass_t: float, armor_mesh: TriangleMesh) -> void:
+	_armor_mesh = armor_mesh
+	_hull_origin = com
 	hull_boxes.clear()
 	for b in boxes:
 		hull_boxes.append(AABB(b.position - com, b.size))
@@ -57,7 +61,8 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	if hull_boxes.is_empty():
 		return {}
 	var inv_b := basis.inverse()
-	return Ballistics.sweep_boxes(inv_b * (p0 - prev_position), inv_b * (p1 - position), hull_boxes, hull_bounds)
+	return Ballistics.sweep_plating(inv_b * (p0 - prev_position), inv_b * (p1 - position),
+		hull_boxes, hull_bounds, _armor_mesh, _hull_origin)
 
 
 ## Momentum `j` (t*m/s, world) delivered at world point `at`.

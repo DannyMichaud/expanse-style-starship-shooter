@@ -182,6 +182,32 @@ static func sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: AA
 	return {"point": point, "dir": dir, "normal": aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
 
 
+## The ship and its fragments share cached plating in original ship
+## coordinates. A fragment's local coordinates are relative to its centre.
+static func sweep_plating(la: Vector3, lb: Vector3, hull_boxes: Array[AABB], hull_bounds: AABB,
+		armor_mesh: TriangleMesh, origin := Vector3.ZERO) -> Dictionary:
+	var hit := sweep_boxes(la, lb, hull_boxes, hull_bounds)
+	if hit.is_empty():
+		return {}
+	# A box can include empty space at a tapered prow or chamfer. Resolve
+	# the actual contact and incidence on the loft, not the enclosing slab.
+	var contact := armor_mesh.intersect_segment(la + origin, lb + origin)
+	if contact.is_empty():
+		return {}
+	var p: Vector3 = contact.position - origin
+	var n: Vector3 = contact.normal
+	hit.point = p
+	hit.normal = -n if n.dot(hit.dir) > 0.0 else n
+	hit.frac = la.distance_to(p) / la.distance_to(lb)
+	if not (hit.box as AABB).grow(0.001).has_point(p):
+		for i in hull_boxes.size():
+			if hull_boxes[i].grow(0.001).has_point(p):
+				hit.box = hull_boxes[i]
+				hit.box_i = i
+				break
+	return hit
+
+
 ## Outward normal of the face of `b` nearest `p` (first in -x,+x,-y,+y,-z,+z on ties).
 static func aabb_normal(p: Vector3, b: AABB) -> Vector3:
 	var lo := p - b.position

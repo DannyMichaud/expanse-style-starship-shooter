@@ -806,14 +806,9 @@ func _update_hemispheres() -> void:
 	if ship.last_damage_time > -50.0:
 		var inv_armor := 1.0 / maxf(ship.armor, 1.0)
 		var wear_arr := ship.armor_wear
-		var boxes := ship.hull_boxes
-		for i in boxes.size():
-			var wear := wear_arr[i] * inv_armor
-			if wear > 0.08:
-				var c := boxes[i].get_center()
-				var xy := Vector2(c.x, c.y)
-				if xy.length_squared() > 0.25:
-					dmg_v += xy.normalized() * wear
+		for i in ship.hull_boxes.size():
+			var j := i * 6
+			dmg_v += Vector2(wear_arr[j] - wear_arr[j + 3], wear_arr[j + 1] - wear_arr[j + 4]) * inv_armor
 		if ship.structure != null:
 			for j in ship.structure.joints:
 				var loss := 1.0 - j.frac()

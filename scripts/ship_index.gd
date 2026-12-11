@@ -26,9 +26,9 @@ var rail_ships: Array = [[], []] # per faction: seen ships with >=1 operational 
 var rail_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 
-var max_radius := 0.0            # largest hull radius among alive ships
-var max_speed := 0.0             # fastest alive ship (m/s)
-var _cells: Dictionary = {}      # int packed cell key -> Array of alive ships in that cell (main-thread queries)
+var max_radius := 0.0            # largest hull radius, including wrecks
+var max_speed := 0.0             # fastest hull (m/s)
+var _cells: Dictionary = {}      # int packed cell key -> Array of hulls in that cell (main-thread queries)
 var _cell_pool: Array[Array] = []
 var _cell_used := 0
 # Lock-free flat Packed*Array mirror of alive ships, wreckage & cells for zero-contention parallel avoidance_push().
@@ -101,12 +101,12 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		o.sim_pos = p
 		o.sim_basis = b
 		o.sim_inv_basis = b.transposed()
-		if not o.alive:
-			continue
-		var f := o.faction_id
-		alive[f].append(o)
-		if not o.derelict:
-			live[f].append(o)
+		# Wrecks stay in the collision and avoidance grids only.
+		if o.alive:
+			var f := o.faction_id
+			alive[f].append(o)
+			if not o.derelict:
+				live[f].append(o)
 		if o.radius > max_radius:
 			max_radius = o.radius
 		var v2 := o.velocity.length_squared()
@@ -231,7 +231,7 @@ func enemy_within(faction_id: int, p: Vector3, r: float, railgun_armed := false)
 	return false
 
 
-## Alive ships whose position may lie within `r` of `p` (a superset: every
+## Hulls (including wrecks) whose position may lie within `r` of `p` (a superset: every
 ## ship in a grid cell the sphere touches). Callers do the exact test.
 func near(p: Vector3, r: float) -> Array:
 	var lx := floori((p.x - r) * INV_CELL)

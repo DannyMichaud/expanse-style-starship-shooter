@@ -5,7 +5,7 @@ extends RefCounted
 
 static var _geom_cache: Dictionary = {}
 static var _mat_cache: Dictionary = {}
-static var _panel_tex: ImageTexture
+static var _finish := preload("res://scripts/hull_finish.gd").new()
 static var _glow_tex: Texture2D
 static var _window_tex: ImageTexture
 static var _turret_cache: Dictionary = {}
@@ -28,15 +28,26 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	if _geom_cache.has(def.id):
 		return _geom_cache[def.id]
 	var lay := _layout(def)
+	var armor_faces: Array[PackedVector3Array] = []
 	var sec_surf: Array = []   # per section: material -> [vertices, normals]
 	for i in lay.sections.size():
 		sec_surf.append({})
+		armor_faces.append(PackedVector3Array())
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(def.id)
+	var reserved := _fixture_clearance(def)
 	for pi in def.parts.size():
 		var part: Dictionary = def.parts[pi]
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
+		var verts: Array = _surf(sf, part.mat)[0]
+		var first := verts.size()
 		_emit_loft(sf, part)
+		if part.collide:
+			armor_faces[lay.part_section[pi]].append_array(PackedVector3Array(verts.slice(first)))
+		if part.mat == "engine" and part.hollow and part.round > 0:
+			_emit_liner(sf, part)
+		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
+			_emit_fittings(sf, part, def.length, reserved)
 		if part.greeble > 0:
 			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
 	for l in def.lights:
@@ -58,10 +69,25 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
-		"sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
+		"armor_faces": armor_faces, "armor_meshes": {}, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
 	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
 	_geom_cache[def.id] = g
 	return g
+
+
+## Exact load-bearing plating for contact tests. Keep antennae, lettering,
+## cable trays and lighting out of damage resolution. One BVH per section mask.
+static func armor_mesh(def: Dictionary, mask: int) -> TriangleMesh:
+	var g := get_geometry(def)
+	if not g.armor_meshes.has(mask):
+		var faces := PackedVector3Array()
+		for i in g.armor_faces.size():
+			if mask & (1 << i):
+				faces.append_array(g.armor_faces[i])
+		var mesh := TriangleMesh.new()
+		mesh.create_from_faces(faces)
+		g.armor_meshes[mask] = mesh
+	return g.armor_meshes[mask]
 
 
 ## Triangle BVH of a class's visual hull (plating, greebles and all), built on
@@ -620,6 +646,12 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
 				var nb := Vector3(b.x - c0.x, b.y - c0.y, 0).normalized()
 				var nc := Vector3(c.x - c1.x, c.y - c1.y, 0).normalized()
 				var nd := Vector3(d.x - c1.x, d.y - c1.y, 0).normalized()
+				# Account for the axial slope of tapered rings in specular highlights.
+				if absf(z1 - z0) > 0.0001:
+					na.z = -na.dot(d - a) / (z1 - z0)
+					nb.z = -nb.dot(c - b) / (z1 - z0)
+					nc.z = nb.z
+					nd.z = na.z
 				_tri(sf, xf, a, b, c, out, na, nb, nc)
 				_tri(sf, xf, a, c, d, out, na, nc, nd)
 				if hollow:
@@ -649,6 +681,228 @@ static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: 
 		"xf": xf, "mat": key, "chamfer": 0.0, "round": 0, "collide": false,
 	}
 	_emit_loft(surfaces, part)
+
+
+## Authored features get priority over generated hardware. Compute the
+## clearance volumes only once per class, all in ship space.
+static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
+	var boxes: Array[AABB] = []
+	for part: Dictionary in def.parts:
+		if part.mat in ["text", "windows", "window", "dark"]:
+			boxes.append_array(_loft_boxes(part))
+	for m: Dictionary in def.modules:
+		if m.type in ["pdc", "railgun"]:
+			boxes.append(AABB(m.center - m.size * 0.5, m.size))
+	for light: Dictionary in def.lights:
+		boxes.append(AABB(light.pos, Vector3.ZERO).grow(light.size))
+	return boxes
+
+
+static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: float) -> bool:
+	var region := xf * AABB(Vector3(-w * 0.5, -h * 0.15, -l * 0.5), Vector3(w, h * 1.35, l))
+	for box in boxes:
+		if region.intersects(box):
+			return false
+	return true
+
+
+## Fit paired conduits, armored saddles and cooling cassettes to the actual
+## slope of the large hull facets. These share the plating's section, so
+## they cast shadows, take decals and are cut back by HullFracture too.
+static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float, reserved: Array[AABB]) -> void:
+	var secs: Array = part.sections
+	var unit := clampf(length * 0.0028, 0.13, 0.78)
+	var round_hull: bool = part.round > 0
+	var pad: bool = part.mat == "accent"
+	var offsets := [0.5] if round_hull else ([0.089, 0.911] if pad else [0.21, 0.84])
+	for j in range(1, secs.size()):
+		var a: Array = secs[j - 1]
+		var b: Array = secs[j]
+		if b[0] - a[0] < unit * 26.0:
+			continue
+		if pad and minf(minf(a[1], a[2]), minf(b[1], b[2])) < unit * 7.0:
+			continue
+		var ra := _section_pts(a, part.chamfer, part.round)
+		var rb := _section_pts(b, part.chamfer, part.round)
+		# Round lofts wind counterclockwise. Keep the same outward +Y
+		# mounting frame for both hull shapes.
+		if part.round > 0:
+			ra.reverse()
+			rb.reverse()
+		for i in ra.size():
+			var k := (i + 1) % ra.size()
+			var width := minf(ra[i].distance_to(ra[k]), rb[i].distance_to(rb[k]))
+			if round_hull and i % 3 != 0:
+				continue
+			if width < unit * (6.0 if round_hull else 14.0):
+				continue
+			var across := (ra[k] - ra[i]).normalized()
+			# Stagger armored inspection hatches and radiator wells away
+			# from the face centerline used for lettering and hardpoints.
+			var pattern := posmod(i * 3 + j + floori(a[0] / (unit * 5.0)), 6)
+			for offset: float in offsets:
+				var pa := ra[i].lerp(ra[k], offset)
+				var pb := rb[i].lerp(rb[k], offset)
+				var front := Vector3(pa.x, pa.y, a[0])
+				var back := Vector3(pb.x, pb.y, b[0])
+				var along := (back - front).normalized()
+				var normal := along.cross(Vector3(across.x, across.y, 0)).normalized()
+				var face := Basis(normal.cross(along), normal, along)
+				var xf: Transform3D = part.xf * Transform3D(face, (front + back) * 0.5)
+				var span := front.distance_to(back)
+				if not pad and offset > 0.5:
+					var u := minf(width * 0.043, unit * 1.35)
+					if _fits(reserved, xf, 4.8 * u, 2.6 * u, span * 0.87):
+						_emit_tray(surfaces, xf, span * 0.87, u, (i + j) % 2 == 0)
+					continue
+				var w := minf(width * (0.81 if round_hull else 0.33), unit * 21.0)
+				var l := minf(span * 0.76, w * 3.4)
+				if pad:
+					w = width * 0.138
+					l = span * 0.84
+				xf = xf.translated_local(Vector3.BACK * span * (-0.04 if pattern < 2 else 0.04))
+				var depth := minf(w * 0.22, unit * 2.56)
+				if _fits(reserved, xf, w, depth, l):
+					if pad or pattern >= 3:
+						_emit_armor_plates(surfaces, xf, part.mat, w, l, depth)
+					else:
+						_emit_service_bay(surfaces, xf, w, l, depth, pattern)
+
+
+static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: float, pipes: bool) -> void:
+	_emit_box(surfaces, "dark", xf.translated_local(Vector3.UP * u * 0.62), Vector3(4.5 * u, 1.5 * u, span))
+	if pipes:
+		for side in [-1.0, 1.0]:
+			var pipe := xf.translated_local(Vector3(side * u, 1.65 * u, 0))
+			_emit_box(surfaces, "metal" if side > 0 else "hull3", pipe, Vector3(u, u, span * 0.98))
+		var count := clampi(roundi(span / (u * 14.0)), 3, 7)
+		for s in count:
+			var dz := span * (float(s) / (count - 1) - 0.5) * 0.92
+			_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, 1.33 * u, dz)), Vector3(4.8, 2.45, 1.25) * u)
+	else:
+		var pitch := minf(u * 2.1, span * 0.08)
+		var hood := xf.translated_local(Vector3(0, 1.36 * u, -span * 0.21))
+		_emit_box(surfaces, "hull2", hood, Vector3(4.7 * u, 2.2 * u, span * 0.56))
+		_emit_box(surfaces, "metal", hood.translated_local(Vector3(0, 1.05 * u, 0)), Vector3(0.8 * u, 0.48 * u, span * 0.54))
+		for s in 6:
+			var fin := xf.translated_local(Vector3(0, u * 1.68, span * 0.47 - s * pitch * 0.83))
+			_emit_box(surfaces, "metal", fin, Vector3(4.2 * u, u, pitch * 0.37))
+
+
+## Eight edges around a panel on the local XZ mounting plane. A clipped
+## leading corner and a narrower trailing end catch the sun as the hull rolls.
+static func _panel_loop(w: float, l: float, height: float, dz := 0.0) -> PackedVector3Array:
+	var x := w * 0.5
+	var a := dz - l * 0.5
+	var b := dz + l * 0.5
+	var r := minf(w, l) * 0.16
+	return PackedVector3Array([
+		Vector3(-x + r, height, a), Vector3(x - r, height, a),
+		Vector3(x, height, a + r), Vector3(x, height, b - r * 1.7),
+		Vector3(x - r * 0.7, height, b), Vector3(-x + r * 0.7, height, b),
+		Vector3(-x, height, b - r * 1.7), Vector3(-x, height, a + r)])
+
+
+## Join successive loops from the outside inward. Consistent winding follows
+## the walls down into the opening as well as up over the beveled shoulder.
+static func _panel_band(sf: Array, xf: Transform3D, a: PackedVector3Array, b: PackedVector3Array) -> void:
+	for i in 8:
+		var j := (i + 1) % 8
+		var out := (b[i] - a[i]).cross(a[j] - a[i])
+		_tri(sf, xf, a[i], b[i], a[j], out)
+		_tri(sf, xf, a[j], b[i], b[j], out)
+
+
+## Unequal overlapping armor scales with a dark undercut and a rolled edge.
+static func _emit_armor_plates(surfaces: Dictionary, xf: Transform3D, mat: String, w: float, l: float, h: float) -> void:
+	var shell := _surf(surfaces, mat)
+	var dark := _surf(surfaces, "dark")
+	for aft in 2:
+		var z := l * (0.27 if aft else -0.21)
+		var span := l * (0.46 if aft else 0.58)
+		var lift := h * (0.74 if aft else 1.0)
+		var base := _panel_loop(w * 0.94, span, -h * 0.1, z)
+		var shoulder := _panel_loop(w, span - h * 0.2, lift * 0.62, z)
+		var rim := _panel_loop(w - h * 0.8, span - h, lift, z)
+		_panel_band(dark, xf, base, shoulder)
+		_panel_band(shell, xf, shoulder, rim)
+		for i in range(1, 7):
+			_tri(shell, xf, rim[0], rim[i], rim[i + 1], Vector3.UP)
+
+
+## A raised armored surround with a real recessed well, bolted cover or
+## angled louver bank. All parts stay in the parent section's mesh buckets.
+static func _emit_service_bay(surfaces: Dictionary, xf: Transform3D, w: float, l: float, h: float, pattern: int) -> void:
+	var vents := pattern < 2
+	var shell := _surf(surfaces, "hull3" if pattern == 2 else "hull2")
+	var metal := _surf(surfaces, "metal")
+	var dark := _surf(surfaces, "dark")
+	var dz := l * (-0.18 if pattern == 1 else 0.18)
+	var slot := minf(w * 1.35, l * 0.46)
+	var base := _panel_loop(w, l, -h * 0.13)
+	var shoulder := _panel_loop(w * 0.98, l - h * 0.22, h * 0.66)
+	var rim := _panel_loop(w - h * 0.85, l - h * 1.12, h)
+	var lip := _panel_loop(w * 0.68, slot, h, dz)
+	var bed := _panel_loop(w * 0.6, slot - h * 0.36, h * 0.41, dz)
+	_panel_band(dark, xf, base, shoulder)
+	_panel_band(shell, xf, shoulder, rim)
+	_panel_band(shell, xf, rim, lip)
+	_panel_band(metal, xf, lip, bed)
+	for i in range(1, 7):
+		_tri(dark, xf, bed[0], bed[i], bed[i + 1], Vector3.UP)
+	if vents:
+		var pitch := (slot - h * 0.52) / 6.0
+		for i in 6:
+			var z := dz + (i - 2.5) * pitch
+			var a := Vector3(-w * 0.34, h * 0.52, z - pitch * 0.36)
+			var b := Vector3(-w * 0.34, h * 0.91, z + pitch * 0.36)
+			var across := Vector3.RIGHT * (w * 0.68)
+			_tri(metal, xf, a, b, a + across, Vector3.UP)
+			_tri(metal, xf, a + across, b, b + across, Vector3.UP)
+			var fold := b - Vector3.UP * (h * 0.15)
+			_tri(metal, xf, b, fold, b + across, Vector3.BACK)
+			_tri(metal, xf, b + across, fold, fold + across, Vector3.BACK)
+	else:
+		_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, h * 0.62, dz)),
+			Vector3(w * 0.49, h * 0.47, slot * 0.69))
+		for side: float in [-1.0, 1.0]:
+			_emit_box(surfaces, "metal", xf.translated_local(Vector3(w * side * 0.24, h * 0.84, dz)),
+				Vector3(w * 0.13, h * 0.37, slot * 0.17))
+	# A contrasting latch is visible on the blank end of the cover.
+	var latch := xf.translated_local(Vector3(0, h * 1.05, -dz * 1.33))
+	_emit_box(surfaces, "metal", latch, Vector3(w * 0.47, h * 0.21, h * 0.4))
+
+
+## Radial cooling channels, inner lip and dark recessed throat. Follow
+## each change of slope on the bell, including multi-stage flared exits.
+static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
+	var secs: Array = part.sections
+	var xf: Transform3D = part.xf
+	var radius: float = secs[-1][1] * 0.5
+	var sides: int = part.round
+	var rim: float = secs[-1][0]
+	var throat: float = secs[0][0]
+	var bore: float = secs[0][1] * 0.26
+	var lip := [[rim - radius * 0.06, 1.89 * radius, 1.89 * radius, 0, 0],
+		[rim + radius * 0.025, 1.92 * radius, 1.92 * radius, 0, 0],
+		[rim + radius * 0.03, 2.025 * radius, 2.025 * radius, 0, 0],
+		[rim - radius * 0.05, 2.04 * radius, 2.04 * radius, 0, 0]]
+	_emit_loft(surfaces, {"sections": lip, "xf": xf, "round": sides, "chamfer": 0.0, "mat": "metal", "open": true, "hollow": true})
+	var hub := [[throat + radius * 0.015, bore, bore, 0, 0], [throat + radius * 0.08, bore * 1.06, bore * 1.06, 0, 0]]
+	_emit_loft(surfaces, {"sections": hub, "xf": xf, "round": sides, "chamfer": 0.0, "mat": "dark", "hollow": true})
+	for i in sides:
+		var angle := TAU * (i + 0.5) / sides
+		var radial := Vector3(cos(angle), sin(angle), 0)
+		var inset := cos(PI / sides)
+		for j in range(1, secs.size()):
+			var a: Vector3 = radial * (secs[j - 1][1] * 0.5 * inset) + Vector3.BACK * secs[j - 1][0]
+			var b: Vector3 = radial * (secs[j][1] * 0.5 * inset) + Vector3.BACK * secs[j][0]
+			var z := (b - a).normalized()
+			var x := radial.cross(z).normalized()
+			var rib := Transform3D(Basis(x, z.cross(x), z), (a + b) * 0.5)
+			_emit_box(surfaces, "metal" if i % 3 == 0 else "hull2", xf * rib, Vector3(radius * 0.034, radius * 0.055, a.distance_to(b)))
+		var lock := Transform3D(Basis(Vector3.BACK, angle), radial * radius * 1.01 + Vector3.BACK * (rim - radius * 0.025))
+		_emit_box(surfaces, "hull2", xf * lock, Vector3(0.067, 0.116, 0.14) * radius)
 
 
 ## `mats`: greeble materials for 55% / 20% / 25% of the boxes.
@@ -688,40 +942,6 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 
 # --- Materials -------------------------------------------------------------
 
-static func panel_texture() -> ImageTexture:
-	if _panel_tex:
-		return _panel_tex
-	var size := 512
-	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
-	img.fill(Color(0.45, 0.45, 0.45))
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 1337
-	var stack: Array = [[Rect2i(0, 0, size, size), 0]]
-	while not stack.is_empty():
-		var item: Array = stack.pop_back()
-		var r: Rect2i = item[0]
-		var depth: int = item[1]
-		if depth >= 6 or (depth >= 3 and rng.randf() < 0.3) or r.size.x < 24 or r.size.y < 24:
-			var v := rng.randf_range(0.74, 0.92)
-			img.fill_rect(Rect2i(r.position + Vector2i(2, 2), r.size - Vector2i(3, 3)), Color(v, v, v))
-			if rng.randf() < 0.12:
-				var inner := Rect2i(r.position + r.size / 4, r.size / 2)
-				var v2 := v - 0.06
-				img.fill_rect(inner, Color(v2, v2, v2))
-			continue
-		if r.size.x >= r.size.y:
-			var cut := int(r.size.x * rng.randf_range(0.3, 0.7))
-			stack.append([Rect2i(r.position, Vector2i(cut, r.size.y)), depth + 1])
-			stack.append([Rect2i(r.position + Vector2i(cut, 0), Vector2i(r.size.x - cut, r.size.y)), depth + 1])
-		else:
-			var cut := int(r.size.y * rng.randf_range(0.3, 0.7))
-			stack.append([Rect2i(r.position, Vector2i(r.size.x, cut)), depth + 1])
-			stack.append([Rect2i(r.position + Vector2i(0, cut), Vector2i(r.size.x, r.size.y - cut)), depth + 1])
-	img.generate_mipmaps()
-	_panel_tex = ImageTexture.create_from_image(img)
-	return _panel_tex
-
-
 ## 1-D pane pattern for window strips: lit panes separated by dark mullions.
 static func window_texture() -> ImageTexture:
 	if _window_tex:
@@ -742,9 +962,14 @@ static func glow_texture() -> Texture2D:
 	var g := Gradient.new()
 	g.set_color(0, Color(1, 1, 1, 1))
 	g.set_color(1, Color(1, 1, 1, 0))
-	g.add_point(0.25, Color(1, 1, 1, 0.55))
+	g.add_point(0.105, Color(1, 1, 1, 0.78))
+	g.add_point(0.23, Color(1, 1, 1, 0.31))
+	g.add_point(0.4, Color(1, 1, 1, 0.09))
+	g.add_point(0.62, Color(1, 1, 1, 0.022))
+	g.add_point(0.84, Color(1, 1, 1, 0.004))
 	var t := GradientTexture2D.new()
 	t.gradient = g
+	t.use_hdr = not OS.has_feature("web")
 	t.fill = GradientTexture2D.FILL_RADIAL
 	t.fill_from = Vector2(0.5, 0.5)
 	t.fill_to = Vector2(1.0, 0.5)
@@ -761,13 +986,32 @@ static func material(livery: String, key: String) -> Material:
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
+	if key in ["_hull_panel", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
+		var vc := key in ["_hull_panel", "_interior"]
+		var base := Color.WHITE
+		var metal: float = info.get("metallic", 0.3)
+		var rough: float = info.roughness
+		var span := 16.0
+		match key:
+			"metal", "engine":
+				base = Color(0.44, 0.46, 0.49) if key == "metal" else Color(0.21, 0.22, 0.24)
+				metal = 0.74
+				rough = 0.57
+				span = 8.0
+			"_interior":
+				metal = 0.35
+				rough = 0.8
+				span = 6.0
+			"hull3":
+				base = info.hull.lightened(info.trim)
+			"hull", "hull2", "accent":
+				base = info[key]
+		_mat_cache[ck] = _finish.material(base, rough, metal, vc, span)
+		if key == "_interior":
+			_mat_cache[ck].set_shader_parameter(&"panel_depth", 0.22)
+		return _mat_cache[ck]
 	var m := StandardMaterial3D.new()
 	match key:
-		"_hull_panel":
-			m.albedo_color = Color.WHITE
-			m.vertex_color_use_as_albedo = true
-			m.vertex_color_is_srgb = true
-			_hull_finish(m, info)
 		"_paint":
 			m.albedo_color = Color.WHITE
 			m.vertex_color_use_as_albedo = true
@@ -788,38 +1032,16 @@ static func material(livery: String, key: String) -> Material:
 			m.rim_enabled = true
 			m.rim = 0.35
 			m.rim_tint = 0.8
-		"_interior":
-			# Inside a torn hull: decks, bulkheads, machinery (colour per vertex).
-			m.albedo_color = Color.WHITE
-			m.vertex_color_use_as_albedo = true
-			m.vertex_color_is_srgb = true
-			m.metallic = 0.35
-			m.roughness = 0.8
-			m.albedo_texture = panel_texture()
-			m.uv1_triplanar = true
-			m.uv1_scale = Vector3.ONE / 6.0
-			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 		"_nav_light":
 			m.albedo_color = Color(11.0, 11.0, 11.0).linear_to_srgb()
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		"hull", "hull2", "hull3", "accent":
-			m.albedo_color = info.hull.lightened(info.trim) if key == "hull3" else info[key]
-			_hull_finish(m, info)
 		"text", "stripe":
 			# Painted livery: lettering and hazard/trim banding.
 			m.albedo_color = info[key]
 			m.metallic = 0.1
 			m.roughness = 0.6
-		"metal":
-			m.albedo_color = Color(0.36, 0.36, 0.38)
-			m.metallic = 0.6
-			m.roughness = 0.42
-		"engine":
-			m.albedo_color = Color(0.1, 0.1, 0.11)
-			m.metallic = 0.9
-			m.roughness = 0.45
 		"dark":
 			m.albedo_color = Color(0.035, 0.035, 0.04)
 			m.metallic = 0.2
@@ -856,19 +1078,6 @@ static func material(livery: String, key: String) -> Material:
 			m.albedo_color = Color(1, 0, 1)
 	_mat_cache[ck] = m
 	return m
-
-
-## Panelled hull plating in livery `info`'s finish ("metallic", "roughness").
-static func _hull_finish(m: StandardMaterial3D, info: Dictionary) -> void:
-	m.metallic = info.get("metallic", 0.3)
-	m.roughness = info.roughness
-	m.albedo_texture = panel_texture()
-	m.roughness_texture = panel_texture()
-	m.uv1_triplanar = true
-	m.uv1_scale = Vector3.ONE / 22.0
-	# Keep tile seams off the hull's symmetry planes.
-	m.uv1_offset = Vector3(0.37, 0.61, 0.23)
-	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 
 ## MultiMesh pool of `count` instances (3D transforms, optional custom data)

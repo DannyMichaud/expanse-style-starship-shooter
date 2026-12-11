@@ -13,6 +13,8 @@ extends RefCounted
 const HP_PER_M2 := 0.6
 const BLAST := 1.0           # warhead damage reaching a joint, per unit blast damage
 const BLAST_REACH := 2.0     # the shock carries this much farther through structure than the blast
+const INTERNAL_SHOCK := 0.09 # fraction of damage inside a compartment transmitted into its frames
+const INTERNAL_REACH := 1.5  # limited by intervening bulkheads
 const KINETIC := 0.45        # a slug punching through a joint, per unit slug damage
 const KINETIC_REF := 200.0   # round damage below which the hole, and the harm, shrinks (PDC rounds)
 const KINETIC_CAP := 0.4     # of a joint's integrity one round can take: no single slug cuts a ship in two
@@ -86,13 +88,15 @@ func has_section(si: int) -> bool:
 
 # --- Damage -------------------------------------------------------------------
 
-## A warhead going off at ship-local `p`.
-func blast(p: Vector3, radius: float, dmg: float, report: Array) -> void:
-	var reach := radius * BLAST_REACH
+## Distance to the contact patch, so a blast next to one end of a long
+## joint still loads it. Both external and internal hits spend its real HP.
+func blast(p: Vector3, radius: float, dmg: float, report: Array, internal := false) -> void:
+	var reach := radius * (INTERNAL_REACH if internal else BLAST_REACH)
+	var shock := dmg * (INTERNAL_SHOCK if internal else BLAST)
 	for j in joints:
 		var d := Ship.aabb_distance(j.region, p)
 		if d < reach:
-			damage(j, dmg * BLAST * (1.0 - d / reach), report)
+			damage(j, shock * (1.0 - d / reach), report)
 
 
 ## A round stopped by the plating at ship-local `p`.
@@ -138,7 +142,7 @@ func damage(j: Joint, amount: float, report: Array) -> void:
 ## Tears away whatever the joints failed since the last call cut off from the
 ## reactor's section. Damage is resolved first and separation after, so a hit
 ## never lands on something that broke away earlier in the same hit.
-func flush(violent := false) -> void:
+func flush(motion := {}) -> void:
 	if _failed.is_empty():
 		return
 	var torn := _failed.duplicate()
@@ -155,19 +159,30 @@ func flush(violent := false) -> void:
 		if has_section(j.a) and has_section(j.b):
 			left.append(j)
 	joints = left
-	ship.break_away(lost, groups, torn, violent)
+	ship.break_away(groups, torn, motion)
 
 
-## Blows every joint (a magazine detonation): returns false if the ship is
-## one piece that can't break up.
-func shatter() -> bool:
-	if joints.is_empty():
-		return false
+## Reuse the section removal path on clients so the module and crew indices
+## used by the next telemetry packet still match. Late joins only need the
+## surviving hull. Live events include the motion of each detached piece.
+func apply_remote_break(keep: int, motion: Dictionary) -> void:
+	var lost := attached & ~keep
+	if lost == 0 or not ship.net_remote:
+		return
 	for j in joints:
-		j.hp = 0.0
-		_failed.append(j)
-	flush(true)
-	return true
+		var a := 1 << j.a
+		var b := 1 << j.b
+		if (a | b) & lost == 0:
+			continue
+		var separated := (keep & a != 0) != (keep & b != 0)
+		for mask: int in motion:
+			if (mask & a != 0) != (mask & b != 0):
+				separated = true
+				break
+		if separated:
+			j.hp = 0.0
+			_failed.append(j)
+	flush(motion)
 
 
 ## How the ship comes apart over its failed joints (and `cut`, if given):

@@ -18,7 +18,7 @@ static func build() -> Dictionary:
 	_section(d, "stbd_sponson", "Starboard Bastion Hull", "spine", 2.8)
 	_section(d, "stern", "Foundry Drive Block", "spine", 2.6)
 	_in_section(d, "spine")
-	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": 0.14, "greeble": 70})
+	_loft(d, spine.slice(0, 4), "hull", Transform3D.IDENTITY, {"chamfer": 0.14, "greeble": 62})
 	# Armour: overlapping belts down the flanks, deck and belly slabs.
 	for f in ["left", "right"]:
 		_plate(d, spine, -180.0, -100.0, f, -0.75, 0.75, 2.4, "hull3", 0.14)
@@ -85,6 +85,7 @@ static func build() -> Dictionary:
 		_light(d, Vector3(side * 90.0, 24.0, -150.0), "red" if side < 0 else "green", 2.4)
 	# Main stern 4-bell foundry drive bank
 	_in_section(d, "stern")
+	_loft(d, spine.slice(3), "hull", Transform3D.IDENTITY, {"chamfer": 0.14, "greeble": 8})
 	for sx: float in [-1.0, 1.0]:
 		for sy: float in [-1.0, 1.0]:
 			var dp := Vector3(sx * 24.0, sy * 24.0, 0.0)

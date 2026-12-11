@@ -20,9 +20,16 @@ static func build() -> Dictionary:
 		_sec(13.0, 23.0, 2.8, -0.4), _sec(14.5, 19.0, 2.6, -0.4), _sec(29.0, 14.0, 2.0, -0.4)]
 	var keel := [_sec(-26.0, 6.0, 3.0, -1.6), _sec(-22.0, 9.0, 4.6, -2.4), _sec(4.0, 17.0, 8.0, -2.6),
 		_sec(26.0, 10.0, 4.4, -2.4)]
+	_section(d, "dorsal", "Dorsal Hull", "blade")
+	_section(d, "blade", "Waist Blade")
+	_section(d, "keel", "Ventral Keel", "blade")
+	_in_section(d, "dorsal")
 	_loft(d, up, "hull", Transform3D.IDENTITY, {"chamfer": 0.8})
+	_in_section(d, "blade")
 	_loft(d, blade, "hull2", Transform3D.IDENTITY, {"chamfer": 1.0})
+	_in_section(d, "keel")
 	_loft(d, keel, "hull", Transform3D.IDENTITY, {"chamfer": 0.85, "greeble": 3})
+	_in_section(d, "")
 	# Dorsal ridge over the spine gun, gunmetal seams at two facet breaks, a
 	# whip antenna
 	_tier(d, up, [[-24.0, 0.6, 0.0], [-10.0, 3.2, 0.9], [14.0, 3.2, 0.9], [17.0, 1.0, 0.0]], 1.0, "hull2",

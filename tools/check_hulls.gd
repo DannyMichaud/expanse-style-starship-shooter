@@ -1,0 +1,189 @@
+extends SceneTree
+## Run after importing the project:
+## godot --headless --fixed-fps 60 -s tools/check_hulls.gd -- --autotest --seed=3 --ship=corvette
+
+var _failed := false
+var _started := false
+
+
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		push_error(message)
+		_failed = true
+
+
+func _process(_delta: float) -> bool:
+	if _started:
+		return false
+	if not OS.get_cmdline_user_args().has("--autotest"):
+		printerr("Run with -- --autotest --seed=3 --ship=corvette")
+		quit(1)
+		return false
+	if current_scene == null or current_scene.name != "Battle":
+		return false
+	_started = true
+	# Fail closed if a runtime error aborts either of the checks below.
+	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) and not _failed:
+		print("Hull, cutaway, damage and separation checks passed.")
+		quit(0)
+	else:
+		quit(1)
+	return false
+
+
+func _check_classes() -> bool:
+	var defs := load("res://scripts/ship_defs.gd")
+	var builder := load("res://scripts/ship_builder.gd")
+	var cutaway := load("res://scripts/ship_cutaway.gd")
+	for id: String in defs.all_ids():
+		var spec: Dictionary = defs.get_def(id)
+		var geo: Dictionary = builder.get_geometry(spec)
+		var n: int = geo.struct.sections.size()
+		_check(n > 1 and geo.struct.joints.size() >= n - 1, id + " has no complete joint tree")
+		for i in n:
+			_check(geo.struct.sec_has[i] and not geo.armor_faces[i].is_empty(), id + " has a section without plating")
+		var plates: TriangleMesh = builder.armor_mesh(spec, (1 << n) - 1)
+		_check(not plates.get_faces().is_empty(), id + " has no plating")
+		var job = cutaway.new(spec, geo)
+		job.run()
+		_check(job.result.skin.size() == n, id + " is missing a hull section")
+		_check(job.result.extra.has("_interior") and not job.result.extra._interior[0].is_empty(),
+			id + " has no exposed interior")
+		for surface: Array in job.result.extra.values():
+			var count: int = surface[0].size()
+			_check(count % 3 == 0 and count == surface[1].size() and count == surface[2].size(),
+				id + " has malformed interior triangles")
+	print("Checked %d ship classes." % defs.all_ids().size())
+	return not _failed
+
+
+func _check_damage(battle: Node) -> bool:
+	var s = battle.player
+	_check(s.class_id == "corvette", "Run with --ship=corvette")
+	if _failed:
+		return false
+	var miss: Dictionary = s.armor_hit(Vector3(5.4, 5, -15), Vector3(5.4, 5, -9))
+	_check(miss.is_empty(), "Empty space in the chamfer registered as armor")
+	var start := Vector3(-60, 1, -13)
+	var end := Vector3(60, 1, -13)
+	var contact: Dictionary = s.armor_hit(start, end)
+	_check(not contact.is_empty() and contact.normal.x < -0.9 and absf(contact.normal.z) > 0.01,
+		"Forward plating should have an angled normal")
+	if _failed:
+		return false
+	var i: int = contact.box_i
+	var initial: float = s.plate(i, Vector3.RIGHT)
+	for pen: float in [0.1, 37.0, 2200.0]:
+		var hit := contact.duplicate()
+		var scars: int = battle.effects.scar_count(s)
+		s.take_kinetic(hit, pen, 38.0, 0, 0, 0, null)
+		battle.effects.rail_hit(s, hit, hit.penetrated)
+		_check(hit.penetrated == (pen > 1.0), "Unexpected entry at %s" % pen)
+		_check(hit.through == (pen > 100.0), "Unexpected exit at %s" % pen)
+		_check(hit.leak == hit.penetrated, "Pressure loss should follow the breach")
+		_check(battle.effects.scar_count(s) - scars == (2 if hit.through else 1), "Wrong scar count")
+		if not hit.through:
+			_check(s.plate(i, Vector3.LEFT) < initial and s.plate(i, Vector3.RIGHT) == initial,
+				"A stopped hit damaged the opposite face")
+		else:
+			_check(hit.exit_point.x > 5.0 and hit.exit_normal.x > 0.9, "Exit on wrong facet")
+	# Weaken the connection from the crew deck to engineering. On failure,
+	# the intact joint between the crew and flight decks keeps them together.
+	var ids: Dictionary = s.structure.layout.ids
+	var original: int = s.structure.attached
+	var before: int = battle.effects.fragments.size()
+	var seam = null
+	for j in s.structure.joints:
+		if j.a == ids.shoulders and j.b == ids.waist:
+			seam = j
+	_check(seam != null, "Missing shoulder joint")
+	if seam == null:
+		return false
+	s.structure.damage(seam, seam.hp * 0.99, [])
+	s.structure.flush()
+	_check(original == s.structure.attached, "A weakened joint separated early")
+	s.structure.damage(seam, seam.hp, [])
+	s.structure.flush()
+	var fore: int = (1 << ids.bow) | (1 << ids.shoulders)
+	_check(s.structure.attached == (original & ~fore), "The wrong sections separated")
+	_check(battle.effects.fragments.size() == before + 1, "Connected decks should tumble as one piece")
+	_check(s.armor_wear.size() == 6 * s.hull_boxes.size(), "Plating lost alignment after breakup")
+	_check(s.armor_hit(start, end).is_empty(), "Detached bow is still part of the ship")
+	var piece = battle.effects.fragments.back()
+	var xf: Transform3D = piece.body.global_transform
+	_check(not piece.hit_test(xf * start, xf * end).is_empty(), "Detached bow lost its plating")
+	_check(piece.hit_test(xf * Vector3(5.4, 5, -15), xf * Vector3(5.4, 5, -9)).is_empty(), "Wreck chamfer became solid")
+
+	# A plain loss of the ship has no mechanical effect on the remnant.
+	var attached: int = s.structure.attached
+	var survivor = s.structure.joints[0]
+	var hp: float = survivor.hp
+	s.destroy("disabled", null)
+	_check(not s.alive and s.visible and s.structure.attached == attached, "Power loss hid or split the hull")
+	_check(survivor.hp == hp and battle.effects.fragments.size() == before + 1, "Power loss damaged a joint")
+	return not _failed
+
+
+func _fresh_ship(battle: Node, id: String):
+	var s = battle.player.get_script().new()
+	s.setup(load("res://scripts/ship_defs.gd").get_def(id), "Test " + id, battle)
+	battle.add_child(s)
+	return s
+
+
+func _check_failures(battle: Node) -> bool:
+	# The same reactor blast should strain the crew-deck joint, separate
+	# the adjacent skirt and leave the bow joint untouched.
+	var s = _fresh_ship(battle, "corvette")
+	var ids: Dictionary = s.structure.layout.ids
+	var before: int = battle.effects.fragments.size()
+	var attached: int = s.structure.attached
+	var joints := {}
+	for j in s.structure.joints:
+		joints[j.a] = j
+	s._start_breach(s.mod.reactor, 0.1)
+	s._update_breach(0.05)
+	_check(s.alive and s.mod.shop.functional() and joints[ids.skirt].frac() == 1.0, "Blast arrived early")
+	s._update_breach(0.06)
+	_check(not s.alive and s.visible and s.mod.reactor.wrecked and s.mod.shop.wrecked, "Missing local reactor damage")
+	_check(s.mod.cic.frac() == 1.0 and s.crew_sys.section_pressure[ids.bow] == 1.0, "Failure reached sealed bow")
+	_check(joints[ids.bow].frac() == 1.0 and joints[ids.skirt].hp == 0.0, "Wrong joints affected")
+	_check(joints[ids.shoulders].frac() > 0.0 and joints[ids.shoulders].frac() < 1.0, "Expected a strained joint")
+	_check(s.structure.attached == (attached & ~(1 << ids.skirt)), "Only the skirt should separate")
+	_check(battle.effects.fragments.size() == before + 1, "Reactor created unearned fragments")
+
+	# A second magazine has a different position. Damage the adjacent
+	# command joint but leave all sections attached, even on total loss.
+	var full_hp := 0.0
+	for fraction: float in [1.0, 0.25]:
+		var ship = _fresh_ship(battle, "donnager")
+		var original: int = ship.structure.attached
+		var near = ship.structure.joints[0]
+		var far = ship.structure.joints.back()
+		var magazine = ship.mod.magazine2
+		magazine.take_damage(magazine.hp)
+		ship.torpedoes_left = 0
+		ship._start_breach(magazine, 0.1, fraction)
+		ship._update_breach(0.11)
+		_check(not ship.alive and ship.visible and ship.structure.attached == original, "Intact wreck lost sections")
+		_check(magazine.wrecked and ship.mod.reactor.frac() == 1.0, "Magazine blast on wrong deck")
+		_check(near.frac() < 1.0 and near.hp > 0.0 and far.frac() == 1.0, "Magazine shock did not fall off")
+		_check(battle.effects.fragments.size() == before + 1, "Intact joints spawned debris sections")
+		if fraction == 1.0:
+			_check(not ship.mod.quarters.functional(), "Nearby crew deck escaped a full magazine blast")
+			full_hp = near.hp
+		else:
+			_check(near.hp > full_hp and ship.mod.quarters.functional(), "Partial magazine did full damage")
+
+	# The same shock can finish a weakened connection. Connected sections
+	# on the far side still remain together.
+	var weak = _fresh_ship(battle, "donnager")
+	var seam = weak.structure.joints[0]
+	weak.structure.damage(seam, seam.hp * 0.99, [])
+	weak.structure.flush()
+	_check(not weak.structure.broken_up(), "Joint failed before detonation")
+	weak._start_breach(weak.mod.magazine2, 0.1)
+	weak._update_breach(0.11)
+	_check(seam.hp == 0.0 and weak.structure.broken_up(), "Blast did not finish a weakened joint")
+	_check(battle.effects.fragments.size() == before + 2, "Wrong number of ruptured joints")
+	return not _failed

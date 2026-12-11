@@ -363,13 +363,12 @@ func step(dt: float) -> void:
 					aim[i] = -1   # its torpedo is gone: stop checking
 		if not hit and sc & F_NEAR:
 			var hj := todo_ship[lo]
-			var tried_fast := false
-			if hj >= 0 and _body_alive(hj):
-				tried_fast = true
-				if _hit_body(hj, i, k, p0, p1):
-					hit = true
-					hit_point = _hit_wp
-			if not hit and not tried_fast:
+			if hj >= 0 and _hit_body(hj, i, k, p0, p1):
+				hit = true
+				hit_point = _hit_wp
+			else:
+				# The worker tests boxes. A miss on a chamfer can still
+				# reach the next hull along the segment.
 				var enemy := 1 - fac[i]
 				var step_len := v.length() * dt
 				var use_all := v.length_squared() > grid_v2
@@ -385,7 +384,7 @@ func step(dt: float) -> void:
 						var a := p0 + (sp - _ship_prev[j])
 						if Ballistics.point_segment_distance(sp, a, p1) > rad:
 							continue
-						if not _hit_body(j, i, k, p0, p1):
+						if j == hj or not _hit_body(j, i, k, p0, p1):
 							continue
 						hit = true
 						hit_point = _hit_wp
@@ -414,7 +413,7 @@ func step(dt: float) -> void:
 						var a := p0 + (sp - _ship_prev[j])
 						if Ballistics.point_segment_distance(sp, a, p1) > rad:
 							continue
-						if not _hit_body(j, i, k, p0, p1):
+						if j == hj or not _hit_body(j, i, k, p0, p1):
 							continue
 						hit = true
 						hit_point = _hit_wp
@@ -445,21 +444,23 @@ func step(dt: float) -> void:
 	Prof.end(&"pm.serial", t_pm)
 
 
-func _body_alive(j: int) -> bool:
-	return (_bodies[j] as Ship).alive if j < _n_ships else (_bodies[j] as ShipFragment).alive
-
-
 ## Sweeps round i (p0 -> p1) against body j, a ship or a piece of wreckage; on
 ## a hit resolves it and leaves the impact point in _hit_wp.
 func _hit_body(j: int, i: int, k: int, p0: Vector3, p1: Vector3) -> bool:
 	if j < _n_ships:
 		var o: Ship = _bodies[j]
-		if not o.alive:
-			return false
 		var h := o.hit_test(p0, p1)
 		if h.is_empty():
 			return false
-		_hit_wp = _resolve_ship_hit(i, k, o, h)
+		if o.alive:
+			_hit_wp = _resolve_ship_hit(i, k, o, h)
+		else:
+			_hit_wp = o.sim_pos + o.sim_basis * (h.point as Vector3)
+			stats.wreck_hits += 1
+			o.take_kinetic(h, pen[i], dmg[i], 0, 0, 0, null)
+			battle.effects.spark(_hit_wp)
+			if k == KIND_RAIL:
+				battle.effects.rail_hit(o, h, h.penetrated)
 		return true
 	var fr: ShipFragment = _bodies[j]
 	if not fr.alive:
@@ -492,11 +493,7 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 		if shooter != null:
 			shooter.rail_hits += 1
 		var rep := o.take_kinetic(h, pen[i], dmg[i], 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
-		var penetrated := not rep.has("Ricochet") and not rep.has("Non-penetration")
-		if o.alive and penetrated:
-			battle.effects.vent(o, h.point, h.normal)
-		battle.effects.impact_scar(o, h.point, h.dir, h.normal, h.box,
-			clampf(o.length * 0.03, 2.0, 9.0) * (1.0 if penetrated else 0.7), 1.0 if penetrated else 0.0)
+		var penetrated: bool = h.penetrated
 		battle.effects.rail_hit(o, h, penetrated)
 		if penetrated:
 			battle.effects.debris(wp, o.velocity, 6, 0.8, o.def.livery)
@@ -504,16 +501,18 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 			var wn := sb * (h.normal as Vector3)
 			var refl := (sb * (h.dir as Vector3)).bounce(wn)
 			battle.effects.ricochet(wp, refl, wn, o.velocity, true)
-		battle.on_kinetic_hit(o, shooter, rep, true)
+		battle.on_kinetic_hit(o, shooter, rep, true, h)
 	else:
 		var rep := o.take_kinetic(h, pen[i], dmg[i], 1, 4.0, 6.0, shooter)
 		battle.effects.spark(wp)
+		if _have_cam and wp.distance_squared_to(_cam_pos) < 2500.0 * 2500.0:
+			battle.effects.small_impact(o, h)
 		if (not _have_cam or wp.distance_squared_to(_cam_pos) <= 64000000.0) and (rep.has("Ricochet") or rep.has("Non-penetration")):
 			var wn := sb * (h.normal as Vector3)
 			var refl := (sb * (h.dir as Vector3)).bounce(wn)
 			battle.effects.ricochet(wp, refl, wn, o.velocity, false)
 		if o.is_player:
-			battle.on_kinetic_hit(o, shooter, rep, false)
+			battle.on_kinetic_hit(o, shooter, rep, false, h)
 	return wp
 
 
@@ -900,14 +899,13 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 		_g1_next.resize(nb * 16)
 	for j in n:
 		var o: Ship = ships[j]
-		if not o.alive:
-			continue
 		var r := _put_body(j, o.sim_pos, o.prev_position, o.radius, o.sim_basis)
-		if o.faction_id == 0:
+		if not o.alive or o.faction_id == 0:
 			_alive0.append(j)
-		else:
+			_grid_add(0, j, o.sim_pos, r)
+		if not o.alive or o.faction_id == 1:
 			_alive1.append(j)
-		_grid_add(o.faction_id, j, o.sim_pos, r)
+			_grid_add(1, j, o.sim_pos, r)
 	# Wreckage stops either fleet's rounds.
 	for q in frags.size():
 		var fr := frags[q]

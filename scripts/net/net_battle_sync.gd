@@ -344,6 +344,7 @@ func _ship_spawn_dict(s: Ship) -> Dictionary:
 		"vel": s.velocity,
 		"rot": s.global_basis.get_rotation_quaternion(),
 		"alive": s.alive,
+		"attached": s.structure.attached,
 		"derelict": s.derelict,
 	}
 
@@ -681,44 +682,64 @@ func server_on_rail_fired(shooter: Ship, rg_idx: int, muzzle_p: Vector3, v: Vect
 	})
 
 
-func server_on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool, hit_pos: Vector3, hit_norm: Vector3) -> void:
+func server_on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool, hit: Dictionary) -> void:
 	if not Net.is_server() or target == null:
 		return
 	var bounced := report.has("Ricochet") or report.has("Non-penetration")
 	var rep_str: String = battle._rep(report)
 	if is_rail or target.owner_peer_id > 1 or (shooter != null and shooter.owner_peer_id > 1):
-		Net.broadcast_battle_event("kinetic_hit", {
+		var event := {
 			"tid": target.net_id,
 			"sid": shooter.net_id if shooter != null else 0,
 			"rail": is_rail,
 			"bounced": bounced,
 			"rep": rep_str,
-			"p": hit_pos,
-			"n": hit_norm,
-		})
+			"p": target.global_transform * hit.point,
+			"n": target.global_basis * hit.normal,
+			"local_p": hit.point, "local_n": hit.normal, "dir": hit.dir,
+			"through": hit.through, "leak": hit.leak,
+		}
+		if hit.through:
+			event.exit_point = hit.exit_point
+			event.exit_normal = hit.exit_normal
+			event.exit_leak = hit.exit_leak
+		Net.broadcast_battle_event("kinetic_hit", event)
 
 
-func server_on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
+func server_on_torpedo_hit(t: Torpedo, target: Ship, report: Array, local_point: Vector3) -> void:
 	if not Net.is_server() or target == null:
 		return
 	Net.broadcast_battle_event("torp_hit", {
 		"tid": target.net_id,
 		"sid": t.shooter.net_id if (t != null and t.shooter != null and is_instance_valid(t.shooter)) else 0,
 		"uid": t.uid if t != null else 0,
-		"p": t.global_position if (t != null and is_instance_valid(t)) else target.global_position,
+		"p": target.global_transform * local_point, "local_p": local_point, "vel": target.velocity,
 		"rep": battle._rep(report),
 	})
 
 
-func server_on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
+func server_on_breakup(s: Ship, motion: Dictionary) -> void:
+	Net.broadcast_battle_event("breakup", {"nid": s.net_id, "attached": s.structure.attached, "motion": motion})
+
+
+func server_on_ship_destroyed(s: Ship, source: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	if not Net.is_server() or s == null:
 		return
+	# This reliable event precedes any separation caused by the blast.
+	# Target telemetry stops when a ship dies, so include its final damage.
+	var modules := PackedFloat32Array()
+	var joints := PackedFloat32Array()
+	for m in s.modules:
+		modules.append(m.hp)
+	for j in s.structure.joints:
+		joints.append(j.hp)
 	Net.broadcast_battle_event("ship_destroyed", {
+		"reach": reach, "modules": modules, "joints": joints,
 		"nid": s.net_id,
 		"sid": source.net_id if (source != null and is_instance_valid(source)) else 0,
 		"kind": kind,
-		"p": s.global_position,
-		"v": s.velocity,
+		"p": s.global_transform * origin,
+		"local_p": origin,
 	})
 
 
@@ -1002,6 +1023,8 @@ func client_step(dt: float) -> void:
 	if battle.projectiles != null:
 		battle.projectiles.step_visual_only()
 	if battle.effects != null:
+		for f in battle.effects.fragments:
+			f.step(dt)
 		battle.effects.step(dt)
 	battle._update_audio(dt)
 
@@ -1604,6 +1627,19 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			var tgt: Ship = _ships_by_id.get(tid)
 			var src: Ship = _ships_by_id.get(sid)
 			if battle.effects != null:
+				if tgt != null and tgt.alive and data.has("local_p"):
+					var contact := {"point": data.local_p, "normal": data.local_n, "dir": data.dir,
+						"through": data.has("exit_point"), "leak": data.leak, "box": AABB(), "penetrated": not bounced}
+					if contact.through:
+						contact.exit_point = data.exit_point
+						contact.exit_normal = data.exit_normal
+						contact.exit_leak = data.exit_leak
+					if data.leak and tgt.crew_sys != null:
+						tgt.crew_sys._breach_pos[tgt.structure.section_at(data.local_p)] = data.local_p
+					if is_rail:
+						battle.effects.rail_hit(tgt, contact, not bounced)
+					else:
+						battle.effects.small_impact(tgt, contact)
 				if bounced:
 					battle.effects.ricochet(hp, hn, hn, tgt.velocity if tgt != null else Vector3.ZERO, is_rail)
 				else:
@@ -1638,7 +1674,9 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			var tgt: Ship = _ships_by_id.get(tid)
 			var src: Ship = _ships_by_id.get(sid)
 			if battle.effects != null:
-				battle.effects.warhead(hp)
+				battle.effects.warhead(hp, data.get("vel", Vector3.ZERO))
+				if tgt != null and data.has("local_p"):
+					battle.effects.blast_scars(tgt, data.local_p, clampf(tgt.length * 0.1, 7.0, 36.0), 0.6)
 			battle.play_sound("hull_hit", hp, tgt == battle.player)
 			if src != null and src == battle.player and battle.hud != null:
 				battle.hud.hit_report("TORPEDO HIT %s: %s" % [tgt.ship_name if tgt else "?", rep], Color(1.0, 0.85, 0.4))
@@ -1646,19 +1684,26 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 				battle.controller.add_impact_jolt((tgt.position - hp).normalized(), 1.35)
 				battle.hud.damage_flash(0.95, (tgt.position - hp).normalized())
 				battle.hud.hit_report("TORPEDO IMPACT: %s" % rep, Color(1.0, 0.35, 0.3))
+		"breakup":
+			var s: Ship = _ships_by_id.get(data.nid)
+			if s != null:
+				s.structure.apply_remote_break(data.attached, data.motion)
 		"ship_destroyed":
 			var nid: int = int(data.get("nid", 0))
 			var kind: String = String(data.get("kind", "hull"))
-			var dp: Vector3 = data.get("p", Vector3.ZERO)
 			var s: Ship = _ships_by_id.get(nid)
 			if s != null and is_instance_valid(s):
 				s.alive = false
 				s.derelict = true
-				s.visible = false
+				if data.has("modules") and data.modules.size() == s.modules.size():
+					for i in s.modules.size():
+						s.modules[i].hp = data.modules[i]
+				if data.has("joints") and data.joints.size() == s.structure.joints.size():
+					for i in s.structure.joints.size():
+						s.structure.joints[i].hp = data.joints[i]
+				s.power_down_wreck()
 				if battle.effects != null:
-					var sz := s.length * (1.4 if kind == "reactor" else 1.0)
-					battle.effects.explosion(dp, sz, Color(1.0, 0.92, 0.78) if kind == "reactor" else Color(1.0, 0.7, 0.4), true, 2.6)
-					battle.effects.wreck_chunks(s, 4)
+					battle.effects.ship_loss(s, kind, data.get("local_p", Vector3.ZERO), data.get("reach", 0.0))
 				if s == battle.player and battle.hud != null:
 					var hint := "YOUR SHIP WAS DESTROYED — PRESS F4 TO COMMAND ANOTHER AI SHIP!" if is_fleet_mode() else "YOUR SHIP HAS BEEN DESTROYED"
 					battle.hud.player_down(hint)
@@ -1727,6 +1772,9 @@ func _spawn_client_ship(sd: Dictionary) -> Ship:
 	s.battle_idx = battle.ships.size()
 	battle.ships.append(s)
 	_ships_by_id[nid] = s
+	s.structure.apply_remote_break(sd.get("attached", s.structure.attached), {})
+	if not s.alive:
+		s.power_down_wreck()
 	return s
 
 
@@ -1900,6 +1948,7 @@ func _record_sync_sample() -> void:
 			"fac": s.faction_id,
 			"own": s.owner_peer_id,
 			"alive": s.alive,
+		"attached": s.structure.attached,
 			"p": [snappedf(s.position.x, 0.1), snappedf(s.position.y, 0.1), snappedf(s.position.z, 0.1)],
 			"v": [snappedf(s.velocity.x, 0.1), snappedf(s.velocity.y, 0.1), snappedf(s.velocity.z, 0.1)],
 			"cond": snappedf(s.condition(), 0.01),

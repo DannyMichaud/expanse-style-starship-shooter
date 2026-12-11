@@ -89,7 +89,8 @@ var radius: float
 var crew_radius: float
 var hull_boxes: Array[AABB] = []
 var hull_bounds := AABB()   # union of hull_boxes: rejects most hit tests in one slab test
-var armor_wear := PackedFloat32Array()   # per hull box: mm of plating shot away
+var armor_wear := PackedFloat32Array()   # six independent faces per box, +X, +Y, +Z, -X, -Y, -Z
+var armor_mesh: TriangleMesh
 var _wear_per_dmg := PackedFloat32Array()  # per hull box: mm worn per unit hit damage
 var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire (null for a tick after a breakup)
 var structure: ShipStructure  # hull sections and the joints holding them together
@@ -143,10 +144,13 @@ var pdc_manual_arcs := 0
 
 # --- Status
 var alive := true
-var derelict := false             # out of the fight for good, but not blown apart
+var derelict := false             # out of the fight for good
 var reactor_scrammed := false
+var _breach_module: ShipModule
+var _breach_load := 1.0         # fraction of the magazine present at ignition
 var breach_timer := -1.0         # s until a runaway failure destroys the ship (-1 = none)
-var breach_kind := ""             # what goes: "reactor" (containment) or "magazine" (detonation)
+var breach_kind: String:
+	get: return _breach_module.type if _breach_module != null else ""
 var kills := 0
 var torp_hits_taken := 0
 var pdc_kills := 0
@@ -239,7 +243,8 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	var geo := ShipBuilder.get_geometry(def)
 	hull_boxes = geo.hull_boxes
 	hull_bounds = geo.hull_bounds
-	armor_wear.resize(hull_boxes.size())
+	armor_wear.resize(hull_boxes.size() * 6)
+	armor_mesh = ShipBuilder.armor_mesh(def, (1 << geo.struct.sections.size()) - 1)
 	armor_wear.fill(0.0)
 	_wear_per_dmg.resize(hull_boxes.size())
 	for i in hull_boxes.size():
@@ -653,14 +658,19 @@ func has_weapons() -> bool:
 	return false
 
 
-## Armor left on hull box `i` (mm).
-func plate(i: int) -> float:
-	return maxf(0.0, armor - armor_wear[i])
+## Plate wear stays on the struck side, even when a section detaches.
+static func _plate_index(i: int, n: Vector3) -> int:
+	var axis := n.abs().max_axis_index()
+	return i * 6 + axis + (3 if n[axis] < 0.0 else 0)
 
 
-## A hit on hull box `i` shoots away some of its plating.
-func wear_armor(i: int, dmg: float) -> void:
-	armor_wear[i] = minf(armor, armor_wear[i] + dmg * _wear_per_dmg[i])
+func plate(i: int, n: Vector3) -> float:
+	return maxf(0.0, armor - armor_wear[_plate_index(i, n)])
+
+
+func wear_armor(i: int, n: Vector3, dmg: float) -> void:
+	var face := _plate_index(i, n)
+	armor_wear[face] = minf(armor, armor_wear[face] + dmg * _wear_per_dmg[i])
 
 
 ## Fleet strength / threat estimate used by the AI.
@@ -863,6 +873,8 @@ func step_body_serial(dt: float) -> void:
 		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
 		_pending_tri_mask = -1
 	if not alive:
+		if crew_sys._any_breach:
+			crew_sys._update_atmosphere(dt)
 		return
 	crew_sys.step(dt)
 	if breach_timer >= 0.0:
@@ -1335,12 +1347,12 @@ func _put_out_of_action(reason: String, text: String) -> void:
 	battle.on_ship_out(self, last_attacker if is_instance_valid(last_attacker) else null, reason)
 
 
-## The only ways a ship is blown apart: its reactor losing containment or its
-## torpedo magazine going up, a few seconds after the damage that starts it.
-func _start_breach(kind: String, secs: float) -> void:
+## Delayed catastrophic system loss. Only failed joints can sever sections.
+func _start_breach(m: ShipModule, secs: float, load_fraction := 1.0) -> void:
 	if breach_timer < 0.0 or secs < breach_timer:
 		breach_timer = secs
-		breach_kind = kind
+		_breach_module = m
+		_breach_load = load_fraction
 
 
 func _update_breach(dt: float) -> void:
@@ -1362,7 +1374,12 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 	var inv_b := sim_inv_basis
 	var la := inv_b * (p0 - prev_position)
 	var lb := inv_b * (p1 - sp)
-	return Ballistics.sweep_boxes(la, lb, hull_boxes, hull_bounds)
+	return armor_hit(la, lb)
+
+
+## Ship-space plating contact, also used to check the exit side from outside.
+func armor_hit(la: Vector3, lb: Vector3) -> Dictionary:
+	return Ballistics.sweep_plating(la, lb, hull_boxes, hull_bounds, armor_mesh)
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
@@ -1394,22 +1411,20 @@ func reveal(secs := REVEAL_TIME) -> void:
 
 
 func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship) -> Array:
-	if not alive:
-		return []
-	last_damage_time = battle.time
-	last_attacker = source
-	reveal()
+	if alive:
+		last_damage_time = battle.time
+		last_attacker = source
+		reveal()
 	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
 	structure.flush()
 	return rep
 
 
 func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship) -> Array:
-	if not alive:
-		return []
-	last_damage_time = battle.time
-	last_attacker = source
-	reveal()
+	if alive:
+		last_damage_time = battle.time
+		last_attacker = source
+		reveal()
 	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
 	structure.flush()
 	return rep
@@ -1422,7 +1437,12 @@ func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) ->
 	m.last_hit = battle.time
 	if m.take_damage(amount):
 		report.append("%s destroyed" % m.display_name)
-		_on_module_destroyed(m, source)
+		# During a terminal blast, record the damage without scheduling
+		# another countdown on a dead ship.
+		if alive:
+			_on_module_destroyed(m, source)
+		elif m.type == "magazine":
+			_lose_magazine_load()
 	elif m.state() > was and m.state() >= 2:
 		report.append("%s heavily damaged" % m.display_name)
 
@@ -1442,7 +1462,7 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 				reactor_scrammed = true
 				_log("%s: reactor SCRAM — emergency shutdown, drive and railguns offline" % ship_name, 2)
 			else:
-				_start_breach("reactor", randf_range(3.0, 7.0))
+				_start_breach(m, randf_range(3.0, 7.0))
 				_log("%s: reactor containment failing!" % ship_name, 3)
 		"magazine":
 			var lost := _lose_magazine_load()
@@ -1450,11 +1470,12 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 				# Torpedo drives lighting off inside the hull: a big enough load
 				# takes the ship with it, a small one guts its surroundings.
 				_log("%s: torpedo magazine cook-off!" % ship_name, 3)
-				battle.effects.explosion(global_transform * m.aabb.get_center(), length * 0.25, Color(1.0, 0.6, 0.3))
+				var fraction := float(lost) / _mag_share
 				if lost >= MAGAZINE_DETONATION:
-					_start_breach("magazine", randf_range(0.5, 2.0))
+					_start_breach(m, randf_range(0.5, 2.0), fraction)
 				else:
-					DamageModel.blast(self, m.aabb.get_center(), maxf(m.aabb.size.length() * 1.2, 20.0), 700.0 + lost * 40.0, source)
+					var reach := DamageModel.internal_blast(self, m, fraction, source)
+					battle.effects.explosion(global_transform * m.aabb.get_center(), reach * 2.0, Color(1.0, 0.6, 0.3), true, 1.2, velocity)
 			else:
 				_log("%s: %s destroyed" % [ship_name, m.display_name], sev)
 		"drive":
@@ -1478,30 +1499,63 @@ func destroy(kind: String, source: Ship) -> void:
 	release_pdc_claims()
 	pdc_net_node = null
 	pdc_manual_fire = false
+	var origin := Vector3.ZERO
+	var reach := 0.0
+	var failed := _breach_module
+	var fraction := _breach_load
+	if failed == null or failed.type != kind:
+		# Scripted failures can bypass the countdown.
+		failed = _mod_reactor if kind == "reactor" else null
+		fraction = 1.0
+		if kind == "magazine" and not magazines.is_empty():
+			failed = magazines[0]
+			fraction = minf(1.0, float(torpedoes_left) / maxi(1, _mag_share))
+	breach_timer = -1.0
+	_breach_module = null
+	if failed != null and not failed.detached:
+		origin = failed.aabb.get_center()
+		reach = DamageModel.internal_blast(self, failed, fraction, source)
 	if crew_sys != null:
-		crew_sys.on_destroy(kind)
-	else:
-		for c in crew:
-			if kind == "reactor":
-				c.hp = 0.0
-			else:
-				c.wound(randf_range(30.0, 120.0))
+		crew_sys.on_destroy()
 	torp_queue.clear()
 	ang_vel += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * (4.0 / length)
+	# Place the scars before separation so they travel with the torn section.
+	battle.on_ship_destroyed(self, source, kind, origin, reach)
+	structure.flush()
+	power_down_wreck()
+
+
+## A destroyed hull keeps drifting with its surviving geometry and joints.
+## Override the running lights on this instance only, including late joins.
+func power_down_wreck() -> void:
+	hidden = false
+	visible = true
+	drive_g = 0.0
 	_throttle_vis = 0.0
+	if _rcs_fx != null:
+		_rcs_fx._vis = false
+		_rcs_fx._mmi.visible = false
+		_rcs_fx._intensity.fill(0.0)
 	_update_visuals(0.0)
-	battle.on_ship_destroyed(self, source, kind)
+	darken_hull(hull_mesh)
+
+
+func darken_hull(mi: MeshInstance3D) -> void:
+	var lights := ShipBuilder.material(def.livery, "_nav_light")
+	var windows := ShipBuilder.material(def.livery, "windows")
+	var dark := ShipBuilder.material(def.livery, "dark")
+	for i in mi.mesh.get_surface_count():
+		var mat := mi.mesh.surface_get_material(i)
+		mi.set_surface_override_material(i, dark if mat == lights or mat == windows else null)
 
 
 # --- Structure --------------------------------------------------------------
 
-## The sections in bitmask `lost` have been torn away (ShipStructure.flush), as
-## the pieces in `groups` (bitmasks of sections that came off together), at
+## ShipStructure.flush separated the pieces in `groups` (section masks) at
 ## the joints in `torn`. Everything on them leaves the ship: components, crew,
 ## guns, tubes, drive nozzles and hull. Each piece tumbles off as wreckage;
-## what stays fights on as well as it can without them. `violent`: blown
-## apart (magazine detonation) rather than torn off.
-func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> void:
+## what stays fights on with the remaining systems.
+func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 	var lay := structure.layout
 	var piece := PackedInt32Array()   # per section: index into groups, -1 = still attached
 	piece.resize(lay.sections.size())
@@ -1522,6 +1576,10 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 				kept_ext.append(m)
 			continue
 		m.detached = true
+		if m == _breach_module:
+			# The failing module just left with this piece.
+			breach_timer = -1.0
+			_breach_module = null
 		if m.type == "magazine" and m.losses == 0:
 			_lose_magazine_load()
 	modules = kept_mods
@@ -1585,12 +1643,13 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 			piece_boxes[gi].append(hull_boxes[i])
 		else:
 			hb.append(hull_boxes[i])
-			aw.append(armor_wear[i])
+			aw.append_array(armor_wear.slice(i * 6, i * 6 + 6))
 			wpd.append(_wear_per_dmg[i])
 			bs.append(_box_sec[i])
 	hull_boxes = hb
 	_boxes_ver += 1
 	armor_wear = aw
+	armor_mesh = ShipBuilder.armor_mesh(def, structure.attached)
 	_wear_per_dmg = wpd
 	_box_sec = bs
 	hull_bounds = hull_boxes[0]
@@ -1600,6 +1659,8 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
+	if not alive:
+		darken_hull(hull_mesh)
 	_drawn_aabb = hull_mesh.mesh.get_aabb().grow(0.5)
 	if _tear_glow != null:
 		_tear_glow.queue_free()
@@ -1607,7 +1668,7 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 	add_child(_tear_glow)
 	if _pending_tri_mask >= 0:
 		ShipBuilder.section_tri(def, _pending_tri_mask, true)
-	hull_tri = ShipBuilder.section_tri(def, structure.attached)   # null until the next step()
+	hull_tri = ShipBuilder.section_tri(def, structure.attached, net_remote)   # clients skip step_body_serial
 	_pending_tri_mask = structure.attached if hull_tri == null else -1
 	_pdcs_idle = false
 	_rails_idle = false
@@ -1627,13 +1688,21 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 			vol_kept += lay.volume[si]
 	var mass_frac := vol_kept / maxf(vol_all, 1e-3)
 	thrust_left = minf(1.0, noz[0] / maxf(noz[1], 1e-3) / maxf(mass_frac, 1e-3)) if noz[1] > 0.0 else 1.0
-	# The pieces fly apart at a few m/s (blown apart: much faster), the ship
+	# The pieces fly apart at a few m/s, the ship
 	# recoiling from each in proportion to its mass.
 	var com_kept := _section_centre(structure.attached)
 	_aim_offset = com_kept
 	for gi in groups.size():
 		var g := groups[gi]
 		var com := _section_centre(g)
+		if net_remote:
+			if motion.has(g):
+				battle.effects.break_off(self, g, com, riders[gi], motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g))
+			else:
+				# Joining after separation. The old debris has already dispersed.
+				for node: Node3D in riders[gi]:
+					node.queue_free()
+			continue
 		var vol_g := 0.0
 		for si in lay.sections.size():
 			if g & (1 << si) != 0:
@@ -1641,22 +1710,30 @@ func break_away(lost: int, groups: Array[int], torn: Array, violent: bool) -> vo
 		var away := (com - com_kept).normalized()
 		if away == Vector3.ZERO:
 			away = Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)).normalized()
-		var speed := randf_range(6.0, 18.0) if violent else randf_range(1.0, 3.0)
+		var speed := randf_range(1.0, 3.0)
 		var push := global_basis * away * speed
 		var size := _section_extent(g)
 		var v := velocity + ang_vel.cross(global_basis * com) + push
 		var w := ang_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * speed / maxf(size, 10.0) * 0.6
+		if net_id > 0:
+			motion[g] = PackedVector3Array([v, w])
 		battle.effects.break_off(self, g, com, riders[gi], v, w, torn, piece_boxes[gi], mass_of(g))
 		velocity -= push * minf(vol_g / maxf(vol_kept, 1e-3), 1.0)
-		if not violent:
+		if alive:
 			var what := _piece_name(g)
 			if vol_g > vol_all * 0.2 or crew_lost[gi] > 0:
 				_log("%s breaks apart — %s torn away%s" % [ship_name, what,
 					" with %d crew" % crew_lost[gi] if crew_lost[gi] > 0 else ""], 3)
 			else:
 				_log("%s: %s torn away" % [ship_name, what], 2 if is_player else 1)
+	if net_remote and motion.is_empty():
+		return
 	for j in torn:
 		battle.effects.structural_failure(self, j)
+	if net_remote:
+		return
+	if net_id > 0 and battle.net_sync != null:
+		battle.net_sync.server_on_breakup(self, motion)
 	if alive:
 		_update_condition()
 		_check_out_of_action()
@@ -1757,7 +1834,7 @@ func _update_visuals(dt: float) -> void:
 				if _rcs_tick >= 3:
 					_rcs_tick = 0
 					_rcs_fx.step(dt * 3.0, _ang_accel_local, ctl_rcs)
-	var t := _throttle_vis
+	var t := _throttle_vis if alive else 0.0
 	var lit := t > 0.01
 	var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
 	var t_eps := 0.008 if lod_near else 0.04
@@ -1782,7 +1859,7 @@ func _update_visuals(dt: float) -> void:
 	var flare_vis_changed := show_flare != _vis_flare
 	_vis_flare = show_flare
 	var glow_alpha := clampf(0.45 + t * 0.85, 0.0, 1.0)
-	var fe := pow(flare_t, 1.15) * (4.6 - drive_dmg * 1.5) if show_flare else 0.0
+	var fe := pow(flare_t, 1.15) * (2.65 - drive_dmg * 1.05) if show_flare else 0.0
 	var intensity := clampf(0.32 + t * 0.68, 0.0, 1.05)
 	if _instanced_plumes:
 		var p_vec := Vector4(intensity, t, drive_dmg, _plume_seed)
@@ -1805,7 +1882,7 @@ func _update_visuals(dt: float) -> void:
 			if flare_vis_changed:
 				flare.visible = show_flare
 			if show_flare:
-				flare.scale = Vector3(r * (14.0 + 24.0 * flare_t), r * (0.24 + 0.26 * flare_t), 1.0)
+				flare.scale = Vector3(r * (8.0 + 13.0 * flare_t), r * (0.10 + 0.16 * flare_t), 1.0)
 				flare.set_instance_shader_parameter(&"tint", f_tint)
 	else:
 		var glow_col := Color(1.0, 1.0, 1.0, glow_alpha)
@@ -1823,7 +1900,7 @@ func _update_visuals(dt: float) -> void:
 			if flare_vis_changed:
 				flare.visible = show_flare
 			if show_flare:
-				flare.scale = Vector3(r * (14.0 + 24.0 * flare_t), r * (0.24 + 0.26 * flare_t), 1.0)
+				flare.scale = Vector3(r * (8.0 + 13.0 * flare_t), r * (0.10 + 0.16 * flare_t), 1.0)
 				flare_mat.albedo_color = flare_col
 		_plume_mat.set_shader_parameter(&"intensity", intensity)
 		_plume_mat.set_shader_parameter(&"throttle", t)

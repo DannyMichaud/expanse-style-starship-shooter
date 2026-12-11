@@ -338,7 +338,7 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 	var base_pad := PROX + seg_len + ship_step
 	for s in _hit_cands:
 		var o: Ship = s
-		if o.faction_id == faction_id or not o.alive:
+		if o.alive and o.faction_id == faction_id:
 			continue
 		var op := o.position
 		# Cheap squared-distance reject before computing relative velocity sqrt or segment distance.
@@ -353,7 +353,7 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 			_hit_cands.clear()
 			_detonate(o, h.point)
 			return
-		if o == target:
+		if o.alive and o == target:
 			var pr := o.proximity(prev_position, pos)
 			if pr[0] < PROX:
 				_hit_cands.clear()
@@ -377,7 +377,7 @@ func _check_wreck_hits(pos: Vector3) -> bool:
 			continue
 		var wp: Vector3 = fr.position + fr.basis * (h.point as Vector3)
 		fr.impulse((velocity - fr.velocity) * MASS_T, wp)
-		battle.effects.warhead(wp)
+		battle.effects.warhead(wp, fr.velocity)
 		battle.effects.debris(wp, fr.velocity, 10, 1.2, fr.livery)
 		kill(true)
 		return true
@@ -387,13 +387,11 @@ func _check_wreck_hits(pos: Vector3) -> bool:
 func _detonate(o: Ship, local_point: Vector3) -> void:
 	var wp := o.global_transform * local_point
 	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter)
-	battle.effects.warhead(wp)
+	battle.effects.warhead(wp, o.velocity)
 	battle.effects.debris(wp, o.velocity, 10, 1.2, o.def.livery)
 	if o.alive:
-		var n := Vector3(local_point.x, local_point.y, 0.0)
-		battle.effects.vent(o, local_point, n.normalized() if n.length() > 0.1 else Vector3.UP, 25.0)
 		battle.effects.blast_scars(o, local_point, clampf(o.length * 0.1, 7.0, 36.0), 0.6)
-	battle.on_torpedo_hit(self, o, rep)
+		battle.on_torpedo_hit(self, o, rep, local_point)
 	kill(true)
 
 
@@ -407,4 +405,4 @@ func kill(detonated: bool) -> void:
 		battle.effects.torpedo_wake(_wake_at, _wake_t, position, battle.time, _wake_drift)
 		_wake_t = -1.0
 	if not detonated:
-		battle.effects.torpedo_puff(position)
+		battle.effects.torpedo_puff(position, velocity)

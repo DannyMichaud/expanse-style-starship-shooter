@@ -263,13 +263,11 @@ func _refresh_station_factors() -> void:
 
 # --- Damage & Breakup Hooks ---------------------------------------------------
 
-## Called by DamageModel on hull penetration or heavy blast.
-func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> void:
-	if not ship.alive:
-		return
+## Returns true if the hit opened a breach in a pressurized section.
+func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> bool:
 	var si := ship.structure.section_at(local_point)
 	if si < 0 or si >= section_pressure.size() or not ship.structure.has_section(si):
-		return
+		return false
 	var add_b := 0
 	var drop := 0.0
 	if is_blast:
@@ -286,7 +284,7 @@ func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> void
 		add_b = 2 if dmg > 380.0 else 1
 		drop = clampf(dmg / 900.0, 0.12, 0.35)
 	if add_b <= 0:
-		return
+		return false
 	var prev_b := section_breaches[si]
 	var prev_p := section_pressure[si]
 	section_breaches[si] = mini(MAX_BREACHES_PER_SEC, prev_b + add_b)
@@ -298,6 +296,7 @@ func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> void
 		_emit_cd("depressurize_%d" % si, 14.0, "depressurize", _speaker_for("engineer"), si, section_name(si))
 		_shake_morale(si, 0.07, 0.02)
 		_refresh_cache()
+	return section_breaches[si] > prev_b and section_pressure[si] >= 0.025
 
 
 ## Called by Ship.damage_crew when kinetic/spall/blast strikes a crew member.
@@ -388,23 +387,11 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 	return crew_lost
 
 
-func on_destroy(kind: String) -> void:
+## Blast casualties and decompression have already been resolved at the
+## failure site. Do not vent sealed decks or wound their crew a second time.
+func on_destroy() -> void:
 	_job_kind.clear()
 	_job_target.clear()
-	_any_breach = false
-	_any_low_pressure = true
-	for si in section_pressure.size():
-		section_pressure[si] = 0.0
-		section_breaches[si] = MAX_BREACHES_PER_SEC
-	for c in ship.crew:
-		if kind == "reactor":
-			c.hp = 0.0
-			c.bleeding = 0.0
-			c.buckled = false
-			c.task = "kia"
-			c.task_label = "KIA"
-		else:
-			c.wound(randf_range(30.0, 120.0), "bleeding", 0.5)
 	_refresh_cache()
 
 

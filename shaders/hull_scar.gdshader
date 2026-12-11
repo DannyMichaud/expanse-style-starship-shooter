@@ -1,39 +1,39 @@
 shader_type spatial;
-// Scorch mark / breach hole on a hull plate. One quad per scar via MultiMesh:
-// INSTANCE_CUSTOM.x = battle time created, .y = random seed,
-// .z = hole fraction (0 = scorch only, 1 = punched-through breach),
-// .w = cool duration in seconds (cools on GPU at display rate, 0 CPU updates).
-render_mode blend_mix, depth_draw_never, cull_back, specular_disabled;
+// Pooled local dents and perforations. Lift the ragged metal lip, then let
+// residual heat die out while oxide, chipped paint and the breach persist.
+render_mode blend_mix, depth_draw_never, cull_back;
 
 global uniform float battle_now;
-
 varying vec4 custom;
+
+float fissure(vec2 p, float seed) {
+	float a = atan(p.y, p.x);
+	return length(p) * (1.0 + 0.13 * sin(a * 5.0 + seed) + 0.09 * sin(a * 9.0 - seed)
+		+ 0.07 * cos(a * 17.0 + seed) + 0.045 * sin(a * 31.0 + seed));
+}
 
 void vertex() {
 	custom = INSTANCE_CUSTOM;
+	float r = fissure(UV * 2.0 - 1.0, custom.y * 61.0);
+	float lip = (r - 0.34 * custom.z) * 6.5;
+	VERTEX.z += 0.054 * exp(-lip * lip) * custom.z;
 }
 
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;
-	float ang = atan(p.y, p.x);
 	float seed = custom.y * 61.0;
-	// Ragged outline: sum of a few angular harmonics.
-	float wob = 0.12 * sin(ang * 3.0 + seed) + 0.08 * sin(ang * 7.0 + seed * 1.7) + 0.05 * sin(ang * 13.0 + seed * 2.3);
-	float r = length(p) / (0.85 + wob);
-	if (r > 1.0) {
-		discard;
-	}
-	float hole_r = 0.3 * custom.z;
-	float hole = 1.0 - smoothstep(hole_r * 0.8, hole_r, r);
-	float scorch = 1.0 - smoothstep(0.55, 1.0, r);
-	vec3 soot = mix(vec3(0.02, 0.018, 0.016), vec3(0.09, 0.08, 0.07), smoothstep(0.3, 1.0, r));
-	ALBEDO = mix(soot, vec3(0.0), hole);
-	ROUGHNESS = 0.95;
-	ALPHA = clamp(scorch * 0.95 + hole, 0.0, 1.0);
-	// Fresh breaches glow at the torn rim and cool through orange to dark on GPU.
+	float r = fissure(p, seed);
+	float bore = 0.32 * custom.z;
+	float hole = custom.z > 0.0 ? 1.0 - smoothstep(bore * 0.82, bore, r) : 0.0;
+	float spall = sin(dot(p, vec2(72.0, 55.0)) + seed) * cos(dot(p, vec2(51.0, -82.0)));
+	float rim_d = (r - bore - 0.055) / 0.095;
+	float rim = exp(-rim_d * rim_d) * (0.7 + 0.3 * spall);
+	float scorch = (1.0 - smoothstep(0.36, 0.99, r)) * (1.0 - smoothstep(0.72, 1.0, length(p)));
+	ALBEDO = mix(vec3(0.009, 0.007, 0.006), vec3(0.38, 0.30, 0.23), rim) * (1.0 - hole);
+	ROUGHNESS = 0.95 - rim * 0.64;
+	METALLIC = rim;
+	ALPHA = clamp(scorch * 0.94 + hole, 0.0, 1.0);
 	float heat = clamp(1.0 - (battle_now - custom.x) / max(custom.w, 0.001), 0.0, 1.0);
-	float rd = (r - hole_r - 0.08) / 0.18;   // not pow(): NaN for a negative base
-	float rim = exp(-rd * rd) * (0.35 + 0.65 * custom.z);
-	vec3 hot = mix(vec3(1.0, 0.25, 0.05), vec3(1.0, 0.75, 0.4), heat);
-	EMISSION = hot * rim * heat * heat * 6.0;
+	vec3 hot = mix(vec3(1.0, 0.055, 0.004), vec3(1.0, 0.72, 0.37), heat * heat * heat);
+	EMISSION = hot * rim * heat * heat * (0.45 + 5.0 * custom.z);
 }

@@ -278,25 +278,20 @@ func _build_environment() -> void:
 	var sky := SpaceSky.create(self, SUN_DIR, Vector3(0, -1, 0), 0.94, true, is_web)
 	sky.radiance_size = Sky.RADIANCE_SIZE_64 if is_web else Sky.RADIANCE_SIZE_128
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.55
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.0
-	env.glow_enabled = true
-	env.glow_intensity = 0.9
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 1.1
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	SpaceSky.apply_lighting(env)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.light_energy = 2.4
+	sun.light_energy = 2.65
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 3000.0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_web else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_web else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = 0.055
+	sun.directional_shadow_split_2 = 0.16
+	sun.directional_shadow_split_3 = 0.42
+	sun.directional_shadow_blend_splits = true
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
 	var earthshine := DirectionalLight3D.new()
@@ -912,18 +907,17 @@ func log_event(text: String, severity: int, ship: Ship, fac := -1) -> void:
 		print("[%6.1f] %s" % [time, text])
 
 
-func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool) -> void:
+func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool, hit: Dictionary) -> void:
 	if net_sync != null and Net.is_server():
-		var hnorm := (target.position - shooter.position).normalized() if (shooter != null and is_instance_valid(shooter)) else Vector3.UP
-		net_sync.server_on_kinetic_hit(target, shooter, report, is_rail, target.global_position, hnorm)
+		net_sync.server_on_kinetic_hit(target, shooter, report, is_rail, hit)
 	var bounced := report.has("Ricochet") or report.has("Non-penetration")
 	if shooter != null and shooter.is_player and is_rail:
 		stats.player_rail_hits += 1
 		callout("hit", "gunner", HIT_LINES[randi() % HIT_LINES.size()] % target.ship_name, 12.0)
 		sfx.play("hit_confirm", -4.5 if bounced else 0.5, 0.72 if bounced else 1.08)
 		hud.hit_report("HIT %s: %s" % [target.ship_name, _rep(report)], Color(0.75, 0.8, 0.85) if bounced else Color(1.0, 0.85, 0.4))
-	if is_rail and not bounced:
-		_mark_breach(target, 18.0)
+	if hit.leak or hit.exit_leak:
+		_mark_breach(target, 18.0 if is_rail else 5.0)
 	if target.is_player:
 		var push_dir := (target.position - shooter.position).normalized() if shooter != null and is_instance_valid(shooter) else -target.forward()
 		if is_rail:
@@ -963,9 +957,9 @@ func _sev(t: String) -> int:
 	return 0
 
 
-func on_torpedo_hit(t: Torpedo, target: Ship, report: Array) -> void:
+func on_torpedo_hit(t: Torpedo, target: Ship, report: Array, local_point: Vector3) -> void:
 	if net_sync != null and Net.is_server():
-		net_sync.server_on_torpedo_hit(t, target, report)
+		net_sync.server_on_torpedo_hit(t, target, report, local_point)
 	stats.torps_hit[t.faction_id] += 1
 	target.torp_hits_taken += 1
 	_mark_breach(target, 25.0)
@@ -995,28 +989,16 @@ func on_torpedo_spoofed(t: Torpedo) -> void:
 		callout("ecm", "gunner", ECM_LINES[randi() % ECM_LINES.size()], 25.0)
 
 
-func on_ship_destroyed(s: Ship, source: Ship, kind: String) -> void:
-	if net_sync != null and Net.is_server():
-		net_sync.server_on_ship_destroyed(s, source, kind)
+func on_ship_destroyed(s: Ship, source: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	var by := " by %s" % source.ship_name if source != null else ""
+	if net_sync != null and Net.is_server():
+		net_sync.server_on_ship_destroyed(s, source, kind, origin, reach)
+	effects.ship_loss(s, kind, origin, reach)
 	if kind == "reactor":
-		effects.explosion(s.global_position, s.length * 1.4, Color(1.0, 0.95, 0.85), true, 3.0)
-		effects.wreck_chunks(s, 5)
-		s.visible = false
 		log_event("%s destroyed — reactor breach%s" % [s.ship_name, by], 3, s)
 	elif kind == "magazine":
-		effects.explosion(s.global_position, s.length * 1.0, Color(1.0, 0.7, 0.4), true, 2.6)
-		effects.wreck_chunks(s, 5)
-		effects.debris(s.global_position, s.velocity, 24, s.length * 0.03, s.def.livery)
-		# Blown apart into its sections; a ship built in one piece is gone.
-		if not s.structure.shatter():
-			s.visible = false
 		log_event("%s destroyed — magazine detonation%s" % [s.ship_name, by], 3, s)
 	else:
-		effects.explosion(s.global_position, s.length * 0.7, Color(1.0, 0.65, 0.35), true, 2.2)
-		effects.wreck_chunks(s, 3)
-		effects.debris(s.global_position, s.velocity, 20, s.length * 0.03, s.def.livery)
-		s.hull_mesh.transparency = 0.0
 		log_event("%s destroyed%s" % [s.ship_name, by], 3, s)
 	_ship_breach_until.erase(s)
 	_ship_breach_count.erase(s)

@@ -3,12 +3,24 @@ extends Control
 ## orbital preview above Earth, dynamic MCRN K-19 / UNN SolCom faction theming,
 ## vessel capability telemetry, controls reference, settings and launch.
 
-const SUN_DIR := Vector3(0.6, 0.35, -0.72)
+const SUN_DIR := Vector3(0.30, 0.62, -0.82)
+const CUTAWAY := preload("res://scripts/ship_cutaway.gd")
 
 var _ship_root: Node3D
 var _preview_vp: SubViewport
+var _sun: DirectionalLight3D
+var _cutaway := false
+var _slice_job: HullFracture
+var _slice_mesh: MeshInstance3D
+var _inspect_zoom := 1.0
+var _pan := Vector2.ZERO
+var _inspect_button: Button
 var _cam: Camera3D
 var _orbit: float = 0.0
+var _elevation := 0.45
+var _exterior_zoom := 1.0
+var _manual_orbit := false
+var _inspect_hover := false
 var _cam_dist: float = 100.0
 var _cam_target: Vector3 = Vector3.ZERO
 var _faction: String = "MCRN"
@@ -86,6 +98,8 @@ func _ready() -> void:
 		return
 	if Game.autotest_menu_shot:
 		_shot_timer = 2.5
+		if Game.autotest_shot_views.has("cutaway"):
+			_toggle_cutaway()
 		_controls_panel.visible = Game.autotest_shot_views.has("controls")
 		_settings_panel.visible = Game.autotest_shot_views.has("settings")
 		_sync_modal_scrim()
@@ -99,6 +113,54 @@ func _exit_tree() -> void:
 		_warmup = null
 
 
+func _toggle_cutaway() -> void:
+	_cutaway = not _cutaway
+	_show_ship(_cur_def)
+	_backdrop_hud.queue_redraw()
+
+
+func _input(ev: InputEvent) -> void:
+	if not _ready_done or _modal_scrim.visible:
+		return
+	if ev is InputEventKey and ev.pressed and not ev.echo and ev.keycode == KEY_C:
+		_toggle_cutaway()
+		get_viewport().set_input_as_handled()
+		return
+	if not ev is InputEventMouse:
+		return
+	if _cutaway:
+		_inspect_hover = true
+		_backdrop_hud.queue_redraw()
+	if ev.position.x <= _left_panel.get_rect().end.x or ev.position.x >= _right_panel.position.x:
+		return
+	var m_per_px := _cam.size / size.y
+	if ev is InputEventMouseMotion and ev.button_mask & MOUSE_BUTTON_MASK_LEFT:
+		if _cutaway:
+			_pan += ev.relative * m_per_px
+		else:
+			_manual_orbit = true
+			_orbit -= ev.relative.x * 0.007
+			_elevation = clampf(_elevation + ev.relative.y * 0.007, -1.49, 1.49)
+	elif ev is InputEventMouseButton and ev.pressed:
+		if ev.button_index == MOUSE_BUTTON_LEFT and ev.double_click:
+			_inspect_zoom = 1.0
+			_pan = Vector2.ZERO
+			_exterior_zoom = 1.0
+			_manual_orbit = false
+		elif ev.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			var factor := 1.23 if ev.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.23
+			if _cutaway:
+				var old := _inspect_zoom
+				_inspect_zoom = clampf(old * factor, 1.0, maxf(6.0, _cur_def.length / 6.0))
+				_pan += (ev.position - size * 0.5) * m_per_px * (old / _inspect_zoom - 1.0)
+			else:
+				_exterior_zoom = clampf(_exterior_zoom * factor, 1.0, 3.5)
+				_manual_orbit = true
+		_backdrop_hud.queue_redraw()
+	if _cutaway:
+		_pan = _pan.clamp(Vector2(-0.55, -0.3) * float(_cur_def.length), Vector2(0.55, 0.3) * float(_cur_def.length))
+
+
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev.is_action_pressed("pause") and (_controls_panel.visible or _settings_panel.visible):
 		_close_overlays()
@@ -110,21 +172,37 @@ func _process(delta: float) -> void:
 		if _warmup.step_menu(self, [Game.selected_class]):
 			_warmup = null
 	var modal_up := _modal_scrim != null and _modal_scrim.visible
-	if not modal_up:
-		_orbit += delta * 0.12
+	if _slice_job != null and _slice_job.run(8500):
+		var mesh := ArrayMesh.new()
+		var mask: int = (1 << _slice_job.result.skin.size()) - 1
+		var geo := ShipBuilder.get_geometry(_cur_def)
+		ShipBuilder._set_surfaces(mesh, _cur_def.livery, ShipBuilder._merged(geo.sec_surf, _cur_def.livery, mask, _slice_job.result))
+		_slice_mesh.mesh = mesh
+		_slice_job = null
+		_backdrop_hud.queue_redraw()
+	if _cutaway:
+		var width := maxf(260.0, _right_panel.position.x - _left_panel.get_rect().end.x - 40.0)
+		var span := float(_cur_def.length) * 1.16 * size.y / width / _inspect_zoom
+		var target := Vector3(0, _pan.y, _pan.x)
+		_cam.set_orthogonal(span, 0.1, _cam_dist * 3.0)
+		_cam.position = target + Vector3(1, 0.09, 0.11) * _cam_dist
+		_cam.look_at(target, Vector3.UP)
+	elif not modal_up:
+		if not _manual_orbit:
+			_orbit += delta * 0.12
+			_elevation = 0.45 + sin(_orbit * 0.7) * 0.08
 		if _cam:
-			var elev: float = 0.45 + sin(_orbit * 0.7) * 0.08
-			var dir := Vector3(sin(_orbit + 0.9) * cos(elev), sin(elev), cos(_orbit + 0.9) * cos(elev))
-			_cam.position = _cam_target + dir * _cam_dist
+			var dir := Vector3(sin(_orbit + 0.9) * cos(_elevation), sin(_elevation), cos(_orbit + 0.9) * cos(_elevation))
+			_cam.position = _cam_target + dir * (_cam_dist / _exterior_zoom)
 			_cam.look_at(_cam_target, Vector3.UP)
 		if _backdrop_hud:
 			var az_deg: int = int(fposmod(rad_to_deg(_orbit + 0.9), 360.0))
-			var el_deg: int = roundi(rad_to_deg(0.45 + sin(_orbit * 0.7) * 0.08))
+			var el_deg: int = roundi(rad_to_deg(_elevation))
 			if az_deg != _last_hud_az or el_deg != _last_hud_el:
 				_last_hud_az = az_deg
 				_last_hud_el = el_deg
 				_backdrop_hud.queue_redraw()
-	if _shot_timer > 0.0:
+	if _shot_timer > 0.0 and _slice_job == null:
 		_shot_timer -= delta
 		if _shot_timer <= 0.0:
 			Game.save_screenshot("menu_" + Game.selected_class)
@@ -154,22 +232,14 @@ func _build_preview() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.35
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.0
-	env.glow_enabled = true
-	env.glow_intensity = 0.8
-	env.glow_bloom = 0.05
-	env.glow_hdr_threshold = 1.0
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	SpaceSky.apply_lighting(env)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	vp.add_child(we)
 
-	var sun := DirectionalLight3D.new()
-	sun.light_energy = 2.2
+	_sun = DirectionalLight3D.new()
+	var sun := _sun
+	sun.light_energy = 2.65
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -178,14 +248,15 @@ func _build_preview() -> void:
 
 	# Earthshine fill from below.
 	var fill := DirectionalLight3D.new()
-	fill.light_energy = 0.25
-	fill.light_color = Color(0.45, 0.6, 0.9)
+	fill.light_energy = 0.48
+	fill.light_color = Color(0.48, 0.68, 0.97)
 	vp.add_child(fill)
 	fill.look_at_from_position(Vector3.ZERO, Vector3(0.1, 1.0, 0.1), Vector3.FORWARD)
 
 	_ship_root = Node3D.new()
 	vp.add_child(_ship_root)
 	_cam = Camera3D.new()
+	_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_cam.fov = 38.0
 	_cam.near = 0.5
 	_cam.far = 20000.0
@@ -201,6 +272,31 @@ func _show_ship(def: Dictionary) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = geo["mesh"]
 	ship.add_child(mi)
+	_slice_job = null
+	var env := _preview_vp.find_world_3d().environment
+	env.background_mode = Environment.BG_COLOR if _cutaway else Environment.BG_SKY
+	env.background_color = Color(0.025, 0.041, 0.062)
+	_sun.light_energy = 0.68 if _cutaway else 2.65
+	_cam.projection = Camera3D.PROJECTION_PERSPECTIVE
+	_cam_dist = maxf(float(geo.radius) * 4.6, 40.0)
+	_sun.directional_shadow_max_distance = _cam_dist + float(geo.radius) * 1.3
+	_cam.far = _cam_dist * 20.0
+	_cam.near = 0.5
+	_cam.v_offset = 0.0
+	_inspect_button.text = "[C]   EXTERIOR" if _cutaway else "[C]   CUTAWAY"
+	if _cutaway:
+		_slice_job = CUTAWAY.new(def, geo)
+		_slice_mesh = mi
+		_inspect_zoom = 1.0
+		_inspect_hover = false
+		_pan = Vector2.ZERO
+		var key := DirectionalLight3D.new()
+		key.light_color = Color(0.77, 0.88, 1.0)
+		key.light_energy = 0.85
+		key.basis = Basis.looking_at(Vector3(-1, -0.15, 0.2), Vector3.UP)
+		ship.add_child(key)
+		_preview_vp.find_world_3d().environment.ssao_radius = 0.85
+		return
 	for p in def["pdcs"]:
 		ship.add_child(TurretRig.new("pdc", String(def["faction"]), p["pos"], p["normal"], float(p["scale"])).yaw)
 	for r in def["railguns"]:
@@ -210,15 +306,20 @@ func _show_ship(def: Dictionary) -> void:
 	for d in def["drives"]:
 		var s := Sprite3D.new()
 		s.texture = ShipBuilder.glow_texture()
-		s.material_override = ShipBuilder.glow_sprite_material(Color(0.6, 0.75, 1.0), 1.2)
-		s.pixel_size = float(d["radius"]) * 3.0 / 128.0
-		s.position = d["pos"]
+		s.material_override = ShipBuilder.glow_sprite_material(Color(0.50, 0.78, 1.0), 1.7)
+		s.pixel_size = float(d["radius"]) * 3.6 / 128.0
+		s.position = d["pos"] + Vector3.FORWARD * float(d["radius"]) * 0.32
+		var light := OmniLight3D.new()
+		light.position = s.position
+		light.light_color = Color(0.38, 0.68, 1.0)
+		light.omni_range = float(d["radius"]) * 2.4
+		light.light_energy = float(d["radius"]) * float(d["radius"]) * 1.6
+		ship.add_child(light)
 		ship.add_child(s)
 	var radius: float = float(geo["radius"])
-	_cam_dist = maxf(radius * 4.6, 40.0)
 	_cam_target = Vector3.ZERO
-	_cam.v_offset = radius * 0.22
-	_cam.far = _cam_dist * 20.0
+	_cam.v_offset = radius * 0.055
+	_preview_vp.find_world_3d().environment.ssao_radius = clampf(radius * 0.048, 0.6, 6.0)
 
 
 # --- UI Construction ----------------------------------------------------------
@@ -250,6 +351,16 @@ func _build_ui() -> void:
 	_backdrop_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_backdrop_hud.draw.connect(_draw_backdrop_hud)
 	add_child(_backdrop_hud)
+	_inspect_button = Button.new()
+	_inspect_button.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_inspect_button.offset_left = -82
+	_inspect_button.offset_right = 82
+	_inspect_button.offset_top = 62
+	_inspect_button.offset_bottom = 94
+	_inspect_button.add_theme_font_size_override("font_size", 13)
+	_inspect_button.focus_mode = Control.FOCUS_NONE
+	add_child(_inspect_button)
+	_inspect_button.pressed.connect(_toggle_cutaway)
 
 	# --- Left column: CIC Fleet Command Terminal ---
 	_left_panel = PanelContainer.new()
@@ -856,6 +967,8 @@ func _apply_faction_theme(faction: String) -> void:
 	for mt in _modal_titles:
 		mt.add_theme_color_override("font_color", accent_hi)
 
+	_inspect_button.add_theme_color_override("font_color", accent_hi)
+	_inspect_button.add_theme_stylebox_override("normal", CicTheme.make_tag_style(_pal, accent))
 	_left_panel.queue_redraw()
 	_right_panel.queue_redraw()
 	_controls_panel.queue_redraw()
@@ -869,6 +982,8 @@ func _apply_faction_theme(faction: String) -> void:
 
 
 func _select(id: String) -> void:
+	_exterior_zoom = 1.0
+	_manual_orbit = false
 	Game.selected_class = id
 	var def: Dictionary = ShipDefs.get_def(id)
 	_cur_def = def
@@ -1061,6 +1176,55 @@ func _draw_capability_bars() -> void:
 		CicTheme.draw_segmented_bar(ci, Rect2(0.0, y + 15.0, w, 8.0), frac, 20, col, bg_seg)
 
 
+## Pick only the exposed bays. A full ray through the ship would select
+## equipment hidden behind the section or in the removed half.
+func _draw_inspection_label(area: Rect2) -> void:
+	var mouse := get_local_mouse_position()
+	if not _inspect_hover or _slice_job != null or not area.has_point(mouse) or _modal_scrim.visible:
+		return
+	var origin := _cam.project_ray_origin(mouse)
+	var dir := _cam.project_ray_normal(mouse)
+	var cell := CUTAWAY.bay_width(_cur_def.length)
+	var from := origin + dir * ((0.5 * cell - origin.x) / dir.x)
+	var to := origin + dir * ((-2.6 * cell - origin.x) / dir.x)
+	var module := {}
+	for m: Dictionary in _cur_def.modules:
+		if m.external:
+			continue
+		var box := AABB(m.center - m.size * 0.5, m.size)
+		var hit: Variant = box.intersects_segment(from, to)
+		if hit != null:
+			module = m
+			to = hit
+	if module.is_empty():
+		return
+	var lay: Dictionary = ShipBuilder.get_geometry(_cur_def).struct
+	var section: String = lay.sections[lay.module_section[module.id]].name
+	var title := String(module.name).to_upper()
+	if section.to_upper() == title:
+		section = String(module.type).capitalize()
+	var dims: Vector3 = module.size
+	var subtitle := "%s    ·    %.1f × %.1f × %.1f m" % [section, dims.x, dims.y, dims.z]
+	var font := ThemeDB.fallback_font
+	var w := maxf(font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x,
+		font.get_string_size(subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x) + 26.0
+	var pos := mouse + Vector2(26, -96)
+	if pos.x + w > area.end.x:
+		pos.x = mouse.x - w - 26
+	if pos.y < area.position.y:
+		pos.y = mouse.y + 20
+	pos.x = maxf(area.position.x, pos.x)
+	var rect := Rect2(pos, Vector2(w, 50))
+	var ci := _backdrop_hud
+	ci.draw_line(mouse, rect.get_center(), _pal.accent_hi, 1.0, true)
+	ci.draw_arc(mouse, 5, 0, TAU, 16, _pal.accent_hi, 1.5, true)
+	ci.draw_rect(rect, Color(_pal.bg_deep, 0.96))
+	ci.draw_rect(rect, _pal.border, false, 1.0)
+	ci.draw_rect(Rect2(pos, Vector2(3, 50)), _pal.accent_hi)
+	ci.draw_string(font, pos + Vector2(13, 20), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, _pal.accent_hi)
+	ci.draw_string(font, pos + Vector2(13, 38), subtitle, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, _pal.text)
+
+
 func _draw_backdrop_hud() -> void:
 	var ci: CanvasItem = _backdrop_hud
 	var sz: Vector2 = _backdrop_hud.size
@@ -1122,11 +1286,18 @@ func _draw_backdrop_hud() -> void:
 			var pw: float = minf(480.0, vx1 - vx0 - 20.0)
 			var ph: float = 54.0
 			var pr := Rect2((vx0 + vx1 - pw) * 0.5, sz.y - ph - 20.0, pw, ph)
-			CicTheme.draw_cic_panel(ci, pr, _pal, "OPTICAL FEED // ORBITAL LOCK", good)
+			if _cutaway:
+				_draw_inspection_label(Rect2(vx0, vy0 + 40, vx1 - vx0, vy1 - vy0 - 40))
+				CicTheme.draw_cic_panel(ci, pr, _pal, "LONGITUDINAL SECTION  //  %.1f×" % _inspect_zoom, good)
+				var hint := "PREPARING DECKS…" if _slice_job != null else "HOVER TO INSPECT    ·    SCROLL TO ZOOM    ·    DRAG TO PAN"
+				ci.draw_string(font, pr.position + Vector2(0, 42), hint, HORIZONTAL_ALIGNMENT_CENTER, pw, 11 if pw >= 360 else 9, text_col)
+				return
+			CicTheme.draw_cic_panel(ci, pr, _pal, "OPTICAL FEED  //  %.1f×" % _exterior_zoom, good)
 			var az_deg: int = int(fposmod(rad_to_deg(_orbit + 0.9), 360.0))
-			var el_deg: int = roundi(rad_to_deg(0.45 + sin(_orbit * 0.7) * 0.08))
-			var cls_name: String = String(_cur_def["class_name"]).to_upper()
-			var info_line: String = "%s   ·   AZM %03d°  ELV +%02d°  RNG %d M" % [cls_name, az_deg, el_deg, roundi(_cam_dist)]
-			var iw: float = font.get_string_size(info_line, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			ci.draw_string(font, Vector2(pr.position.x + (pw - iw) * 0.5, pr.position.y + 42.0),
-				info_line, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
+			var el_deg: int = roundi(rad_to_deg(_elevation))
+			var info_line := "DRAG TO ORBIT    ·    SCROLL TO ZOOM"
+			if _manual_orbit:
+				info_line = "DOUBLE-CLICK TO RESET"
+			if pw > 350:
+				info_line += "    ·    AZM %03d°  ELV %+03d°" % [az_deg, el_deg]
+			ci.draw_string(font, pr.position + Vector2(0, 42), info_line, HORIZONTAL_ALIGNMENT_CENTER, pw, 11, text_col)

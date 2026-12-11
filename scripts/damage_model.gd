@@ -6,10 +6,8 @@ extends RefCounted
 ##
 ## Ships have no hull hit points: damage lands on components and crew, and
 ## on the joints holding the hull's sections together (ShipStructure). A slug
-## that gets through the armor punches clean through the ship, as in The
-## Expanse, and what counts is whatever lies on its line (reactor, drive,
-## magazines, crew, joints); a warhead wrecks everything around where it goes
-## off, and wrenches nearby joints hardest of all.
+## can be stopped on entry, by shielding or by the far wall after damaging
+## components along its path. A blast wrenches nearby joints hardest.
 
 const PATH_DAMAGE := 1.5       # damage to modules on the slug's line, per unit slug damage
 const CREW_STOP := 5.0         # penetration a crew member's body soaks up
@@ -30,8 +28,12 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 	var cos_i := absf(dir.dot(n))
 	# Every hit chips the plating it strikes, so a hull raked long enough on
 	# one side lets everything through there.
-	var plate: float = ship.plate(hit.box_i)
-	ship.wear_armor(hit.box_i, dmg)
+	var plate: float = ship.plate(hit.box_i, n)
+	ship.wear_armor(hit.box_i, n, dmg)
+	hit.penetrated = false
+	hit.through = false
+	hit.leak = false
+	hit.exit_leak = false
 	var eff_armor := plate / maxf(cos_i, 0.25)
 	if cos_i < 0.17 and pen < plate * 6.0:
 		report.append("Ricochet")
@@ -39,12 +41,12 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 	if pen <= eff_armor:
 		_surface(ship, p, maxf(2.0, ship.length * 0.02), dmg * 0.5, source, report)
 		ship.structure.surface_hit(p, dmg, report)
-		if report.is_empty():
-			report.append("Non-penetration")
+		report.append("Non-penetration")
 		return report
+	hit.penetrated = true
 	var remaining := pen - eff_armor
 	if ship.crew_sys != null:
-		ship.crew_sys.on_penetration(p, dmg, false)
+		hit.leak = ship.crew_sys.on_penetration(p, dmg)
 	_surface(ship, p, 1.5 + ship.length * 0.005, dmg * 0.4, source, report)
 	for it in _path_items(ship, p, dir):
 		if remaining <= 0.0:
@@ -52,6 +54,7 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 		if it[1] == 0:
 			var m: ShipModule = it[2]
 			if remaining < m.shielding:
+				remaining = 0.0
 				ship.damage_module(m, dmg * ShipModule.SHIELDED_DAMAGE, source, report)
 				break
 			remaining -= m.shielding
@@ -66,6 +69,21 @@ static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n
 		else:
 			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)
 			remaining -= CREW_STOP
+	# Trace back from outside so overlapping decks and their end caps
+	# cannot be mistaken for the outer wall on the far side.
+	if remaining > 0.0:
+		var far_side := ship.armor_hit(p + dir * (ship.radius * 2.2), p + dir * 0.01)
+		if not far_side.is_empty():
+			var incidence := maxf(0.25, absf(dir.dot(far_side.normal)))
+			hit.through = remaining * incidence > ship.plate(far_side.box_i, far_side.normal)
+			ship.wear_armor(far_side.box_i, far_side.normal, dmg * remaining / pen)
+			if hit.through:
+				hit.exit_point = far_side.point
+				hit.exit_normal = far_side.normal
+				if ship.structure.section_at(p) == ship.structure.section_at(far_side.point):
+					hit.exit_leak = hit.leak
+				elif ship.crew_sys != null:
+					hit.exit_leak = ship.crew_sys.on_penetration(far_side.point, dmg)
 	for i in spall_n:
 		_spall_ray(ship, p + dir * 0.3, _cone_dir(dir, 0.5), spall_len, spall_dmg, source, report)
 	if report.is_empty():
@@ -428,7 +446,7 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	if box_i < 0:
 		return 1.0
 	var p := from + dir * entry
-	var plate: float = ship.plate(box_i)
+	var plate: float = ship.plate(box_i, Ballistics.aabb_normal(p, hboxes[box_i]))
 	var cos_i := absf(dir.dot(Ballistics.aabb_normal(p, hboxes[box_i])))
 	if cos_i < 0.17 and pen < plate * 6.0:
 		return 0.0
@@ -512,10 +530,21 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	return 0.4 + 0.6 * minf(remaining / pen, 1.0)
 
 
-## Explosion centered at a ship-local point.
-static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship) -> Array:
+## A failure originates inside the pressure hull. The compartment's size
+## sets the reach, and a partly spent magazine releases less energy. Keep
+## the load at ignition, since it has already left the inventory.
+static func internal_blast(ship: Ship, failed: ShipModule, load_fraction: float, source: Ship) -> float:
+	var scale := sqrt(clampf(load_fraction, 0.0, 1.0))
+	var radius := failed.aabb.size.length() * 1.15 * scale
+	blast(ship, failed.aabb.get_center(), radius, failed.max_hp * 5.0 * scale, source, true)
+	return radius
+
+
+## Explosion centered at a ship-local point. The outer armor only shields
+## components from blasts originating outside the ship.
+static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship, internal := false) -> Array:
 	var report: Array = []
-	var shield := clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
+	var shield := 1.0 if internal else clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
 	if ship.crew_sys != null:
 		ship.crew_sys.on_penetration(local_p, dmg * shield, true)
 	for m in ship.modules:
@@ -530,7 +559,7 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 		if d < radius:
 			var f := 1.0 - d / radius
 			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report, true)
-	ship.structure.blast(local_p, radius, dmg, report)
+	ship.structure.blast(local_p, radius, dmg, report, internal)
 	return report
 
 

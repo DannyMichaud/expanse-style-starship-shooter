@@ -6,9 +6,9 @@
 uniform vec3 sun_dir = vec3(0.6, 0.35, -0.72);
 uniform vec3 earth_dir = vec3(0.0, -1.0, 0.0);
 uniform float earth_ang_radius = 0.94;
-uniform float star_intensity = 1.0;
+uniform float star_intensity = 0.68;
 uniform mat3 earth_rot = mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
-uniform float sun_size = 0.012;
+uniform float sun_size = 0.006;
 
 // Earth map: azimuthal equidistant projection around earth_dir whose edge
 // lies EARTH_MAP_REACH x the disc's angular radius out. HDR colour is stored
@@ -93,7 +93,7 @@ vec3 starfield(vec3 d) {
 		float dust = fbm(d * 14.0 + 3.0, 4);
 		vec3 mw = mix(vec3(0.35, 0.33, 0.42), vec3(0.55, 0.45, 0.35), neb) * b * (0.3 + 0.9 * neb);
 		mw *= smoothstep(0.25, 0.65, dust + 0.2);
-		col += mw * 0.18;
+		col += mw * 0.072;
 		col += star_layer(d, 700.0, 0.35 * b, 0.4 * b);
 	}
 	return col * star_intensity;
@@ -141,12 +141,18 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	float ice = smoothstep(0.80, 0.86, lat + (detail - 0.5) * 0.12);
 	albedo = mix(albedo, vec3(0.8, 0.84, 0.88), ice);
 
-	// Clouds
-	float cl = fbm(q * 3.2 + vec3(fbm(q * 2.0 + 11.0, 3)) * 1.6, 5);
-	cl += (fbm(q * 28.0 + 5.0, 4) - 0.5) * 0.22;
-	float clouds = smoothstep(0.52, 0.66, cl);
-	clouds *= 0.9 - 0.3 * smoothstep(0.1, 0.3, 0.3 - abs(lat - 0.3));
-	clouds = clamp(clouds, 0.0, 0.95);
+	// Sheared frontal systems at several scales. Sample the turbulent
+	// detail in the same warped coordinates so it follows the weather.
+	vec3 flow = q * 6.7 + (warp - 0.5) * 2.8;
+	float shear = fbm(flow * 0.77 + 8.1, 4);
+	flow += vec3(1.1, -1.65, 0.72) * shear;
+	float front = fbm(flow, 6);
+	float fine_cloud = fbm(flow * 12.0 + vec3(front * 6.0), 5);
+	float cl = front + (fine_cloud - 0.5) * 0.54;
+	float clouds = smoothstep(0.47, 0.67, cl);
+	clouds *= mix(0.58, 1.0, smoothstep(0.32, 0.68, fine_cloud));
+	float cirrus = fbm(flow * vec3(4.0, 17.0, 5.0) + 4.0, 4);
+	clouds = min(0.98, clouds + smoothstep(0.53, 0.75, cirrus) * 0.28);
 
 	float ndl = dot(n, sd);
 	float day = smoothstep(-0.08, 0.2, ndl);
@@ -164,6 +170,8 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	}
 
 	vec3 cloud_col = vec3(0.95, 0.96, 1.0) * sun_col * term * (lambert * 0.9 + 0.03 * day);
+	surf *= 1.0 - smoothstep(0.42, 0.61, front) * 0.36;
+	cloud_col *= 0.58 + fine_cloud * 0.72;
 	surf = mix(surf, cloud_col, clouds);
 
 	// City lights on the night side (skip entirely on day side, oceans, and polar ice)
@@ -208,17 +216,17 @@ vec3 earth_color(vec3 d) {
 	// Atmospheric scattering: thin shell hugging the limb.
 	float inward = max(1.0 - closest, 0.0); // 0 at limb, grows toward disk centre
 	float mu = clamp(dot(n, view), 0.0, 1.0);
-	float rim = exp(-inward / 0.035);
-	float haze = exp(-inward / 0.2) * 0.25 + (1.0 - mu) * 0.05;
+	float rim = exp(-inward / 0.012);
+	float haze = exp(-inward / 0.12) * 0.21 + (1.0 - mu) * 0.05;
 	float ndl = dot(n, sd);
 	float lit = smoothstep(-0.2, 0.35, ndl);
 	vec3 atmo = mix(vec3(0.12, 0.3, 0.85), vec3(0.45, 0.7, 1.0), rim);
 	col = mix(col, atmo * 1.4 * lit, clamp(rim * 0.85 * lit, 0.0, 1.0));
 	col += vec3(0.06, 0.14, 0.38) * haze * lit;
 	// Night-side airglow so the horizon still reads in darkness.
-	col += vec3(0.05, 0.12, 0.08) * exp(-inward / 0.01) * (1.0 - lit) * 0.6;
+	col += vec3(0.016, 0.06, 0.14) * exp(-inward / 0.004) * (1.0 - lit) * 0.6;
 	// Twilight band
-	col += vec3(0.9, 0.35, 0.1) * rim * smoothstep(0.25, 0.0, abs(ndl)) * 0.4;
+	col += vec3(0.74, 0.25, 0.055) * rim * smoothstep(0.25, 0.0, abs(ndl)) * 0.4;
 	return col;
 }
 
@@ -246,10 +254,10 @@ vec3 limb_halo(vec3 col, vec3 d) {
 	if (above <= 0.0) {
 		return col;
 	}
-	vec3 limb_p = normalize(d - C * b); // horizon direction from Earth centre
+	vec3 limb_p = normalize(d * b - C); // horizon direction from Earth centre
 	float ndl = dot(limb_p, sd);
 	float lit = smoothstep(-0.3, 0.35, ndl);
-	float halo = exp(-above / 0.012) * 1.4 + exp(-above / 0.045) * 0.25;
+	float halo = exp(-above / 0.0038) * 1.1 + exp(-above / 0.017) * 0.14;
 	vec3 hc = mix(vec3(0.25, 0.5, 1.0), vec3(0.45, 0.7, 1.0), exp(-above / 0.01));
 	hc += vec3(0.8, 0.3, 0.08) * smoothstep(0.3, 0.0, abs(ndl)) * 0.5;
 	return col * (1.0 - clamp(halo * lit, 0.0, 0.9)) + hc * halo * (0.04 + lit * 1.2);

@@ -16,8 +16,8 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
 - **Crew and g-forces.** Crew sit at stations: captain, pilot, tactical, engineers and damage control. Sustained high g raises stress, which leads to blackout and then injury. Juice raises g tolerance but builds toxicity. When crew are wounded or killed, others take over their stations after a delay.
 - **Component damage.** Railgun slugs, PDC rounds and torpedo blasts go through armor, where incidence angle matters. They then pass through modules and crew, with spall.
 - **No hull hit points.** Ships fight on as long as their components and crew do. Damaged drives, reactors, thrusters, sensors, magazines and weapons degrade the ship. Engineers repair modules in the field, but only partly and some far better than others: PDCs and thrusters come back quickly, reactors and drives only to half output, and magazines not at all. Each further loss halves what can be recovered, and a module shot to pieces is wrecked for good.
-- **Structural integrity.** Hull structure is tracked apart from component function: a slug through a drive nacelle can wreck the drive without tearing the nacelle loose. Ships are built from sections (bow, midbody, engineering, drive pods, sponsons) held together at joints whose strength comes from how broad the contact between the two is and how heavily the class is built. Torpedo blasts wrench joints hardest; enough railgun or PDC fire through one also breaks it, though no single slug cuts a ship in two. When a joint fails, everything cut off from the reactor tears away as wreckage, along with its modules, crew, guns, tubes and drive nozzles. What is left fights on with what it still has: a Leonidas can lose a drive nacelle to a pair of torpedoes, while a Donnager's pods, built deep into its hub, take dozens. Damage control can brace a weakened joint, but only slowly and never back to full strength. A magazine detonation blows the ship apart into its sections.
-- **Out of the fight or blown apart.** A ship is put out of action when its crew is down, its reactor is lost with no way to restart it, or no weapon it has works or could be repaired. It is destroyed outright only when its reactor loses containment or a torpedo magazine cooks off with a big enough load.
+- **Structural integrity.** Hull structure is tracked apart from component function: a slug through a drive nacelle can wreck the drive without tearing the nacelle loose. Ships are built from sections (bow, midbody, engineering, drive pods, sponsons) held together at joints whose strength comes from how broad the contact between the two is and how heavily the class is built. Torpedo blasts wrench joints hardest; enough railgun or PDC fire through one also breaks it, though no single slug cuts a ship in two. When a joint fails, everything cut off from the reactor tears away as wreckage, along with its modules, crew, guns, tubes and drive nozzles. What is left fights on with what it still has: a Leonidas can lose a drive nacelle to a pair of torpedoes, while a Donnager's pods, built deep into its hub, take dozens. Damage control can brace a weakened joint, but only slowly and never back to full strength. Sections still joined together tumble as a single piece. A reactor breach or magazine cook-off wrecks nearby equipment and stresses the joints around the failed compartment. Damage falls off with distance and a partly spent magazine does less harm. A destroyed ship powers down and drifts with every section its surviving joints still hold.
+- **Disabled and destroyed ships.** A ship is put out of action when its crew is down, its reactor is lost with no way to restart it, or no weapon it has works or could be repaired. It is destroyed outright only when its reactor loses containment or a torpedo magazine cooks off with a big enough load.
 - **Weapons:**
   - Keel-mounted and turreted railguns.
   - PDCs that engage torpedoes first and ships second. Against a hull, a ship's mounts rake one weak point together: the most valuable component or crew they can still punch through to (magazines first, then weapons, drive and CIC). They move on once it is knocked out.
@@ -28,6 +28,12 @@ An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a 
   - It plans time-on-target torpedo salvos sized to saturate the target's PDCs. Once its magazines run dry it closes to knife-fight range, and once both fleets are dry it closes inside PDC range so the point-defense guns rake the enemy hull as well.
   - Each ship flies its order with a flip-and-burn autopilot and runs its own gunnery.
 - **War Thunder-style readouts.** Hit reports, a damage schematic of the target with its structural joints, an x-ray view (Tab) and crew status.
+
+## Inspecting ships
+
+In the ship selection menu, drag to orbit, scroll to zoom and double-click to reset. Press **C** or click **Cutaway** to inspect a longitudinal section. Drag to pan, scroll to zoom and hover over an exposed module for its name, section and dimensions. Press **C** again to return to the exterior.
+
+The cutaway uses the same hull, machinery and crew station locations as combat. Decks are stacked along the thrust axis. In battle, **Tab** shows crew movement, section pressure and the breach each repair team is heading toward.
 
 ## Controls
 
@@ -52,7 +58,13 @@ Volume, mouse sensitivity, invert-Y and fullscreen are under Settings in the mai
 
 ## Automated testing
 
-Headless battle with AI flying the player ship:
+After the initial project import, check fleet geometry, cutaways, impact resolution and joint failures with
+
+```sh
+godot --headless --fixed-fps 60 -s tools/check_hulls.gd -- --autotest --seed=3 --ship=corvette
+```
+
+Run a headless battle with the AI flying the player ship using
 
 ```sh
 godot --headless --path . --fixed-fps 60 -- --autotest --ship=donnager --seconds=900
@@ -66,7 +78,7 @@ Options after `--`:
 | `--seconds=N` | Game time to run. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
-| `--shot-views=xray,tactical,help,pause,settings,side,side_r` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side` / `side_r`, three-quarter camera orbits onto either flank. With `--menu-shot`, `controls` and `settings` open those menu panels. |
+| `--shot-views=xray,tactical,help,pause,settings,side,side_r` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side` / `side_r`, three-quarter camera orbits onto either flank. With `--menu-shot`, `controls` and `settings` open those menu panels and `cutaway` captures the ship interior. |
 | `--fuzz` | Injects random player input (every action, plus mouse motion and pauses) as a robustness test. |
 | `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. Runs with a display draw effects from the same RNG, so they diverge from headless runs on the same seed. |
 | `--kill-player=T` | Destroys the player's ship at time T, to check the spectator camera and end-of-battle flow. |
