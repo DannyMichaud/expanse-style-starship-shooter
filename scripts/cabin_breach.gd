@@ -16,6 +16,11 @@ var _shreds := MultiMesh.new()
 var _mist := ShaderMaterial.new()
 var _spill := OmniLight3D.new()
 var _lining := MeshInstance3D.new()
+var _loom: Skeleton3D
+var _pivots := PackedVector3Array()
+var _axes := PackedVector3Array()
+var _rates := PackedFloat32Array()
+var _starts := PackedInt32Array()
 var _foreground := false
 var _seeds := PackedVector3Array()
 var _turn := PackedVector3Array()
@@ -90,6 +95,7 @@ func start(source: Vector3, mouth: Vector3, launch: bool, now: float, strength: 
 	_foreground = launch and out.x > 0.77
 	if _foreground and _lining.mesh == null:
 		_lining.mesh = _torn_wall()
+		_rig_wires()
 
 
 func update_flow(now: float, pressure: float, leaks: int, member: Vector3, deck: Transform3D, view: Transform3D) -> void:
@@ -109,6 +115,8 @@ func update_flow(now: float, pressure: float, leaks: int, member: Vector3, deck:
 	visible = _lining.visible or ((pressure > 0.012 or surge > 0.012) and member.distance_to(opening) < 5.8)
 	if not visible:
 		return
+	if _lining.visible:
+		_flex_wires(age, surge, flow)
 	_mist.set_shader_parameter(&"travel", _flow_time)
 	_mist.set_shader_parameter(&"density", surge + 0.24 * flow)
 	_mist.set_shader_parameter(&"aperture", 0.045 + 0.46 * surge)
@@ -210,14 +218,6 @@ static func _torn_wall() -> ArrayMesh:
 		for lift in [Vector3.ZERO, Vector3.DOWN*0.006]:
 			m.quad(foot+lift,foot+back+lift,edge+lift,tip+lift,Color(Color("343230"),Parts.PAINT),Vector3.UP if lift.is_zero_approx() else Vector3.DOWN)
 		m.quad(tip,edge,edge-Vector3.UP*0.006,tip-Vector3.UP*0.006,Color(Color("796f65"),Parts.PAINT),axis)
-	# A pulled feed with torn conductors on one side. The opposite
-	# conduit remains anchored at both ends, bowed out of its channel.
-	_harness(m,rng,Vector3(-0.89,0.847,-0.082),Vector3(-0.513,0.766,-0.079),
-		Vector3(-0.644,0.694,0.185),Vector3(-0.587,0.594,0.148),0.015,true)
-	_harness(m,rng,Vector3(0.953,0.645,-0.086),Vector3(0.676,0.437,0.129),
-		Vector3(0.693,0.298,0.122),Vector3(0.972,0.032,-0.052),0.009,false)
-	_harness(m,rng,Vector3(0.394,-1.152,-0.073),Vector3(0.31,-0.92,0.038),
-		Vector3(0.511,-0.901,0.163),Vector3(0.425,-0.895,0.202),0.012,true)
 	# Intact edge channels stop the torn skin from reading as a free ring.
 	for side: float in [-1.0,1.0]:
 		var rail := Vector3(side*1.19,0.0,0.014)
@@ -251,15 +251,89 @@ static func _join(m: Parts, a: PackedVector3Array, b: PackedVector3Array, layers
 		m.quad(a[i],b[i],b[i+1],a[i+1],layers[i],Vector3.BACK if i < 4 else inward)
 
 
-static func _harness(m: Parts, rng: RandomNumberGenerator, a: Vector3, b: Vector3,
+# One skinned mesh, created only when a departing suit crosses this wall.
+# The bind pose is in breach coordinates. Each joint owns successive rows
+# of a tube, including the ferrule on the last section of each loose end.
+func _rig_wires() -> void:
+	_loom = Skeleton3D.new()
+	_lining.add_child(_loom)
+	var m := Parts.new()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4592
+	_harness(m,rng,Vector3(-0.89,0.847,-0.082),Vector3(-0.513,0.766,-0.079),
+		Vector3(-0.644,0.694,0.185),Vector3(-0.587,0.594,0.148),0.015,true)
+	_harness(m,rng,Vector3(0.953,0.645,-0.086),Vector3(0.676,0.437,0.129),
+		Vector3(0.693,0.298,0.122),Vector3(0.972,0.032,-0.052),0.009,false)
+	_harness(m,rng,Vector3(0.394,-1.152,-0.073),Vector3(0.31,-0.92,0.038),
+		Vector3(0.511,-0.901,0.163),Vector3(0.425,-0.895,0.202),0.012,true)
+	# Attach weights before the first upload to avoid a GPU readback.
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = m._v
+	arrays[Mesh.ARRAY_NORMAL] = m._n
+	arrays[Mesh.ARRAY_TEX_UV] = m._uv
+	arrays[Mesh.ARRAY_COLOR] = m._c
+	arrays[Mesh.ARRAY_INDEX] = m._idx
+	_starts.append(m._v.size())
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	bones.resize(m._v.size()*4)
+	weights.resize(bones.size())
+	for i in _loom.get_bone_count():
+		for j in range(_starts[i],_starts[i+1]):
+			bones[j*4] = i
+			weights[j*4] = 1.0
+	arrays[Mesh.ARRAY_BONES] = bones
+	arrays[Mesh.ARRAY_WEIGHTS] = weights
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	var wires := MeshInstance3D.new()
+	wires.mesh = mesh
+	wires.skeleton = NodePath("..")
+	wires.material_override = _lining.material_override
+	_loom.add_child(wires)
+
+
+func _hinge(m: Parts, parent: int, pivot: Vector3, axis: Vector3, rate: float) -> int:
+	var i := _loom.add_bone("Joint%d" % _pivots.size())
+	if parent >= 0:
+		_loom.set_bone_parent(i,parent)
+	_starts.append(m._v.size())
+	_pivots.append(pivot)
+	_axes.append(axis)
+	_rates.append(rate)
+	return i
+
+
+# Damped response to the initial blast plus the remaining pressure load.
+# Use breach age so a paused camera or a late cut never replays the kick.
+func _flex_wires(age: float, surge: float, flow: float) -> void:
+	var force := 0.64*surge + 0.31*flow
+	var rebound := _impulse*exp(-3.1*age)
+	for i in _pivots.size():
+		var axis := _axes[i]
+		var bend := force - 0.64*rebound*cos(_rates[i]*age)
+		var rot := Basis(axis.normalized(),axis.length()*bend)
+		_loom.set_bone_pose(i,Transform3D(rot,_pivots[i] - rot*_pivots[i]))
+
+
+func _harness(m: Parts, rng: RandomNumberGenerator, a: Vector3, b: Vector3,
 		c: Vector3, d: Vector3, radius: float, torn: bool) -> void:
 	var sheath := Color(Color("241e1b" if torn else "403227"),Parts.RUBBER)
 	var normal := Vector3.BACK
 	var tangent := Vector3.ZERO
+	# The intact loop can only twist around the line between its two clamps.
+	# The two severed jackets instead bend in the direction of the outflow.
+	var axis := (d-a).cross(Vector3.BACK).normalized()
+	var rate := 0.25/radius
+	var parent := _hinge(m,-1,a,axis*0.038 if torn else a.direction_to(d)*0.27,rate)
 	const STEPS := 13
 	for i in STEPS+1:
 		var t := float(i)/STEPS
 		var center := a.bezier_interpolate(b,c,d,t)
+		if torn and i > 1:
+			var hinge := a.bezier_interpolate(b,c,d,float(i-1)/STEPS)
+			parent = _hinge(m,parent,hinge,axis*0.034,rate*(1.0+0.35*t))
 		tangent = a.bezier_derivative(b,c,d,t).normalized()
 		normal = normal.slide(tangent).normalized()
 		var across := tangent.cross(normal)
@@ -280,6 +354,8 @@ static func _harness(m: Parts, rng: RandomNumberGenerator, a: Vector3, b: Vector
 		var kink := start + tangent*rng.randf_range(0.02,0.047) + splay*rng.randf_range(0.004,0.013)
 		var wire := kink + (tangent+splay*rng.randf_range(-0.22,0.59))*rng.randf_range(0.012,0.075)
 		var tip := wire + (kink.direction_to(wire) + normal*rng.randf_range(-0.35,0.35))*rng.randf_range(0.006,0.031)
+		var flex := tangent.cross(Vector3.BACK + splay*0.38).normalized()
+		_hinge(m,parent,start,flex*0.54,clampf(4.8/start.distance_to(tip),35.0,75.0))
 		m.pipe(start,kink,radius*0.26,insulation[k],Parts.RUBBER,6)
 		m.pipe(kink,wire,radius*0.26,insulation[k],Parts.RUBBER,6)
 		m.pipe(wire,tip,radius*0.127,Color("aa6a47"),Parts.STEEL,5)

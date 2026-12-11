@@ -105,7 +105,7 @@ func row(points: PackedVector3Array, normals: PackedVector3Array, tint: Color, v
 			_face(j - w - 1, j - w, j, j - 1)
 
 
-func pipe(a: Vector3, b: Vector3, radius: float, color: Color, kind := STEEL, sides := 10) -> void:
+func pipe(a: Vector3, b: Vector3, radius: float, color: Color, kind := STEEL, sides := 10, cap_end := false) -> void:
 	var axis := (b - a).normalized()
 	var u := axis.cross(Vector3.UP if absf(axis.y) < 0.89 else Vector3.RIGHT).normalized()
 	var v := axis.cross(u)
@@ -120,6 +120,15 @@ func pipe(a: Vector3, b: Vector3, radius: float, color: Color, kind := STEEL, si
 	for i in rim.size():
 		rim[i] += b - a
 	row(rim, normals, Color(color, kind), 1.0, false)
+	if cap_end:
+		# A flat end needs its own normals, particularly on stepped
+		# flanges where most of the face is hidden by the next ring.
+		var start := _v.size()
+		for i in sides:
+			var uv := Vector2(normals[i].dot(u), normals[i].dot(v))
+			_point(rim[i], axis, uv * 0.5 + Vector2(0.5,0.5), Color(color,kind))
+		for i in range(2,sides):
+			_idx.append_array(PackedInt32Array([start, start + i, start + i - 1]))
 
 
 static func finish(trim: Color, detail_scale := 1.0) -> ShaderMaterial:
