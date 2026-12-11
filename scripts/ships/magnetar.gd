@@ -49,7 +49,7 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 		var a := inv * (root - normal * height * 0.07 - tangent * broad * 0.035)
 		layers[0].append(_sec(a.z, height * 1.24, broad * 1.17, a.y, a.x))
 		var b := inv * (root + normal * height * 0.40)
-		layers[1].append(_sec(b.z, height * 1.19, broad, b.y, b.x))
+		layers[1].append(_sec(b.z, height * 1.19, broad * 0.93, b.y, b.x))
 		var crest := root + normal * height * 0.94
 		var fork := smoothstep(0.26 + bias * 0.13, 0.93, t)
 		var c := inv * (crest + tangent * broad * (0.06 * bias + 0.18 * fork))
@@ -59,8 +59,10 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 			layers[3].append(_sec(e.z, height * 0.27, broad * 0.105, e.y, e.x))
 	# Both ends of every layer turn into the solid beneath it. Spend the
 	# caps' triangle budget on a smoother silhouette of the outer scale.
-	var materials := ["alien", "alien2", "alien2", "alien" if bias > 0.18 else "alien2"]
-	var sides := [5, 10, 5, 4]
+	var materials := ["cover_alien2", "alien2", "alien2", "cover_alien2" if bias > 0.18 else "alien2"]
+	# Opposed vertices keep the thin roots from folding their normals
+	# over as the crest rolls around the hull.
+	var sides := [4, 10, 6, 4]
 	for i in (4 if split else 3):
 		_loft(d, layers[i], materials[i], xf, {"round": sides[i], "collide": false, "open": true})
 
@@ -119,6 +121,80 @@ static func _vertebral_arch(d: Dictionary, axis: Vector3, root: Vector3, scale: 
 			_rib(d, lead, z, z + 44 * scale, side * 2.87, side * 1.98, 6.0 - i * 0.4, 0.7, "alien2", xf)
 
 
+# The shell rises at either end of an inserted pressure deck and recedes
+# below the viewports. Both shoulders follow the supporting hull's camber
+# and lateral drift, including the off-axis sponsons.
+static func _shoulders(d: Dictionary, hull: Array, deck: Array, dir: float, rise: float) -> void:
+	var z0: float = deck.front()[0]
+	var z1: float = deck.back()[0]
+	var half_width: float = deck[1][1] * 0.5
+	# Axial station, lateral offset, beam, height of lip and depth of root.
+	var profile := [
+		[z0 - 15, 0.66, 0.12, -0.04, 0.18], [z0 - 4, 0.79, 0.94, 0.47, 1.12],
+		[z0 + 6, 0.92, 1.04, 0.94, 1.44], [z0 + 16, 1.15, 0.81, 0.46, 0.99],
+		[z1 - 21, 1.22, 0.89, 0.33, 0.87], [z1 - 6, 0.95, 1.20, 0.82, 1.36],
+		[z1 + 3, 0.69, 1.01, 0.51, 1.15], [z1 + 22, 0.45, 0.14, -0.06, 0.24]]
+	for side: float in [-1.0, 1.0]:
+		var keys: Array = []
+		for p: Array in profile:
+			var pt := round_point(hull, p[0], PI * 0.5 * dir)
+			keys.append(_sec(pt.z, half_width * p[2], rise * p[4],
+				pt.y + dir * rise * (p[3] - p[4] * 0.5), pt.x + side * half_width * p[1]))
+		_loft(d, _smooth(keys, 2), "alien2", Transform3D.IDENTITY, {"round": 8, "collide": false})
+
+
+# Narrow pressure windows set back under a continuous brow. Sills and
+# struts are physical pieces so the strip goes dark when viewed on edge.
+static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: float, chamfer: float) -> void:
+	for face in ["left", "right"]:
+		var normal: Vector3 = FACE_NORMALS[face]
+		var a := hull_point(deck, z0, face, level, chamfer)
+		var b := hull_point(deck, z1, face, level, chamfer)
+		_strip(d, a, b, normal, 0.32, 1.75, "dark")
+		var lip := Vector3.UP * 0.85 + normal * 0.36
+		_strip(d, a + lip, b + lip, normal, 0.96, 0.31, "hull2")
+		var sill := Vector3.DOWN * 0.69 + normal * 0.23
+		_strip(d, a + sill, b + sill, normal, 0.58, 0.21, "metal")
+		var bays := maxi(2, roundi((z1 - z0) / 6.7))
+		for i in bays:
+			var left := a.lerp(b, float(i) / bays)
+			var right := a.lerp(b, float(i + 1) / bays)
+			var recess := normal * 0.16
+			if (i + int(z0)) % 5 != 1:
+				_strip(d, left.lerp(right, 0.12) + recess, left.lerp(right, 0.90) + recess, normal, 0.19, 0.61, "windows")
+			_strip(d, left + lip, left + sill, normal, 0.64, 0.33, "hull2")
+
+
+# One swept shell spans the command galleries, with the masts emerging
+# through its crown. A lip wraps each side above the darker pressure hull.
+static func _canopy(d: Dictionary, hull: Array) -> void:
+	var keys: Array = []
+	for p: Array in [[140, 6, 9, 9], [147, 25, 24, 10], [153, 29, 30, 5.5],
+			[164, 32, 32, 6.6], [175, 29, 30, 5.7], [185, 35, 26, 9],
+			[196, 40, 23, 13], [205, 30, 14, 16], [224, 3, -1, 3]]:
+		var pt := round_point(hull, p[0], PI * 0.5)
+		keys.append(_sec(pt.z, p[1], p[3], pt.y + p[2] - p[3] * 0.5, pt.x))
+	var roof := _smooth(keys, 3)
+	_loft(d, roof, "alien2", Transform3D.IDENTITY, {"round": 14, "collide": false})
+	for side: float in [-1.0, 1.0]:
+		var lip: Array = []
+		var inset: Array = []
+		var filament: Array = []
+		for i in roof.size():
+			var row: Array = roof[i]
+			lip.append(_sec(row[0], maxf(row[1] * 0.13, 0.25), row[2] * 0.38,
+				row[3] - row[2] * 0.18, row[4] + side * row[1] * 0.46))
+			var t := float(i) / (roof.size() - 1)
+			var ang := PI * 0.5 - side * (0.62 + 0.35 * sin(5.8 * t))
+			var pt := round_point(roof, row[0], ang)
+			var k := maxf(0.03, sin(t * PI))
+			inset.append(_sec(pt.z, 2.5 * k, 1.7 * k, pt.y - 0.20, pt.x))
+			filament.append(_sec(pt.z, 0.46 * k, 0.47 * k, pt.y + 0.58 * k - 0.20, pt.x))
+		_loft(d, lip, "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
+		_loft(d, inset, "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
+		_loft(d, filament, "glow", Transform3D.IDENTITY, {"round": 4, "collide": false})
+
+
 static func build() -> Dictionary:
 	var d := _new_def("magnetar", "Magnetar-class Dreadnought", FACTION_LACONIA, "capital", 850.0)
 	d.description = "Three asymmetric arches rise from the self-repairing carbon-silicate shell of this 850 m dreadnought. Its split bow cradles the Axial Magnetic Field Projector."
@@ -155,25 +231,29 @@ static func build() -> Dictionary:
 		# Human gun barbettes bolted down onto the grown hull.
 		var bb := _tier(d, body, [[z - 30, 26, 2.0], [z - 24, 34, 13], [z + 24, 36, 13.5], [z + 30, 28, 2.0]], dir, "hull2",
 			{"chamfer": 0.3, "greeble": 10, "collide": false})
+		_shoulders(d, body, bb, dir, 13.0)
 		_band(d, bb, z - 20.0, z - 18.0, "stripe", 0.5, 0.3)
 		var p := round_point(body, z, PI * 0.5 * dir)
 		_railgun(d, "turret", p + Vector3(0, dir * 13.5, 0), Vector3.UP * dir, RAIL_LACONIAN_HEAVY,
 			p + Vector3(0, dir * 8.0, 0), Vector3(26, 14, 42), 680.0)
 	_vertebral_arch(d, Vector3(-0.17, 1, 0), Vector3(0, 39, 273), 0.90, 0.73)
 	# Human command block astride the dorsal crest, bridge on its prow.
-	var cmd := _tier(d, body, [[140.0, 22.0, 2.0], [146.0, 34.0, 20.0], [196.0, 34.0, 19.0], [202.0, 24.0, 2.0]], 1.0, "hull",
-		{"chamfer": 0.25, "greeble": 14})
+	var cmd := _tier(d, body, [[140.0, 22.0, 2.0], [146.0, 34.0, 20.0], [196.0, 34.0, 19.0], [202.0, 24.0, 2.0]], 1.0, "hull2",
+		{"chamfer": 0.25})
 	var brg := _tier(d, cmd, [[148.0, 16.0, 0.5], [152.0, 24.0, 8.0], [176.0, 24.0, 8.0], [180.0, 18.0, 0.5]], 1.0, "hull2",
 		{"chamfer": 0.3})
 	_plate(d, cmd, 150.0, 194.0, "top", -0.85, 0.85, 0.6, "hull3", 0.25)
 	_band(d, cmd, 186.0, 188.0, "stripe", 0.6, 0.25)
-	_windows(d, cmd, 146.0, 196.0, [0.45, 0.0], 1.2, 0.25, 7)
-	_windows(d, brg, 153.0, 176.0, [0.3], 1.0, 0.3, 8)
+	_shoulders(d, body, cmd, 1.0, 20.0)
+	_canopy(d, body)
+	_gallery(d, cmd, 150.0, 185.0, 0.66, 0.25)
+	_gallery(d, cmd, 154.0, 183.0, 0.30, 0.25)
+	_gallery(d, brg, 153.0, 175.0, 0.23, 0.3)
 	_mast(d, hull_point(brg, 166.0, "top", 0.4, 0.3), 16.0, 0.6)
 	_mast(d, hull_point(brg, 170.0, "top", -0.5, 0.3), 10.0, 0.5)
 	for sx: float in [-1.0, 1.0]:
 		var f := "left" if sx < 0 else "right"
-		_text(d, "LIN", hull_point(cmd, 176.0, f, -0.4, 0.25, 0.6), Vector3(sx, 0, 0), Vector3.UP, 7.0)
+		_text(d, "LIN", hull_point(cmd, 170.0, f, 0.91, 0.25, 0.1), Vector3(sx, 0, 0), Vector3.UP, 1.6)
 	_hatch(d, round_point(body, 40.0, -PI * 0.5, 0.2), Vector3.DOWN, 34.0, 22.0, 1.4)
 	# Diagonal segments leave a dark, luminous channel between the two
 	# layers of the carapace. The last ribs narrow as the waist contracts.
@@ -296,14 +376,15 @@ static func build() -> Dictionary:
 			_sec(-150, 16, 18, 0, sx * 64), _sec(-110, 54, 59, 0, sx * 86), _sec(-20, 74, 84, 0, sx * 100),
 			_sec(110, 78, 81, 0, sx * 104), _sec(210, 53, 54, 0, sx * 94), _sec(260, 14, 16, 0, sx * 78)], 4)
 		_loft(d, spon, "alien", Transform3D.IDENTITY, {"round": 24})
-		_shell(d, spon, -120.0, 200.0, 0.0 if sx > 0 else PI, 0.65, 5.0, "alien")
+		_shell(d, spon, -120.0, 200.0, 0.0 if sx > 0 else PI, 0.65, 5.0, "cover_alien2")
 		var f := 0.0 if sx > 0 else PI
 		# Human habitat deck strapped along the sponson's back.
-		var hab := _tier(d, spon, [[-56.0, 18.0, 1.0], [-50.0, 28.0, 10.0], [70.0, 28.0, 10.0], [76.0, 18.0, 1.0]], 1.0, "hull",
-			{"chamfer": 0.3, "greeble": 16})
+		var hab := _tier(d, spon, [[-56.0, 18.0, 1.0], [-50.0, 28.0, 10.0], [70.0, 28.0, 10.0], [76.0, 18.0, 1.0]], 1.0, "hull2",
+			{"chamfer": 0.3})
 		_plate(d, hab, -44.0, 64.0, "top", -0.8, 0.8, 0.5, "hull3", 0.3)
 		_band(d, hab, -40.0, -38.0, "stripe", 0.5, 0.3)
-		_windows(d, hab, -48.0, 68.0, [0.25], 1.0, 0.3, 10 + int(sx))
+		_shoulders(d, spon, hab, 1.0, 10.0)
+		_gallery(d, hab, -42.0, 61.0, 0.61, 0.3)
 		_text(d, "21" if sx < 0 else "12", hull_point(hab, 40.0, "left" if sx < 0 else "right", 0.0, 0.3, 0.5),
 			Vector3(sx, 0, 0), Vector3.UP, 5.0)
 		for z: float in [-30.0, 40.0]:
@@ -395,4 +476,9 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(14.0, -24.0, 60.0))
 	_crew(d, "crew", Vector3(-16.0, 22.0, 90.0))
 	_crew(d, "crew", Vector3(16.0, 18.0, 130.0))
+	# Smooth only the continuously grown skin. Fabricated rims and hollow
+	# collars retain the hard transitions between their machined sections.
+	for part: Dictionary in d.parts:
+		if part.mat in ["alien", "alien2", "cover_alien2"] and not part.hollow:
+			part.smooth_sweep = true
 	return d

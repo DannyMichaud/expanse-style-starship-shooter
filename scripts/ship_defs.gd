@@ -615,7 +615,11 @@ static func _radiator(d: Dictionary, base: Vector3, n: Vector3, along: Vector3, 
 	for i in count:
 		var p := base + a * (float(i) - float(count - 1) * 0.5) * pitch + nn * height * 0.5
 		_box(d, p, Vector3(maxf(0.15, pitch * 0.12), height, length), mat, false, Basis(a, nn, across))
+		# Preserve each blade's authored footprint and section assignment.
+		# The renderer folds the exposed edge and fits a common carrier.
+		d.parts[-1]["fin_pitch"] = pitch
 	_box(d, base + nn * 0.2, Vector3(pitch * float(count), 0.4, length * 0.4), "hull2", false, Basis(a, nn, across))
+	d.parts[-1]["radiator"] = Vector3(pitch, height, length)
 
 
 ## Section z-values of a loft strictly inside (z0, z1), bracketed by z0 and z1.

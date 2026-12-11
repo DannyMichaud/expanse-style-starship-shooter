@@ -37,6 +37,12 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	rng.seed = hash(def.id)
 	var reserved := _fixture_clearance(def)
 	var fabricated: bool = not ShipDefs.LIVERIES[def.livery].has("alien")
+	var end_clearance := reserved.duplicate()
+	end_clearance.append_array(lay.boxes)
+	if fabricated:
+		for fitting: Dictionary in def.parts:
+			if fitting.round > 0:
+				end_clearance.append_array(_loft_boxes(fitting))
 	var strokes := []
 	var fittings := []
 	for si in sec_surf.size():
@@ -48,19 +54,31 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			continue
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
 		var hardware: Dictionary = fittings[lay.part_section[pi]]
+		# Major fittings get first pick of each facet. Smaller covers must
+		# not occupy a tray or overlap each other on this loft.
+		var cells := reserved.duplicate() if fabricated and part.greeble > 0 else reserved
+		if part.has("saddle"):
+			_emit_saddles(hardware, part)
+		if part.has("fin_pitch"):
+			_emit_fin(hardware, part)
+			continue
+		if part.has("radiator"):
+			_emit_headers(hardware, part)
 		var verts: Array = _surf(sf, part.mat)[0]
 		var first := verts.size()
-		_emit_loft(sf, part)
+		_emit_loft(sf, part, fabricated and not part.collide)
 		if part.collide:
 			armor_faces[lay.part_section[pi]].append_array(PackedVector3Array(verts.slice(first)))
 		if part.mat == "engine" and part.hollow and part.round > 0:
 			_emit_liner(sf, part)
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
-			_emit_fittings(hardware, part, def.length, reserved, fabricated)
+			_emit_fittings(hardware, part, def.length, cells, fabricated)
+			if fabricated and part.collide and part.round == 0:
+				_emit_headframes(hardware, part, end_clearance)
 		elif fabricated and part.round == 0 and part.chamfer > 0.0 and part.mat in ["hull", "hull2", "hull3"]:
 			_emit_splines(hardware, part, reserved)
 		if part.greeble > 0:
-			_emit_greebles(hardware, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, reserved)
+			_emit_greebles(hardware, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, cells, fabricated)
 	_paint_letters(sec_surf, strokes, def.length)
 	# Keep the finish flag with the section through fracturing. Final
 	# batching folds the covers back into the same coloured hull surface.
@@ -651,7 +669,25 @@ static func _tri(sf: Array, xf: Transform3D, a: Vector3, b: Vector3, c: Vector3,
 		norms.append(wn)
 
 
-static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
+## A swept ellipse has two independent tangents. Share one normal at each
+## station so highlights flow continuously over curved, tapering ridges.
+static func _sweep_normals(secs: Array, rings: Array, n: int) -> PackedVector3Array:
+	var result := PackedVector3Array()
+	result.resize(secs.size() * n)
+	for i in secs.size():
+		var lo := maxi(0, i - 1)
+		var hi := mini(secs.size() - 1, i + 1)
+		var dz: float = secs[hi][0] - secs[lo][0]
+		var ring: PackedVector2Array = rings[i]
+		for k in n:
+			var across := ring[(k + 1) % n] - ring[k - 1]
+			var along: Vector2 = rings[hi][k] - rings[lo][k]
+			var slope := across.cross(along) / dz if absf(dz) > 0.0001 else 0.0
+			result[i * n + k] = Vector3(across.y, -across.x, slope).normalized()
+	return result
+
+
+static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := false) -> void:
 	var secs: Array = part.sections
 	var xf: Transform3D = part.xf
 	var sf := _surf(surfaces, part.mat)
@@ -660,6 +696,7 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
 		rings.append(_section_pts(s, part.chamfer, part.round))
 	var n: int = rings[0].size()
 	var smooth: bool = part.round > 0
+	var sweep := _sweep_normals(secs, rings, n) if smooth and part.get("smooth_sweep", false) else PackedVector3Array()
 	var hollow: bool = part.get("hollow", false)   # open exit, interior walls visible
 	for i in range(secs.size() - 1):
 		var z0: float = secs[i][0]
@@ -674,7 +711,11 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
 			var c := Vector3(r1[k2].x, r1[k2].y, z1)
 			var d := Vector3(r1[k].x, r1[k].y, z1)
 			var out := (a + b + c + d) * 0.25 - axis
-			if smooth:
+			if not sweep.is_empty():
+				var j := i * n
+				_tri(sf, xf, a, b, c, out, sweep[j + k], sweep[j + k2], sweep[j + n + k2])
+				_tri(sf, xf, a, c, d, out, sweep[j + k], sweep[j + n + k2], sweep[j + n + k])
+			elif smooth:
 				var c0 := Vector3(secs[i][4], secs[i][3], 0)
 				var c1 := Vector3(secs[i + 1][4], secs[i + 1][3], 0)
 				var na := Vector3(a.x - c0.x, a.y - c0.y, 0).normalized()
@@ -705,6 +746,13 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary) -> void:
 		var out := Vector3(0, 0, -1) if end == 0 else Vector3(0, 0, 1)
 		if hollow:
 			out = Vector3(0, 0, 1)   # throat plate seen from inside the nozzle
+		# Flat convex caps need no centre vertex. Keep the original
+		# tessellation on all contact geometry and curved surfaces.
+		if compact_caps and not smooth:
+			var first := Vector3(ring[0].x, ring[0].y, zc)
+			for k in range(1, n - 1):
+				_tri(sf, xf, first, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k + 1].x, ring[k + 1].y, zc), out)
+			continue
 		for k in n:
 			var k2 := (k + 1) % n
 			_tri(sf, xf, ctr, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k2].x, ring[k2].y, zc), out)
@@ -791,12 +839,143 @@ static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
 	return boxes
 
 
-static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: float) -> bool:
+static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: float, occupy := false) -> bool:
 	var region := xf * AABB(Vector3(-w * 0.5, -h * 0.15, -l * 0.5), Vector3(w, h * 1.35, l))
 	for box in boxes:
 		if region.intersects(box):
 			return false
+	if occupy:
+		boxes.append(region)
 	return true
+
+
+## Both shoes enter the supporting facet. The tapered collar edges
+## overlap the cylindrical shell, with the clamp bolts on top.
+static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
+	var r: float = part.sections[1][1] * 0.5
+	var axis: Vector3 = part.xf.basis.z
+	var normal: Vector3 = part.saddle.normalized()
+	var drop: float = part.saddle.length()
+	for side: float in [-1.0, 1.0]:
+		var anchor: Vector3 = part.xf.origin + axis * side * part.sections[-1][0] * 0.62
+		var xf := Transform3D(Basis(normal.cross(axis), normal, axis), anchor)
+		var shoe := xf.translated_local(Vector3.DOWN * drop * 0.6)
+		_emit_box(surfaces, "hull2", shoe, Vector3(1.54 * r, drop, 0.72 * r))
+		_emit_box(surfaces, "metal", xf.translated_local(Vector3.DOWN * drop * 0.93),
+			Vector3(2.1 * r, drop * 0.27, r * 0.95))
+		_emit_loft(surfaces, {"xf": xf, "mat": "hull2", "chamfer": 0.0, "round": 12, "open": true,
+			"sections": [[-0.33 * r, 1.81 * r, 1.81 * r, 0, 0], [-0.24 * r, 2.21 * r, 2.21 * r, 0, 0],
+				[0.24 * r, 2.21 * r, 2.21 * r, 0, 0], [0.33 * r, 1.81 * r, 1.81 * r, 0, 0]]})
+		_emit_box(surfaces, "metal", xf.translated_local(Vector3.UP * r * 1.08), Vector3(0.52, 0.19, 0.37) * r)
+
+
+## Fold the blades across the pitch instead of drawing straight thin
+## boxes. A change of slope, a rolled leading edge and a darker underside
+## give the bank depth even when the camera looks straight down a slot.
+static func _emit_fin(surfaces: Dictionary, part: Dictionary) -> void:
+	var pitch: float = part.fin_pitch
+	var half: float = part.sections[1][0]
+	var height: float = part.sections[0][2]
+	var xf: Transform3D = part.xf
+	var profile := PackedVector2Array([
+		Vector2(-0.41, -0.53), Vector2(-0.23, -0.53), Vector2(0.37, 0.31),
+		Vector2(0.37, 0.46), Vector2(0.21, 0.5), Vector2(0.02, 0.5), Vector2(-0.41, -0.29)])
+	var rim := PackedVector3Array()
+	for p in profile:
+		rim.append(Vector3(p.x * pitch, p.y * height, -half))
+	var face := _surf(surfaces, "hull2")
+	var edge := _surf(surfaces, part.mat)
+	# The two folded spans meet under the spine, with both open ends
+	# buried in the headers. No unseen caps.
+	var apex := Vector3(pitch * 0.93, height * 0.06, half)
+	for span: Vector3 in [apex, Vector3.BACK * half * 2.0 - apex]:
+		for i in range(1, rim.size()):
+			var a := rim[i]
+			var b := rim[(i + 1) % rim.size()]
+			var n := (b - a).cross(span)
+			var sf := edge if i in [2, 3, 4] else face
+			_tri(sf, xf, a, b, b + span, n)
+			_tri(sf, xf, a, b + span, a + span, n)
+		xf = xf.translated_local(span)
+
+
+## Clamp both ends into a return manifold. A cross brace at the
+## expansion joint ties the headers to the spine.
+static func _emit_headers(surfaces: Dictionary, part: Dictionary) -> void:
+	var pitch: float = part.radiator.x
+	var height: float = part.radiator.y
+	var length: float = part.radiator.z
+	var width: float = part.sections[0][1]
+	var xf: Transform3D = part.xf.translated_local(Vector3.DOWN * 0.2)
+	for side: float in [-1.0, 1.0]:
+		var rail := xf.translated_local(Vector3(0, height * 0.46, length * 0.489 * side))
+		_emit_box(surfaces, "dark", rail, Vector3(width, height * 1.04, pitch * 0.43))
+		_emit_box(surfaces, "hull3", rail.translated_local(Vector3.UP * height * 0.5),
+			Vector3(width * 1.01, height * 0.17, pitch * 0.58))
+	var spine := xf.translated_local(Vector3(pitch * 0.94, height * 0.55, 0))
+	_emit_box(surfaces, "hull", spine, Vector3(width, height * 1.14, pitch * 0.47))
+	_emit_box(surfaces, "metal", spine.translated_local(Vector3.UP * height * 0.56),
+		Vector3(width * 0.93, height * 0.1, pitch * 0.24))
+	var bridge := xf.translated_local(Vector3(width * 0.16, height * 1.02, 0))
+	_emit_box(surfaces, "hull", bridge, Vector3(pitch * 0.6, height * 0.27, length * 1.04))
+	_emit_box(surfaces, "metal", bridge.translated_local(Vector3.UP * height * 0.13),
+		Vector3(pitch * 0.3, height * 0.08, length * 0.71))
+
+
+## A stepped loft can leave a large, abrupt end face. Seat raised
+## coamings just inside the four straight edges. Probe outside the cap,
+## skipping any run hidden under the next block or crossing a fixture.
+static func _emit_headframes(surfaces: Dictionary, part: Dictionary, occupied: Array[AABB]) -> void:
+	for end in [0, -1]:
+		var s: Array = part.sections[end]
+		var size := minf(s[1], s[2])
+		if size < 9.4:
+			continue
+		var ring := _section_pts(s, part.chamfer, 0)
+		var center := Vector3(s[4], s[3], s[0])
+		var up := Vector3.FORWARD if end == 0 else Vector3.BACK
+		for i in range(0, 8, 2):
+			var a := Vector3(ring[i].x, ring[i].y, s[0])
+			var b := Vector3(ring[i + 1].x, ring[i + 1].y, s[0])
+			var span := a.distance_to(b) * 0.935
+			var w := minf(size * 0.081, span * 0.22)
+			if w < 0.48:
+				continue
+			var h := w * 0.33
+			var along := (b - a).normalized()
+			var across := up.cross(along)
+			var mid := (a + b) * 0.5
+			mid += across * signf(across.dot(center - mid)) * w * 0.74
+			var xf: Transform3D = part.xf * Transform3D(Basis(across, up, along), mid)
+			if not _fits(occupied, xf.translated_local(Vector3.UP * h * 0.17), w, h, span):
+				continue
+			var shoulder := _panel_loop(w, span, -h * 0.12)
+			var cap := _panel_loop(w * 0.76, span - h * 1.33, h)
+			var shell := _surf(surfaces, "hull2" if i % 4 == 0 else "hull3")
+			_panel_band(shell, xf, shoulder, cap)
+			for j in range(1, 7):
+				_tri(shell, xf, cap[0], cap[j], cap[j + 1], Vector3.UP)
+			# A dark stripe between two keeper plates.
+			var groove := xf.translated_local(Vector3.UP * h * 1.015)
+			var x := Vector3.RIGHT * w * 0.145
+			var z := Vector3.BACK * span * 0.35
+			var dark := _surf(surfaces, "dark")
+			_tri(dark, groove, x + z, -x + z, x - z, Vector3.UP)
+			_tri(dark, groove, -x + z, -x - z, x - z, Vector3.UP)
+			for side: float in [-1.0, 1.0]:
+				var lug := groove.translated_local(Vector3(0, 0, side * span * 0.27))
+				_emit_box(surfaces, "metal", lug, Vector3(w * 0.58, h * 0.34, h * 0.65))
+		# Clear, exposed forward faces can carry a paired access hatch.
+		if end != 0 or size < 17.0:
+			continue
+		var w := minf(size * 0.24, 6.4)
+		var mount: Transform3D = part.xf * Transform3D(Basis(Vector3.RIGHT, up, Vector3.RIGHT.cross(up)), center)
+		if _fits(occupied, mount.translated_local(Vector3.UP * w * 0.04), 2.4 * w, w * 0.22, w * 1.88):
+			_emit_box(surfaces, "dark", mount, Vector3(w * 2.18, w * 0.11, w * 1.8))
+			for side: float in [-1.0, 1.0]:
+				var half := mount.translated_local(Vector3(side * w * 0.52, w * 0.041, 0))
+				_emit_service_bay(surfaces, half, w, w * 1.65, w * 0.15, 2 if side < 0.0 else 1)
+
 
 
 ## A long raised plate has a pair of longitudinal locking rails on its
@@ -840,6 +1019,7 @@ static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float
 	var secs: Array = part.sections
 	var unit := clampf(length * 0.0028, 0.13, 0.78)
 	var round_hull: bool = part.round > 0
+	var occupy: bool = fabricated and part.greeble > 0
 	var pad: bool = part.mat == "accent"
 	var offsets := [0.5] if round_hull else ([0.089, 0.911] if pad else [0.21, 0.84])
 	for j in range(1, secs.size()):
@@ -879,15 +1059,15 @@ static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float
 				var span := front.distance_to(back)
 				if not pad and offset > 0.5:
 					var u := minf(width * 0.043, unit * 1.35)
-					if _fits(reserved, xf, 4.8 * u, 2.6 * u, span * 0.87):
-						_emit_tray(surfaces, xf, span * 0.87, u, (i + j) % 2 == 0)
+					if _fits(reserved, xf, 4.8 * u, 2.6 * u, span * 0.87, occupy):
+						_emit_tray(surfaces, xf, span * 0.87, u, (i + j) % 2 == 0, fabricated)
 					elif fabricated and span > 70.0 * u and span > 36.0:
 						# Leave the obstructed portion clear. Short exchanger
 						# modules can still fit beyond a window or stencil.
 						for side: float in [-1.0, 1.0]:
 							var end := xf.translated_local(Vector3.BACK * (span * 0.29 * side))
-							if _fits(reserved, end, 4.8 * u, 2.6 * u, span * 0.28):
-								_emit_tray(surfaces, end, span * 0.28, u, false)
+							if _fits(reserved, end, 4.8 * u, 2.6 * u, span * 0.28, occupy):
+								_emit_tray(surfaces, end, span * 0.28, u, false, fabricated)
 								break
 					continue
 				var w := minf(width * (0.81 if round_hull else 0.33), unit * 21.0)
@@ -897,31 +1077,37 @@ static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float
 					l = span * 0.84
 				xf = xf.translated_local(Vector3.BACK * span * (-0.04 if pattern < 2 else 0.04))
 				var depth := minf(w * 0.22, unit * 2.56)
-				if _fits(reserved, xf, w, depth, l):
+				if _fits(reserved, xf, w, depth, l, occupy):
 					if pad or pattern >= 3:
 						_emit_armor_plates(surfaces, xf, part.mat, w, l, depth)
 					else:
 						_emit_service_bay(surfaces, xf, w, l, depth, pattern)
 
 
-static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: float, pipes: bool) -> void:
+static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: float,
+		pipes: bool, fabricated: bool) -> void:
 	_emit_box(surfaces, "dark", xf.translated_local(Vector3.UP * u * 0.62), Vector3(4.5 * u, 1.5 * u, span))
 	if pipes:
 		for side in [-1.0, 1.0]:
 			var pipe := xf.translated_local(Vector3(side * u, 1.65 * u, 0))
-			_emit_box(surfaces, "metal" if side > 0 else "hull3", pipe, Vector3(u, u, span * 0.98))
+			var key := "metal" if side > 0 else "hull3"
+			if fabricated:
+				_emit_loft(surfaces, {"xf": pipe, "mat": key, "chamfer": 0.0, "round": 8,
+					"sections": [[-span * 0.49, u * 1.14, u * 1.14, 0, 0], [span * 0.49, u * 1.14, u * 1.14, 0, 0]]})
+			else:
+				_emit_box(surfaces, key, pipe, Vector3(u, u, span * 0.98))
 		var count := clampi(roundi(span / (u * 14.0)), 3, 7)
 		for s in count:
 			var dz := span * (float(s) / (count - 1) - 0.5) * 0.92
 			_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, 1.33 * u, dz)), Vector3(4.8, 2.45, 1.25) * u)
 	else:
-		_emit_exchanger(surfaces, xf, span, u)
+		_emit_exchanger(surfaces, xf, span, u, fabricated)
 
 
 ## The cooling bank sits on the same dark bed as a pipe tray. Fold each
 ## blade into a shallow V and extend its edges into the two load rails,
 ## so a grazing view sees the recess and sidewalls instead of open ends.
-static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, u: float) -> void:
+static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, u: float, fabricated: bool) -> void:
 	var metal := _surf(surfaces, "metal")
 	var armor := _surf(surfaces, "hull2")
 	var skin := _surf(surfaces, "hull3")
@@ -949,19 +1135,25 @@ static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, 
 	_emit_box(surfaces, "hull3", lock, Vector3(1.73, 0.26, 0.72) * u)
 	var count := clampi(roundi((end - split) / (1.32 * u)), 6, 13)
 	var pitch := (end - split) / count
-	var across := Vector3.RIGHT * (3.62 * u)
-	for i in count:
-		var origin := split + i * pitch
-		var a := Vector3(-1.81 * u, 1.34 * u, origin + 0.03 * pitch)
-		var b := Vector3(a.x, 2.24 * u, origin + 0.57 * pitch)
-		var c := Vector3(a.x, 2.24 * u, origin + 0.71 * pitch)
-		var d := Vector3(a.x, 1.34 * u, origin + 0.88 * pitch)
-		_tri(armor, xf, a, b, a + across, Vector3.UP)
-		_tri(armor, xf, a + across, b, b + across, Vector3.UP)
-		_tri(metal, xf, b, c, b + across, Vector3.UP)
-		_tri(metal, xf, b + across, c, c + across, Vector3.UP)
-		_tri(armor, xf, c, d, c + across, Vector3.UP)
-		_tri(armor, xf, c + across, d, d + across, Vector3.UP)
+	var banks := 2 if fabricated else 1
+	if fabricated:
+		var spine := xf.translated_local(Vector3(0, 1.81 * u, (end + split) * 0.5))
+		_emit_box(surfaces, "metal", spine, Vector3(0.24 * u, 1.14 * u, end - split))
+		pitch = (end - split) / (count + 0.27)
+	for bank in banks:
+		var across := Vector3.RIGHT * (3.62 * u / banks)
+		for i in count:
+			var origin := split + i * pitch + (pitch * 0.27 if bank else 0.0)
+			var a := Vector3(-1.81 * u + bank * 1.81 * u, 1.34 * u, origin + 0.03 * pitch)
+			var b := Vector3(a.x, 2.24 * u, origin + 0.57 * pitch)
+			var c := Vector3(a.x, 2.24 * u, origin + 0.71 * pitch)
+			var d := Vector3(a.x, 1.34 * u, origin + 0.88 * pitch)
+			_tri(armor, xf, a, b, a + across, Vector3.UP)
+			_tri(armor, xf, a + across, b, b + across, Vector3.UP)
+			_tri(metal, xf, b, c, b + across, Vector3.UP)
+			_tri(metal, xf, b + across, c, c + across, Vector3.UP)
+			_tri(armor, xf, c, d, c + across, Vector3.UP)
+			_tri(armor, xf, c + across, d, d + across, Vector3.UP)
 
 
 ## Eight edges around a panel on the local XZ mounting plane. A clipped
@@ -1109,7 +1301,8 @@ static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 
 ## Surface-mounted equipment covers. The foot follows the slope between
 ## the two mounting points and the outer bevel catches grazing light.
-static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float, mats: Array, reserved: Array[AABB]) -> void:
+static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float,
+		mats: Array, reserved: Array[AABB], fabricated: bool) -> void:
 	var secs: Array = part.sections
 	var z0: float = secs[0][0]
 	var span: float = secs.back()[0] - z0
@@ -1126,15 +1319,44 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 		var key: String = mats[0] if roll < 0.55 else (mats[1] if roll < 0.75 else mats[2])
 		var normal: Vector3 = [Vector3.UP, Vector3.DOWN, Vector3.LEFT, Vector3.RIGHT][face]
 		var across := normal.cross(Vector3.BACK)
-		var a := _foot(secs, z - l * 0.5, normal, across, offset)
-		var b := _foot(secs, z + l * 0.5, normal, across, offset)
+		var front := z - l * 0.5
+		var back := z + l * 0.5
+		if fabricated:
+			var start := ShipDefs.hull_extent(secs, front)
+			var end := ShipDefs.hull_extent(secs, back)
+			var width := minf(start[0], end[0])
+			var height := minf(start[1], end[1])
+			if part.round > 0:
+				# Snap to the centre of a real facet. The cosine is the
+				# apothem, not the outer radius. Scale the two tangent
+				# components independently on elliptical sections.
+				var step := TAU / float(part.round)
+				var angle := atan2(normal.y, normal.x) - atan(offset)
+				angle = (floorf(angle / step) + 0.5) * step
+				normal = Vector3(cos(angle), sin(angle), 0) * cos(step * 0.5)
+				across = Vector3(normal.y * (start[0] + end[0]), -normal.x * (start[1] + end[1]), 0).normalized()
+				offset = 0.0
+				w = minf(w, minf(width, height) * sin(step * 0.5) * 0.93)
+			else:
+				# Keep the entire foot inside the flat, even at the narrow
+				# end of a taper. Preserve the original random sequence.
+				var span_across := width if face < 2 else height
+				var cut := minf(width, height) * float(part.chamfer)
+				w = minf(w, (span_across - cut) * 0.85)
+				var limit := maxf(0.0, 1.0 - (cut + w) / maxf(0.01, span_across))
+				offset = clampf(offset, -limit, limit)
+			if w < 0.12:
+				continue
+			h = minf(h, minf(w, l) * 0.63)
+		var a := _foot(secs, front, normal, across, offset)
+		var b := _foot(secs, back, normal, across, offset)
 		var up := (b - a).cross(across).normalized()
 		var base := xf * Transform3D(Basis(across, up, across.cross(up)), (a + b) * 0.5)
 		# Don't bridge a corner on a strongly tapered nose.
 		var mid := _foot(secs, z, normal, across, offset)
 		if absf(up.dot(mid - (a + b) * 0.5)) > h * 0.27:
 			continue
-		if not _fits(reserved, base, w, h, l):
+		if not _fits(reserved, base, w, h, l, fabricated):
 			continue
 		# Break up the larger featureless covers. The slatted heat sinks
 		# and recessed inspection wells follow the same mounting plane.

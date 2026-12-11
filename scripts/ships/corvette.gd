@@ -85,6 +85,7 @@ static func build() -> Dictionary:
 		_plate(d, waist, 4.0, 11.6, f, -0.3, 0.3, 0.7, "metal", ch)
 		var tp := hull_point(waist, 7.4, f, 0.75, ch, 0.9)
 		_bell(d, tp, [[-3.2, 0.5], [-2.9, 0.62], [2.9, 0.62], [3.2, 0.5]], "accent", Basis.IDENTITY, 10)
+		d.parts[-1]["saddle"] = FACE_NORMALS[f] * 0.9
 	# Engineering skirt: black block with an orange spine stripe
 	for f in ["top", "bottom", "left", "right"]:
 		_plate(d, skirt, 13.4, 18.8, f, -0.85, 0.85, 0.16, "hull2", ch)
