@@ -39,6 +39,8 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
+		if not _check_framing(id, geo.mesh.get_aabb()):
+			return false
 		var n: int = geo.struct.sections.size()
 		_check(n > 1 and geo.struct.joints.size() >= n - 1, id + " has no complete joint tree")
 		for i in n:
@@ -56,6 +58,31 @@ func _check_classes() -> bool:
 				id + " has malformed interior triangles")
 	print("Checked %d ship classes." % defs.all_ids().size())
 	return not _failed
+
+
+## Independently project a rolling hull with the director's lead offset.
+## Check the tight and wide ends of the zoom on very different displays.
+func _check_framing(id: String, box: AABB) -> bool:
+	var director := load("res://scripts/observer_camera.gd")
+	for aspect: float in [0.75, 16.0 / 9.0, 2.4]:
+		for lens: float in [35.0, 50.0]:
+			var projection := Projection.create_perspective(lens, aspect, 0.5, 400000.0)
+			for i in 24:
+				var rot := Basis.from_euler(Vector3(0.35 * i, 0.68 * i, -0.19 * i))
+				var xf := Transform3D(rot, Vector3(0.08, -0.09, -0.03) * box.size.z)
+				xf.origin.z -= director.fit_distance(box, xf, lens, aspect)
+				var extent := 0.0
+				for j in 8:
+					var p := xf * box.get_endpoint(j)
+					var clip := projection * Vector4(p.x, p.y, p.z, 1.0)
+					if clip.w <= 0.5:
+						_check(false, id + " crosses the camera near plane")
+						return false
+					extent = maxf(extent, maxf(absf(clip.x), absf(clip.y)) / clip.w)
+				if not is_equal_approx(extent, 0.88):
+					_check(false, id + " lost framing margin at aspect %s, FOV %s" % [aspect, lens])
+					return false
+	return true
 
 
 func _check_damage(battle: Node) -> bool:

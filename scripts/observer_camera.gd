@@ -60,6 +60,7 @@ var _fov := FOV
 var _tele_push := 0.0
 var _float_t := 0.0
 var _establishing := false
+var _shot_yaw := 0.98
 var _flip_bias := 0.0
 var _shock := 0.0
 var _attached_mask: Dictionary = {}   # Ship -> last seen ShipStructure.attached bitmask
@@ -378,6 +379,38 @@ func _opponent(s: Ship) -> Ship:
 	return best
 
 
+## Pick a shoulder once per cut. A raking sun reveals the relief between
+## plates, and an oblique view keeps the length of the hull readable.
+func _choose_yaw(aim: Vector3) -> float:
+	var heading := atan2(aim.x, aim.z)
+	var elev := clampf(asin(clampf(aim.y, -1.0, 1.0)) + BASE_PITCH, -1.3, 1.3)
+	var sun: Vector3 = battle.SUN_DIR.normalized()
+	var axis := subject.get_global_transform_interpolated().basis.z
+	var best := -INF
+	var angle := 0.98
+	for yaw: float in [0.98, -0.98, 1.96, -1.96]:
+		var h := heading + yaw + sin(_drift) * DRIFT_YAW
+		var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
+		var end_on := absf(view.dot(axis))
+		var score := -absf(view.dot(sun) + 0.45) - 1.6 * end_on * end_on
+		if score > best:
+			best = score
+			angle = yaw
+	return angle
+
+
+## Solve each frustum plane for the camera distance. Include the depth
+## of every corner: a bow swinging toward the lens grows in perspective.
+static func fit_distance(box: AABB, to_eye: Transform3D, fov_y: float, aspect: float) -> float:
+	var inv_height := 1.0 / (0.88 * tan(deg_to_rad(fov_y * 0.5)))
+	var inv_width := inv_height / aspect
+	var required := 0.0
+	for i in 8:
+		var p := to_eye * box.get_endpoint(i)
+		required = maxf(required, p.z + maxf(absf(p.x) * inv_width, absf(p.y) * inv_height))
+	return required
+
+
 ## Places `cam` for this frame (called every rendered frame).
 func update_camera(cam: Camera3D, dt: float) -> void:
 	if Game.observer_wide:
@@ -477,7 +510,9 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 				if aim != Vector3.ZERO:
 					want_dir = aim
 					want_off = aim * (0.11 * extent)
-			base_yaw = 0.98
+			if _snap and _idle > IDLE_DRIFT:
+				_shot_yaw = _choose_yaw(want_dir)
+			base_yaw = _shot_yaw
 		elif opp != null:
 			var op := _pos(opp)
 			var sep := sp.distance_to(op)
@@ -489,7 +524,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 				want_dist = clampf(sep * 0.8, near, near * 1.3)
 		if _flip_bias > 0.02:
 			want_dist *= lerpf(1.0, 0.82, _flip_bias)
-			base_yaw = lerpf(base_yaw, 0.85, _flip_bias * 0.45)
+			base_yaw = lerpf(base_yaw, signf(base_yaw) * 0.85, _flip_bias * 0.45)
 
 	want_dist *= TELE_DIST_SCALE * _zoom
 	var k := 1.0 if _snap or dt <= 0.0 else 1.0 - exp(-dt * (SMOOTH * (0.85 if lingering else 1.0)))
@@ -533,6 +568,14 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var focus := sp + _focus_off
 	cam.fov = _fov
 	var cam_b := (Basis.looking_at(look, Vector3.UP) * Basis(Vector3.FORWARD, micro_roll)).orthonormalized()
+	if not manual and not wide and not lingering:
+		var size := cam.get_viewport().get_visible_rect().size
+		var xf := subject.get_global_transform_interpolated()
+		var to_eye := Transform3D(cam_b.transposed() * xf.basis, cam_b.transposed() * -_focus_off)
+		var safe := fit_distance(subject.hull_mesh.mesh.get_aabb(), to_eye, _fov, size.aspect())
+		# Ease back in via _dist's usual smoothing. Keep the viewer's
+		# deliberate close zoom available even with auto follow enabled.
+		_dist = maxf(_dist, safe * minf(_zoom, 1.0))
 	cam.global_transform = Transform3D(cam_b, focus - look * _dist)
 
 
