@@ -36,6 +36,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(def.id)
 	var reserved := _fixture_clearance(def)
+	var fabricated: bool = not ShipDefs.LIVERIES[def.livery].has("alien")
 	var strokes := []
 	var fittings := []
 	for si in sec_surf.size():
@@ -55,7 +56,9 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.mat == "engine" and part.hollow and part.round > 0:
 			_emit_liner(sf, part)
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
-			_emit_fittings(hardware, part, def.length, reserved)
+			_emit_fittings(hardware, part, def.length, reserved, fabricated)
+		elif fabricated and part.round == 0 and part.chamfer > 0.0 and part.mat in ["hull", "hull2", "hull3"]:
+			_emit_splines(hardware, part, reserved)
 		if part.greeble > 0:
 			_emit_greebles(hardware, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, reserved)
 	_paint_letters(sec_surf, strokes, def.length)
@@ -784,10 +787,44 @@ static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: fl
 	return true
 
 
+## A long raised plate has a pair of longitudinal locking rails on its
+## outer (+Y) face. Follow each knot in the parent loft independently.
+## Feet enter the plate and the cap overlaps them along the full span.
+static func _emit_splines(surfaces: Dictionary, part: Dictionary, reserved: Array[AABB]) -> void:
+	var sections: Array = part.sections
+	for j in range(1, sections.size()):
+		var a: Array = sections[j - 1]
+		var b: Array = sections[j]
+		var w := minf(a[1], b[1]) - maxf(a[2], b[2]) * float(part.chamfer)
+		var thickness := minf(a[2], b[2])
+		if thickness < 0.48 or w < 2.1 * thickness or b[0] - a[0] < maxf(8.0, 1.48 * w):
+			continue
+		var u := minf(w * 0.059, thickness * 0.75)
+		for side: float in [-1.0, 1.0]:
+			var start := Vector3(a[4] + side * w * 0.36, a[3] + a[2] * 0.5, a[0])
+			var end := Vector3(b[4] + side * w * 0.36, b[3] + b[2] * 0.5, b[0])
+			var axis := (end - start).normalized()
+			var up := axis.cross(Vector3.RIGHT).normalized()
+			var xf: Transform3D = part.xf * Transform3D(Basis(up.cross(axis), up, axis), (start + end) * 0.5)
+			var span := start.distance_to(end) * 0.88
+			if not _fits(reserved, xf, u * 3.7, u * 1.68, span):
+				continue
+			_emit_box(surfaces, "dark", xf.translated_local(Vector3.UP * u * 0.34), Vector3(2.1 * u, 0.82 * u, span))
+			var key := "hull" if part.mat == "hull2" else "hull2"
+			_emit_loft(surfaces, {"xf": xf, "mat": key, "chamfer": 0.45, "round": 0,
+				"sections": [[-span * 0.49, 1.53 * u, 0.48 * u, 0.71 * u, 0.0],
+					[-span * 0.39, 1.95 * u, 1.08 * u, 0.92 * u, 0.0],
+					[span * 0.42, 1.95 * u, 1.08 * u, 0.92 * u, 0.0],
+					[span * 0.49, 1.65 * u, 0.66 * u, 0.80 * u, 0.0]]})
+			for t: float in [-0.31, 0.24]:
+				var shoe := xf.translated_local(Vector3(0, u * 0.78, span * t))
+				_emit_box(surfaces, "metal", shoe, Vector3(2.95, 1.68, 0.87) * u)
+
+
 ## Fit paired conduits, armored saddles and cooling cassettes to the actual
 ## slope of the large hull facets. These share the plating's section, so
 ## they cast shadows, take decals and are cut back by HullFracture too.
-static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float, reserved: Array[AABB]) -> void:
+static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float, reserved: Array[AABB], fabricated: bool) -> void:
 	var secs: Array = part.sections
 	var unit := clampf(length * 0.0028, 0.13, 0.78)
 	var round_hull: bool = part.round > 0
@@ -832,6 +869,14 @@ static func _emit_fittings(surfaces: Dictionary, part: Dictionary, length: float
 					var u := minf(width * 0.043, unit * 1.35)
 					if _fits(reserved, xf, 4.8 * u, 2.6 * u, span * 0.87):
 						_emit_tray(surfaces, xf, span * 0.87, u, (i + j) % 2 == 0)
+					elif fabricated and span > 70.0 * u and span > 36.0:
+						# Leave the obstructed portion clear. Short exchanger
+						# modules can still fit beyond a window or stencil.
+						for side: float in [-1.0, 1.0]:
+							var end := xf.translated_local(Vector3.BACK * (span * 0.29 * side))
+							if _fits(reserved, end, 4.8 * u, 2.6 * u, span * 0.28):
+								_emit_tray(surfaces, end, span * 0.28, u, false)
+								break
 					continue
 				var w := minf(width * (0.81 if round_hull else 0.33), unit * 21.0)
 				var l := minf(span * 0.76, w * 3.4)
@@ -858,13 +903,53 @@ static func _emit_tray(surfaces: Dictionary, xf: Transform3D, span: float, u: fl
 			var dz := span * (float(s) / (count - 1) - 0.5) * 0.92
 			_emit_box(surfaces, "hull", xf.translated_local(Vector3(0, 1.33 * u, dz)), Vector3(4.8, 2.45, 1.25) * u)
 	else:
-		var pitch := minf(u * 2.1, span * 0.08)
-		var hood := xf.translated_local(Vector3(0, 1.36 * u, -span * 0.21))
-		_emit_box(surfaces, "hull2", hood, Vector3(4.7 * u, 2.2 * u, span * 0.56))
-		_emit_box(surfaces, "metal", hood.translated_local(Vector3(0, 1.05 * u, 0)), Vector3(0.8 * u, 0.48 * u, span * 0.54))
-		for s in 6:
-			var fin := xf.translated_local(Vector3(0, u * 1.68, span * 0.47 - s * pitch * 0.83))
-			_emit_box(surfaces, "metal", fin, Vector3(4.2 * u, u, pitch * 0.37))
+		_emit_exchanger(surfaces, xf, span, u)
+
+
+## The cooling bank sits on the same dark bed as a pipe tray. Fold each
+## blade into a shallow V and extend its edges into the two load rails,
+## so a grazing view sees the recess and sidewalls instead of open ends.
+static func _emit_exchanger(surfaces: Dictionary, xf: Transform3D, span: float, u: float) -> void:
+	var metal := _surf(surfaces, "metal")
+	var armor := _surf(surfaces, "hull2")
+	var skin := _surf(surfaces, "hull3")
+	var split := span * 0.09
+	var end := span * 0.49
+	var z := (split - end) * 0.5
+	var length := split + end
+	# The leading shroud rises from a dark gasket to a clipped shoulder.
+	var apron := _panel_loop(4.64 * u, length, 1.21 * u, z)
+	var middle := _panel_loop(4.6 * u, length - 0.32 * u, 1.83 * u, z)
+	var cap := _panel_loop(3.54 * u, length - 1.64 * u, 2.48 * u, z)
+	_panel_band(armor, xf, apron, middle)
+	_panel_band(skin, xf, middle, cap)
+	for i in range(1, 7):
+		_tri(armor, xf, cap[0], cap[i], cap[i + 1], Vector3.UP)
+	# A guide strip between two narrow raised lips, with a key at its end.
+	var guide := xf.translated_local(Vector3(0, 2.48 * u, z))
+	_emit_box(surfaces, "dark", guide, Vector3(1.05 * u, 0.074 * u, length * 0.75))
+	for side: float in [-1.0, 1.0]:
+		var strip := guide.translated_local(Vector3(side * 0.49, 0.087, 0) * u)
+		_emit_box(surfaces, "metal", strip, Vector3(0.19 * u, 0.24 * u, length * 0.76))
+		var rail := xf.translated_local(Vector3(1.96 * side * u, 1.62 * u, (end + split) * 0.5))
+		_emit_box(surfaces, "hull", rail, Vector3(0.49 * u, 1.56 * u, end - split))
+	var lock := guide.translated_local(Vector3(0, 0.16 * u, length * 0.28))
+	_emit_box(surfaces, "hull3", lock, Vector3(1.73, 0.26, 0.72) * u)
+	var count := clampi(roundi((end - split) / (1.32 * u)), 6, 13)
+	var pitch := (end - split) / count
+	var across := Vector3.RIGHT * (3.62 * u)
+	for i in count:
+		var origin := split + i * pitch
+		var a := Vector3(-1.81 * u, 1.34 * u, origin + 0.03 * pitch)
+		var b := Vector3(a.x, 2.24 * u, origin + 0.57 * pitch)
+		var c := Vector3(a.x, 2.24 * u, origin + 0.71 * pitch)
+		var d := Vector3(a.x, 1.34 * u, origin + 0.88 * pitch)
+		_tri(armor, xf, a, b, a + across, Vector3.UP)
+		_tri(armor, xf, a + across, b, b + across, Vector3.UP)
+		_tri(metal, xf, b, c, b + across, Vector3.UP)
+		_tri(metal, xf, b + across, c, c + across, Vector3.UP)
+		_tri(armor, xf, c, d, c + across, Vector3.UP)
+		_tri(armor, xf, c + across, d, d + across, Vector3.UP)
 
 
 ## Eight edges around a panel on the local XZ mounting plane. A clipped
