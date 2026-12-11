@@ -38,9 +38,43 @@ void fragment() {
 	vec3 n = abs(face_normal);
 	vec2 side = n.z > max(n.x, n.y) ? point.xy : vec2(n.x > n.y ? point.y : point.x, point.z);
 	vec2 uv = side / finish.z + vec2(0.37, 0.61);
+	vec2 dx = dFdx(uv), dy = dFdy(uv);
+	float pixel = max(length(dx), length(dy)) * 1024.0;
+	float plating = panel_depth * (vertex_paint ? COLOR.a : 1.0);
 	vec3 paint = vertex_paint ? COLOR.rgb : base.rgb;
 	vec3 panel = texture(plates, uv).rgb;
 	vec2 bump = texture(relief, uv).xy * 2.0 - 1.0;
+	// Keep the lip fixed while looking into a narrow recess. Bound the
+	// offset at grazing angles so the opposite wall closes off the slot.
+	float close = 1.0 - smoothstep(0.36, 1.35, pixel);
+	if (close > 0.0 && plating > 0.6) {
+		vec2 sight = vec2(dot(VIEW, TANGENT), dot(VIEW, BINORMAL)) / max(dot(VIEW, NORMAL), 0.45);
+		float valley = 1.0 - smoothstep(0.11, 0.59, panel.r);
+		vec2 floor_uv = uv - sight * (0.48 / 1024.0) * valley;
+		vec3 floor_panel = textureGrad(plates, floor_uv, dx, dy).rgb;
+		vec2 wall = textureGrad(relief, floor_uv, dx, dy).xy * 2.0 - 1.0;
+		panel = mix(panel, floor_panel, close * valley * 0.63);
+		bump = mix(bump, wall, close * valley * 0.74);
+		// The single bright texel in a countersink is the fastener centre.
+		// Resolve the metal head and curved shoulder in atlas coordinates.
+		if (panel.b > 0.04) {
+			vec2 cell = uv * 1024.0 - 0.5;
+			ivec2 origin = ivec2(floor(cell));
+			vec4 corners = step(vec4(0.58), vec4(
+				texelFetch(plates, origin & ivec2(1023), 0).b,
+				texelFetch(plates, (origin + ivec2(1, 0)) & ivec2(1023), 0).b,
+				texelFetch(plates, (origin + ivec2(0, 1)) & ivec2(1023), 0).b,
+				texelFetch(plates, (origin + ivec2(1, 1)) & ivec2(1023), 0).b));
+			vec2 local = fract(cell) - (corners.yz + corners.ww);
+			float r = length(local);
+			float socket = close * dot(corners, vec4(1.0)) * (1.0 - smoothstep(0.81, 1.0, r));
+			float head = 1.0 - smoothstep(0.55, 0.8, r);
+			float drive = max(abs(local.y), dot(abs(local), vec2(0.866, 0.5)));
+			float recess = 1.0 - smoothstep(0.12, 0.28 + pixel * 0.31, drive);
+			panel = mix(panel, mix(vec3(0.075, 0.85, 0.0), vec3(0.78, 0.47, 0.74), head - recess), socket);
+			bump = mix(bump, local * (1.52 * head - 0.44 - 2.1 * recess), socket);
+		}
+	}
 	vec2 p = point.xy + point.z * vec2(0.71, -0.54);
 	float dust = texture(grain, p * 0.038).r;
 	float pits = texture(grain, side * 1.93 + p * 0.083).r;
@@ -50,12 +84,10 @@ void fragment() {
 	float scratch = max(marks, scoring * 0.7);
 	// A separate fitting interrupts the underlying armour seams. Store
 	// that flag in vertex alpha to avoid adding a draw call per hull.
-	float plating = panel_depth * (vertex_paint ? COLOR.a : 1.0);
 	panel = mix(vec3(0.91, 0.63, 0.0), panel, plating);
 	bump *= plating;
 	// Keep the 3D armour plates legible from a distance. Fade the very
 	// narrow panel lips as their footprint drops below a pixel.
-	float pixel = max(length(dFdx(uv)), length(dFdy(uv))) * 1024.0;
 	float detail = 1.0 - smoothstep(1.2, 9.0, pixel);
 	float relief_scale = 1.0 - smoothstep(4.0, 16.0, pixel);
 	panel = mix(vec3(0.85, 0.6, 0.0), panel, relief_scale);
@@ -66,6 +98,17 @@ void fragment() {
 	// Keep the coordinates independent of the mip-filtered panel values
 	// so the wear stays attached as the camera pulls back.
 	float depth = dot(point, face_normal);
+	// Larger pressure-hull plates remain readable after the individual
+	// access covers disappear. Discard fine fasteners on this scale.
+	float bay_weight = plating * smoothstep(12.0, 40.0, abs(depth))
+		* smoothstep(0.7, 8.0, pixel) * (1.0 - smoothstep(39.0, 90.0, pixel));
+	if (bay_weight > 0.0) {
+		vec2 bay = side / vec2(63.0, 91.0) + depth * vec2(0.029, -0.021);
+		vec3 stock = textureLod(plates, bay, log2(max(0.2 * pixel, 5.0))).rgb;
+		float tone = 0.82 * (stock.r - 0.84) + 0.20 * (smoothstep(0.74, 0.96, stock.r) - 0.55);
+		panel.r *= 1.0 + bay_weight * tone * (OUTPUT_IS_SRGB ? 0.5 : 0.95);
+		panel.g += bay_weight * 0.72 * (stock.g - 0.6);
+	}
 	vec2 mill = side * vec2(0.134, 0.092) + depth * vec2(0.21, -0.34);
 	mill += face_normal.xy * vec2(0.41, -0.22) + face_normal.z * vec2(0.27, 0.19);
 	mill += (1.0 - plating) * (vec2(0.17, 0.28) + 0.28 * mill);
