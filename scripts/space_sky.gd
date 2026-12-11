@@ -59,7 +59,7 @@ static func apply_lighting(env: Environment) -> void:
 	# outside its direct reflection, especially on leeward armor.
 	env.ambient_light_color = Color("95add2")
 	env.ambient_light_sky_contribution = 0.78
-	env.ambient_light_energy = 0.71
+	env.ambient_light_energy = 0.50
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.tonemap_exposure = 1.11
@@ -73,4 +73,4 @@ static func apply_lighting(env: Environment) -> void:
 		env.ssao_radius = 1.8
 		env.ssao_intensity = 3.0
 		env.ssao_power = 1.55
-		env.ssao_light_affect = 0.55
+		env.ssao_light_affect = 0.82

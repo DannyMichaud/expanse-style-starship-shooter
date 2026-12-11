@@ -873,14 +873,19 @@ static func _text(d: Dictionary, text: String, center: Vector3, normal: Vector3,
 	var u := (up - n * up.dot(n)).normalized()
 	var r := u.cross(n)
 	var s := height / 5.0
-	var sw := s * 0.8
+	var sw := s * 0.68
 	var x := -(text.length() * 4.4 - 1.4) * s * 0.5
+	var depth := maxf(0.52, height * 0.69)
+	var reach := r.abs() * (absf(x) + sw) + u.abs() * (height * 0.5 + sw) + n.abs() * depth
+	var area := AABB(center - reach, reach * 2.0)
 	for ch in text:
 		var g: Array = GLYPHS.get(ch, [])
 		for i in range(0, g.size(), 4):
-			# Stand off enough to clear plating on gently flaring hulls.
-			var p0: Vector3 = center + r * (x + g[i] * s) + u * (g[i + 1] - 2.5) * s + n * 0.1
-			var p1: Vector3 = center + r * (x + g[i + 2] * s) + u * (g[i + 3] - 2.5) * s + n * 0.1
+			# Keep authored clearance for fixtures. ShipBuilder paints these footprints.
+			var p0: Vector3 = center + r * (x + g[i] * s) + u * (g[i + 1] - 2.5) * s
+			var p1: Vector3 = center + r * (x + g[i + 2] * s) + u * (g[i + 3] - 2.5) * s
 			var dir := (p1 - p0).normalized()
 			_strip(d, p0 - dir * sw * 0.5, p1 + dir * sw * 0.5, n, 0.12, sw, mat)
+			d.parts.back().stencil = area
+			d.parts.back().depth = depth
 		x += 4.4 * s

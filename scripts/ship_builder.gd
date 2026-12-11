@@ -36,8 +36,12 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(def.id)
 	var reserved := _fixture_clearance(def)
+	var strokes := []
 	for pi in def.parts.size():
 		var part: Dictionary = def.parts[pi]
+		if part.has("stencil"):
+			strokes.append(part)
+			continue
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
 		var verts: Array = _surf(sf, part.mat)[0]
 		var first := verts.size()
@@ -49,7 +53,8 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
 			_emit_fittings(sf, part, def.length, reserved)
 		if part.greeble > 0:
-			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
+			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, reserved)
+	_paint_letters(sec_surf, strokes, def.length)
 	for l in def.lights:
 		var s: float = l.size * 0.72
 		_emit_box(sec_surf[_item_section(lay, l, "pos")], "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
@@ -683,6 +688,64 @@ static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: 
 	_emit_loft(surfaces, part)
 
 
+## The glyphs are defined as strips, with local X along the projection ray.
+## Paint the clipped footprints directly onto the sloping armour of each
+## section. A decal straddling a failed joint then tears with its substrate.
+static func _paint_letters(surfaces: Array, strokes: Array, length: float) -> void:
+	if strokes.is_empty():
+		return
+	var bias := clampf(length * 0.000026, 0.0015, 0.022)
+	for sf: Dictionary in surfaces:
+		# Reject most triangles once per word before clipping the strokes.
+		var candidates := {}
+		for stroke: Dictionary in strokes:
+			var area: AABB = stroke.stencil
+			if not candidates.has(area):
+				var faces := []
+				for key in ["hull", "hull2", "hull3", "accent", "alien", "alien2"]:
+					if not sf.has(key):
+						continue
+					var v: Array = sf[key][0]
+					for j in range(0, v.size(), 3):
+						var bounds := AABB(v[j], Vector3.ZERO).expand(v[j + 1]).expand(v[j + 2])
+						if bounds.intersects(area):
+							faces.append([v[j], v[j + 1], v[j + 2]])
+				candidates[area] = faces
+			var xf: Transform3D = stroke.xf
+			var half := Vector3(stroke.depth, stroke.sections[0][2] * 0.5, stroke.sections[1][0])
+			var inv := xf.inverse()
+			for face: Array in candidates[area]:
+				var a: Vector3 = inv * face[0]
+				var b: Vector3 = inv * face[1]
+				var c: Vector3 = inv * face[2]
+				var normal := (c - a).cross(b - a).normalized()
+				if normal.x < 0.72:
+					continue
+				var poly := [a, b, c]
+				for axis in [Vector3.UP, Vector3.DOWN, Vector3.FORWARD, Vector3.BACK, Vector3.LEFT, Vector3.RIGHT]:
+					poly = _clip_stroke(poly, axis, half.dot(axis.abs()))
+					if poly.size() < 3:
+						break
+				var lifted := xf.translated_local(normal * bias)
+				for i in range(2, poly.size()):
+					_tri(_surf(sf, stroke.mat), lifted, poly[0], poly[i - 1], poly[i], normal)
+
+
+static func _clip_stroke(poly: Array, axis: Vector3, boundary: float) -> Array:
+	var result := []
+	var prev: Vector3 = poly[-1]
+	var d := prev.dot(axis) - boundary
+	for p: Vector3 in poly:
+		var side := p.dot(axis) - boundary
+		if (d > 0.0) != (side > 0.0):
+			result.append(prev.lerp(p, d / (d - side)))
+		if side <= 0.0:
+			result.append(p)
+		d = side
+		prev = p
+	return result
+
+
 ## Authored features get priority over generated hardware. Compute the
 ## clearance volumes only once per class, all in ship space.
 static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
@@ -907,7 +970,7 @@ static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 
 ## Surface-mounted equipment covers. The foot follows the slope between
 ## the two mounting points and the outer bevel catches grazing light.
-static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float, mats: Array) -> void:
+static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float, mats: Array, reserved: Array[AABB]) -> void:
 	var secs: Array = part.sections
 	var z0: float = secs[0][0]
 	var span: float = secs.back()[0] - z0
@@ -931,6 +994,13 @@ static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNu
 		# Don't bridge a corner on a strongly tapered nose.
 		var mid := _foot(secs, z, normal, across, offset)
 		if absf(up.dot(mid - (a + b) * 0.5)) > h * 0.27:
+			continue
+		if not _fits(reserved, base, w, h, l):
+			continue
+		# Break up the larger featureless covers. The slatted heat sinks
+		# and recessed inspection wells follow the same mounting plane.
+		if minf(l, w) > 0.48 and i % 5 in [1, 2, 4]:
+			_emit_service_bay(surfaces, base, w, l, minf(h, minf(l, w) * 0.26), i % 3)
 			continue
 		var outer := _panel_loop(w, l, -h * 0.17)
 		var shoulder := _panel_loop(w, l, h * 0.64)

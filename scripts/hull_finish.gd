@@ -55,6 +55,9 @@ func material(base: Color, roughness: float, metal: float, vertex_paint: bool, s
 		_surface = ImageTexture.create_from_image(_map)
 	var m := ShaderMaterial.new()
 	m.shader = SHADER
+	m.set_shader_parameter(&"coating", preload("res://assets/finishes/blue_metal_plate_diff_1k.jpg"))
+	m.set_shader_parameter(&"scuff", preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
+	m.set_shader_parameter(&"rolled", preload("res://assets/finishes/blue_metal_plate_nor_gl_1k.jpg"))
 	m.set_shader_parameter(&"plates", _surface)
 	m.set_shader_parameter(&"relief", _relief)
 	m.set_shader_parameter(&"grain", noise_map())
@@ -74,7 +77,7 @@ func _stamp(r: Rect2i, color: Color, height: float) -> void:
 func _split(r: Rect2i) -> void:
 	var w := r.size.x
 	var h := r.size.y
-	if maxi(w, h) > 158 or (maxi(w, h) > 88 and _rng.randf() < 0.52):
+	if maxi(w, h) > 257 or (maxi(w, h) > 121 and _rng.randf() < 0.52):
 		var axis := 0 if w > h else 1
 		var a := r
 		a.size[axis] = roundi(r.size[axis] * _rng.randf_range(0.34, 0.66))
@@ -85,7 +88,7 @@ func _split(r: Rect2i) -> void:
 		_split(b)
 		return
 	var z := _rng.randf_range(0.52, 0.68)
-	var paint := Color(_rng.randf_range(0.68, 0.98), _rng.randf_range(0.38, 0.8), 0.0)
+	var paint := Color(_rng.randf_range(0.77, 0.99), _rng.randf_range(0.38, 0.8), 0.0)
 	_stamp(r, Color(0.095, 0.94, 0), 0.18)
 	_stamp(r.grow(-1), Color(0.34, 0.54, 0.035), z - 0.14)
 	_stamp(r.grow(-2), paint, z)
