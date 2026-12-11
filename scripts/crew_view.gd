@@ -8,6 +8,10 @@ const MUTED := Color("97b3c9")
 const CYAN := Color("61dfec")
 const ALERT := Color("ff9862")
 
+const SPILL_LAYER := 20
+const KEY_MOUNT := Vector3(1.04, -1.12, -1.57)
+const RIM_MOUNT := Vector3(-1.22, 0.81, -1.41)
+
 var _battle: Node
 var _subject: Ship
 var _viewport: SubViewport
@@ -17,6 +21,9 @@ var _eva: SubViewport
 var _flight_cam: Camera3D
 var _tracked_body: CrewDrift
 var _drifter: CrewDrift
+var _spill: OmniLight3D
+var _bounce: OmniLight3D
+var _focus_distance := 0.0
 var _orbit_sign := 1.0
 var _build: HullFracture
 var _mask := 0
@@ -149,17 +156,18 @@ func _close() -> void:
 	_build = null
 	_focus = null
 	_subject = null
+	_untrack()
 	_viewport.queue_free()
 	_cabin = null
-	if is_instance_valid(_tracked_body):
-		_tracked_body.follow(false)
-	_tracked_body = null
 	_drifter = null
 	if _eva != null:
 		_eva.queue_free()
 		_eva = null
 		_flight_cam = null
 	_lens = null
+	_spill = null
+	_bounce = null
+	_focus_distance = 0.0
 
 
 func _input(ev: InputEvent) -> void:
@@ -201,14 +209,67 @@ func _roster() -> Array:
 	return roster
 
 
+func _untrack() -> void:
+	# Unpair the lights before changing layers. Removing both on the same
+	# frame while lit can leave the renderer pointing at freed geometry.
+	if _eva != null:
+		_spill.hide()
+		_bounce.hide()
+	if is_instance_valid(_tracked_body):
+		_spill_layers(_tracked_body, false)
+		_tracked_body.follow(false)
+	_tracked_body = null
+
+
+# The EVA viewport shares its world with the battle. Reserve one additive
+# light mask on the followed suit only, including its close-up attachments.
+func _spill_layers(body: CrewDrift, on: bool) -> void:
+	var rig := body._rig
+	if not is_instance_valid(rig):
+		return
+	rig.set_layer_mask_value(SPILL_LAYER, on)
+	for part in rig.get_children():
+		if part is VisualInstance3D:
+			part.set_layer_mask_value(SPILL_LAYER, on)
+
+
+func _spill_light() -> OmniLight3D:
+	var lamp := OmniLight3D.new()
+	lamp.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	lamp.light_cull_mask = 1 << (SPILL_LAYER - 1)
+	lamp.omni_range = 4.0
+	_eva.add_child(lamp)
+	return lamp
+
+
+func _light_opening(body: CrewDrift, pose: Transform3D) -> void:
+	# Measure separation from the coasting jamb, not distance travelled
+	# in the battle frame. Hold the lights at the opening as the suit spins.
+	var offset := (body.velocity - body._coast) * maxf(0.0, body.seconds_clear())
+	var gain := (1.0 - smoothstep(3.5, 5.0, _span)) * (1.0 - smoothstep(3.1, 5.8, offset.length()))
+	_spill.visible = gain > 0.001
+	_bounce.visible = _spill.visible
+	if body._rig == null:
+		return
+	var lit := _spill.visible and body._rig._close
+	if body._rig.get_layer_mask_value(SPILL_LAYER) != lit:
+		_spill_layers(body, lit)
+	if not lit:
+		return
+	var opening := pose.origin - offset
+	_spill.position = opening + body._rotation * KEY_MOUNT
+	_spill.light_energy = 4.4 * gain / (1.0 + 0.24 * offset.length_squared())
+	_bounce.position = opening + body._rotation * RIM_MOUNT
+	_bounce.light_energy = 7.6 * gain
+
+
 ## Space uses the live battle world. The actual departing suit, debris,
 ## illumination, torn plating and other ships must all share one timeline.
 func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# Prepare the exterior rig on a physics tick while the interior lens
 	# still sees the suit. Otherwise the first frame in space uses fleet LOD.
 	if target != _tracked_body:
-		if is_instance_valid(_tracked_body):
-			_tracked_body.follow(false)
+		_untrack()
 		_tracked_body = target
 		if target != null:
 			target.follow(true)
@@ -223,6 +284,8 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
 	if body == null:
 		if _eva != null:
+			_spill.hide()
+			_bounce.hide()
 			_eva.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
 	if _eva == null:
@@ -234,6 +297,14 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_flight_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		_flight_cam.attributes = _lens
 		_eva.add_child(_flight_cam)
+		_spill = _spill_light()
+		_spill.shadow_caster_mask = _spill.light_cull_mask
+		_spill.shadow_enabled = true
+		_spill.shadow_bias = 0.028
+		_spill.shadow_normal_bias = 0.53
+		_spill.light_color = Color("ff724e")
+		_bounce = _spill_light()
+		_bounce.light_color = Color("89caff")
 	_eva.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_eva.size = Vector2i(_frame.size)
 	var normal := body.outward()
@@ -241,6 +312,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var sweep := smoothstep(0.0, 1.12, body.seconds_clear())
 	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
 	var pose := body.get_global_transform_interpolated()
+	_light_opening(body, pose)
 	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
 	# Carry the last shoulder angle and lens across a near-side breach.
 	# For other exit faces this would put the camera inside solid armor.
@@ -373,8 +445,12 @@ func _process(dt: float) -> void:
 	_follow(body, portrait, crossing)
 	var env := _cam.environment
 	var dist := _span * 1.18
+	var clear := smoothstep(-0.134, 0.0, body.seconds_clear()) if crossing else 0.0
 	if not outside:
 		env.background_mode = Environment.BG_COLOR
+		# The cabin occupies less of the visor as the wearer passes the jamb.
+		env.ambient_light_energy = 0.25 - 0.076 * clear
+		env.background_energy_multiplier = 1.0 - 0.63 * clear
 		env.sky = _cabin
 		env.sky_rotation = Vector3.ZERO
 		var dir := Vector3(cos(_angle), 0.06, sin(_angle)).normalized()
@@ -397,11 +473,7 @@ func _process(dt: float) -> void:
 			_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var exposure := 1.59 if outside else (1.25 if crossing else 1.0)
 	_lens.exposure_multiplier = lerpf(_lens.exposure_multiplier, exposure, 1.0 - exp(-7.0 * dt))
-	_lens.dof_blur_far_enabled = env.ssao_enabled and _span < 4.5
-	if _lens.dof_blur_far_enabled:
-		_lens.dof_blur_far_distance = dist + 0.51
-		_lens.dof_blur_far_transition = 2.1
-		_lens.dof_blur_amount = 0.10 * (1.0 - smoothstep(1.4, 4.5, _span))
+	_focus_lens(person, body if outside else null, env.ssao_enabled, dt)
 	_light.position = focus + Vector3(1.25, 0.95, -0.37)
 	_light.light_color = Color("87caff") if outside or not _focus.in_vacuum else Color("ff6d46")
 	_rim.visible = not outside
@@ -412,14 +484,46 @@ func _process(dt: float) -> void:
 	if close:
 		_light.shadow_bias = 0.028
 		_light.shadow_normal_bias = 0.53
-		_light.position = person.position + Vector3(1.04, -1.12, -1.57)
-		_light.light_energy = 6.6
+		_light.position = person.position + KEY_MOUNT
+		_light.light_energy = 6.6 - 2.2 * clear
 		_light.light_color = Color("ff6541") if _focus.in_vacuum else Color("ffe5c5")
-		_rim.position = person.position + Vector3(-1.22, 0.81, -1.41)
-		_rim.light_energy = 8.4
+		_rim.position = person.position + RIM_MOUNT
+		_rim.light_energy = 8.4 - 0.8 * clear
 		_rim.light_color = Color("89caff")
+		if crossing:
+			_light.light_color = Color("ffe5c5").lerp(Color("ff6541"), smoothstep(0.11, 0.31, body.age))
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
+
+
+# Follow the actual optical distance, including the lens match as the
+# shoulder clears the jamb. Rack from the visor to the working hands.
+func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float) -> void:
+	var rig := person if body == null else body._rig
+	var enabled := supported and _span < 3.22 and is_instance_valid(rig) and rig._close
+	_lens.dof_blur_far_enabled = enabled
+	_lens.dof_blur_near_enabled = enabled
+	if not enabled:
+		_focus_distance = 0.0
+		return
+	var camera := _cam if body == null else _flight_cam
+	var pose := rig.transform if body == null else body.get_global_transform_interpolated()
+	var axis := camera.basis.z
+	var eye := pose * (rig._helmet.position + rig._helmet.basis.z * 0.123)
+	var depth := (camera.position - eye).dot(axis)
+	if body == null and _focus.task != "adrift":
+		var hands := (rig._gloves[0].position + rig._gloves[1].position) * 0.5
+		var grip := (camera.position - pose * hands).dot(axis)
+		var pull := 0.29 if _focus.buckled else 0.78 * smoothstep(0.25, 0.91, rig._work)
+		depth = lerpf(depth, grip, pull)
+	if _focus_distance <= 0.0 or absf(_focus_distance - depth) > 0.66:
+		_focus_distance = depth
+	_focus_distance = lerpf(_focus_distance, depth, 1.0 - exp(-18.0 * dt))
+	_lens.dof_blur_far_distance = _focus_distance + 0.18
+	_lens.dof_blur_far_transition = 1.46
+	_lens.dof_blur_near_distance = maxf(0.05, _focus_distance - (0.37 if _focus.buckled else 0.19))
+	_lens.dof_blur_near_transition = 0.76
+	_lens.dof_blur_amount = 0.102 * (1.0 - smoothstep(1.22, 3.22, _span))
 
 
 func _draw() -> void:
