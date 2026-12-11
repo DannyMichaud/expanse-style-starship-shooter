@@ -84,6 +84,11 @@ var _solids := {}     # section -> hull pieces for _inside()
 var _mods := {}       # section -> [[AABB, module index, type]]
 var _scache := {}     # section -> {point: tear field}
 var _buckled := {}    # section -> {point: folded position}, shared by adjacent plates and trim
+# Additional stiffeners share the opaque interior draw. Per-mask limits
+# apply even when several joints have failed on the same piece.
+var _ribs_left := 54
+var _frames_left := 144
+var _posts_left := 52
 var _emax := {}       # section -> plating split length near the tear
 var _band := {}       # section -> how far behind the tear the plating is lined inside
 var _fine := {}       # section -> how far behind the tear things are split finely (scorch, soot)
@@ -196,6 +201,7 @@ func _init(def: Dictionary, sec_surf: Array, lay: Dictionary, mask: int, detail 
 		if not _cuts.has(side):
 			_cuts[side] = []
 		_cuts[side].append(_make_cut(def, lay, jd, ji, side, detail))
+		_frames_left = maxi(_frames_left, mini(416, int(_cuts[side].back().L * 5)))
 	for si: int in _cuts:
 		_setup_section(si)
 		var pk: Dictionary = sec_surf[si]
@@ -759,6 +765,8 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 		# shares its end points and heat values with its neighbours.
 		var b0 := q0 - fn * th
 		var b1 := q1 - fn * th
+		if _ribs_left > 0:
+			_longeron(si, inner, b0, b1, fn, patch)
 		# A recessed core sits between two sheared face sheets. Retract
 		# along the joint axis so neighbouring edges agree at every corner.
 		var inset: Vector3 = patch.n * th * 0.32
@@ -772,6 +780,34 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 		var mid := (q0 + q1) * 0.5
 		if _hp(mid, 11) < 0.23 and q0.distance_to(q1) > emax * 0.28:
 			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
+
+
+# Longerons sit on the cut's actual inner lip. Space them in the
+# joint frame so subdivision does not turn into a row of tiny struts.
+func _longeron(si: int, ch: Array, a: Vector3, b: Vector3, fn: Vector3, cut: Dictionary) -> void:
+	var n: Vector3 = cut.n
+	if absf(fn.dot(n)) > 0.46:
+		return
+	var axis: Vector3 = cut.u if absf(fn.dot(cut.v)) > absf(fn.dot(cut.u)) else cut.v
+	var pitch := float(cut.cell) * 0.94
+	var u := a.dot(axis) / pitch
+	var v := b.dot(axis) / pitch
+	if floorf(u) == floorf(v):
+		return
+	var p := a.lerp(b, (ceilf(minf(u, v)) - u) / (v - u))
+	var z := n.slide(fn).normalized()
+	var w := float(cut.t) * 0.35
+	var h := _hp(p, 118)
+	var q := p - z * (float(cut.pitch) * (0.45 + 0.83 * h))
+	if not _inside(si, q, w * 0.31):
+		return
+	var col := C_STEEL.lerp(C_SHAFT, h)
+	_channel(ch, p, q, -fn, w, w * 1.74, col)
+	_ribs_left -= 1
+	if h > 0.48 and _ribs_left > 0:
+		var at := p.lerp(q, 0.21 + h * 0.44) - fn * w * 1.58
+		_channel(ch, at - axis * w * 1.56, at + axis * w * 1.56, -fn, w * 0.6, w * 0.55, C_CABIN)
+		_ribs_left -= 1
 
 
 static func _rim(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3, normal: Vector3,
@@ -969,6 +1005,18 @@ func _emit_later(si: int, tris: Array, key: String, edge := 0.0, inner := true, 
 		i += EMIT_BATCH
 
 
+# Only clipped partition endpoints come loose. The same displacement on both
+# sides of a sheet keeps its exposed edge and the other face together.
+static func _drawn_edge(cut: Dictionary, p: Vector3) -> Vector3:
+	var noise: FastNoiseLite = cut.noise
+	var w := minf(float(cut.cell), 3.6)
+	var q := p / w
+	var bend := noise.get_noise_3dv(q * 0.75)
+	var kink := noise.get_noise_3dv(q * 1.72)
+	var offset: Vector3 = cut.n * (0.12 + bend * 0.42) + cut.u * (kink * 0.18) + cut.v * (bend * 0.15)
+	return p + offset * (w * 0.58)
+
+
 func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax := 0.0) -> void:
 	if tris.is_empty():
 		return
@@ -982,7 +1030,17 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 	var ao: float = _ao[si]
 	var glow := key == GLOW
 	var inside := _chunk(INTERIOR) if inner else []
+	var bend := not inner and edge > 0.0 and not segs.is_empty() and (_cuts[si][0] as Dictionary).has("noise")
 	for k: Array in kept:
+		if bend and bool(k[12]):
+			for v in 3:
+				if k[9 + v] == 0.0:
+					k[v] = _drawn_edge(_nearest_cut(si, k[v]), k[v])
+			var n: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
+			if n.dot(k[3]) > 0.12:
+				k[3] = n
+				k[4] = n
+				k[5] = n
 		for v in 3:
 			var col: Color = k[6 + v]
 			_put(ch, k[v], k[3 + v], col if glow else _shade(col, k[9 + v], ao))
@@ -993,6 +1051,9 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 		for sg: Array in segs:
 			var q0: Vector3 = sg[0]
 			var q1: Vector3 = sg[1]
+			if bend:
+				q0 = _drawn_edge(_nearest_cut(si, q0), q0)
+				q1 = _drawn_edge(_nearest_cut(si, q1), q1)
 			var fn: Vector3 = sg[2]
 			var col := _shade((sg[4] as Color) * 0.85, -2.0, ao)
 			_quad_raw(ch if not glow else _chunk(INTERIOR), q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], col, col)
@@ -1184,6 +1245,8 @@ func _furnish(g: Dictionary, k: int) -> void:
 					# and the clean ship viewer keep their complete door frames.
 					var exposed: bool = g.cut.has("noise") and maxf(sv[idx], sv[nidx]) > -maxf(cs, pz) * 0.55
 					_wall(partitions if exposed else thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
+					if exposed and _posts_left > 1:
+						_wall_post(g, wc, ax, along, door)
 					if col == C_SHAFT:
 						_box(thin, Vector3(wc.x, wc.y, z1 - ts - 0.2), Vector3(tw, tw, 0.2) + along.abs() * (hc - 0.02), C_HAZARD)
 					_add_whole(si, thin, INTERIOR, minf(sv[idx] if keep0 else 0.0, sv[nidx] if keep1 else 0.0))
@@ -1254,7 +1317,131 @@ func _deck(g: Dictionary, tris: Array, i: int, j: int, k: int, p: Vector3, z1: f
 		if ns == OUT or ns == SOLID or nr == R_SHAFT or nr >= R_MACH:
 			faces |= 1 << int(e[0])
 	var top := C_FLOOR.lerp(Color(0.3, 0.3, 0.28), _h(i, j, k, 3) * 0.5)
+	if _service_face(g, Vector3(p.x, p.y, z1 - ts * 0.5), false):
+		top *= 0.68
 	_box(tris, Vector3(p.x, p.y, z1 - ts * 0.5), Vector3(hc, hc, ts * 0.5), top, faces)
+
+
+# A hat section fixed along a panel. Both sloping returns and the cap
+# are real surfaces, with the root shaded into the recess. The far
+# end can lift away from the base where its fastenings have failed.
+static func _channel(ch: Array, a: Vector3, b: Vector3, n: Vector3, width: float,
+		rise: float, col: Color, lift := 0.0) -> void:
+	var along := a.direction_to(b)
+	var r := along.cross(n).normalized()
+	var x := r * width
+	var h := n * rise
+	var c := a + h
+	var d := b + h + n * lift
+	var lip := x * 0.73
+	var shade := col * 0.36
+	_quad_raw(ch, a - x, c - lip, d - lip, b - x, (n * 0.24 - r).normalized(), shade, col)
+	_quad_raw(ch, a + x, c + lip, d + lip, b + x, (n * 0.24 + r).normalized(), shade, col)
+	_quad_raw(ch, c - lip, d - lip, d + lip, c + lip, (n - along * (lift / a.distance_to(b))).normalized(), col, col * 0.86)
+	# Leave open-ended extrusions uncapped. Close a lifted cover.
+	if lift > 0.0:
+		_quad_raw(ch, b - x, d - lip, d + lip, b + x, along, shade, col)
+
+
+# A surviving jamb or stud on the exposed part of a partition. Locate
+# its free end from the same field used to cut the wall triangles.
+func _wall_post(g: Dictionary, p: Vector3, ax: Vector3, along: Vector3, door: bool) -> void:
+	var pick := _hp(p, 135)
+	var n := ax if pick > 0.5 else -ax
+	var z := Vector3.BACK * signf(g.cut.n.z)
+	if z == Vector3.ZERO:
+		return
+	var d := 0.57 if door and float(g.cs) > 1.6 else float(g.cs) * 0.39
+	var mid := p + along * (d if pick > 0.35 else -d) + n * float(g.tw) * 0.51
+	var start := mid - z * float(g.pz) * 0.43
+	var end := mid + z * float(g.pz) * 0.42
+	var s := _S(g.si, start, true)
+	if s > -0.36:
+		return
+	var t := _S(g.si, end, true)
+	if t > 0.0:
+		end = start.lerp(end, -s / (t - s))
+	if start.distance_squared_to(end) < 0.09:
+		return
+	var ch := _chunk(INTERIOR)
+	var h := float(g.tw) * 0.63
+	var col := _shade(C_STEEL, s, _ao[g.si])
+	_channel(ch, start, end, n, h, h, col, pick * h * 1.2)
+	_posts_left -= 1
+	if pick > 0.5:
+		_channel(ch, start + n * h, start.lerp(end, 0.84) + n * h, n, h * 0.49, h * 0.48, C_SHAFT * 0.7, pick * h)
+		_posts_left -= 1
+
+
+# Only the first standing face of a deck or ring gets the exposed
+# substructure. Never populate the cutaway's complete working deck.
+func _service_face(g: Dictionary, p: Vector3, frame: bool) -> bool:
+	if _frames_left < 6 or not g.cut.has("noise") or absf(g.cut.n.z) < 0.67:
+		return false
+	var n := Vector3.BACK * signf(g.cut.n.z)
+	var c := p + n * float(g.ts) * 0.5
+	var si: int = g.si
+	var s := _S(si, c, true)
+	if s > -0.12 or s < -float(g.pz) * (2.2 if frame else 1.1):
+		return false
+	if _S(si, c + n * float(g.pz) * (2.0 if frame else 1.0), true) < 0.0:
+		return false
+	var hc := float(g.cs) * 0.5
+	var x := Vector3.RIGHT * hc
+	var y := Vector3.UP * hc
+	if absf(p.y - g.ax.y) > absf(p.x - g.ax.x):
+		x = Vector3.UP * hc
+		y = Vector3.RIGHT * hc
+	# If one edge has torn away, retract the fittings toward the
+	# intact fasteners. Skip the tiles that have lost their base.
+	var retreat := Vector3.ZERO
+	var missing := 0
+	for corner: Vector3 in [c - x - y, c + x - y, c + x + y, c - x + y]:
+		if _S(si, corner, true) > 0.0:
+			retreat += c - corner
+			missing += 1
+	if missing > 2 or (missing > 0 and retreat.length_squared() < 0.001):
+		return false
+	if retreat.length_squared() > 0.001:
+		c += retreat.normalized() * hc * 0.42
+		x *= 0.54
+		y *= 0.54
+		hc *= 0.54
+		for corner: Vector3 in [c - x - y, c + x - y, c + x + y, c - x + y]:
+			if _S(si, corner, true) > 0.0:
+				return false
+	var ch := _chunk(INTERIOR)
+	var col := _shade(C_SHAFT, minf(s, -1.1), _ao[si])
+	var pick := _hp(p, 129)
+	var h := hc * (0.15 if frame else 0.099)
+	_channel(ch, c - x * 0.86 - y, c - x * 0.86 + y, n, h * 0.75, h, col)
+	_channel(ch, c - x - y * 0.86, c + x - y * 0.86, n, h * 0.52, h * 0.8, col)
+	_frames_left -= 2
+	if frame:
+		var end := 0.84 if pick > 0.26 else -0.43 + pick * 3.0
+		var span := x if _hp(p, 132) > 0.5 else -x
+		_channel(ch, c - span * 0.82 + y * 0.91, c + (span - y) * end, n, h * 0.64, h * 0.72, col * 0.84)
+		_frames_left -= 1
+		if pick > 0.62:
+			_channel(ch, c + x * 0.57 - y, c + x * 0.57 + y, n, h * 0.48, h * 1.12, col * 0.78)
+			_frames_left -= 1
+	elif pick < 0.33:
+		# A missing cover exposes the cable chase. Straps run across
+		# the surviving bundle, stopping at the broken upper ferrule.
+		for run in 2:
+			var mid := c + x * (pick * 1.8 - 0.24 - run * 0.24)
+			var wire := _shade(C_PIPES[3 if run == 0 else int(_hp(p, 149) * 3.0)], minf(s, -1.0), _ao[si])
+			_channel(ch, mid - y, mid + y * (0.94 - run * pick), n, h, h * 1.15, wire)
+		for sy: float in [-0.6, 0.4]:
+			var mid := c + y * sy + x * (pick * 1.8 - 0.36)
+			_channel(ch, mid - x * 0.35, mid + x * 0.35, n, h * 0.53, h * 1.4, col)
+		_frames_left -= 4
+	else:
+		var mid := c + y * 0.1
+		var lift := maxf(0.0, pick - 0.62) * hc
+		_channel(ch, mid - x * 0.69, mid + x * 0.9, n, hc * 0.68, h * 0.55, col * 0.8, lift)
+		_frames_left -= 1
+	return true
 
 
 static func _wall(out: Array, c: Vector3, ax: Vector3, along: Vector3, w: float, z0: float, z1: float, tw: float, door: bool, col: Color) -> void:
@@ -1363,7 +1550,9 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 			rim = true
 	if (shell != Vector3.ZERO or rim) and kk % 2 == 0:
 		# Ring frame, two cells deep.
-		_box(tris, Vector3(p.x, p.y, z0 + ts * 0.5), Vector3(hc, hc, ts * 0.5), C_FRAME, 48)
+		var fc := Vector3(p.x, p.y, z0 + ts * 0.5)
+		var plated := _service_face(g, fc, true)
+		_box(tris, fc, Vector3(hc, hc, ts * 0.5), C_FRAME * 0.55 if plated else C_FRAME, 48)
 	if shell != Vector3.ZERO:
 		if _h(di, dj, 0, 101) < 0.35:
 			var lc := Vector3(p.x, p.y, 0) + shell.normalized() * hc * 0.45
