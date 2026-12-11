@@ -107,6 +107,9 @@ var index := ShipIndex.new()     # per-tick proximity snapshot of the fleets
 var observer := false            # camera follows the action instead of one ship
 var _autopilot_before_observer := false
 var hud: Hud
+var _clean_view := false
+var _hud_layer: CanvasLayer
+var _crew_camera: Control
 var crew_comms: CrewComms
 var time := 0.0
 var ended := false
@@ -219,6 +222,7 @@ func _ready() -> void:
 	controller.setup(self, player, camera)
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	_hud_layer = layer
 	hud = Hud.new()
 	hud.name = "Hud"
 	layer.add_child(hud)
@@ -227,6 +231,9 @@ func _ready() -> void:
 		var crew_view := preload("res://scripts/crew_view.gd").new()
 		crew_view.name = "CrewView"
 		hud.add_child(crew_view)
+		_crew_camera = crew_view
+		if OS.get_cmdline_user_args().has("--cinematic"):
+			_set_clean_view(true)
 	crew_comms = CrewComms.new()
 	if ResourceLoader.exists("res://scripts/render_lod.gd"):
 		_render_lod = load("res://scripts/render_lod.gd")
@@ -455,6 +462,34 @@ static func brawl_squadron_offset(k: int) -> Vector3:
 	var rx := 3400.0 + float(ring) * 2400.0
 	var ry := 2100.0 + float(ring) * 1300.0
 	return Vector3(cos(a) * rx, sin(a) * ry, -1400.0 - float(ring) * 1800.0)
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F7:
+		if observer and _crew_camera != null and not hud.menus.is_any_open():
+			_set_clean_view(not _clean_view)
+			get_viewport().set_input_as_handled()
+
+
+func _set_clean_view(enabled: bool) -> void:
+	if enabled == _clean_view:
+		return
+	_clean_view = enabled
+	# The tree signal still runs while paused, so the pause menu can always
+	# bring back a hidden layer. Leave normal HUD ownership alone otherwise.
+	if enabled:
+		get_tree().process_frame.connect(_refresh_hud)
+		_refresh_hud()
+	else:
+		get_tree().process_frame.disconnect(_refresh_hud)
+		_hud_layer.visible = true
+
+
+func _refresh_hud() -> void:
+	if not is_inside_tree():
+		return
+	_hud_layer.visible = not observer or ended or get_tree().paused or hud.menus.is_any_open() \
+		or hud.show_help or hud.show_xray or hud.show_tactical or _crew_camera.visible
 
 
 ## GPU-animated effects (GpuPool) are drawn at the battle time of the rendered
@@ -799,7 +834,7 @@ func _update_audio(dt: float) -> void:
 		for r in pl.railguns:
 			if r.operational() and r.charge >= 0.70 and r.charge < 0.999:
 				best_charge = maxf(best_charge, r.charge)
-	sfx.set_rail_charge(best_charge)
+	sfx.set_rail_charge(best_charge, observer)
 
 	# Metallic hull groans / bulkhead creaks under high-g burns or weakened joints.
 	_audio_groan_cd = maxf(0.0, _audio_groan_cd - dt)

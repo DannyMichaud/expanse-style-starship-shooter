@@ -2,6 +2,8 @@
 
 An Expanse-inspired fleet combat prototype in Godot 4.7. Pick a ship and join a set-piece battle in high Earth orbit. On one side is the MCRN fleet, the Donnager with two Morrigans and two Corvette-class frigates. On the other is the UNN home fleet, the Truman-class Agatha King with four Munroes. Every other ship is AI-controlled and follows fleet doctrine.
 
+The [realism review](docs/realism.md) tracks the current visual and sound targets, known limitations and test conditions.
+
 ## Running
 
 ```sh
@@ -55,6 +57,7 @@ The cutaway brings the occupied aisle forward to the open face so people remain 
 | V | PDC mode |
 | J | Juice |
 | F6 / ← / → | Crew camera / previous crew member / next crew member |
+| F7 | Toggle the HUD while observing. Pause, crew, help and tactical views remain available. |
 | Tab / M / C | X-ray / tactical map / free look |
 | P | Fleet autopilot |
 | F1 / Esc / F11 | Help / pause / fullscreen |
@@ -89,8 +92,17 @@ Options after `--`:
 | `--kill-player=T` | Destroys the player's ship at time T, to check the spectator camera and end-of-battle flow. |
 | `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |
 | `--menu-shot` | Screenshots the main menu. |
+| `--observer --cinematic` | Follow the battle automatically with the HUD hidden. Press F7 to bring it back. |
 
-The run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.
+The automated run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.
+
+## Fleet demo
+
+To watch 50 ships on each side with sound, run
+
+```sh
+./run.sh -- --battle --observer --cinematic --squadrons=10 --factions=OUTER,SOL --templates=0,0
+```
 
 ## Earth imagery
 

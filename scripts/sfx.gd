@@ -194,13 +194,15 @@ func set_rcs(intensity: float) -> void:
 	_loop_pitch["rcs_loop"] = 0.94 + 0.12 * v
 
 
-func set_rail_charge(charge_frac: float) -> void:
+func set_rail_charge(charge_frac: float, observer := false) -> void:
 	if charge_frac < 0.70 or charge_frac >= 0.999:
 		_loop_target["rail_charge_loop"] = 0.0
 		return
 	var u := clampf((charge_frac - 0.70) / 0.30, 0.0, 1.0)
-	_loop_target["rail_charge_loop"] = 0.18 + 0.82 * u
-	_loop_pitch["rail_charge_loop"] = 0.78 + 0.62 * u
+	# A pilot needs a distinct charge cue. Keep only a quiet mechanical
+	# rise on the exterior soundtrack when observing a succession of ships.
+	_loop_target["rail_charge_loop"] = (0.18 + 0.82 * u) * (0.14 if observer else 1.0)
+	_loop_pitch["rail_charge_loop"] = 0.74 + 0.24 * u if observer else 0.78 + 0.62 * u
 
 
 func set_vent(intensity: float) -> void:

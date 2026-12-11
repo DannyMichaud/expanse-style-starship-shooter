@@ -279,4 +279,12 @@ func finish() -> void:
 			Performance.get_monitor(Performance.OBJECT_COUNT), Performance.get_monitor(Performance.OBJECT_NODE_COUNT)])
 		Game.return_to_menu()
 		return
+	if not Engine.get_write_movie_path().is_empty():
+		# Movie Maker drains voices on audio ticks. Let it release the
+		# stopped playbacks before it flushes the last frame and exits.
+		battle.set_physics_process(false)
+		battle.sfx.set_process(false)
+		battle.sfx.stop_all()
+		for i in 6:
+			await get_tree().process_frame
 	get_tree().quit()
