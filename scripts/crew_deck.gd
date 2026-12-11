@@ -654,7 +654,7 @@ static func _circulator(m: Parts, at: Vector3) -> void:
 			m.box(hub+axis*Vector3(0.18,0,0.272),Vector3(0.133,0.017,0.022),EDGE,Parts.STEEL,0,axis)
 	var badge := at + Vector3(-0.117,2.044,0.261)
 	m.box(badge,Vector3(0.613,0.217,0.137),INK,Parts.PAINT,0.023)
-	_legend(m,badge+Vector3.BACK*0.071,"PUMP1",0.079,SKIN)
+	_legend(m,badge+Vector3.BACK*0.071,"PUMP1" if at.x < 0.0 else "PUMP2",0.079,SKIN)
 	m.box(badge+Vector3(0,-0.086,0.069),Vector3(0.478,0.009,0.005),COOL,Parts.LIGHT,0)
 	m.box(at+Vector3(0.109,0.71,0.264),Vector3(0.571,0.302,0.16),FACE,Parts.PAINT,0.028)
 	m.box(at+Vector3(0.109,0.71,0.352),Vector3(0.483,0.218,0.03),INK,Parts.DISPLAY,0.009)
@@ -739,7 +739,13 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 			for side: float in [-1.0,1.0]:
 				var at := Vector3(x+side*0.267,1.75,back+0.204)
 				m.box(at, Vector3(0.525,1.04,0.221), SKIN, Parts.PAINT, 0.047)
-				_legend(m,at+Vector3(0.029*side,0.112,0.114),"01" if side < 0 else "02",0.113,FACE)
+				var locker := (1 if side < 0 else 2) + (0 if index < 0 else 2)
+				_legend(m,at+Vector3(0.029*side,0.112,0.114),"0%d" % locker,0.084,FACE)
+				# The service card slides into a metal channel below the number.
+				var slot := at + Vector3(0.028*side,-0.038,0.115)
+				m.box(slot,Vector3(0.206,0.089,0.012),FACE,Parts.STEEL,0.009)
+				m.box(slot+Vector3.BACK*0.009,Vector3(0.165,0.052,0.009),INK,Parts.PAINT,0.003)
+				_legend(m,slot+Vector3.BACK*0.015,["MED","EVA","KIT","AIR"][locker-1],0.027,SKIN)
 				m.box(at+Vector3(0.04*side,-0.322,0.114),Vector3(0.294,0.109,0.012),FACE,Parts.GRILLE,0)
 				m.box(at+Vector3(0,0.313,0.112),Vector3(0.517,0.119,0.005),WARM,Parts.TRIM,0)
 				m.box(at+Vector3(-side*0.18,-0.06,0.121),Vector3(0.074,0.31,0.018),INK,Parts.RUBBER)
@@ -757,9 +763,19 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 		var light := Vector3(x,y,back+0.35)+tilt.z*0.089
 		if top and mode == 2:
 			m.box(light, Vector3(1.02,0.074,0.011), WARM, Parts.HAZARD, 0, tilt)
-		elif (top and mode != 3) or (not top and mode == 1):
+		elif top and mode in [0,1,4]:
+			# Shield the instrument glass from the overhead strip. A
+			# shorter task light over the handset leaves the cradle dark.
+			var length := 0.77 if mode == 0 else (1.03 if mode == 1 else 0.64)
+			var mount := light - Vector3.RIGHT * (0.104 if mode == 0 else 0.0)
+			m.box(mount, Vector3(length,0.032,0.014),Color("b6cbd2"),Parts.LIGHT,0.009,tilt)
+			m.box(mount+tilt.y*0.05+tilt.z*0.028,Vector3(length+0.12,0.021,0.092),FACE,Parts.STEEL,0.008,tilt)
 			for side: float in [-1.0,1.0]:
-				m.box(light+Vector3.RIGHT*side*0.306, Vector3(0.524,0.034,0.011), COOL if top else WARM, Parts.LIGHT, 0.009, tilt)
+				var cap := mount+Vector3.RIGHT*side*(length*0.5+0.02)
+				m.box(cap,Vector3(0.039,0.087,0.063),EDGE,Parts.STEEL,0.006,tilt)
+		elif (top and mode == 5) or (not top and mode == 1):
+			for side: float in [-1.0,1.0]:
+				m.box(light+Vector3.RIGHT*side*0.306, Vector3(0.398,0.034,0.011), COOL if top else WARM, Parts.LIGHT, 0.009, tilt)
 		else:
 			m.box(light, Vector3(1.23,0.133,0.012), EDGE, Parts.GRILLE, 0, tilt)
 	for j in 3:
@@ -790,6 +806,13 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 		m.box(Vector3(x+0.744,2.776,z), Vector3(0.117,0.188,1.32), INK, Parts.PAINT, 0.023)
 		if j%2 == 0 and (j != 0 or mode == 2):
 			m.box(Vector3(x,2.783,z), Vector3(1.417,0.088,0.294), INK)
-			m.box(Vector3(x,2.734,z), Vector3(1.29,0.012,0.121), COOL, Parts.LIGHT, 0)
+			var lens := Vector3(x,2.734,z)
+			if (index+j/2) % 3 == 0:
+				for side: float in [-1.0,1.0]:
+					m.box(lens+Vector3.RIGHT*0.36*side,Vector3(0.52,0.012,0.092),COOL,Parts.LIGHT,0)
+			else:
+				m.box(lens,Vector3(1.23,0.012,0.087),Color("bfccd6"),Parts.LIGHT,0)
+			for k in 4:
+				m.box(lens+Vector3(0.361*(k-1.5),-0.008,0),Vector3(0.021,0.021,0.182),FACE,Parts.STEEL,0)
 		if j == 1 or j == 3:
 			m.box(Vector3(x,0.003,z+0.616), Vector3(1.53,0.045,0.004), WARM, Parts.HAZARD, 0, floor_rot)
