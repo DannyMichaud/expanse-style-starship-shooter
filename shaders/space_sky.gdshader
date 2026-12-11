@@ -1,7 +1,6 @@
 shader_type sky;
-// Space backdrop (see space_sky.gdshaderinc). The Earth's disc costs dozens of
-// noise octaves per pixel, so once SpaceSky has baked it into earth_map it is
-// sampled instead, unless the view is zoomed in past the map's resolution.
+// Space backdrop (see space_sky.gdshaderinc). Reuse the baked Earth disc
+// until the view resolves finer detail than the bake.
 
 #include "res://shaders/space_sky.gdshaderinc"
 
@@ -24,4 +23,10 @@ void sky() {
 		col = space_color(d);
 	}
 	COLOR = limb_halo(col, d);
+	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	// The RGBM bake stores linear radiance in either backend. Only the
+	// compatibility sky expects the display transfer function here.
+	COLOR = mix(1.055 * pow(max(COLOR, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
+			COLOR * 12.92, lessThan(COLOR, vec3(0.0031308)));
+	#endif
 }

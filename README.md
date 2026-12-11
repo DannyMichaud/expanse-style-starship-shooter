@@ -91,3 +91,7 @@ Options after `--`:
 | `--menu-shot` | Screenshots the main menu. |
 
 The run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.
+
+## Earth imagery
+
+The orbital renderer uses NASA Earth Observatory's [Blue Marble Next Generation, August 2004, with topography](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography/) for land and ocean. The cloud field and nighttime lights come from [The Blue Marble (2002)](https://science.nasa.gov/earth/earth-observatory/the-blue-marble-true-color-global-imagery-at-1km-resolution/). Imagery by Reto Stöckli and Robert Simmon, NASA Goddard Space Flight Center, with MODIS, USGS and Defense Meteorological Satellite Program data. The game renders atmospheric scattering, cloud shadows and ocean reflections over these historical composites.

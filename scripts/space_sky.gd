@@ -1,8 +1,8 @@
 class_name SpaceSky
 extends RefCounted
 ## The space backdrop (stars, sun, Earth; shaders/space_sky.gdshaderinc) as a
-## Sky. The procedural Earth costs dozens of noise octaves per pixel and
-## depends on the view direction alone, so with `bake` its disc is rendered
+## Sky. The Earth disc depends only on view direction.
+## With `bake` the surface, atmosphere and clouds are rendered
 ## once into a texture by an offscreen viewport and sampled from then on.
 
 const EARTH_MAP_SIZE := 3072   # texels across; ~1.1 screen pixels per texel at 4K, 70° FOV
@@ -41,6 +41,11 @@ static func create(host: Node, sun_dir: Vector3, earth_dir: Vector3, earth_ang_r
 
 
 static func _set_scene(mat: ShaderMaterial, sun_dir: Vector3, earth_dir: Vector3, earth_ang_radius: float) -> void:
+	var orientation := Basis(Vector3.UP, deg_to_rad(-22.0)) * Basis(Vector3.RIGHT, deg_to_rad(44.0))
+	mat.set_shader_parameter("earth_rot", orientation)
+	mat.set_shader_parameter("surface_map", preload("res://assets/earth/world.topo.200408.3x5400x2700.jpg"))
+	mat.set_shader_parameter("cloud_map", preload("res://assets/earth/cloud_combined_2048.jpg"))
+	mat.set_shader_parameter("night_map", preload("res://assets/earth/land_ocean_ice_lights_2048.jpg"))
 	mat.set_shader_parameter("sun_dir", sun_dir.normalized())
 	mat.set_shader_parameter("earth_dir", earth_dir.normalized())
 	mat.set_shader_parameter("earth_ang_radius", earth_ang_radius)
