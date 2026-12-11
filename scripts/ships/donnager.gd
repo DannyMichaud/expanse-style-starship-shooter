@@ -25,10 +25,10 @@ static func build() -> Dictionary:
 	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 40})
 	_loft(d, annex, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 16})
 	_in_section(d, "spine")
-	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 90})
+	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 18})
 	_in_section(d, "hub")
 	_loft(d, flare, "hull", Transform3D.IDENTITY, {"chamfer": 0.2})
-	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.2, "greeble": 40})
+	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.2, "greeble": 9})
 	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Head: copper-edged crown, bridge glazing, six bow tubes
@@ -64,10 +64,16 @@ static func build() -> Dictionary:
 		for i in letters.length():
 			var z := 4.0 + i * 16.0
 			_text(d, letters[i], hull_point(flare, z, f, 0.0, 0.2, 0.2), slope, Vector3.FORWARD, 12.0)
-	for f in ["top", "bottom", "left", "right"]:
-		for t in [-0.72, 0.72]:
-			_plate(d, flare, -14.0, 78.0, f, t - 0.1, t + 0.1, 3.0, "hull2", 0.2)
-		_plate(d, flare, 64.0, 78.0, f, -0.5, 0.5, 2.0, "hull2", 0.2)
+	_in_section(d, "spine")
+	for side: float in [-1, 1]:
+		_spine_gallery(d, side)
+	_in_section(d, "hub")
+	for i in 4:
+		var b := Basis(Vector3.BACK, i * PI * 0.5)
+		var deck := 2.0 if i % 2 else 0.0
+		_shoulders(d, b, deck)
+		_engineering(d, b, deck)
+	_in_section(d, "")
 	for f in diag:
 		var n: Vector3 = FACE_NORMALS[f]
 		var p0 := hull_point(flare, -12.0, f, 0.0, 0.2, 4.0)
@@ -95,16 +101,16 @@ static func build() -> Dictionary:
 			_bell(d, np, [[226, 14], [232, 16], [240, 20], [246, 23]], "engine", Basis.IDENTITY, 20)
 			_ring(d, np, [[236.5, 18.6], [238, 19.6]], "metal", Basis.IDENTITY, 20)
 			_drive(d, np + Vector3(0, 0, 246), 19.0)
+			_pod_cowling(d, sx, sy)
 			# Swept blade fins off the pod's outer corner and flanks
-			var corner := Vector3(sx * 99.0, sy * 99.0, 196.0)
-			_fin(d, corner, Vector3(sx, sy, 0.7), 40.0, 26.0, 3.2, "hull2")
-			_fin(d, Vector3(sx * 101.0, sy * 60.0, 200.0), Vector3(sx, 0.1 * sy, 0.6), 26.0, 20.0, 2.6, "hull2")
-			_fin(d, Vector3(sx * 60.0, sy * 101.0, 200.0), Vector3(0.1 * sx, sy, 0.6), 26.0, 20.0, 2.6, "hull2")
-			_light(d, corner + Vector3(sx, sy, 0.7).normalized() * 40.0, "red" if sx < 0 else "green", 2.0)
+			var corner := Vector3(sx * 91.0, sy * 91.0, 196.0)
+			_fin(d, corner, Vector3(sx, sy, 0.7), 49.0, 26.0, 3.2, "hull2")
+			_fin(d, Vector3(sx * 97.0, sy * 60.0, 200.0), Vector3(sx, 0.1 * sy, 0.6), 30.0, 20.0, 2.6, "hull2")
+			_fin(d, Vector3(sx * 60.0, sy * 97.0, 200.0), Vector3(0.1 * sx, sy, 0.6), 30.0, 20.0, 2.6, "hull2")
+			_light(d, corner + Vector3(sx, sy, 0.7).normalized() * 49.0, "red" if sx < 0 else "green", 2.0)
 			_in_section(d, "")
-	_bell(d, Vector3.ZERO, [[226, 26], [232, 28], [234, 22]], "hull2", Basis.IDENTITY, 20)
-	for rr in [10.0, 18.0]:
-		_ring(d, Vector3.ZERO, [[234.0, rr], [235.0, rr]], "metal", Basis.IDENTITY, 20)
+	_stern(d)
+	_neck(d)
 	_rcs_ring(d, head, [-222.0], 3.0, ["top", "bottom", "left", "right"], ch)
 	_rcs_ring(d, hub, [110.0], 3.5, ["top", "bottom", "left", "right"], 0.2)
 	_light(d, hull_point(head, -214.0, "top", 0.0, ch, 1.0), "white", 2.5)
@@ -155,3 +161,143 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(-4, -6, -180))
 	_crew(d, "crew", Vector3(6, 20, -10))
 	return d
+
+
+## A pair of open service galleries flank the armored spine. The pressure
+## hull remains continuous below the suspended deck and its sloping cheeks.
+static func _spine_gallery(d: Dictionary, side: float) -> void:
+	var n := Vector3(side, 0, 0)
+	var basis := Basis(n.cross(Vector3.BACK), n, Vector3.BACK)
+	var xf := Transform3D(basis, Vector3.ZERO)
+	var shell := {"collide": false, "chamfer": 0.55}
+	# Two tapered armor skirts protect the recess. Leave the fore and aft
+	# corners open around the small mounts.
+	for edge: float in [-1.0, 1.0]:
+		var z0 := -112.0 if side * edge < 0 else -132.0
+		var z1 := -54.0 if side * edge > 0 else -26.0
+		_loft(d, [_sec(z0, 7, 2, 40, edge * 12), _sec(z0 + 8, 18, 8, 43, edge * 15),
+			_sec(-88, 20, 9, 43.5, edge * 15), _sec(z1 - 7, 15, 6, 42, edge * 14),
+			_sec(z1, 7, 2, 40, edge * 10)], "hull", xf, shell)
+		_strip(d, xf * Vector3(edge * 5, 43, z0 + 8), xf * Vector3(edge * 5, 43, z1 - 7), n, 2, 1.3, "metal")
+		# A copper return around the open edge of each shield.
+		_loft(d, [_sec(z0 + 8, 1.8, 2, 46.5, edge * 17), _sec(-88, 2.3, 2, 47.5, edge * 17),
+			_sec(z1 - 7, 1.8, 2, 44.5, edge * 16)], "stripe", xf, {"collide": false})
+	_box(d, xf * Vector3(0, 41, -81), Vector3(12, 1, 102), "dark", false, basis)
+	# Light comes through a row of working bays behind the access bridge.
+	_strip(d, n * 41.7 + Vector3(0, 2, -118), n * 41.7 + Vector3(0, 2, -47), n, 0.5, 1.1, "windows")
+	_truss(d, n * 43 + Vector3(0, -2, -118), n * 43 + Vector3(0, -2, -47), n, 7.5, 1.1, 9, Vector3.UP)
+	for z: float in [-118, -87, -51]:
+		_box(d, xf * Vector3(0, 45, z), Vector3(10, 9, 5), "metal", false, basis)
+		_box(d, xf * Vector3(0, 50.2, z), Vector3(7, 2.1, 3), "stripe", false, basis)
+	_loft(d, [_sec(-121, 2.5, 2.5, 48), _sec(-108, 6.5, 4, 51),
+		_sec(-88, 6.5, 4, 51), _sec(-77, 5, 3, 50), _sec(-47, 3.5, 3, 50)], "hull3", xf, shell)
+
+
+## Flare armor rises to meet the pod roots. The center channel retains
+## the hull lettering and the diagonal cutouts leave the corners exposed.
+static func _shoulders(d: Dictionary, basis: Basis, deck: float) -> void:
+	var xf := Transform3D(basis, Vector3.ZERO)
+	var n := basis.y
+	for side: float in [-1.0, 1.0]:
+		_loft(d, [_sec(-15, 8, 4, deck + 41, side * 22), _sec(4, 18, 9, deck + 48, side * 24),
+			_sec(25, 20, 12, deck + 54, side * 27), _sec(61, 21, 12, deck + 62, side * 34),
+			_sec(76, 18, 5, deck + 62, side * 38)], "hull2", xf, {"chamfer": 0.57, "collide": false})
+		var p0 := xf * Vector3(side * 23, deck + 52.5, 4)
+		var p1 := xf * Vector3(side * 26, deck + 60, 25)
+		var p2 := xf * Vector3(side * 33, deck + 68, 61)
+		_strip(d, p0, p1, n, 1.1, 3.4, "stripe")
+		_strip(d, p1, p2, n, 1.1, 3.4, "stripe")
+		for shoe: Vector3 in [p0, p1, p1.lerp(p2, 0.81)]:
+			_box(d, shoe, Vector3(9, 3.1, 2), "metal", false, basis)
+		_strip(d, xf * Vector3(side * 9, deck + 43.2, -9), xf * Vector3(side * 13.7, deck + 60, 69), n, 1.3, 1.2, "metal")
+	# An interrupted armored sill closes the aft edge of the letter panel.
+	_loft(d, [_sec(62, 27, 2, deck + 59), _sec(67, 37, 7, deck + 63),
+		_sec(76, 40, 9, deck + 66), _sec(81, 39, 6, deck + 67)], "hull", xf, {"chamfer": 0.44, "collide": false})
+
+
+## Twin manifolds, cooling banks and braced access beams in the shadowed
+## channels between the drive pods. Their brackets sit on the central hub.
+static func _engineering(d: Dictionary, basis: Basis, deck: float) -> void:
+	var xf := Transform3D(basis, Vector3.ZERO)
+	var n := basis.y
+	_box(d, xf * Vector3(0, deck + 65.5, 167), Vector3(53, 2.2, 109), "dark", false, basis)
+	for side: float in [-1.0, 1.0]:
+		var pipe := xf * Vector3(side * 18.5, deck + 69, 0)
+		_bell(d, pipe, [[88, 2.1], [97, 4.8], [184, 4.8], [213, 3.3]], "metal", basis, 10)
+		for z: float in [99, 139, 180, 201]:
+			_box(d, pipe + Vector3(0, 0, z), Vector3(11.4, 12, 3.2), "hull", false, basis)
+		# The space behind each rail remains open between its supports.
+		var p := xf * Vector3(side * 24, deck + 69, 90)
+		_truss(d, p, p + Vector3.BACK * 123, n, 16, 2.6, 20, basis.x)
+		_strip(d, p + n * 16, p + n * 16 + Vector3.BACK * 123, n, 3, 5, "hull3")
+		for z: float in [90, 149, 213]:
+			_box(d, xf * Vector3(side * 24, deck + 75, z), Vector3(7, 23, 7), "hull2", false, basis)
+	for z: float in [132, 166, 200]:
+		var foot := xf * Vector3(0, deck + 66.7, z)
+		_radiator(d, foot, n, Vector3.BACK, 8, 3.4, 7, 24)
+		for s: float in [-1, 1]:
+			_box(d, foot + basis.x * s * 12.5 + n * 3.4, Vector3(1.8, 8, 28), "hull", false, basis)
+	# Removable crossheads over the return pipes.
+	for z: float in [149, 214]:
+		_box(d, xf * Vector3(0, deck + 81, z), Vector3(49, 5, 6), "hull", false, basis)
+		_box(d, xf * Vector3(0, deck + 84, z), Vector3(36, 1.8, 3.6), "stripe", false, basis)
+
+
+## Heat shields, recessed couplings and attachment shoes at the roots
+## of the aft vanes. This assembly is carried away with its own pod.
+static func _pod_cowling(d: Dictionary, sx: float, sy: float) -> void:
+	var n := Vector3(sx, sy, 0).normalized()
+	var b := Basis(n.cross(Vector3.BACK), n, Vector3.BACK)
+	_loft(d, [_sec(180, 6, 3, 126), _sec(189, 14, 10, 131), _sec(211, 19, 9, 134),
+		_sec(225, 10, 4, 131)], "hull2", Transform3D(b, Vector3.ZERO), {"collide": false, "chamfer": 0.52})
+	for r: Vector3 in [Vector3(sx, 0, 0), Vector3(0, sy, 0)]:
+		var rb := Basis(r.cross(Vector3.BACK), r, Vector3.BACK)
+		var foot := Vector3(sx * 60, sy * 60, 0) + r * 38
+		_loft(d, [_sec(157, 8, 3, -4), _sec(172, 19, 9, 0), _sec(193, 22, 11, 2),
+			_sec(216, 16, 10, 3), _sec(226, 11, 4, 1)], "hull", Transform3D(rb, foot), {"collide": false, "chamfer": 0.52})
+		_strip(d, foot + r * 7 + Vector3(0, 0, 194), foot + r * 7 + Vector3(0, 0, 216), r, 5, 7, "stripe")
+	# Raised socket on the otherwise bare bulkhead.
+	var nozzle := Vector3(sx * 56, sy * 56, 0)
+	_bell(d, nozzle, [[227, 25.5], [230, 25.5], [232, 22]], "hull2", Basis.IDENTITY, 16)
+	for i in 8:
+		var rb := Basis(Vector3.BACK, i * PI * 0.25)
+		_box(d, nozzle + rb * Vector3(0, 23.4, 231.5), Vector3(6, 3.8, 4.6), "metal", false, rb)
+
+
+## Split armor around the aft pressure lock, with clamps that bridge the
+## central service gap and a shaded ring beneath the hatch rim.
+static func _stern(d: Dictionary) -> void:
+	_in_section(d, "hub")
+	_bell(d, Vector3.ZERO, [[228, 30], [233, 28], [234, 23]], "hull2", Basis.IDENTITY, 16)
+	_ring(d, Vector3.ZERO, [[233, 24], [237, 22], [237, 19], [234, 18]], "metal", Basis.IDENTITY, 16)
+	_bell(d, Vector3.ZERO, [[233, 18.4], [234.3, 18.4]], "dark", Basis.IDENTITY, 16)
+	_bell(d, Vector3.ZERO, [[234, 15.8], [235, 13.9]], "hull", Basis.IDENTITY, 8)
+	_box(d, Vector3(0, 0, 235.2), Vector3(1.1, 26, 0.6), "dark")
+	for i in 4:
+		var b := Basis(Vector3.BACK, i * PI * 0.5)
+		var mount := Transform3D(b, Vector3.ZERO)
+		_loft(d, [_sec(228, 53, 33, 44), _sec(231, 48, 27, 44), _sec(233, 36, 19, 44)],
+			"hull", mount, {"collide": false, "chamfer": 0.52})
+		_box(d, b * Vector3(0, 46, 233.3), Vector3(34, 10, 2), "hull2", false, b)
+		_box(d, b * Vector3(0, 51, 234), Vector3(28, 2, 1.6), "stripe", false, b)
+		for flank: float in [-1, 1]:
+			_strip(d, b * Vector3(flank * 7, 23, 235), b * Vector3(flank * 14, 43, 234), Vector3.BACK, 3.2, 4, "metal")
+			_box(d, b * Vector3(flank * 7, 21, 237), Vector3(5, 7, 3), "hull3", false, b)
+	_in_section(d, "")
+
+
+## The smaller command head seats in four independent sloping shoes.
+## The gap below each cheek exposes the triangulated support web.
+static func _neck(d: Dictionary) -> void:
+	_in_section(d, "spine")
+	for sx: float in [-1, 1]:
+		for sy: float in [-1, 1]:
+			var start := Vector3(sx * 19 - 3, sy * 18, -169)
+			var end := Vector3(sx * 31, sy * 27, -132)
+			var n := Vector3(sx, sy, 0).normalized()
+			var b := axes(n.cross(Vector3.BACK), end - start)
+			_truss(d, start - n * 3, end - n * 3, n, 8, 1.6, 7, b.x)
+			_loft(d, [_sec(0, 5, 3, 4), _sec(9, 8, 5, 6), _sec(34, 13, 7, 6), _sec(44, 13, 10, 2)],
+				"hull", Transform3D(b, start), {"collide": false, "chamfer": 0.48})
+			_strip(d, start + b * Vector3(0, 8.5, 9), start + b * Vector3(0, 9.5, 34), b.y, 0.9, 2.3, "stripe")
+	_in_section(d, "")
