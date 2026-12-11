@@ -24,7 +24,7 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop",
+		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace",
 				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
@@ -53,6 +53,12 @@ func _process(_dt: float) -> bool:
 				_check(absi(bytes.decode_s16(0)) < 8 and absi(bytes.decode_s16(bytes.size()-2)) < 8, "Breath has a hard edge")
 		_check(mix.stream("boot").data != mix.stream("boot_r").data, "Repeated identical footfalls")
 		_check(mix.stream("brace_ratchet").data != mix.stream("brace_ratchet_b").data, "Repeated identical strokes")
+		mix.set_drive(0.83, 45.0)
+		var pitch: float = mix._loop_pitch.flow_loop
+		mix.set_drive(0.83, 505.0)
+		_check(mix._loop_pitch.flow_loop < pitch and mix._loop_target.flow_loop > 0.0, "Missing drive scale")
+		mix.set_drive(0.0)
+		_check(mix._loop_target.flow_loop == 0.0, "Coolant running while coasting")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
@@ -84,6 +90,7 @@ func _process(_dt: float) -> bool:
 		_check(AudioServer.get_bus_effect(first_channel, 1).pan < -0.7, "Left impact routed incorrectly")
 		_check(AudioServer.get_bus_effect(first_channel, 0).cutoff_hz > 9000, "Nearby impact too muffled")
 	if frames == 24:
+		_check(mix._loops.flow_loop.playing and mix._loops.flow_loop.bus == mix.HULL_BUS, "Missing ship-borne flow")
 		mix.play_at("hull_hit", Vector3.RIGHT * 6300, Vector3.ZERO, 30000.0, Vector3.RIGHT)
 		_check(mix._pool[mix._rr - 1].stream == mix.stream(mix.HITS[1]), "Repeating the first contact")
 		var right := AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
@@ -143,6 +150,7 @@ func _process(_dt: float) -> bool:
 		mix.play("slate_click")
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Slate bypassed compartment acoustics")
 	if frames == 218:
+		_check(not mix._loops.flow_loop.playing, "Coolant did not run down")
 		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()

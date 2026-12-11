@@ -24,7 +24,7 @@ const PEAK := 0.84  # -1.5 dBFS
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
 	"tester_clip": -10.0, "tester_draw": -16.0, "tester_seat": -10.5,
-	"brace_ratchet": -14.5, "seal_roller": -16.0, "slate_click": -19.0,
+	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -16.5,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
@@ -41,15 +41,15 @@ const RATE_LIMIT := {
 	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
-const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop"]
+const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop"]
 const LOOP_DB := {
 	"cabin_loop": -21.0,
-	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -9.5,
+	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -11.0, "flow_loop": -13.5,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
 const LOOP_FADE := {
 	"cabin_loop": 6.0,
-	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0,
+	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0, "flow_loop": 1.4,
 	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
@@ -60,7 +60,7 @@ const ALL_KINDS := [
 	"frame_shock", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
-	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
+	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
 	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
 	"hull_hit_skin", "hull_hit_brace",
 ]
@@ -177,7 +177,10 @@ func _process(dt: float) -> void:
 		elif absf(p.volume_db - target_db) > 0.15:
 			p.volume_db = target_db
 		var pitch: float = _loop_pitch[n]
-		if absf(p.pitch_scale - pitch) > 0.008:
+		if n == "flow_loop":
+			if p.pitch_scale != pitch:
+				p.pitch_scale = move_toward(p.pitch_scale, pitch, 0.43 * dt)
+		elif absf(p.pitch_scale - pitch) > 0.008:
 			p.pitch_scale = pitch
 
 
@@ -209,10 +212,15 @@ func set_alarm(active: bool) -> void:
 	_loop_target["alarm_loop"] = 1.0 if active else 0.0
 
 
-func set_drive(throttle: float) -> void:
+func set_drive(throttle: float, hull_length := 50.0) -> void:
 	var t := clampf(throttle, 0.0, 1.0)
+	# Hull vibration reacts quickly to thrust. Flow in the machinery
+	# builds and subsides more slowly. Larger hulls carry a lower note.
+	var scale := smoothstep(35.0, 420.0, hull_length)
 	_loop_target["drive_loop"] = 0.0 if t <= 0.001 else 0.25 + 0.75 * t
-	_loop_pitch["drive_loop"] = 0.8 + 0.45 * t
+	_loop_pitch["drive_loop"] = 0.86 + 0.28 * t - 0.135 * scale
+	_loop_target["flow_loop"] = t * (0.55 + 0.45 * t)
+	_loop_pitch["flow_loop"] = 0.78 + 0.45 * t - 0.26 * scale
 
 
 func set_rcs(intensity: float) -> void:
@@ -479,6 +487,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"ui_warn": st = _to_stream(_gen_ui_warn())
 		"alarm_loop": st = _to_stream(_gen_alarm(), true)
 		"drive_loop": st = _to_stream(_gen_drive(), true)
+		"flow_loop": st = preload("res://assets/hull/flow.wav")
 		"rcs_burst": st = _to_stream(_gen_rcs_burst())
 		"rcs_loop": st = _to_stream(_gen_rcs_loop(), true)
 		"rail_charge_loop": st = _to_stream(_gen_rail_charge_loop(), true)

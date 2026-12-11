@@ -819,7 +819,7 @@ func _update_audio(dt: float) -> void:
 	sfx.set_alarm(not observer and pl.incoming > 0 and not pl.derelict)
 	if not observer and pl.incoming > 0 and pl.min_impact_eta() < 4.0:
 		callout("brace", "captain", "Brace for impact!", 12.0)
-	sfx.set_drive(pl.drive_g / maxf(pl.def.max_g, 1.0))
+	sfx.set_drive(pl.drive_g / maxf(pl.def.max_g, 1.0), pl.length)
 
 	# Subtle hull-muffled cold-gas RCS thruster flow (quiet vs main Epstein drive).
 	var dw := (pl.ang_vel - _audio_prev_w).length() / maxf(dt, 1e-4)

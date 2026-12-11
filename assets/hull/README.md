@@ -21,3 +21,7 @@ Two strokes alternate on successive pulls. A short rolling pass and a separate c
 | slate.wav | [Small wooden cart by Sonicquinn](https://freesound.org/people/Sonicquinn/sounds/518790/) | 2.541 | 1.15 | 180 / 4100 | 0.092 |
 
 Each edit fades in over 1 ms (75 ms for the groan) and peaks near −1.5 dBFS. Hull contacts decay over the last 55% of the clip and crew tools over the last 9%. Keep the Godot import at uncompressed 16-bit mono PCM at 22,050 Hz. The mixer reads the hull samples directly at startup to build the cached sounds.
+
+## Drive machinery
+
+The loop in `flow.wav` combines two CC0 field recordings. [Industrial ventilation at hydroelectric plant by Exacom](https://freesound.org/people/Exacom/sounds/273193/) starts at 2.30 s, plays at 0.81 speed and passes through 78 Hz and 3300 Hz filters. [Groaning turbine by genghisattenborough](https://freesound.org/people/genghisattenborough/sounds/785570/) starts at 0.97 s, plays at 0.73 speed and uses 94 Hz and 950 Hz filters. Each layer wraps with a 1.23 s equal-power crossfade. The 10.71 s mix uses a 1 to 0.61 RMS ratio and peaks near −1.5 dBFS. The game varies its pitch with hull length and thrust independently of the bass vibration.
