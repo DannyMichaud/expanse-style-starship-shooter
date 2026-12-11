@@ -607,6 +607,7 @@ func _start_next_round_server() -> void:
 	# Clean all active ships, torpedoes, and projectiles before spawning next round.
 	_clear_arena_entities()
 	battle.time = 0.0
+	battle.fragment_time = 0.0
 	battle.ended = false
 	battle.winner = -1
 	battle.commanders.clear()
@@ -743,7 +744,8 @@ func server_on_ejection(s: Ship, launch: Dictionary) -> void:
 
 func server_on_breakup(s: Ship, motion: Dictionary, flare := {}) -> void:
 	var event := {"nid": s.net_id, "attached": s.structure.attached,
-		"motion": motion, "manifest": _manifest(s)}
+		"motion": motion, "manifest": _manifest(s),
+		"release": {"at": battle.fragment_time, "pose": s.global_transform}}
 	# Live events only. A roster snapshot intentionally skips old debris.
 	if not flare.is_empty():
 		event.flare = flare
@@ -1749,7 +1751,8 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			if s != null:
 				if data.has("manifest"):
 					_sync_manifest(s, data.manifest)
-				s.structure.apply_remote_break(data.attached, data.motion, data.get("flare", {}))
+				s.structure.apply_remote_break(data.attached, data.motion,
+					data.get("flare", {}), data.get("release", {}))
 		"ship_destroyed":
 			var nid: int = int(data.get("nid", 0))
 			var kind: String = String(data.get("kind", "hull"))

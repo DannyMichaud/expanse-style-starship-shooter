@@ -1554,7 +1554,7 @@ func darken_hull(mi: MeshInstance3D) -> void:
 ## the joints in `torn`. Everything on them leaves the ship: components, crew,
 ## guns, tubes, drive nozzles and hull. Each piece tumbles off as wreckage;
 ## what stays fights on with the remaining systems.
-func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}) -> void:
+func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}, release := {}) -> void:
 	var lay := structure.layout
 	var piece := PackedInt32Array()   # per section: index into groups, -1 = still attached
 	piece.resize(lay.sections.size())
@@ -1702,6 +1702,8 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 			if motion.has(g):
 				var part: ShipFragment = battle.effects.break_off(self, g, com, riders[gi],
 					motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g))
+				if not release.is_empty():
+					part.sync_release(release.pose, release.at, battle.time)
 				if flare.get("piece", 0) == g:
 					part.carry_flare(flare)
 			else:

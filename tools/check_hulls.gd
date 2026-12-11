@@ -24,7 +24,8 @@ func _process(_delta: float) -> bool:
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
 	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
-			and _check_transmission(current_scene) and _check_crew(current_scene) and not _failed:
+			and _check_transmission(current_scene) and _check_release(current_scene) \
+			and _check_crew(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
 		quit(0)
 	else:
@@ -312,6 +313,47 @@ func _check_fragment_flare(battle: Node, ship: Node, point: Vector3) -> bool:
 	battle.time = start
 	_check(ship.alive and ship.structure.joints[0].hp == hp and fx.fragments.size() == count,
 		"Detached visual changed the surviving hull")
+	return not _failed
+
+
+## Reliable breakups may arrive before the rendered ship reaches the seam.
+## Compare a client with irregular updates against a fixed-step host in orbit.
+func _check_release(battle: Node) -> bool:
+	var ship = _fresh_ship(battle, "corvette")
+	ship.net_remote = true
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	var released := 0.5
+	var launch := Transform3D(Basis(Vector3.UP, 0.26), Vector3(-4501, 3798, -62298))
+	var vel := Vector3(-3.4, -1.7, 700.7)
+	var spin := Vector3(0.013, -0.041, -0.004)
+	var ids: Dictionary = ship.structure.layout.ids
+	var group: int = (1 << ids.bow) | (1 << ids.shoulders)
+	var motion := {group: PackedVector3Array([vel, spin])}
+	var start: float = battle.time
+	battle.time = 0.0
+	ship.transform = launch.translated(-vel * released)
+	ship.structure.apply_remote_break(ship.structure.attached & ~group, motion, {},
+		{"at": released, "pose": launch})
+	var piece = battle.effects.fragments.back()
+	battle.time = released - dt
+	ship.transform = launch.translated(-vel * dt)
+	piece.step(dt)
+	_check(piece.body.global_position.distance_to(ship.global_position) < 0.01, "Early release left the hull")
+	var expected := launch.translated_local(piece._hull_origin)
+	var turn := Basis(spin.normalized(), spin.length() * dt)
+	for tick in range(1, 361):
+		expected.origin += vel * dt
+		expected.basis = (turn * expected.basis).orthonormalized()
+		if tick % 11 == 0 or tick % 17 == 0:
+			var sub_tick := dt * 0.37
+			battle.time = released + tick * dt + sub_tick
+			piece.step(dt)
+			var forward := Basis(spin.normalized(), spin.length() * sub_tick) * expected.basis.z
+			_check(piece.global_position.distance_to(expected.origin + vel * sub_tick) < 0.012,
+				"Remote wreck drifted off the launch trajectory")
+			_check(piece.global_basis.z.distance_to(forward) < 0.0001,
+				"Remote wreck spin followed the packet arrival time")
+	battle.time = start
 	return not _failed
 
 

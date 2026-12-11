@@ -112,6 +112,7 @@ var _hud_layer: CanvasLayer
 var _crew_camera: Control
 var crew_comms: CrewComms
 var time := 0.0
+var fragment_time := 0.0  # time represented by the current wreck poses
 var ended := false
 var end_time := -1.0
 var winner := -1
@@ -591,6 +592,7 @@ func _physics_process(dt: float) -> void:
 	crew_comms.step(self, dt)
 	pt = Prof.end(&"ships", pt)
 	effects.step_fragments(dt)
+	fragment_time = time
 	WreckCollisions.resolve(self, dt)
 	pt = Prof.end(&"wreck", pt)
 	var w := 0

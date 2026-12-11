@@ -8,6 +8,8 @@ extends Node3D
 ## The node sits at the piece's centre so it tumbles about that; `body`
 ## holds the piece in the ship space it came from.
 
+const RELEASE_BLEND := 0.16
+
 var velocity := Vector3.ZERO
 var ang_vel := Vector3.ZERO
 var body := Node3D.new()
@@ -22,6 +24,10 @@ var _hull_origin := Vector3.ZERO
 var radius := 0.0
 var prev_position := Vector3.ZERO   # at the start of the last step()
 var inertia := 1.0                  # t*m^2, as a uniform sphere of `radius`
+var _released_at := -1.0
+var _remote_frame := Transform3D.IDENTITY
+var _blend_from := 0.0
+var _coast_ticks := 0
 var _flare_at := -1.0
 var _flare_origin := Vector3.ZERO
 var _flare_size := 0.0
@@ -61,11 +67,44 @@ func carry_flare(cue: Dictionary) -> void:
 	_flare_size = cue.size
 
 
+## Only clients receive a launch pose. Reliable events can precede the
+## corresponding snapshot by several frames, especially while loading.
+func sync_release(ship_pose: Transform3D, released_at: float, now: float) -> void:
+	_remote_frame = ship_pose.translated_local(_hull_origin)
+	_released_at = released_at
+	_coast_ticks = 0
+	_blend_from = maxf(released_at, now)
+
+
+func _remote_pose(now: float) -> Transform3D:
+	var age := maxf(0.0, now - _released_at)
+	# Match the host's fixed-step translation, including single-precision
+	# rounding far from the world origin. Only interpolate the partial tick.
+	# Bound catch-up work after a stalled client or a clock correction.
+	var tick := 1.0 / Engine.physics_ticks_per_second
+	var elapsed := floori(age / tick)
+	for i in range(_coast_ticks, mini(elapsed, _coast_ticks + 64)):
+		_remote_frame.origin += velocity * tick
+		_coast_ticks += 1
+	var pose := _remote_frame.translated(velocity * (age - _coast_ticks * tick))
+	if ang_vel.length_squared() > 1e-12:
+		pose.basis = Basis(ang_vel.normalized(), ang_vel.length() * age) * _remote_frame.basis
+	# Stay exactly on the visible hull until release. Ease out of the
+	# interpolated parent over the first few frames, even for late arrivals.
+	if now < _blend_from + RELEASE_BLEND and is_instance_valid(parent):
+		var hull := parent.global_transform.translated_local(_hull_origin)
+		return hull.interpolate_with(pose, smoothstep(0.0, RELEASE_BLEND, now - _blend_from))
+	return pose
+
+
 func step(dt: float) -> void:
 	prev_position = position
-	position += velocity * dt
-	if ang_vel.length_squared() > 1e-12:
-		basis = (Basis(ang_vel.normalized(), ang_vel.length() * dt) * basis).orthonormalized()
+	if _released_at >= 0.0:
+		global_transform = _remote_pose((get_parent() as Effects).battle.time)
+	else:
+		position += velocity * dt
+		if ang_vel.length_squared() > 1e-12:
+			basis = (Basis(ang_vel.normalized(), ang_vel.length() * dt) * basis).orthonormalized()
 	if _flare_at >= 0.0:
 		var fx := get_parent() as Effects
 		if not alive or is_queued_for_deletion() or fx == null:

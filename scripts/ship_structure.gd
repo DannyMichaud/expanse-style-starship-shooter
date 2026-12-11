@@ -192,7 +192,7 @@ func damage(j: Joint, amount: float, report: Array) -> void:
 ## Tears away whatever the joints failed since the last call cut off from the
 ## reactor's section. Damage is resolved first and separation after, so a hit
 ## never lands on something that broke away earlier in the same hit.
-func flush(motion := {}, flare := {}) -> void:
+func flush(motion := {}, flare := {}, release := {}) -> void:
 	if _failed.is_empty():
 		return
 	var torn := _failed.duplicate()
@@ -209,13 +209,13 @@ func flush(motion := {}, flare := {}) -> void:
 		if has_section(j.a) and has_section(j.b):
 			left.append(j)
 	joints = left
-	ship.break_away(groups, torn, motion, flare)
+	ship.break_away(groups, torn, motion, flare, release)
 
 
 ## Reuse the section removal path on clients so the module and crew indices
 ## used by the next telemetry packet still match. Late joins only need the
 ## surviving hull. Live events include the motion of each detached piece.
-func apply_remote_break(keep: int, motion: Dictionary, flare := {}) -> void:
+func apply_remote_break(keep: int, motion: Dictionary, flare := {}, release := {}) -> void:
 	var lost := attached & ~keep
 	if lost == 0 or not ship.net_remote:
 		return
@@ -232,7 +232,7 @@ func apply_remote_break(keep: int, motion: Dictionary, flare := {}) -> void:
 		if separated:
 			j.hp = 0.0
 			_failed.append(j)
-	flush(motion, flare)
+	flush(motion, flare, release)
 
 
 ## How the ship comes apart over its failed joints (and `cut`, if given):
