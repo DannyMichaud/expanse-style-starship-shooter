@@ -37,8 +37,8 @@ void fragment() {
 	float shelf = smoothstep(0.42, 0.98, terrace);
 	float thread = sin(phase * 3.6 + fibre * 2.1) * (1.0 - smoothstep(0.16, 0.65, fwidth(phase)));
 	float vein = smoothstep(0.64, 0.84, fibre + 0.29 * (silk - 0.5));
-	float relief = fibre * 0.076 + knot * 0.28 + silk * 0.02 + sin(phase) * 0.034;
-	relief = mix(relief, fibre * 0.051 + knot * 0.074 + silk * 0.012, enamel);
+	float relief = fibre * 0.067 + knot * 0.15 + silk * 0.019 + sin(phase) * 0.016;
+	relief = mix(relief, fibre * 0.069 + knot * 0.090 + silk * 0.021, enamel);
 	// Surface gradients give the rotated lofts a physical bump scale
 	// without UV tangents. Fade the relief at grazing angles.
 	vec3 dx = dFdx(VERTEX);
@@ -59,13 +59,13 @@ void fragment() {
 		float root = 1.0 - COLOR.a;
 		float streak = 0.45 * fibre + 0.36 * silk + 0.19 * knot;
 		float trace = smoothstep(0.52, 0.74, silk) * smoothstep(0.48, 0.69, fibre);
-		vec3 carbon = mix(vec3(0.009, 0.017, 0.028), vec3(0.041, 0.054, 0.075), streak);
-		carbon += vec3(0.009, 0.014, 0.019) * trace;
+		vec3 carbon = mix(vec3(0.004, 0.008, 0.018), vec3(0.047, 0.067, 0.087), streak);
+		carbon += vec3(0.012, 0.026, 0.034) * trace;
 		carbon += vec3(0.009, 0.035, 0.046) * edge * edge;
 		carbon *= 1.0 - root * 0.72;
 		ALBEDO = OUTPUT_IS_SRGB ? pow(carbon, vec3(1.0 / 2.2)) : carbon;
 		METALLIC = 0.49;
-		ROUGHNESS = 0.33 + 0.13 * streak + 0.05 * silk - 0.061 * trace + 0.19 * root;
+		ROUGHNESS = 0.28 + 0.20 * streak + 0.05 * silk - 0.085 * trace + 0.19 * root;
 		CLEARCOAT = 0.19;
 		CLEARCOAT_ROUGHNESS = 0.37;
 		EMISSION = vec3(0.0);

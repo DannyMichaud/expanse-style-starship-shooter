@@ -37,25 +37,28 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 	var layers := [[], [], [], []]
 	for i in 10:
 		var t := i / 9.0
-		var spread := pow(maxf(0.01, sin(t * PI)), 0.77)
+		# A long secondary lobe grows out of the shoulder of the wide
+		# scales. Narrow scales taper early and expose the underlying ribs.
+		var lobe := 0.5 + 0.5 * cos(phase + t * 5.73)
+		var spread := pow(maxf(0.01, sin(t * PI)), 0.71 + 0.28 * bias)
 		var turn := lerpf(t, smoothstep(0.0, 1.0, t), 0.57 + bias * 0.24)
-		var angle := lerpf(inlet, outlet, turn) + 0.046 * spread * sin(phase + 4.7 * t)
+		var angle := lerpf(inlet, outlet, turn) + (0.054 + 0.041 * bias) * spread * sin(phase + 4.7 * t)
 		var at := round_point(surface, start + length * t, angle)
 		var normal := Vector3(cos(angle), sin(angle), 0)
 		var tangent := Vector3(-normal.y, normal.x, 0) * signf(outlet - inlet)
-		var broad := width * spread * (1.08 + 0.14 * sin(phase + t * 2.6))
-		var height := depth * spread * (0.56 + 0.63 * t + 0.1 * bias)
+		var broad := width * spread * (0.83 + 0.48 * lobe + 0.11 * bias)
+		var height := depth * spread * (0.46 + 0.57 * t + 0.26 * lobe + 0.14 * bias)
 		var root := at - normal * 1.1
 		var a := inv * (root - normal * height * 0.07 - tangent * broad * 0.035)
 		layers[0].append(_sec(a.z, height * 1.24, broad * 1.17, a.y, a.x))
-		var b := inv * (root + normal * height * 0.40)
+		var b := inv * (root + normal * height * 0.40 + tangent * broad * (lobe - 0.5) * 0.19)
 		layers[1].append(_sec(b.z, height * 1.19, broad * 0.93, b.y, b.x))
 		var crest := root + normal * height * 0.94
 		var fork := smoothstep(0.26 + bias * 0.13, 0.93, t)
-		var c := inv * (crest + tangent * broad * (0.06 * bias + 0.18 * fork))
+		var c := inv * (crest + tangent * broad * (0.12 * bias + (0.08 + 0.25 * lobe) * fork))
 		layers[2].append(_sec(c.z, height * 0.39, broad * 0.21, c.y, c.x))
 		if split:
-			var e := inv * (crest - tangent * broad * (0.06 + 0.21 * fork))
+			var e := inv * (crest - tangent * broad * (0.04 + 0.26 * (1.0 - lobe) * fork))
 			layers[3].append(_sec(e.z, height * 0.27, broad * 0.105, e.y, e.x))
 	# Both ends of every layer turn into the solid beneath it. Spend the
 	# caps' triangle budget on a smoother silhouette of the outer scale.
@@ -65,6 +68,32 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 	var sides := [4, 10, 6, 4]
 	for i in (4 if split else 3):
 		_loft(d, layers[i], materials[i], xf, {"round": sides[i], "collide": false, "open": true})
+
+
+# A long fold in the flank links the roots of the paired fans. The two
+# lips open and close around a fine, recessed vein. They share a centre
+# line, so the exposed stretches of vein follow the local hull curvature.
+static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
+	var axis := 0.0 if side > 0 else PI
+	var paths := [[], [], [], []]
+	for i in 36:
+		var t := i / 35.0
+		var z := lerpf(-137.0, 241.0, t)
+		var swell := pow(maxf(0.006, sin(t * PI)), 0.52)
+		var wave := sin(t * 11.0 + 0.4 * side)
+		var gap := smoothstep(-0.75, 0.68, cos(t * 20.0 + side + wave))
+		var base := round_point(spon, z, axis + side * (0.108 * wave + 0.076 * sin(t * 6.0)))
+		var edge := base.x + side * (5.0 * swell - 1.7)
+		paths[0].append(_sec(z, 12 * swell, 24 * swell, base.y, edge - side * 4.0))
+		paths[1].append(_sec(z, 1.2 * swell, 0.83 * swell, base.y, edge + side * 2.1 * swell))
+		for j in 2:
+			var offset := 1.0 if j == 0 else -1.0
+			var depth := 10.0 + offset * wave * 2.7
+			paths[2 + j].append(_sec(z, depth * swell, (11.0 + 2.4 * wave * offset) * swell,
+				base.y + offset * (3.9 + gap * 4.2) * swell, edge + side * (gap - 0.64)))
+	for i in 4:
+		var mat: String = ["cover_alien2", "glow", "alien2", "alien2"][i]
+		_loft(d, paths[i], mat, Transform3D.IDENTITY, {"round": 4 if i == 1 else 8, "collide": false, "open": true})
 
 
 # A fine strand runs along a shallow fold, disappearing and forking at
@@ -136,11 +165,22 @@ static func _shoulders(d: Dictionary, hull: Array, deck: Array, dir: float, rise
 		[z1 + 3, 0.69, 1.01, 0.51, 1.15], [z1 + 22, 0.45, 0.14, -0.06, 0.24]]
 	for side: float in [-1.0, 1.0]:
 		var keys: Array = []
+		var webs: Array = []
+		var ledge: Array = []
 		for p: Array in profile:
 			var pt := round_point(hull, p[0], PI * 0.5 * dir)
 			keys.append(_sec(pt.z, half_width * p[2], rise * p[4],
 				pt.y + dir * rise * (p[3] - p[4] * 0.5), pt.x + side * half_width * p[1]))
+			# Buttress the overhang at the sides of the pressure deck. The
+			# thin second lip follows the outside of the roll into the skin.
+			var x: float = pt.x + side * half_width * p[1]
+			webs.append(_sec(pt.z, half_width * p[2] * 1.65, rise * p[4] * 1.56,
+				pt.y + dir * rise * (p[3] - p[4] * 0.98), x))
+			ledge.append(_sec(pt.z, half_width * p[2] * 0.39, rise * p[4] * 0.29,
+				pt.y + dir * rise * (p[3] - p[4] * 0.30), x + side * half_width * 0.41 * p[2]))
+		_loft(d, _smooth(webs, 2), "alien", Transform3D.IDENTITY, {"round": 8, "collide": false})
 		_loft(d, _smooth(keys, 2), "alien2", Transform3D.IDENTITY, {"round": 8, "collide": false})
+		_loft(d, _smooth(ledge, 2), "alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 
 
 # Narrow pressure windows set back under a continuous brow. Sills and
@@ -266,16 +306,16 @@ static func build() -> Dictionary:
 				var theta := f + side*(0.11 + 0.29*k)
 				_rib(d, body, 165.0+k*17, 300.0, theta, theta+side*0.22, 9.0-k, 1.4, "alien2")
 			var phase := 1.7 * sx + 0.8 * sy
-			for i in 11:
-				var u := i / 10.0
+			for i in 10:
+				var u := i / 9.0
 				var curve := sin(u * PI)
 				var fan := sin(u * 8.7 + phase)
-				var z := -146.0 + i * 34.0 + sy * 4.0 + 8.3 * fan
-				var len := 83.0 + 45.0 * curve + 10.0 * cos(i * 1.71 + phase)
+				var z := -146.0 + u * 336.0 + sy * 4.0 + 13.0 * fan
+				var len := 95.0 + 47.0 * curve + 19.0 * cos(i * 1.71 + phase)
 				var rake := 1.46 - 0.24 * u + 0.14 * fan
 				var end := 0.28 + 0.2 * u + 0.104 * sin(i * 1.17 - phase)
 				_scute(d, body, z, minf(len, 300.0 - z), f + side * rake, f + side * end,
-					25.0 + 18.0 * curve + 4.5 * fan, 7.5 + 4.2 * curve, i % 3 != 0)
+					31.0 + 20.0 * curve + 8.0 * fan, 7.5 + 4.2 * curve + 1.8 * fan, i % 3 != 0)
 	_light(d, round_point(body, 60.0, PI * 0.5, 13.0), "white", 3.5)
 
 	# The jaws, reaching far past the head around the projector.
@@ -396,19 +436,27 @@ static func build() -> Dictionary:
 			_rib(d, spon, -148.0, -37.0 + i * 6, a, a + sx * 0.53, 8.0, 1.6, "alien2")
 		# Stagger both rows around a sinuous lateral line. The two sides
 		# have different rhythms but share the same underlying pressure hull.
-		_filaments(d, spon, -124, 215, f + 0.11 * sx, sx)
+		_lateral_fold(d, spon, sx)
+		# Short folds span the gaps between neighbouring scales. On the
+		# underside they turn forward, under the upper row's trailing tips.
+		for j in 7:
+			var t := j / 6.0
+			var start := -127.0 + 246.0 * t + 9.0 * sin(t * 8.2 + sx)
+			var tip := start + 85.0 + 23.0 * sin(t * 10.1 - sx)
+			_rib(d, spon, start, tip, f + sx * 0.04, f - sx * (0.67 + 0.22 * t), 6.5, 2.6, "alien2")
+			_rib(d, spon, start + 8.0, tip, f + sx * (0.38 + 0.22 * t), f + sx * 0.05, 5.2, 2.9, "alien2")
 		for i in 8:
 			var swell := sin(PI * i / 7.0)
 			var roll := sin(i * 1.13 + sx * 1.68)
 			var z := -130.0 + i * 36 + 9.0 * roll
-			_scute(d, spon, z, 75.0 + 26.0 * swell + 11 * roll, f + sx * (1.26 + 0.14 * roll),
-				f + sx * (0.08 + 0.15 * sin(i * 0.72 - sx)), 21.0 + 9.0 * swell, 8.1 + 1.6 * roll, i % 3 != 1)
+			_scute(d, spon, z, 82.0 + 34.0 * swell + 20 * roll, f + sx * (1.26 + 0.14 * roll),
+				f + sx * (0.15 + 0.21 * sin(i * 0.72 - sx)), 22.0 + 12.0 * swell + 6.0 * roll, 8.1 + 1.6 * roll, i % 3 != 1)
 		_vertebral_arch(d, Vector3(sx, -0.34, 0), Vector3(sx * 112, -7, 86), 0.96 + sx * 0.075, 1.08)
 		for i in 9:
 			var skew := sin(i * 0.91 - sx)
 			var z := -129.0 + i * 36 + 7.0 * skew
-			_scute(d, spon, z, 76.0 + skew * 10.0, f - sx * (1.31 + 0.11 * skew),
-				f + sx * (0.046 + 0.14 * skew), 22.0 + 5.0 * skew, 6.6, i % 3 == 1)
+			_scute(d, spon, z, 80.0 + skew * 20.0, f - sx * (1.31 + 0.11 * skew),
+				f + sx * (-0.09 + 0.19 * skew), 25.0 + 8.0 * skew, 6.6, i % 3 == 1)
 		# Forward torpedo battery in the sponson's brow.
 		for k in 5:
 			var a := f + (float(k) - 2.0) * 0.32
