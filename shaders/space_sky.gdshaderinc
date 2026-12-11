@@ -10,6 +10,8 @@ uniform float star_intensity = 0.27;
 uniform mat3 earth_rot = mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 uniform sampler2D surface_map : filter_linear, repeat_enable;
 uniform sampler2D cloud_map : filter_linear, repeat_enable;
+uniform sampler2D thermal_map : filter_linear_mipmap, repeat_enable;
+uniform bool thermal_available = false;
 uniform sampler2D night_map : filter_linear, repeat_enable;
 uniform float sun_size = 0.006;
 
@@ -121,10 +123,27 @@ vec2 atlas_uv(vec3 n) {
 
 // Intersect a ray leaving the ground with the cloud shell. Looking up the
 // view ray yields parallax. Looking into the sun gives the shadow footprint.
-vec3 cloud_point(vec3 n, vec3 ray) {
+vec3 cloud_point(vec3 n, vec3 ray, float height) {
 	float h = max(dot(n, ray), 0.0);
-	// Mean height of the optically thick layer is 8 km on a unit Earth.
-	return normalize(n + ray * (sqrt(h * h + 0.00251) - h));
+	return normalize(n + ray * (sqrt(h * h + height * (2.0 + height)) - h));
+}
+
+// The thermal image also sees cold ground. Raise the threshold with
+// latitude and fade into the global visible composite towards the poles.
+float cover(vec3 n, float level) {
+	vec2 uv = atlas_uv(n);
+	float lat = abs(uv.y - 0.5);
+	if (thermal_available && lat < 0.32) {
+		float ir = textureLod(thermal_map, uv, level).r;
+		float base = 0.21 + 0.41 * smoothstep(0.055, 0.30, lat);
+		float front = pow(clamp((ir - base) / (1.0 - base), 0.0, 1.0), 1.32);
+		if (lat < 0.21) {
+			return front;
+		}
+		float pole = textureLod(cloud_map, uv, 0.0).r;
+		return mix(front, pole, smoothstep(0.21, 0.32, lat));
+	}
+	return textureLod(cloud_map, uv, 0.0).r;
 }
 
 // Optical path in vertical air columns. At the horizon the curvature of
@@ -156,16 +175,21 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	vec3 albedo = pow(rgb, vec3(2.2));
 	float ocean = smoothstep(0.025, 0.095, rgb.b - max(rgb.r, rgb.g));
 	albedo = mix(albedo * 0.78, vec3(0.003, 0.021, 0.054) + albedo * vec3(0.4, 0.44, 0.25), ocean);
-	vec3 cloud_n = cloud_point(n, view);
-	float optical = textureLod(cloud_map, atlas_uv(cloud_n), 0.0).r;
-	// Keep the photographed fronts. Break up their edges at sub-texel
-	// scales with turbulent density in spherical coordinates.
-	vec3 flow = cloud_n * 212.0;
-	float micro = fbm(flow + vnoise(flow * 0.32) * 3.0, 5) - 0.5;
-	float density = clamp(optical + micro * 1.5 * optical * (1.0 - optical) * 3.0, 0.0, 1.0);
-	float clouds = 1.0 - exp(-density * density * 3.1 / (nv * 0.68 + 0.32));
-	float shadow = textureLod(cloud_map, atlas_uv(cloud_point(n, sd)), 0.0).r;
-	float sunlit = 1.0 - 0.73 * smoothstep(0.04, 0.8, shadow);
+	// Sample the near and far parts of a column at separate ray
+	// intersections. Towering banks occlude the lower deck and project
+	// longer shadows, particularly at sunrise and near the limb.
+	const float LOW = 0.00044;
+	const float HIGH = 0.00165;
+	vec3 lower = cloud_point(n, view, LOW);
+	vec3 upper = cloud_point(n, view, HIGH);
+	// The surface footprint of a texel stretches at the limb. Filter
+	// the grazing samples to keep distant cloud cover stable in orbit.
+	float level = clamp(-log2(max(0.01, nv) * 2.0), 0.0, 3.0);
+	float low = cover(lower, level);
+	float high = cover(upper, level);
+	float shadow = cover(cloud_point(n, sd, LOW), level + 0.55);
+	float anvil = cover(cloud_point(n, sd, HIGH), level + 0.55);
+	float sunlit = exp(-1.55 * (shadow * shadow + smoothstep(0.38, 0.92, anvil)));
 	vec3 white = vec3(1.0, 0.975, 0.94);
 	vec3 sun = mix(vec3(1.0, 0.39, 0.19), white, smoothstep(-0.025, 0.28, nl));
 	vec3 direct = sun * max(nl, 0.0) * 1.42;
@@ -180,14 +204,24 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 		float lights = max(0.0, night.r - night.b * 0.48 - 0.049);
 		color += nocturnal * (vec3(1.0, 0.54, 0.19) * lights * lights * 1.76 + albedo * 0.013);
 	}
-	float high_day = max(dot(cloud_n, sd) + 0.025, 0.0);
-	// Shape the sun-facing edges and self-shadow the down-sun sides of
-	// cloud banks. Sample in Earth space so relief follows the front.
-	float ahead = textureLod(cloud_map, atlas_uv(normalize(cloud_n + sd * 0.003)), 0.0).r;
-	float slope = clamp(3.4 * (optical - ahead), -0.38, 0.31);
-	vec3 cloud_color = sun * high_day * (0.63 + 0.45 * density + 0.69 * micro + slope)
-			+ skylight + vec3(0.0018, 0.0032, 0.0064);
-	color = mix(color, cloud_color, clouds);
+	vec3 flow = upper * 390.0;
+	float micro = fbm(flow + vnoise(flow * 0.32) * 2.7, 4) - 0.5;
+	float thick = 1.0 / (nv * 0.72 + 0.28);
+	float base = clamp(low + micro * 2.8 * low * (1.0 - low), 0.0, 1.0);
+	float top = smoothstep(0.48, 0.99, high + micro * 0.20);
+	float veil = 1.0 - exp(-base * base * 2.35 * thick);
+	float canopy = 1.0 - exp(-top * 2.65 * thick);
+	vec3 high_sun = sun * max(dot(upper, sd) + 0.025, 0.0);
+	vec3 diffuse = skylight + vec3(0.0018, 0.0032, 0.0064);
+	// Trace light across both layers. Only clouds above the point
+	// receiving the light can shade it, even at the terminator.
+	float over = cover(cloud_point(lower, sd, HIGH - LOW), level + 0.42);
+	float rim = cover(normalize(upper + sd * 0.0012), level);
+	float relief = clamp(3.2 * (high - rim), -0.38, 0.45);
+	float shade = 1.0 - 0.56 * smoothstep(0.42, 0.92, over);
+	vec3 deck = high_sun * (0.64 + 0.42 * low + 0.67 * micro) * shade + diffuse;
+	vec3 crest = high_sun * (0.78 + 0.48 * high + 0.75 * micro + relief) + diffuse;
+	color = mix(mix(color, deck, veil), crest, canopy);
 	float path = inversesqrt(nv * nv + 1.0 / (HORIZON_PATH * HORIZON_PATH));
 	return through_air(color, path, nl, dot(view, sd));
 }

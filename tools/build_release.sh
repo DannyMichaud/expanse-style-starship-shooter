@@ -45,6 +45,10 @@ if [[ -d dist/linux || -d dist/windows ]]; then
 FLIP & BURN — Expanse-Style Newtonian Fleet Combat
 ==================================================
 
+Cloud imagery from Matt Eason’s Live Cloud Maps and NASA Earth Observatory.
+Contains modified EUMETSAT data.
+Mask breathing by xTokioBeatlex, Freesound 571004, CC0.
+
 QUICK START
 -----------
 - Linux   : Run ./FlipAndBurn.x86_64

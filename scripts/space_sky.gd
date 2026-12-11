@@ -45,6 +45,11 @@ static func _set_scene(mat: ShaderMaterial, sun_dir: Vector3, earth_dir: Vector3
 	mat.set_shader_parameter("earth_rot", orientation)
 	mat.set_shader_parameter("surface_map", preload("res://assets/earth/world.topo.200408.3x5400x2700.jpg"))
 	mat.set_shader_parameter("cloud_map", preload("res://assets/earth/cloud_combined_2048.jpg"))
+	# Keep the small all-latitude composite for WebGL and polar regions
+	# outside the useful viewing angle of the geostationary satellites.
+	if not OS.has_feature("web"):
+		mat.set_shader_parameter("thermal_map", load("res://assets/earth/cloud_thermal_8192.jpg"))
+		mat.set_shader_parameter("thermal_available", true)
 	mat.set_shader_parameter("night_map", preload("res://assets/earth/land_ocean_ice_lights_2048.jpg"))
 	mat.set_shader_parameter("sun_dir", sun_dir.normalized())
 	mat.set_shader_parameter("earth_dir", earth_dir.normalized())
