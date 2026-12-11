@@ -16,6 +16,18 @@ static func build() -> Dictionary:
 	_section(d, "fore", "Fore Hull")
 	_section(d, "aft", "Aft Hull", "fore")
 	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 24, "section": "fore"})
+	# The recessed well sits between two raised coamings on the flat deck.
+	_skin(d.parts[-1], [_sec(-42, 4, 0.46, 10.2), _sec(-38, 10.2, 0.56, 10.24),
+		_sec(-25, 10.2, 0.56, 10.24), _sec(-19, 4.6, 0.46, 10.2)], "dark")
+	for edge: float in [-1, 1]:
+		_skin(d.parts[-1], [_sec(-43, 1.9, 1, 10, 1.45 * edge), _sec(-38, 2.2, 2.8, 10.8, 4.7 * edge),
+			_sec(-25, 2.6, 3, 10.95, 4.7 * edge), _sec(-17, 1.6, 1.1, 10.05, 1.75 * edge)], "hull2", 0.61)
+	_skin(d.parts[-1], [_sec(-42, 0.8, 1.4, 10.45), _sec(-37, 1.2, 2.4, 10.8),
+		_sec(-24, 1.4, 2.6, 10.88), _sec(-18, 0.55, 1.2, 10.2)], "hull3", 0.6)
+	for i in 11:
+		var z := -37.75 + 1.22 * i
+		_skin(d.parts[-1], [_sec(z, 8.9, 0.3, 10.41), _sec(z + 0.58, 8.78, 0.4, 11.46),
+			_sec(z + 0.73, 8.78, 0.4, 11.44)], "metal", 0.37)
 	# Folded gunwales rise above the forward well deck. The exposed
 	# leading knuckles break their outline just behind the chisel bow.
 	for s: float in [-1, 1]:
@@ -30,6 +42,7 @@ static func build() -> Dictionary:
 			_skin(d.parts[-1], [_sec(post.z - 0.43, 1, 1.74, post.y, post.x * s),
 				_sec(post.z + 0.43, 1, 1.74, post.y, post.x * s)], "metal", 0.57)
 	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "aft"})
+	_coupling(d.parts[-1], Vector3(-12.32, 2.6, 12.4), Vector3.LEFT)
 	# Taper the deep aft keel up into the annular drive shroud.
 	_skin(d.parts[-1], [_sec(15, 7, 2, -13.4), _sec(26, 18, 6, -14),
 		_sec(37, 19, 7, -14), _sec(47, 12, 4, -13.5), _sec(51, 7, 2, -11.8)], "hull2", 0.68)
@@ -72,6 +85,7 @@ static func build() -> Dictionary:
 		var sp := [_sec(-35, 3, 5, -9, 12.4 * side), _sec(-32, 5, 8, -9, 13.2 * side), _sec(18, 5, 8, -9, 13.2 * side),
 			_sec(22, 3, 5, -9, 12.4 * side)]
 		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
+		_gallery(d.parts[-1], side)
 		_plate(d, sp, -30.0, 16.0, f, -0.7, 0.7, 0.15, "hull3", 0.3)
 		for ty in [-7.4, -10.6]:
 			_box(d, Vector3(13.2 * side, ty, -32.2), Vector3(2.6, 2.2, 0.4), "dark")
@@ -123,3 +137,34 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(2.0, -3.0, 4.0))
 	_crew(d, "crew", Vector3(0, 12.0, 12.0))
 	return d
+
+
+## Return the long side gallery to the keel at either end. The upper rail
+## projects over a recessed bed and the vanes cant towards the stern.
+static func _gallery(part: Dictionary, side: float) -> void:
+	_skin(part, [_sec(-32, 1.7, 4, -9.2, 14 * side), _sec(-28, 4.5, 7.6, -9.6, 14.2 * side),
+		_sec(-19, 6.2, 10, -9.9, 13.6 * side), _sec(-9, 5.8, 10.8, -9.6, 13.65 * side),
+		_sec(5, 4.7, 8.7, -8.8, 13.8 * side), _sec(16, 4, 6, -8, 13.65 * side),
+		_sec(26, 2, 2, -6.3, 11.8 * side)], "hull", 0.67)
+	_skin(part, [_sec(-28, 2, 1.4, -6.4, 14.8 * side), _sec(-17, 4, 3.2, -5.7, 15.4 * side),
+		_sec(-7, 4.5, 3.9, -5, 15.7 * side), _sec(1, 4.2, 3.2, -5.1, 15.65 * side),
+		_sec(16, 2.8, 2.1, -5.9, 14.6 * side), _sec(24, 1.5, 1, -6, 11.9 * side)], "hull2", 0.62)
+	_skin(part, [_sec(-23, 2, 2, -9.6, 15.8 * side), _sec(-19, 2, 5.9, -9.4, 16 * side),
+		_sec(-5, 2, 5.6, -9.2, 16 * side), _sec(4, 2, 3.6, -8.4, 15.7 * side),
+		_sec(9, 1, 2, -7.8, 15.5 * side)], "dark", 0.36)
+	_skin(part, [_sec(-26, 2.3, 2, -11, 15 * side), _sec(-19, 4, 3.5, -12.6, 15.35 * side),
+		_sec(-9, 4.2, 3.8, -12.9, 15.45 * side), _sec(3, 3.5, 2.4, -11.1, 15.1 * side),
+		_sec(13, 2, 1.5, -9.5, 14.9 * side)], "hull3", 0.67)
+	# A cross-brace spans the gap between banks. The downturned
+	# sill covers the outer edges of the vanes when viewed from below.
+	_skin(part, [_sec(-11.9, 1.2, 5.4, -9.2, 16.8 * side), _sec(-10.9, 2, 6.7, -9.1, 17 * side),
+		_sec(-10.2, 2, 6.7, -9.1, 17 * side), _sec(-9.9, 1, 5.7, -9, 16.8 * side)], "hull2", 0.69)
+	_skin(part, [_sec(-22, 1, 1, -10.9, 16.13 * side), _sec(-18, 1.6, 1.2, -11.1, 16.96 * side),
+		_sec(-9, 1.7, 1.4, -11.39, 16.98 * side), _sec(2, 1.6, 1.2, -10.16, 16.61 * side),
+		_sec(7, 1, 1, -9.3, 15.77 * side)], "hull2", 0.51)
+	for i in 12:
+		var z := -19.75 + i * 1.67 + (2.34 if i > 4 else 0.0)
+		var y := -9.15 + maxf(0, z + 7) * 0.067
+		var h := 4.2 - maxf(0, z + 7) * 0.15
+		_skin(part, [_sec(z, 0.48, h, y, 16.54 * side),
+			_sec(z + 0.78, 0.31, h, y, 17.46 * side), _sec(z + 0.96, 0.26, h, y, 17.42 * side)], "metal", 0.8)

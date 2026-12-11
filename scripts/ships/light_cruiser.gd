@@ -26,6 +26,7 @@ static func build() -> Dictionary:
 	_loft(d, chin, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 4})
 	_loft(d, mid, "hull", Transform3D.IDENTITY, {"chamfer": 0.45, "greeble": 12, "section": "mid"})
 	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.22, "greeble": 12, "section": "hub"})
+	_coupling(d.parts[-1], Vector3(-10.2, 1.3, 18.1), Vector3.LEFT)
 	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Head: shoulder plates on the flanks, orange-edged crown, launcher face

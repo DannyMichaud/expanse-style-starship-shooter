@@ -19,6 +19,7 @@ static func build() -> Dictionary:
 	_section(d, "fore", "Fore Hull")
 	_section(d, "aft", "Drive Housing", "fore")
 	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 18, "section": "fore"})
+	_coupling(d.parts[-1], Vector3(-7.69, 0.85, 8.55), Vector3.LEFT)
 	for side: float in [-1, 1]:
 		# A low waist rib ties the two shoulders together. Step up
 		# around the number panel instead of running a full-height slab.
@@ -34,6 +35,16 @@ static func build() -> Dictionary:
 		_sec(-15, 9, 4.6, 11), _sec(-7, 6, 1.7, 10.7)], "hull3", 0.72)
 	_skin(d.parts[-1], [_sec(-23, 2, 1, 12, -1), _sec(-19, 4.4, 1.8, 13.7, -1),
 		_sec(-12, 3.3, 1.2, 12.6, -1)], "hull2")
+	# Sweep the roof saddles into the spine and down across the shoulders.
+	for side: float in [-1, 1]:
+		_skin(d.parts[-1], [_sec(-22.4, 2, 1, 8.4, side * 5.4), _sec(-18, 6.3, 3.9, 9.3, side * 6.5),
+			_sec(-10, 6.8, 4, 9.1, side * 6.7), _sec(-4, 5.4, 4, 9, side * 6.2),
+			_sec(4, 2.8, 2.4, 8.4, side * 5.1)], "hull", 0.73)
+		_skin(d.parts[-1], [_sec(-6, 1.5, 1, 10.3, side * 2.9), _sec(-1, 3.4, 4.5, 11.3, side * 3.9),
+			_sec(6, 4.3, 6.1, 12.3, side * 3.8), _sec(11, 3.8, 5, 12.85, side * 3.6),
+			_sec(15, 2.7, 2.4, 11, side * 2.3)], "hull2", 0.67)
+		_skin(d.parts[-1], [_sec(-6, 3.4, 1.5, 6.6, side * 8.78), _sec(-3, 5.1, 5.4, 6.9, side * 8.08),
+			_sec(2, 4.2, 3.8, 7.5, side * 7.6), _sec(10, 1.4, 1.8, 8.2, side * 5.85)], "hull2", 0.73)
 	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16, "section": "aft"})
 	# Livery: pale roof plates rimmed in orange, orange keel chamfers, black flanks
 	for side in [-1.0, 1.0]:
@@ -53,18 +64,23 @@ static func build() -> Dictionary:
 		_loft(d, bx, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
 		_plate(d, bx, -19.0, -5.0, "top", -0.9, 0.9, 0.2, "hull3", 0.4)
 		_text(d, "MCRN", Vector3(10.95 * side, 7.0, -12.0), Vector3(side, 0, 0), Vector3.UP, 2.2)
-		_text(d, "72", hull_point(body, -8.0, f, -0.35, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 1.6)
+		_text(d, "72", hull_point(body, -10.2, f, -0.37, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 1.6)
 		_box(d, Vector3(8.8 * side, 7.0, -20.2), Vector3(2.4, 2.4, 0.4), "dark")
 		_tube(d, Vector3(8.8 * side, 7.0, -20.8))
 		# Lower flank sponsons amidships
 		var sp := [_sec(-5, 4, 5, -5.0, 8.8 * side), _sec(13, 4, 5, -5.0, 8.8 * side)]
 		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
-		# Deep canoe-shaped shoes run under the lower side galleries.
-		_skin(d.parts[-1], [_sec(-14, 1.4, 1.5, -6.4, side * 6.8), _sec(-5, 5.9, 4.8, -6.65, side * 7.9),
-			_sec(3, 6, 5.1, -7, side * 7.7), _sec(10, 5.3, 4.6, -7.1, side * 8.1),
-			_sec(14, 3.4, 3.4, -6, side * 7.2)], "hull", 0.74)
-		_skin(d.parts[-1], [_sec(-13, 1.2, 0.6, -6.51, side * 7.5), _sec(-6, 1.1, 0.94, -5.67, side * 10.35),
-			_sec(-4, 1, 1, -5.38, side * 10.4)], "accent")
+		# Carry the cheek down around the belly and lean it back into
+		# the drive housing. The thin return stripe follows the new chine.
+		_skin(d.parts[-1], [_sec(-16, 1.4, 1.5, -6, side * 6.9), _sec(-8, 5.1, 4.6, -5.4, side * 8.05),
+			_sec(-4, 6.4, 6.6, -5.6, side * 8.56), _sec(4, 7.3, 7.5, -5.65, side * 8.55),
+			_sec(11, 6.8, 6.5, -5.3, side * 8.35), _sec(15, 5.1, 5.6, -4.7, side * 8.52),
+			_sec(20, 2.8, 2.4, -3.55, side * 8.8)], "hull", 0.64)
+		_skin(d.parts[-1], [_sec(-13, 1.1, 0.6, -5.5, side * 8.35), _sec(-8, 1.4, 1, -5.2, side * 10.12),
+			_sec(-4, 1.4, 1.25, -5, side * 11.24), _sec(4, 1.2, 1.3, -5, side * 11.8),
+			_sec(11, 1.3, 1.1, -4.7, side * 11.3), _sec(16, 1, 0.6, -4.2, side * 10.55)], "accent")
+		_skin(d.parts[-1], [_sec(-7, 1, 1, -6.7, side * 10), _sec(2, 2.4, 2.5, -7.7, side * 10.64),
+			_sec(9, 2.6, 2.3, -7.15, side * 10.47), _sec(17, 1.2, 1, -5.7, side * 9.82)], "hull2", 0.72)
 		_plate(d, sp, -4.0, 12.0, f, -0.7, 0.7, 0.2, "accent", 0.4)
 		# Twin antenna prongs off the nose
 		_box(d, Vector3(3.2 * side, -0.8, -42.0), Vector3(1.4, 1.6, 4.0), "hull2")

@@ -276,7 +276,7 @@ static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Col
 
 ## Sweep a round sleeve around a curved centreline. The guide must be
 ## transverse to the curve, to keep the section stable through the bends.
-static func _hose(m: Parts, path: PackedVector3Array, radius: float, guide: Vector3, tint: Color) -> void:
+static func _hose(m: Parts, path: PackedVector3Array, radius: float, guide: Vector3, tint: Color, sides := 8) -> void:
 	var closed := path[0].is_equal_approx(path[-1])
 	for i in path.size():
 		var tangent := (path[mini(i+1,path.size()-1)] - path[maxi(0,i-1)]).normalized()
@@ -286,8 +286,8 @@ static func _hose(m: Parts, path: PackedVector3Array, radius: float, guide: Vect
 		var up := across.cross(tangent)
 		var points := PackedVector3Array()
 		var normals := PackedVector3Array()
-		for j in 9:
-			var normal := up*cos(j*TAU/8.0)+across*sin(j*TAU/8.0)
+		for j in sides+1:
+			var normal := up*cos(j*TAU/sides)+across*sin(j*TAU/sides)
 			points.append(path[i]+normal*radius)
 			normals.append(normal)
 		m.row(points,normals,tint,float(i)/(path.size()-1),i==0)
@@ -569,6 +569,73 @@ static func _tray(m: Parts, x: float) -> void:
 			m.box(foot+Vector3(0,0.012,z),Vector3(0.055,0.111,0.029),FACE,Parts.PAINT,0)
 
 
+## Removable jumper between the console service port and the next bay.
+## Three existing rail brackets take the load, with a service loop below
+## the shelf and a gentler turn into the upper rack connector.
+static func _jumper(m: Parts, engineering: bool) -> void:
+	var z := -2.906
+	var low := Vector3(0.456,0.852,z)
+	var high := Vector3(1.079,2.247,z)
+	# Both terminal boxes extend back through the sockets to the rack.
+	m.box(low+Vector3(0,0.04,-0.177),Vector3(0.198,0.142,0.451),FACE,Parts.PAINT,0.019)
+	m.box(high+Vector3(0.034,0,-0.172),Vector3(0.125,0.189,0.442),FACE,Parts.PAINT,0.014)
+	m.box(low+Vector3(0,0.038,0.052),Vector3(0.158,0.081,0.011),INK,Parts.RUBBER,0.01)
+	var lid := high + Vector3(0.034,0,0.055)
+	m.box(lid,Vector3(0.09,0.147,0.017),INK,Parts.RUBBER,0.008)
+	m.box(lid+Vector3.BACK*0.011,Vector3(0.041,0.076,0.019),EDGE,Parts.STEEL,0.005)
+	for side: float in [-1.0,1.0]:
+		var bolt := lid+Vector3(0,0.057*side,0.008)
+		m.pipe(bolt,bolt+Vector3.BACK*0.006,0.009,SKIN,Parts.STEEL,6,true)
+	for i in 3:
+		m.box(low+Vector3(-0.045+i*0.045,0.037,0.059),Vector3(0.029,0.041,0.01),
+			EDGE if i else WARM,Parts.STEEL,0)
+	for j in 3:
+		var clip := Vector3(0.751,0.893+j*0.453,z)
+		m.box(clip-Vector3.BACK*0.052,Vector3(0.198,0.053,0.059),INK,Parts.RUBBER,0.009)
+		m.box(clip+Vector3.BACK*0.029,Vector3(0.207,0.039,0.013),EDGE,Parts.STEEL,0.006)
+		for side: float in [-1.0,1.0]:
+			var ear := clip+Vector3(side*0.086,0,0)
+			m.box(ear,Vector3(0.023,0.041,0.059),FACE,Parts.STEEL,0)
+			m.pipe(ear+Vector3.BACK*0.034,ear+Vector3.BACK*0.041,0.01,INK,Parts.STEEL,6,true)
+	for k in 3:
+		var d := (k-1)*0.052
+		var bottom := low + Vector3(-d,-0.031,0)
+		var top := high + Vector3(-0.028,-d,0)
+		for port in [bottom,top]:
+			var axis := Vector3.DOWN if port == bottom else Vector3.LEFT
+			m.pipe(port-axis*0.009,port+axis*0.03,0.025,EDGE,Parts.STEEL,8,true)
+			m.pipe(port+axis*0.029,port+axis*0.074,0.023,INK,Parts.RUBBER,8,true)
+			m.pipe(port+axis*0.051,port+axis*0.064,0.024,SKIN,Parts.PAINT,8)
+		# A twisted pair runs between the heavier conductors. Separate
+		# strands enter a shared gland. Offset their turns concentrically.
+		for strand in (2 if k == 1 else 1):
+			var shift := 0.010*(1-2*strand) if k == 1 else 0.0
+			var radius := 0.1475+d+shift
+			var path := PackedVector3Array([bottom+Vector3(-shift,-0.049,0)])
+			for i in 11:
+				var a := PI*i/10.0
+				path.append(Vector3(0.6035-radius*cos(a),0.717-radius*sin(a),z))
+			if k == 1:
+				for i in 33:
+					var u := float(i)/32.0
+					var phase := 4.0*TAU*u
+					var delta := Vector3(cos(phase),0,sin(phase))*shift
+					path.append(Vector3(0.751,0.753+1.241*u,z)+delta)
+			else:
+				for j in 5:
+					var bow := 0.013*signf(d) if j%2==1 else 0.0
+					path.append(Vector3(0.751+d+bow,0.893+j*0.2265,z+absf(bow)))
+			for i in 7:
+				var a := PI*i/12.0
+				path.append(Vector3(0.96-(0.209-d-shift)*cos(a),2.038+(0.209-d-shift)*sin(a),z))
+			path.append(top+Vector3(-0.056,-shift,0))
+			var ink := Color("b46439") if engineering else Color("587b95")
+			if k == 1:
+				ink = Color("c3b79d") if strand else Color("586980")
+			_hose(m,path,0.010 if k == 1 else 0.020,Vector3.BACK,
+				Color(INK if k == 2 else ink,Parts.RUBBER),6 if k == 1 else 8)
+
+
 # Operations has pivoting displays and a rack of removable data
 # cartridges. Cache just one mesh for all ships with a command section.
 static func _ops() -> ArrayMesh:
@@ -606,6 +673,7 @@ static func _ops() -> ArrayMesh:
 					m.pipe(end-Vector3.BACK*0.05,end,0.016,EDGE)
 				m.box(tray+Vector3(0.145,0,0.081),Vector3(0.24,0.097,0.014),INK,Parts.GRILLE)
 				m.box(tray+Vector3(0.367,0,0.082),Vector3(0.05,0.024,0.021),COOL if j % 3 else WARM,Parts.LIGHT)
+	_jumper(m,false)
 	_operations = m.build()
 	return _operations
 
@@ -619,6 +687,7 @@ static func _plant() -> ArrayMesh:
 		match posmod(i, WALL_BAYS):
 			1: _circulator(m, at)
 			4: _exchanger(m, at)
+	_jumper(m,true)
 	_engineering = m.build()
 	return _engineering
 
