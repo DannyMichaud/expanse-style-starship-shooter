@@ -10,6 +10,8 @@ const EDGE := Color("88939e")
 const SKIN := Color("a3a9a8")
 const COOL := Color("ceeaff")
 const WARM := Color("ffa250")
+const WALL_BAYS := 6
+const BAY_WIDTH := 1.6
 static var _room: ArrayMesh
 static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
@@ -21,7 +23,7 @@ var _mount := MeshInstance3D.new()
 func _init(trim: Color) -> void:
 	if _room == null:
 		var room := Parts.new()
-		for i in range(-5, 6):
+		for i in range(-WALL_BAYS, WALL_BAYS + 1):
 			_bay(room, i)
 		for side: float in [-1.0,1.0]:
 			_end_wall(room, side)
@@ -55,14 +57,14 @@ static func reflected_wall() -> ArrayMesh:
 
 
 func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
-	# Floor cassettes and equipment repeat at 1.32 and 6.4 m respectively.
+	# Floor cassettes and equipment repeat at 1.32 and 9.6 m respectively.
 	# Rebase on a whole repeat so the crew can pass down a long corridor.
 	mesh = _shaft if climbing else _room
 	# Allow for short crossings of a cell boundary without shifting the
 	# rear wall halfway through a stride.
 	if absf(_origin_x - p.x) > 2.46 or seated or climbing:
 		_origin_x = snappedf(p.x, 2.64)
-	var origin := Vector3(_origin_x, snappedf(p.y, 6.4), p.z + 0.94)
+	var origin := Vector3(_origin_x, snappedf(p.y, WALL_BAYS * BAY_WIDTH), p.z + 0.94)
 	if climbing:
 		origin = Vector3(p.x, p.y, snappedf(p.z, 2.9))
 	transform = Transform3D(DECK, origin)
@@ -88,7 +90,7 @@ static func _lift(m: Parts, index: int) -> void:
 
 static func _end_wall(m: Parts, side: float) -> void:
 	var rot := Basis(Vector3.UP, -side*PI*0.5)
-	var p := Vector3(side*8.73,1.4,0.0)
+	var p := Vector3(side*((WALL_BAYS + 0.5)*BAY_WIDTH - 0.07),1.4,0.0)
 	m.box(p,Vector3(8,3.0,0.12),INK,Parts.RUBBER,0,rot)
 	for j in 5:
 		var at := p+rot*Vector3((j-2)*1.48,0,0.08)
@@ -107,6 +109,15 @@ static func _pedestal(m: Parts) -> void:
 			m.box(Vector3(x,0.16,0.284*side), Vector3(0.22,0.135,0.155), INK, Parts.RUBBER, 0.037)
 			var a := Vector3(x,0.18,side*0.278)
 			var b := Vector3(x*0.55,0.53,side*0.283)
+			# Pivot boots, piston collar and paired pressure feeds.
+			m.box(a + Vector3.BACK*side*0.079, Vector3(0.119,0.099,0.028), EDGE, Parts.STEEL, 0.036)
+			m.box(a + Vector3.BACK*side*0.095, Vector3(0.061,0.057,0.014), SEAL, Parts.RUBBER, 0.023)
+			var mid := Vector3(x*0.411,0.185,side*0.282)
+			for i in 2:
+				var drop := Vector3(0,0.024*i,side*0.024*i)
+				m.pipe(a+drop, mid+drop, 0.011, INK, Parts.RUBBER)
+				m.pipe(mid+drop, b+drop, 0.011, INK, Parts.RUBBER)
+			m.box(mid, Vector3(0.071,0.159,0.059), FACE, Parts.PAINT, 0.013)
 			m.pipe(a,b,0.034,SKIN,Parts.STEEL,16)
 			m.pipe(a,a.lerp(b,0.55),0.056,EDGE)
 			for i in 4:
@@ -126,10 +137,21 @@ static func _pedestal(m: Parts) -> void:
 		var hinge := Vector3(0.345,1.217,side*0.316)
 		m.pipe(anchor, hinge, 0.028, EDGE)
 		m.pipe(hinge, end, 0.021, EDGE)
+		# Keep the display lead beside the strut, clamped away from the grip.
+		var conduit := Vector3(0.049,0,side*0.014)
+		m.pipe(anchor+conduit, hinge+conduit, 0.009, INK, Parts.RUBBER)
+		m.pipe(hinge+conduit, end+conduit, 0.009, INK, Parts.RUBBER)
+		for i in 3:
+			var h := 0.41 + 0.131*i
+			m.pipe(anchor.lerp(hinge,h), anchor.lerp(hinge,h+0.038), 0.057, INK if i!=1 else EDGE)
+		for i in 3:
+			var f := 0.15 + 0.309*i
+			m.box(hinge.lerp(end,f)+conduit*0.5, Vector3(0.09,0.031,0.052), FACE, Parts.PAINT, 0.007, Basis(Vector3.BACK,0.746))
 		m.pipe(anchor, anchor.lerp(hinge,0.57), 0.052, FACE, Parts.PAINT)
 		for pt: Vector3 in [anchor,hinge,end]:
 			m.box(pt, Vector3(0.107,0.088,0.072), FACE, Parts.PAINT, 0.025)
 			m.box(pt + Vector3.BACK*0.035*side, Vector3(0.056,0.053,0.007), INK, Parts.RUBBER, 0.022)
+			m.box(pt + Vector3.BACK*0.039*side, Vector3(0.029,0.029,0.008), EDGE, Parts.STEEL, 0.011)
 		var grip := Vector3(-0.186,1.457,side*0.262)
 		var base := Vector3(0.037,1.392,side*0.268)
 		m.pipe(end, base, 0.025, EDGE)
@@ -146,47 +168,170 @@ static func _pedestal(m: Parts) -> void:
 		m.box(Vector3(0.948,0.89,side*0.152), Vector3(0.018,0.081,0.224),WARM,Parts.TRIM,0.005)
 
 
+## Sealed transfer hatch. The blade sits behind the coaming and the
+## handrails, with clearance for the central release handle.
+static func _hatch(m: Parts, at: Vector3) -> void:
+	m.box(at + Vector3(0,1.237,0.218), Vector3(1.48,2.42,0.23), EDGE, Parts.STEEL, 0.244)
+	m.box(at + Vector3(0,1.237,0.335), Vector3(1.352,2.34,0.079), INK, Parts.RUBBER, 0.204)
+	m.box(at + Vector3(0,1.237,0.375), Vector3(1.246,2.225,0.042), FACE, Parts.PAINT, 0.179)
+	# Recessed sight port, double gasket and small viewing slit.
+	var port := at + Vector3(0,1.748,0.401)
+	m.box(port, Vector3(0.767,0.451,0.048), INK, Parts.RUBBER, 0.107)
+	m.box(port + Vector3.BACK*0.025, Vector3(0.691,0.375,0.029), EDGE, Parts.STEEL, 0.093)
+	m.box(port + Vector3.BACK*0.04, Vector3(0.615,0.295,0.013), Color("0c1b28"), Parts.GLASS, 0.083)
+	m.box(port + Vector3(0,0.172,0.061), Vector3(0.388,0.009,0.016), COOL, Parts.LIGHT, 0)
+	for side: float in [-1.0,1.0]:
+		var rail := at + Vector3(0.544*side,1.345,0.48)
+		for height: float in [-0.46,0.46]:
+			var pad := rail + Vector3.UP*height
+			m.pipe(pad-Vector3.BACK*0.09, pad, 0.022, EDGE)
+			m.box(pad, Vector3(0.06,0.072,0.061), INK, Parts.RUBBER, 0.017)
+		m.pipe(rail-Vector3.UP*0.46, rail+Vector3.UP*0.46, 0.021, WARM, Parts.TRIM)
+		for i in 3:
+			var dog := at + Vector3(0.643*side,0.566+i*0.643,0.406)
+			m.box(dog, Vector3(0.174,0.089,0.065), EDGE, Parts.STEEL, 0.018)
+			m.box(dog, Vector3(0.068,0.145,0.079), INK, Parts.RUBBER, 0.021)
+	# Kick plate, recessed handle, and a striped sill clear of the moving blade.
+	m.box(at+Vector3(0,0.533,0.401), Vector3(0.871,0.43,0.023), INK, Parts.PAINT, 0.074)
+	for j in 5:
+		m.box(at+Vector3(0,0.414+j*0.06,0.419), Vector3(0.732,0.031,0.022), FACE, Parts.STEEL, 0.01)
+	m.box(at+Vector3(0,1.11,0.405), Vector3(0.522,0.217,0.035), SEAL, Parts.RUBBER, 0.052)
+	m.box(at+Vector3(0,1.11,0.433), Vector3(0.413,0.053,0.044), WARM, Parts.TRIM, 0.017)
+	m.box(at+Vector3(0,0.062,0.428), Vector3(1.017,0.056,0.032), WARM, Parts.HAZARD, 0.0)
+	for i in 3:
+		m.box(at+Vector3(-0.098+i*0.098,2.117,0.403), Vector3(0.071,0.031,0.023), COOL if i == 0 else INK, Parts.LIGHT if i == 0 else Parts.PAINT, 0)
+
+
+## Two recirculation canisters sit between the crossbars. The pipe
+## shoulders taper to the valve, with a return line into the plenum.
+static func _scrubbers(m: Parts, at: Vector3) -> void:
+	m.box(at + Vector3(0,1.335,0.13), Vector3(1.1,1.927,0.093), SEAL, Parts.GRILLE, 0.081)
+	for side: float in [-1.0,1.0]:
+		var foot := at + Vector3(side*0.236,0.527,0.312)
+		m.pipe(foot, foot + Vector3.UP*1.26, 0.148, SKIN if side < 0 else EDGE, Parts.PAINT, 20)
+		m.pipe(foot, foot + Vector3.UP*0.152, 0.153, INK, Parts.RUBBER, 16)
+		m.pipe(foot + Vector3.UP*1.067, foot + Vector3.UP*1.181, 0.151, WARM, Parts.TRIM, 20)
+		var shoulder := foot + Vector3.UP*1.26
+		for k in 6:
+			var theta := k * PI / 12.0
+			var rim := PackedVector3Array()
+			var normals := PackedVector3Array()
+			for i in 21:
+				var radial := Vector3(cos(i*PI/10),0,sin(i*PI/10))
+				var n := radial * cos(theta) + Vector3.UP * sin(theta)
+				rim.append(shoulder + n * 0.148)
+				normals.append(n)
+			m.row(rim, normals, Color(EDGE,Parts.STEEL), float(k)/5.0, k==0)
+		var valve := shoulder + Vector3.UP*0.182
+		m.box(valve, Vector3(0.13,0.135,0.121), INK, Parts.RUBBER, 0.018)
+		m.box(valve + Vector3.BACK*0.062, Vector3(0.061,0.057,0.044), WARM, Parts.TRIM, 0.021)
+		m.pipe(valve, valve+Vector3.UP*0.215, 0.027, EDGE)
+		m.pipe(valve+Vector3.UP*0.215, valve+Vector3(0,0.215,-0.18), 0.027, EDGE)
+		for y: float in [0.284,0.95]:
+			m.pipe(foot + Vector3.UP*y, foot + Vector3.UP*(y + 0.065), 0.159, INK, Parts.RUBBER, 20)
+			m.box(foot + Vector3(0,y+0.03,0.153), Vector3(0.098,0.077,0.035), EDGE, Parts.STEEL, 0.013)
+		m.box(foot + Vector3(0,0.708,0.148), Vector3(0.125,0.163,0.007), INK, Parts.PAINT, 0.007)
+		for j in 4:
+			m.box(foot + Vector3(-0.013,0.75-j*0.028,0.153), Vector3(0.077 if j else 0.091,0.017 if j else 0.035,0.005), SKIN, Parts.PAINT, 0)
+	for y: float in [0.453,2.246]:
+		m.box(at + Vector3(0,y,0.27), Vector3(1.123,0.15,0.417), FACE, Parts.PAINT, 0.035)
+		m.box(at + Vector3(0,y,0.479), Vector3(0.79,0.068,0.006), INK, Parts.GRILLE, 0.0)
+
+
+## Supply lines dive into a common regulator at staggered heights.
+static func _manifold(m: Parts, at: Vector3) -> void:
+	m.box(at+Vector3(0,1.35,0.124), Vector3(1.1,1.96,0.081), SEAL, Parts.RUBBER, 0.023)
+	for i in 5:
+		var pos := at + Vector3((i-2)*0.157,0.402,0.242)
+		var angle := pos + Vector3.UP*(0.69+0.123*i)
+		var offset := angle + Vector3(-0.102,0.142,0)
+		var r := 0.047 if i%2 else 0.063
+		m.pipe(pos, angle, r, EDGE)
+		m.pipe(angle - Vector3.UP*0.023, offset + Vector3.UP*0.023, r, EDGE)
+		m.pipe(offset, Vector3(offset.x,2.234,offset.z), r, EDGE)
+		for joint: Vector3 in [angle-Vector3.UP*0.147,offset+Vector3.UP*0.186]:
+			m.pipe(joint-Vector3.UP*0.05, joint+Vector3.UP*0.05, r+0.013, INK, Parts.RUBBER)
+			m.pipe(joint-Vector3.UP*0.023, joint+Vector3.UP*0.023, r+0.015, WARM, Parts.TRIM)
+	for y: float in [0.463,2.157]:
+		m.box(at+Vector3(0,y,0.261), Vector3(1.123,0.186,0.327), FACE, Parts.PAINT, 0.035)
+		m.box(at+Vector3(0,y,0.427), Vector3(0.731,0.063,0.012), EDGE, Parts.GRILLE, 0)
+	# The guard bridges the service well, with both feet anchored in the jambs.
+	for y: float in [0.744,1.463]:
+		for side: float in [-1.0,1.0]:
+			var foot := at+Vector3(0.616*side,y,0.27)
+			m.box(foot + Vector3.BACK*0.085, Vector3(0.061,0.075,0.202), INK, Parts.RUBBER)
+		m.pipe(at+Vector3(-0.616,y,0.408), at+Vector3(0.616,y,0.408), 0.023, EDGE)
+
+
 static func _bay(m: Parts, index: int) -> void:
-	var x := index * 1.6
+	var x := index * BAY_WIDTH
 	var back := -3.43
-	var mode := posmod(index, 4)
+	var mode := posmod(index, WALL_BAYS)
 	m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
 	m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
-	# Recessed equipment racks and sealed lockers alternate with instrument bays.
-	for side: float in [-1.0,1.0]:
-		m.box(Vector3(x+side*0.614,1.43,back+0.205), Vector3(0.096,2.05,0.172), EDGE, Parts.PAINT, 0.034)
-		m.box(Vector3(x+side*0.614,1.47,back+0.291), Vector3(0.064,1.19,0.008), INK, Parts.GRILLE, 0)
-		m.box(Vector3(x+side*0.614,2.227,back+0.301), Vector3(0.064,0.197,0.025), WARM, Parts.TRIM)
-	for j in 3:
-		var y := 0.518 + 0.28 * j
-		m.box(Vector3(x,y,back+0.183), Vector3(1.076,0.27,0.148), FACE, Parts.PAINT, 0.035)
-		m.box(Vector3(x,y,back+0.262), Vector3(0.86,0.193,0.019), EDGE if mode == 2 else INK, Parts.GRILLE)
+	if mode != 2:
 		for side: float in [-1.0,1.0]:
-			m.pipe(Vector3(x+side*0.472,y-0.08,back+0.302),Vector3(x+side*0.472,y+0.08,back+0.302),0.018,EDGE)
-			for dy: float in [-0.08,0.08]:
-				m.box(Vector3(x+side*0.472,y+dy,back+0.28), Vector3(0.051,0.057,0.083), INK)
-	if mode == 0:
-		m.box(Vector3(x,1.75,back+0.186), Vector3(1.076,1.031,0.197), INK, Parts.RUBBER, 0.067)
-		m.box(Vector3(x,1.807,back+0.293), Vector3(0.984,0.644,0.019), SEAL, Parts.DISPLAY, 0.025)
-		for j in 16:
-			var pos := Vector3(x+(j-7.5)*0.059,1.372,back+0.296)
-			m.box(pos,Vector3(0.046,0.069,0.041),EDGE if j%4 else INK)
-			m.box(pos+Vector3(0,0.058,0.004),Vector3(0.021,0.007,0.018),WARM if j%5 else COOL,Parts.LIGHT,0.0)
-		m.box(Vector3(x,1.207,back+0.367), Vector3(1.121,0.061,0.362), FACE, Parts.PAINT, 0.025)
+			m.box(Vector3(x+side*0.614,1.43,back+0.205), Vector3(0.096,2.05,0.172), EDGE, Parts.PAINT, 0.034)
+			m.box(Vector3(x+side*0.614,1.47,back+0.291), Vector3(0.064,1.19,0.008), INK, Parts.GRILLE, 0)
+			m.box(Vector3(x+side*0.614,2.227,back+0.301), Vector3(0.064,0.197,0.025), WARM, Parts.TRIM)
+	if mode == 1:
+		_scrubbers(m,Vector3(x,0,back))
+	elif mode == 2:
+		_hatch(m,Vector3(x,0,back))
+	elif mode == 4:
+		_manifold(m,Vector3(x,0,back))
 	else:
-		for side: float in [-1.0,1.0]:
-			var at := Vector3(x+side*0.267,1.75,back+0.204)
-			m.box(at, Vector3(0.525,1.04,0.221), SKIN if mode == 2 else FACE, Parts.PAINT, 0.047)
-			m.box(at+Vector3(0,0.313,0.112),Vector3(0.517,0.119,0.005),WARM,Parts.TRIM if mode==2 else Parts.GRILLE,0)
-			m.box(at+Vector3(-side*0.18,-0.06,0.121),Vector3(0.074,0.31,0.018),INK,Parts.RUBBER)
-			m.box(at+Vector3(-side*0.18,-0.06,0.136),Vector3(0.031,0.183,0.034),EDGE,Parts.STEEL)
+		for j in 3:
+			var y := 0.518 + 0.28 * j
+			m.box(Vector3(x,y,back+0.183), Vector3(1.076,0.27,0.148), FACE, Parts.PAINT, 0.035)
+			m.box(Vector3(x,y,back+0.262), Vector3(0.86,0.193,0.019), INK, Parts.GRILLE)
+			for side: float in [-1.0,1.0]:
+				m.pipe(Vector3(x+side*0.472,y-0.08,back+0.302),Vector3(x+side*0.472,y+0.08,back+0.302),0.018,EDGE)
+				for dy: float in [-0.08,0.08]:
+					m.box(Vector3(x+side*0.472,y+dy,back+0.28), Vector3(0.051,0.057,0.083), INK)
+		if mode == 0:
+			m.box(Vector3(x,1.75,back+0.186), Vector3(1.076,1.031,0.197), INK, Parts.RUBBER, 0.067)
+			m.box(Vector3(x,1.807,back+0.293), Vector3(0.984,0.644,0.019), SEAL, Parts.DISPLAY, 0.025)
+			for j in 16:
+				var pos := Vector3(x+(j-7.5)*0.059,1.372,back+0.296)
+				m.box(pos,Vector3(0.046,0.069,0.041),EDGE if j%4 else INK)
+				m.box(pos+Vector3(0,0.058,0.004),Vector3(0.021,0.007,0.018),WARM if j%5 else COOL,Parts.LIGHT,0.0)
+			m.box(Vector3(x,1.207,back+0.367), Vector3(1.121,0.061,0.362), FACE, Parts.PAINT, 0.025)
+		elif mode == 5:
+			# Sealed equipment cases retained by webbing against acceleration.
+			for j in 2:
+				var center := Vector3(x,1.475 + j*0.52,back+0.236)
+				m.box(center, Vector3(1.081,0.501,0.329), INK, Parts.RUBBER, 0.043)
+				m.box(center + Vector3.BACK*0.159, Vector3(0.992,0.413,0.106), Color("a86e40") if j else FACE, Parts.PAINT, 0.058)
+				for side: float in [-1.0,1.0]:
+					var strap := center + Vector3(side*0.303,0,0.217)
+					m.box(strap, Vector3(0.061,0.516,0.012), INK, Parts.RUBBER, 0)
+					m.box(strap + Vector3.BACK*0.009, Vector3(0.085,0.077,0.021), EDGE, Parts.STEEL)
+				m.box(center+Vector3.BACK*0.215, Vector3(0.212,0.092,0.021), INK, Parts.RUBBER)
+				m.box(center+Vector3.BACK*0.23, Vector3(0.179,0.025,0.023), EDGE, Parts.STEEL)
+		else:
+			for side: float in [-1.0,1.0]:
+				var at := Vector3(x+side*0.267,1.75,back+0.204)
+				m.box(at, Vector3(0.525,1.04,0.221), SKIN, Parts.PAINT, 0.047)
+				m.box(at+Vector3(0,0.313,0.112),Vector3(0.517,0.119,0.005),WARM,Parts.TRIM,0)
+				m.box(at+Vector3(-side*0.18,-0.06,0.121),Vector3(0.074,0.31,0.018),INK,Parts.RUBBER)
+				m.box(at+Vector3(-side*0.18,-0.06,0.136),Vector3(0.031,0.183,0.034),EDGE,Parts.STEEL)
 	# Pressurisation trunk, structure, cold-work strip and kick lights.
 	for top in [false, true]:
+		if mode == 2 and not top:
+			continue
 		var y := 2.57 if top else 0.23
 		var tilt := Basis(Vector3.RIGHT, 0.72 if top else -0.72)
 		m.box(Vector3(x,y,back+0.35), Vector3(1.53,0.532,0.121), FACE, Parts.PAINT, 0.058, tilt)
 		m.box(Vector3(x,y,back+0.35)+tilt.z*0.067, Vector3(1.376,0.161,0.038), INK, Parts.RUBBER, 0.041, tilt)
-		m.box(Vector3(x,y,back+0.35)+tilt.z*0.089, Vector3(1.23,0.053,0.011), COOL if top else WARM, Parts.LIGHT if top or mode==1 else Parts.STEEL, 0.023, tilt)
+		var light := Vector3(x,y,back+0.35)+tilt.z*0.089
+		if top and mode == 2:
+			m.box(light, Vector3(1.02,0.074,0.011), WARM, Parts.HAZARD, 0, tilt)
+		elif (top and mode != 3) or (not top and mode == 1):
+			for side: float in [-1.0,1.0]:
+				m.box(light+Vector3.RIGHT*side*0.306, Vector3(0.524,0.034,0.011), COOL if top else WARM, Parts.LIGHT, 0.009, tilt)
+		else:
+			m.box(light, Vector3(1.23,0.133,0.012), EDGE, Parts.GRILLE, 0, tilt)
 	for j in 3:
 		var a := Vector3(x+0.751,0.18,back+0.17+j*0.105)
 		m.pipe(a,a+Vector3.UP*2.36,0.045 if j else 0.061,EDGE if j else INK)
@@ -199,9 +344,21 @@ static func _bay(m: Parts, index: int) -> void:
 		m.box(Vector3(x,-0.032,z), Vector3(1.58,1.301,0.063), FACE, Parts.PAINT, 0.073, floor_rot)
 		for k in 3:
 			m.box(Vector3(x+0.489*(k-1),0.0,z), Vector3(0.467,1.156,0.007), INK, Parts.TREAD, 0.047, floor_rot)
+		# Flush latches in the exposed ends of the floor cassettes. Keep
+		# below the tread so the boot soles can cross the tray seams.
+		for side: float in [-1.0,1.0]:
+			var latch := Vector3(x + side*0.755,0,z+side*0.443)
+			m.box(latch, Vector3(0.047,0.131,0.004), SEAL, Parts.RUBBER, 0, floor_rot)
+			m.box(latch+Vector3.UP*0.002, Vector3(0.025,0.072,0.002), EDGE, Parts.STEEL, 0, floor_rot)
+		if mode == 2 and j < 2:
+			# Recessed approach lights lead to the pressurised doorway.
+			for side: float in [-1.0,1.0]:
+				var lamp := Vector3(x+side*0.755,0.001,z)
+				m.box(lamp, Vector3(0.046,0.461,0.005), INK, Parts.RUBBER, 0, floor_rot)
+				m.box(lamp+Vector3.UP*0.003, Vector3(0.018,0.327,0.002), WARM, Parts.LIGHT, 0, floor_rot)
 		m.box(Vector3(x,2.88,z), Vector3(1.6,1.32,0.121), FACE, Parts.PAINT, 0, Basis(Vector3.RIGHT,PI*0.5))
 		m.box(Vector3(x+0.744,2.776,z), Vector3(0.117,0.188,1.32), INK, Parts.PAINT, 0.023)
-		if j%2 == 0:
+		if j%2 == 0 and (j != 0 or mode == 2):
 			m.box(Vector3(x,2.783,z), Vector3(1.417,0.088,0.294), INK)
 			m.box(Vector3(x,2.734,z), Vector3(1.29,0.012,0.121), COOL, Parts.LIGHT, 0)
 		if j == 1 or j == 3:
