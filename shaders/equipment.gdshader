@@ -6,6 +6,8 @@ uniform vec4 trim : source_color = vec4(0.87, 0.32, 0.12, 1.0);
 uniform float pressure = 1.0;
 uniform vec2 reserves = vec2(1.0);
 uniform float detail_scale = 1.0;
+uniform bool reading = false;
+uniform mat4 helmet_to_tester;
 varying vec3 part;
 varying vec3 face;
 
@@ -114,6 +116,26 @@ void fragment() {
 			METALLIC = 0.28;
 			SPECULAR = 0.74;
 			EMISSION += vec3(0.033,0.107,0.128) * bevel * (0.19 + fresnel);
+			if (reading) {
+				// The operator's side of the gauge faces -Z in the tester
+				// frame. Reflect its active area in the curved laminate.
+				vec3 ray = transpose(mat3(MODEL_MATRIX)) * mat3(INV_VIEW_MATRIX) * reflect(-VIEW, NORMAL);
+				vec3 ro = (helmet_to_tester * vec4(part, 1.0)).xyz;
+				vec3 rd = mat3(helmet_to_tester) * ray;
+				float travel = (-0.0525 - ro.z) / max(rd.z, 0.001);
+				vec2 hit = ro.xy + rd.xy * travel + vec2(0.012, 0.0);
+				// Flip both axes for the back face of repair_kit.gd. Blend
+				// to the average glow when the dial falls below a few pixels.
+				vec2 screen = hit / vec2(-0.123, -0.077) + 0.5;
+				float detail = 1.0 - smoothstep(0.10, 0.36, length(fwidth(screen)));
+				vec2 edge_dist = abs(screen - 0.5);
+				float aperture = 1.0 - smoothstep(0.402, 0.49, max(edge_dist.x, edge_dist.y));
+				float facing = smoothstep(0.03, 0.16, rd.z) * step(0.0, travel);
+				vec3 light = mix(vec3(0.057, 0.092, 0.121), instrument(screen, -1.0), detail);
+				float bezel = 1.0 - smoothstep(0.49, 0.58, max(edge_dist.x, edge_dist.y));
+				light = aperture * (light + vec3(0.014, 0.073, 0.087)) + 0.054 * (bezel - aperture);
+				EMISSION += facing * light * (0.15 + 0.32 * fresnel);
+			}
 		}
 	} else {
 		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));

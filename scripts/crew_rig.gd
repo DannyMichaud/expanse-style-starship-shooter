@@ -371,6 +371,11 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var helmet := neck + head.y * 0.174
 	if _close:
 		_helmet.transform = Transform3D(head, helmet + _shift)
+		var lens := _helmet.material_override as ShaderMaterial
+		var reading := _tester != null and _tester.visible
+		lens.set_shader_parameter(&"reading", reading)
+		if reading:
+			lens.set_shader_parameter(&"helmet_to_tester", _tester.transform.affine_inverse() * _helmet.transform)
 	else:
 		_part(helmet, Vector3(0.15, 0.175, 0.16), _plate, head, 0.82)
 		_part(helmet + head.z * 0.076, Vector3(0.157, 0.12, 0.114), SEAL, head, 0.68)
