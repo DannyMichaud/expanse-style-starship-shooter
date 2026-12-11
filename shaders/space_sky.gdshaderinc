@@ -127,6 +127,24 @@ vec3 cloud_point(vec3 n, vec3 ray) {
 	return normalize(n + ray * (sqrt(h * h + 0.00251) - h));
 }
 
+// Optical path in vertical air columns. At the horizon the curvature of
+// Earth limits the path to roughly sqrt(pi * radius / (2 * scale_height)).
+// Use the same source and extinction on both sides of the silhouette.
+const float HORIZON_PATH = 35.0;
+vec3 through_air(vec3 behind, float path, float sun_height, float phase) {
+	vec3 transmittance = exp(-path * vec3(0.046, 0.093, 0.188));
+	float daylight = smoothstep(-0.115, 0.29, sun_height);
+	float sunset = smoothstep(-0.16, -0.015, sun_height) * (1.0 - smoothstep(0.0, 0.19, sun_height));
+	float grazing = smoothstep(1.0, HORIZON_PATH, path);
+	vec3 source = mix(vec3(0.25, 0.47, 0.83), vec3(0.68, 0.88, 1.16), grazing);
+	source *= daylight * (0.21 + 0.77 * max(sun_height, 0.0)) * (0.96 + 0.13 * phase * phase);
+	source += vec3(0.75, 0.205, 0.047) * sunset * (0.085 + 0.24 * grazing);
+	// A thin, much dimmer night layer remains visible past sunset.
+	float night = (1.0 - daylight) * sqrt(grazing);
+	source += vec3(0.0064, 0.021, 0.048) * night;
+	return behind * transmittance + source * (1.0 - transmittance);
+}
+
 vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	vec2 uv = atlas_uv(n);
 	float nl = dot(n, sd);
@@ -160,17 +178,18 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	if (nocturnal > 0.0) {
 		vec3 night = textureLod(night_map, uv, 0.0).rgb;
 		float lights = max(0.0, night.r - night.b * 0.48 - 0.049);
-		color += nocturnal * (vec3(1.0, 0.54, 0.19) * lights * lights * 1.76 + albedo * 0.005);
+		color += nocturnal * (vec3(1.0, 0.54, 0.19) * lights * lights * 1.76 + albedo * 0.013);
 	}
 	float high_day = max(dot(cloud_n, sd) + 0.025, 0.0);
-	vec3 cloud_color = sun * high_day * (0.63 + 0.45 * density + 0.49 * micro) + skylight + vec3(0.001, 0.002, 0.004);
+	// Shape the sun-facing edges and self-shadow the down-sun sides of
+	// cloud banks. Sample in Earth space so relief follows the front.
+	float ahead = textureLod(cloud_map, atlas_uv(normalize(cloud_n + sd * 0.003)), 0.0).r;
+	float slope = clamp(3.4 * (optical - ahead), -0.38, 0.31);
+	vec3 cloud_color = sun * high_day * (0.63 + 0.45 * density + 0.69 * micro + slope)
+			+ skylight + vec3(0.0018, 0.0032, 0.0064);
 	color = mix(color, cloud_color, clouds);
-	// Wavelength-dependent extinction and in-scattering along the slant
-	// column. Limit the grazing path at the curvature of the planet.
-	float path = inversesqrt(nv * nv + 0.007);
-	vec3 transmittance = exp(-path * vec3(0.041, 0.086, 0.171));
-	vec3 air = mix(vec3(0.56, 0.25, 0.138), vec3(0.30, 0.51, 0.89), smoothstep(-0.065, 0.19, nl));
-	return color * transmittance + air * (1.0 - transmittance) * (max(nl, 0.0) * 0.71 + 0.18 * day);
+	float path = inversesqrt(nv * nv + 1.0 / (HORIZON_PATH * HORIZON_PATH));
+	return through_air(color, path, nl, dot(view, sd));
 }
 
 // Earth sphere: centre at distance 1 along earth_dir, radius sin(earth_ang_radius).
@@ -187,25 +206,8 @@ vec3 earth_color(vec3 d) {
 	float R = sin(earth_ang_radius);
 	float b = dot(d, C);
 	float disc = max(b * b - (1.0 - R * R), 0.0);
-	// Impact parameter (closest distance of view ray to centre), normalised to R.
-	float closest = sqrt(max(1.0 - b * b, 0.0)) / R;
-	float t = b - sqrt(disc);
-	vec3 p = d * t;
-	vec3 n = normalize(p - C);
-	vec3 view = -d;
-	vec3 col = earth_surface(n, sd, view);
-	// Atmospheric scattering: thin shell hugging the limb.
-	float inward = max(1.0 - closest, 0.0); // 0 at limb, grows toward disk centre
-	float rim = exp(-inward / 0.0055);
-	float ndl = dot(n, sd);
-	float lit = smoothstep(-0.2, 0.35, ndl);
-	vec3 atmo = mix(vec3(0.12, 0.3, 0.85), vec3(0.45, 0.7, 1.0), rim);
-	col = mix(col, atmo * 1.4 * lit, clamp(rim * 0.85 * lit, 0.0, 1.0));
-	// Night-side airglow so the horizon still reads in darkness.
-	col += vec3(0.016, 0.06, 0.14) * exp(-inward / 0.004) * (1.0 - lit) * 0.6;
-	// Twilight band
-	col += vec3(0.74, 0.25, 0.055) * rim * (1.0 - smoothstep(0.0, 0.18, abs(ndl))) * 0.14;
-	return col;
+	vec3 n = normalize(d * (b - sqrt(disc)) - C);
+	return earth_surface(n, sd, -d);
 }
 
 // Stars and sun along a view ray d that misses the Earth.
@@ -232,13 +234,16 @@ vec3 limb_halo(vec3 col, vec3 d) {
 	if (above <= 0.0) {
 		return col;
 	}
-	vec3 limb_p = normalize(d * b - C); // horizon direction from Earth centre
-	float ndl = dot(limb_p, sd);
-	float lit = smoothstep(-0.3, 0.35, ndl);
-	float halo = exp(-above / 0.0032) * 1.1 + exp(-above / 0.012) * 0.1;
-	vec3 hc = mix(vec3(0.25, 0.5, 1.0), vec3(0.45, 0.7, 1.0), exp(-above / 0.01));
-	hc += vec3(0.8, 0.3, 0.08) * (1.0 - smoothstep(0.0, 0.3, abs(ndl))) * 0.5;
-	return col * (1.0 - clamp(halo * lit, 0.0, 0.9)) + hc * halo * (0.04 + lit * 1.2);
+	// Exponential molecular density above a tangent ray, with an
+	// 8.2 km scale height on a 6371 km sphere. Skip empty outer space.
+	if (above > 0.026) {
+		return col;
+	}
+	vec3 limb_p = normalize(d * b - C);
+	// A shallow upper-atmosphere tail softens the falloff beyond
+	// the optically dense layer, sharing its horizon boundary.
+	float path = HORIZON_PATH * (0.973 * exp(-above * 777.0) + 0.027 * exp(-above * 250.0));
+	return through_air(col, path, dot(limb_p, sd), dot(d, sd));
 }
 
 vec3 sky_color(vec3 d) {
@@ -275,7 +280,7 @@ vec3 earth_map_dir(vec2 uv) {
 	earth_map_frame(c, e1, e2);
 	vec2 q = uv * 2.0 - 1.0;
 	float r = length(q);
-	float theta = min(r * earth_ang_radius * EARTH_MAP_REACH, earth_ang_radius * 0.999);
+	float theta = min(r * earth_ang_radius * EARTH_MAP_REACH, earth_ang_radius * 0.999998);
 	vec2 dir = r > 1e-7 ? q / r : vec2(1.0, 0.0);
 	return normalize(c * cos(theta) + (e1 * dir.x + e2 * dir.y) * sin(theta));
 }

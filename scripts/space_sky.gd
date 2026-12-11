@@ -58,15 +58,18 @@ static func apply_lighting(env: Environment) -> void:
 	# The blue Earth fills a large solid angle. Retain a diffuse contribution
 	# outside its direct reflection, especially on leeward armor.
 	env.ambient_light_color = Color("95add2")
-	env.ambient_light_sky_contribution = 0.78
-	env.ambient_light_energy = 0.50
+	env.ambient_light_sky_contribution = 0.51
+	env.ambient_light_energy = 1.08
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
-	env.tonemap_exposure = 1.11
+	# Leave headroom for grazing metal highlights before the glow pass.
+	env.tonemap_agx_white = 23.0
+	env.tonemap_agx_contrast = 1.20
+	env.tonemap_exposure = 1.08
 	env.glow_enabled = true
-	env.glow_intensity = 0.68
+	env.glow_intensity = 0.525
 	env.glow_bloom = 0.008
-	env.glow_hdr_threshold = 1.17
+	env.glow_hdr_threshold = 1.45
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
 		env.ssao_enabled = true
