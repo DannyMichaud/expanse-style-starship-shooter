@@ -79,7 +79,7 @@ var _next_trail_id := 0
 var _vents: Array = []             # [CPUParticles3D, time_left, ice_cd]
 var _vent_mesh: QuadMesh
 var _vent_gradient: Gradient
-var _scar_mesh: QuadMesh
+var _scar_mesh: ArrayMesh
 var _scars: Dictionary = {}        # Ship -> {"mm": MultiMesh, "mmi": MultiMeshInstance3D, "next": int}
 var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
 var _scar_prune_t := 0.0
@@ -139,13 +139,7 @@ func _ready() -> void:
 	_vent_gradient = Gradient.new()
 	_vent_gradient.set_color(0, Color(0.86, 0.94, 1.0, 0.62))
 	_vent_gradient.set_color(1, Color(0.72, 0.84, 0.96, 0.0))
-	_scar_mesh = QuadMesh.new()
-	_scar_mesh.size = Vector2.ONE
-	_scar_mesh.subdivide_width = 10
-	_scar_mesh.subdivide_depth = 10
-	var sm := ShaderMaterial.new()
-	sm.shader = SCAR_SHADER
-	_scar_mesh.material = sm
+	_scar_mesh = _scar_disc()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256
 	var n_glitter := MAX_GLITTER if large_battle else 128
@@ -592,9 +586,46 @@ func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3
 	_vents.append([p, duration, _vfx_rng.randf_range(0.04, 0.14)])
 
 
+## Spend the existing 242 triangles on six radial rings. The inner three
+## trace the floor, sheared face and crest, so each petal can fold separately.
+static func _scar_disc() -> ArrayMesh:
+	const SEGMENTS := 22
+	var points := PackedVector3Array([Vector3.ZERO])
+	var normals := PackedVector3Array([Vector3.BACK])
+	var tex := PackedVector2Array([Vector2.ZERO])
+	var indices := PackedInt32Array()
+	for radius: float in [0.195, 0.274, 0.344, 0.45, 0.62, 1.0]:
+		var start := points.size()
+		for i in SEGMENTS:
+			var p := Vector2.from_angle(i * TAU / SEGMENTS) * radius
+			points.append(Vector3(p.x, p.y, 0) * 0.5)
+			normals.append(Vector3.BACK)
+			tex.append(p)
+			var a := start + i
+			var b := start + (i + 1) % SEGMENTS
+			if start == 1:
+				indices.append_array(PackedInt32Array([0, b, a]))
+			else:
+				indices.append_array(PackedInt32Array([a - SEGMENTS, b, a, a - SEGMENTS, b - SEGMENTS, b]))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = tex
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var material := ShaderMaterial.new()
+	material.shader = SCAR_SHADER
+	material.set_shader_parameter(&"damage_noise", preload("res://scripts/hull_finish.gd").noise_map())
+	mesh.surface_set_material(0, material)
+	mesh.custom_aabb = AABB(Vector3(-0.5, -0.5, 0.0), Vector3(1.0, 1.0, 0.18))
+	return mesh
+
+
 ## Persistent scorch / breach mark on a hull at a ship-local surface point.
-## `hole` 0..1 blends from a surface scorch to a punched-through breach.
-func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float, face := AABB()) -> void:
+## Absolute hole size ranges from 0 (scorch) to 1. Exits use negative values.
+func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float, face := AABB(), travel := Vector3.ZERO) -> void:
 	if not is_instance_valid(ship) or local_n.length_squared() < 1e-6:
 		return
 	var fit := Ship.fit_to_face(local_p, local_n, face, size)
@@ -615,7 +646,13 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	var n := local_n.normalized()
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
 	var x := ref.cross(n).normalized()
-	var b := Basis(x, n.cross(x), n).rotated(n, _vfx_rng.randf() * TAU) * Basis.from_scale(Vector3.ONE * size)
+	# Align the long axis with projected travel. Narrow the cross axis
+	# rather than expanding beyond the space reserved by fit_to_face.
+	var angle := _vfx_rng.randf() * TAU
+	var tangent := travel.normalized().slide(n)
+	x = tangent.normalized() if tangent.length_squared() > 0.001 else x.rotated(n, angle)
+	var width := 1.0 - 0.47 * tangent.length_squared()
+	var b := Basis(x, n.cross(x) * width, n) * Basis.from_scale(Vector3.ONE * size)
 	var mm: MultiMesh = entry.mm
 	var idx: int = entry.next % mm.instance_count   # ring buffer: oldest scars are reused
 	entry.next += 1
@@ -642,22 +679,27 @@ func _mesh_hit(ship: Ship, from: Vector3, to: Vector3) -> Array:
 
 
 ## Return the resolved mark so sparks and venting originate on the same facet.
-func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector3, box: AABB, size: float, hole: float) -> Array:
+func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector3, box: AABB, size: float, hole: float, exit_side := false) -> Array:
 	if not is_instance_valid(ship) or not ship.structure.has_section(ship.structure.section_at(local_p)):
 		return []
 	var reach := maxf(4.0, ship.length * 0.03)
 	var mh := _mesh_hit(ship, local_p - local_dir * reach, local_p + local_dir * reach)
+	# The exit probe runs backwards. Preserve actual travel and use the
+	# sign of the hole field to distinguish peeled exits from entries.
+	var travel := -local_dir if exit_side else local_dir
+	if exit_side:
+		hole = -hole
 	if mh.is_empty():
-		hull_scar(ship, local_p, box_n, size, hole, box)
+		hull_scar(ship, local_p, box_n, size, hole, box, travel)
 		return [local_p, box_n]
-	hull_scar(ship, mh[0], mh[1], size, hole)
+	hull_scar(ship, mh[0], mh[1], size, hole, AABB(), travel)
 	return mh
 
 
 func _exit_scar(ship: Ship, hit: Dictionary, size: float, hole: float) -> Array:
 	if not hit.through:
 		return []
-	var mark := impact_scar(ship, hit.exit_point, -hit.dir, hit.exit_normal, AABB(), size, hole)
+	var mark := impact_scar(ship, hit.exit_point, -hit.dir, hit.exit_normal, AABB(), size, hole, true)
 	if hit.exit_leak and not mark.is_empty():
 		vent(ship, mark[0], mark[1], 18.0 if hole >= 1.0 else 5.0)
 	return mark
