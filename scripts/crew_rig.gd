@@ -19,6 +19,7 @@ const STRIPE := {"captain": Color(1.0, 0.72, 0.18), "engineer": Color(1.0, 0.29,
 const FINISH := preload("res://scripts/hull_finish.gd")
 const Garment := preload("res://scripts/suit_garment.gd")
 const Glove := preload("res://scripts/suit_glove.gd")
+const Work := preload("res://scripts/suit_work.gd")
 const Tester := preload("res://scripts/repair_kit.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
 static var _shape: SphereMesh
@@ -28,6 +29,11 @@ var _palette := PackedVector4Array()
 var _gloves: Array[MeshInstance3D] = []
 var _helmet: MeshInstance3D
 var _controls: MeshInstance3D
+var _duty: Work
+var _job := ""
+var work_contact := ""
+var assisting := false
+var linked_oxygen := 1.0
 var _tester: MeshInstance3D
 var _pump: MeshInstance3D
 var _held_tool := Transform3D.IDENTITY
@@ -115,6 +121,8 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 			glove.visible = enabled
 	if _tester != null:
 		_tester.hide()
+	if _duty != null:
+		_duty.hide()
 	if enabled and _close_shape == null:
 		_close_shape = SphereMesh.new()
 		_close_shape.radius = 1.0
@@ -197,7 +205,7 @@ func _link(a: Vector3, b: Vector3, r: float, color: Color, curve := 0.67) -> voi
 ## Each digit follows its own knuckle arc. With a full grasp, the middle
 ## phalanx lies along the far side of the 32 mm grip. Extra effort closes
 ## just the distal pad, keeping the loaded joints clear of the handle.
-func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: float, seated: bool) -> void:
+func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: float, seated: bool, point := 0.0) -> void:
 	_gloves[0 if side < 0.0 else 1].transform = Transform3D(hand, wrist + _shift)
 	var angles := Glove.REST if seated else Glove.ANGLES
 	if seated:
@@ -207,6 +215,9 @@ func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: fl
 		var joint := wrist + hand * Glove.knuckle(side, finger)
 		var curl := lerpf(grip + (finger - 1.5) * 0.078, 1.0, hold)
 		var spread := side * (1.5 - finger) * 0.064 * (1.0 - curl)
+		if finger == 0:
+			curl *= 1.0 - point
+			spread *= 1.0 - point
 		var axis := hand * Basis(Vector3.BACK, spread)
 		var width := 0.012 - 0.001 * maxf(finger - 1, 0.0)
 		for segment in 3:
@@ -217,7 +228,7 @@ func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: fl
 				angle -= 0.041 * (finger - 1) ** 2 * curl
 			if segment == 2:
 				length -= 0.003 * absf(finger - 1)
-				angle += maxf(0.0, grip - 1.0) * 1.2
+				angle += maxf(0.0, grip - 1.0) * 1.2 * (1.0 - point if finger == 0 else 1.0)
 			var bone := axis * Basis(Vector3.RIGHT, -angle)
 			var center := joint - bone.y * (length * 0.5)
 			_part(center, Vector3(width, length * 0.5 + 0.005, 0.012),
@@ -288,12 +299,18 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var planted := not buckled and task not in ["down", "kia"] and (walk or not moving)
 	var active := walk and travel > dt * 0.04
 	_gait = move_toward(_gait, 1.0 if active else 0.0, dt * (8.0 if active else 4.6)) if planted and not first else 0.0
-	var work := 1.0 if task in ["repair", "seal", "brace_joint", "patch_suit", "triage"] else 0.0
+	# Release the previous fitting before reaching for a different one.
+	var job := task if task in ["repair", "seal", "brace_joint", "patch_suit", "triage"] else ""
+	if job == "patch_suit" and assisting:
+		job = "transfer"
+	if _work <= 0.0 or first or not planted:
+		_job = job
+	var work := 1.0 if _job == job and job != "" else 0.0
 	_work = move_toward(_work, work, dt * 1.85) if planted and not first else work
 	if _work == 0.0:
 		_testing_time = 0.0
 	elif _work >= 1.0 and g <= CrewMember.PIN_G:
-		_testing_time += dt
+		_testing_time += dt * (1.0 if _job == "repair" else 1.0 - 0.19 * _effort)
 	var strain := smoothstep(0.55, 3.0, g) if planted else 0.0
 	_effort = lerpf(_effort, strain, 1.0 - exp(-7.0 * dt)) if planted and not first else strain
 	pose(t, task, buckled, walk)
@@ -342,7 +359,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var gait := _gait * load_factor
 	var strain := _effort * load_factor
 	var work := smoothstep(0.0, 1.0, _work) * load_factor
-	var handling := _close and grounded
+	var handling := _close and grounded and _job in ["", "repair"]
+	var working := _close and grounded and _job != "" and _job != "repair" and _work > 0.0
+	var engagement := smoothstep(0.04,0.94,_work) if working else 0.0
 	var dropping := loose and _tester != null and _tester.visible and _work > 0.37
 	var hold := smoothstep(0.0, 0.37, _work) * load_factor if handling or dropping else 0.0
 	var lift_tool := smoothstep(0.37, 1.0, _work) * load_factor if handling or dropping else 0.0
@@ -363,6 +382,17 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var shift := sin(_phase - 0.13) * gait
 	var compression := 0.5 + 0.5 * cos(2.0 * _phase - 0.53)
 	_shift = Vector3(-0.043 * shift, -0.042 * strain - 0.028 * work - 0.035 * compression * gait, 0.0)
+	work_contact = ""
+	if working:
+		if _duty == null:
+			_duty = Work.new(_controls.material_override)
+			add_child(_duty)
+		_duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen)
+		lean += engagement * _duty.attitude.x
+		if _work >= 1.0:
+			work_contact = _duty.contact
+	elif _duty != null:
+		_duty.hide()
 	var tool := Transform3D.IDENTITY
 	if handling:
 		tool = _tool_pose(lift_tool, pull, breath)
@@ -380,6 +410,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var stride_swing := -cos(_phase - 0.18)
 	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), 0.116 * stride_swing, gait)
 	yaw += 0.109 * pull
+	if working:
+		roll += engagement * _duty.attitude.z
+		yaw += engagement * _duty.attitude.y
 	var torso := Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, yaw)
 	var chest := torso * Vector3(0, 0.36 + breath, 0)
 	_part(Vector3.ZERO, Vector3(0.177, 0.147, 0.124), _cloth)
@@ -424,6 +457,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var pitch := 0.49 if limp else lerpf(-0.11, 0.09 + 0.064 * sin(time * 1.9), 1.0 if buckled else work)
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull, hold)
+	if working:
+		gaze = lerpf(gaze, _duty.look.x - yaw * 0.63, engagement)
+		pitch = lerpf(pitch, _duty.look.y, engagement)
 	var head := Basis(Vector3.BACK, -roll * 0.81) * torso * Basis(Vector3.UP, 0.0 if limp else gaze) * Basis(Vector3.RIGHT, pitch)
 	var helmet := neck + head.y * 0.174
 	if _close:
@@ -514,7 +550,12 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		# Interpolate the endpoint during approach, keeping limb lengths fixed.
 		var grasp := Basis.IDENTITY
 		var seated := _close and buckled and not limp
-		if seated or hold > 0.0:
+		var touch := hold
+		if working:
+			touch = engagement
+			if _job == "patch_suit":
+				touch = smoothstep(0.09,0.64,_work) if side < 0.0 else smoothstep(0.44,1.0,_work)
+		if seated or touch > 0.0:
 			# The control bars on the couch run vertically. Their diameter
 			# puts the wrist 9 mm farther outboard than the pump handle.
 			grasp = Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.UP, -side * PI * 0.5)
@@ -525,17 +566,33 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * Tester.STROKE * pull,0,0)
 				target = wrist.lerp(handle - grasp * Glove.GRIP, hold)
 				outward = 0.65 - 0.24 * lift_tool
+			elif working:
+				var goal := _duty.left if side < 0.0 else _duty.right
+				grasp = goal.basis
+				target = wrist.lerp(goal.origin,touch)
+				outward = 0.57 if _job != "patch_suit" else 0.88
 			var reach := (target - shoulder).limit_length(0.563)
 			wrist = shoulder + reach
 			var direction := reach.normalized()
 			var pole := Vector3(side * outward, -1.0, 0.0).slide(direction).normalized()
-			if hold > 0.0 and hold < 1.0:
+			if working:
+				# Choose one side of the handle throughout the throw. Projecting
+				# a rotating grip alone would flip the elbow near full extension.
+				var guide := Vector3(1.56*side,-0.85,-0.3)
+				if _job == "triage" and side > 0.0:
+					guide = Vector3(1.0,0.15,-0.15)
+				elif _job == "patch_suit":
+					guide = Vector3(-1.0,-0.76,0.91) if side < 0.0 else Vector3(1.0,-0.76,-0.7)
+				pole = guide.slide(direction).normalized()
+			if touch > 0.0 and touch < 1.0:
 				var free := (elbow - shoulder).slide(direction).normalized()
-				pole = free.lerp(pole, hold).normalized()
+				pole = free.lerp(pole, touch).normalized()
 			var span := (reach.length_squared() + 0.302 * 0.302 - 0.262 * 0.262) / (2.0 * reach.length())
 			elbow = shoulder + direction * span + pole * sqrt(maxf(0.0, 0.302 * 0.302 - span * span))
 			upper = Basis(Quaternion(-upper.y, (elbow - shoulder).normalized())) * upper
 			fore = Basis(Quaternion(-fore.y, (wrist - elbow).normalized())) * fore
+		if working and _job == "patch_suit" and side < 0.0:
+			_duty.sleeve(wrist,fore)
 		var first := 0 if side < 0.0 else 5
 		if _close:
 			Garment.joint(_palette,first,upper,shoulder+_shift)
@@ -556,11 +613,16 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
 		if seated:
 			hand = grasp
-		elif hold > 0.0:
-			hand = hand.slerp(grasp, hold)
-			grip = lerpf(grip, 1.02 + 0.065 * pull, hold)
+		elif touch > 0.0:
+			hand = hand.slerp(grasp, touch)
+			grip = lerpf(grip, 1.02 + 0.065 * pull, touch)
 		if _close:
-			_pose_glove(wrist, hand, side, grip, hold, seated)
+			var point := touch if _job == "triage" and side > 0.0 else 0.0
+			if _job == "patch_suit" and side < 0.0:
+				grip = lerpf(grip,0.47+0.09*swing,touch)
+				hand = Basis(Quaternion(-hand.y,-fore.y).slerp(Quaternion.IDENTITY,1.0-touch))*hand
+				touch = 0.0
+			_pose_glove(wrist, hand, side, grip, touch, seated, point)
 		else:
 			_part(wrist - hand.y * 0.053, Vector3(0.054, 0.069, 0.036), _cloth, hand)
 			var thumb := Vector3(side * 0.043, -0.062 + 0.012 * hold, 0.027 + 0.014 * hold)

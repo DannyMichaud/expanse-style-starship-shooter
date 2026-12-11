@@ -27,6 +27,7 @@ var _aboard := true
 var _last_pressure := 1.0
 var _last_step := -1
 var _last_stroke := NAN
+var _last_contact := ""
 var _span := 2.65
 var _zoom_goal := 0.0
 var _angle := 0.28
@@ -143,6 +144,7 @@ func _close() -> void:
 	_listener = null
 	_last_step = -1
 	_last_stroke = NAN
+	_last_contact = ""
 	_suits.clear()
 	_build = null
 	_focus = null
@@ -327,6 +329,11 @@ func _process(dt: float) -> void:
 			# position without blending from a different deck.
 			rig._last_pos = Vector3.INF
 			continue
+		if close and c == _focus and c.task in ["triage", "patch_suit"]:
+			var patient: Variant = _subject.crew_sys._job_target.get(c)
+			# Emergency self-sealing in vacuum pre-empts the assigned job.
+			rig.assisting = patient is CrewMember and patient != c and not (c.in_vacuum and c.suit_integrity < 0.99)
+			rig.linked_oxygen = patient.oxygen if patient is CrewMember else c.oxygen
 		if crossing and c == _focus:
 			rig.transform = body.deck_pose()
 			rig.pose(body.age, "adrift" if c.capable() else "down", false)
@@ -348,6 +355,10 @@ func _process(dt: float) -> void:
 		elif _last_stroke > 0.025 and stroke <= 0.025 and person._work >= 1.0:
 			_battle.sfx.play("tester_seat")
 	_last_stroke = stroke
+	var contact := person.work_contact if close and body == null else ""
+	if _listener == _focus and contact != "" and contact != _last_contact:
+		_battle.sfx.play(contact)
+	_last_contact = contact
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)

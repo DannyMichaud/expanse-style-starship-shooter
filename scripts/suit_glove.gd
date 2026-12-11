@@ -8,6 +8,8 @@ const GRIP := Vector3(0, -0.088, 0.049)
 const GANTRY := Vector3(0, -0.088, 0.058) # 50 mm couch control
 const LENGTHS := Vector3(0.038, 0.028, 0.022)
 const ANGLES := Vector3(1.015, 1.59, 2.38)
+# Tip of a straight right index finger, including the padded end cap.
+const PROBE := Vector3(0.0375, -0.1932, -0.001)
 const REST := Vector3(0.746, 1.54, 2.07)
 # Wrist to knuckles. Distances, half-widths, half-depths and slope of the
 # normal in the direction of the wrist. Flatten the palm under the handle.
