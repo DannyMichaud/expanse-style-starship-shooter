@@ -25,7 +25,7 @@ func _process(_delta: float) -> bool:
 	# Fail closed if a runtime error aborts either of the checks below.
 	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
-			and _check_crew(current_scene) and not _failed:
+			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
 		quit(0)
 	else:
@@ -158,6 +158,64 @@ func _fresh_ship(battle: Node, id: String):
 	s.setup(load("res://scripts/ship_defs.gd").get_def(id), "Test " + id, battle)
 	battle.add_child(s)
 	return s
+
+
+func _check_venting(battle: Node) -> bool:
+	var ship = _fresh_ship(battle, "corvette")
+	var fx = battle.effects
+	fx.clear_all()
+	var opening := Vector3(-5.7, 0.0, -11.7)
+	var section: int = ship.structure.section_at(opening)
+	var cs = ship.crew_sys
+	var dt := 1.0 / 60.0
+	var camera: Vector3 = ship.global_position
+	var deck = load("res://scripts/crew_deck.gd").new(Color.ORANGE)
+	var member = ship.crew[0]
+	member.section_idx = section
+	deck.atmosphere(cs, member, null, 0.0, Transform3D.IDENTITY)
+	var air: Mesh = deck._equipment.mesh
+	member.section_idx = ship.structure.layout.module_section.reactor
+	deck.atmosphere(cs, member, null, dt, Transform3D.IDENTITY)
+	_check(deck._equipment.mesh != air, "Engineering did not get machinery")
+	member.section_idx = section
+	deck.atmosphere(cs, member, null, dt * 2.0, Transform3D.IDENTITY)
+	_check(deck._equipment.mesh == air, "Flight deck retained machinery")
+	deck.free()
+
+	cs.section_breaches[section] = 1
+	cs.section_pressure[section] = 0.36
+	for i in fx.MAX_VENTS + 1:
+		fx.vent(ship, opening, Vector3.LEFT)
+	_check(fx._vents.size() == fx.MAX_VENTS, "Vent limit exceeded")
+	fx._step_vents(dt, camera, false)
+	var pool: MultiMesh = fx._vapor.mm
+	_check(pool.visible_instance_count == 0, "Hidden vent emitted vapor")
+	for i in 120:
+		fx._step_vents(dt, camera, true)
+	_check(pool.visible_instance_count == pool.instance_count, "Vapor pool never saturated")
+	cs.section_breaches[section] = 0
+	fx._step_vents(dt, camera, true)
+	_check(fx._vents.is_empty() and pool.visible_instance_count > 0, "Sealing erased the released cloud")
+	for i in 60:
+		fx._step_vents(dt, camera, true)
+	_check(pool.visible_instance_count == 0, "Spent vapor still drawing")
+
+	cs.section_breaches[section] = 1
+	fx.vent(ship, opening, Vector3.LEFT)
+	fx._step_vents(dt, camera, true)
+	var vent = fx._vents.front()
+	var joint = ship.structure.joints[0]
+	ship.structure.damage(joint, joint.hp, [])
+	ship.structure.flush()
+	_check(vent.source == fx.fragments.back().body, "Vent did not follow its separated section")
+	fx._step_vents(dt, camera, true)
+	_check(vent.pressure > 0.30 and vent.pressure < 0.36, "Separation reset the vent pressure")
+	for i in 300:
+		fx._step_vents(dt, camera, true)
+	_check(not fx._vents.has(vent), "Detached cabin supplied gas indefinitely")
+	fx.clear_all()
+	_check(fx._vents.is_empty() and pool.visible_instance_count == 0, "Vapor survived battle reset")
+	return not _failed
 
 
 func _check_failures(battle: Node) -> bool:
