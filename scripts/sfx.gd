@@ -1,9 +1,8 @@
 class_name Sfx
 extends Node
-## Procedural combat audio. Every sound is synthesized once into an
-## AudioStreamWAV (16-bit, 22.05 kHz) and cached statically, so entering a
-## battle a second time costs nothing. The palette aims for how The Expanse
-## sounds from inside a hull: deep, mechanical, muffled.
+## Most cues are synthesized once and cached as 16-bit, 22.05 kHz
+## AudioStreamWAVs. Recorded breaths have a separate dry voice so they
+## remain close to the listener even when a hull is venting.
 ##
 ## One-shots use a small round-robin player pool; the PDC buzz, the torpedo
 ## klaxon and the drive rumble are seamless loops on dedicated players whose
@@ -11,6 +10,8 @@ extends Node
 
 const RATE := 22050
 const POOL_SIZE := 20
+const INTAKES := [preload("res://assets/suit/intake_a.wav"), preload("res://assets/suit/intake_b.wav")]
+const RETURNS := [preload("res://assets/suit/return_a.wav"), preload("res://assets/suit/return_b.wav")]
 const MIX_BUS := &"SfxMix"
 const HULL_BUS := &"SfxHull"
 const SPACE_BUS := &"SfxSpace"
@@ -34,21 +35,21 @@ const RATE_LIMIT := {
 	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
-const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "regulator_loop", "cabin_loop"]
+const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop"]
 const LOOP_DB := {
-	"cabin_loop": -21.0, "regulator_loop": -19.5,
+	"cabin_loop": -21.0,
 	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -9.5,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
 const LOOP_FADE := {
-	"cabin_loop": 6.0, "regulator_loop": 3.8,
+	"cabin_loop": 6.0,
 	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0,
 	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := [
-	"frame_shock", "regulator_loop", "boot", "boot_r", "cabin_loop", "joint_tear",
+	"frame_shock", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
@@ -71,6 +72,14 @@ var _pressure := 1.0
 var _pilot_stress := 0.0
 var _suit_stress := 0.0
 var _room: AudioEffectReverb
+var _bay := 0.4
+var _room_size := 0.0
+var _breath: AudioStreamPlayer
+var _breathing := false
+var _effort := 0.0
+var _breath_gain := 0.0
+var _breath_gap := 0.0
+var _intake := true
 var _pool: Array[AudioStreamPlayer] = []
 var _channels: Array[StringName] = []
 var _panners: Array[AudioEffectPanner] = []
@@ -92,6 +101,10 @@ func _ready() -> void:
 		return
 	_ensure_ui_streams()
 	_setup_buses()
+	_breath = AudioStreamPlayer.new()
+	_breath.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	_breath.bus = MIX_BUS
+	add_child(_breath)
 	for i in POOL_SIZE:
 		var p := AudioStreamPlayer.new()
 		p.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -102,7 +115,7 @@ func _ready() -> void:
 		lp.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		if _streams.has(n):
 			lp.stream = _streams[n]
-		lp.bus = MIX_BUS if n in ["heartbeat_loop", "regulator_loop"] else HULL_BUS
+		lp.bus = MIX_BUS if n == "heartbeat_loop" else HULL_BUS
 		lp.volume_db = -80.0
 		add_child(lp)
 		_loops[n] = lp
@@ -118,6 +131,8 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PAUSED or what == NOTIFICATION_UNPAUSED:
 		var paused := what == NOTIFICATION_PAUSED
+		if _breath != null:
+			_breath.stream_paused = paused
 		for p in _pool:
 			p.stream_paused = paused
 		for n in _loops:
@@ -126,6 +141,7 @@ func _notification(what: int) -> void:
 
 func _process(dt: float) -> void:
 	_perspective(dt)
+	_breathe(dt)
 	for n in _loops:
 		var p: AudioStreamPlayer = _loops[n]
 		var g: float = _loop_gain[n]
@@ -222,6 +238,12 @@ func _pulse() -> void:
 
 
 func stop_all() -> void:
+	if _breath != null:
+		_breath.stop()
+	_breathing = false
+	_breath_gain = 0.0
+	_breath_gap = 0.0
+	_intake = true
 	for p in _pool:
 		p.stop()
 	for n in _loops:
@@ -286,8 +308,8 @@ func set_crew_listener(active: bool, adrift := false, pressure := 1.0, effort :=
 	_inside = active
 	_detached = active and adrift
 	_pressure = clampf(pressure, 0.0, 1.0) if active else 1.0
-	_loop_target["regulator_loop"] = (0.51 + 0.49 * effort) if active and breathing else 0.0
-	_loop_pitch["regulator_loop"] = 0.88 + 0.51 * effort
+	_breathing = active and breathing
+	_effort = clampf(maxf(effort, stress * 0.74), 0.0, 1.0)
 	# Air handling coasts down as this compartment loses pressure or power.
 	var fan := clampf(power, 0.0, 1.0)
 	_loop_target["cabin_loop"] = fan * sqrt(_pressure) if active and not adrift else 0.0
@@ -296,13 +318,47 @@ func set_crew_listener(active: bool, adrift := false, pressure := 1.0, effort :=
 	_pulse()
 
 
+## Sample a take for each stroke. Shorten the rest first under exertion,
+## with only a small change to pitch, fixed for the duration of the stroke.
+func _breathe(dt: float) -> void:
+	if not _breathing and _breath_gain == 0.0:
+		return
+	_breath_gain = move_toward(_breath_gain, 1.0 if _breathing else 0.0, dt * 7.0)
+	if _breath_gain <= 0.0:
+		_breath.stop()
+		_breath_gap = 0.0
+		_intake = true
+		return
+	_breath.volume_db = linear_to_db(_breath_gain) + lerpf(-20.0, -11.0, _effort)
+	if _breath.playing or not _breathing:
+		return
+	_breath_gap -= dt * lerpf(1.0, 6.0, _effort)
+	if _breath_gap > 0.0:
+		return
+	var take := _variation.randi_range(0, 1)
+	_breath.stream = INTAKES[take] if _intake else RETURNS[take]
+	_breath.pitch_scale = lerpf(0.94, 1.13, _effort) * _variation.randf_range(0.96, 1.04)
+	_breath.play()
+	_breath_gap = _variation.randf_range(0.14, 0.42) if _intake else _variation.randf_range(0.56, 1.20)
+	_intake = not _intake
+
+
+## Compartments can contain many decks. Limit the diffuse return to
+## the nearer transverse wall or a single bay, with a tighter lift shaft.
+func set_compartment(bounds: AABB, pos: Vector3, climbing: bool) -> void:
+	var edge := (pos - bounds.position).min(bounds.end - pos)
+	var clearance := minf(edge.x, edge.y)
+	_bay = 0.0 if climbing else smoothstep(0.55, 6.0, clearance)
+
+
 func _perspective(dt: float) -> void:
 	# Slew gains and bandwidth. Cutting a playing low-frequency voice at
 	# once would click, especially during decompression.
 	var hull_gain := 0.0 if _detached else (0.76 if _inside else 1.0)
 	var space_gain := 0.032 if _inside else 1.0
 	var cutoff := 19000.0 if not _inside else lerpf(410.0, 2650.0, _pressure)
-	if _hull_gain == hull_gain and _space_gain == space_gain and _cutoff == cutoff:
+	var room_size := _bay if _inside and not _detached else 0.0
+	if _hull_gain == hull_gain and _space_gain == space_gain and _cutoff == cutoff and _room_size == room_size:
 		return
 	_hull_gain = move_toward(_hull_gain, hull_gain, dt * 9.0)
 	_space_gain = move_toward(_space_gain, space_gain, dt * 6.0)
@@ -312,7 +368,12 @@ func _perspective(dt: float) -> void:
 	_filter.cutoff_hz = _cutoff
 	# Only pressurised spaces return sound off the bulkheads. The sealed
 	# regulator, pulse and UI feed the final mix directly and stay dry.
-	_room.wet = 0.23 * _pressure if _inside and not _detached else 0.0
+	_room_size = move_toward(_room_size, room_size, dt * 3.2)
+	_room.room_size = lerpf(0.085, 0.36, _room_size)
+	_room.predelay_msec = lerpf(3.5, 16.0, _room_size)
+	_room.damping = lerpf(0.78, 0.52, _room_size)
+	_room.spread = lerpf(0.47, 0.93, _room_size)
+	_room.wet = (0.18 + 0.11 * _room_size) * _pressure if _inside and not _detached else 0.0
 
 
 static func _bus(name: StringName, send: StringName) -> int:
@@ -340,10 +401,6 @@ func _setup_buses() -> void:
 	_filter = AudioServer.get_bus_effect(_hull_bus, 0)
 	if AudioServer.get_bus_effect_count(_hull_bus) < 2:
 		_room = AudioEffectReverb.new()
-		_room.room_size = 0.19
-		_room.predelay_msec = 6.4
-		_room.damping = 0.72
-		_room.spread = 0.81
 		_room.dry = 1.0
 		AudioServer.add_bus_effect(_hull_bus, _room)
 	else:
@@ -384,7 +441,6 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
 		"boot", "boot_r": st = _to_stream(_gen_boot(kind == "boot_r"))
 		"frame_shock": st = _to_stream(_gen_shock())
-		"regulator_loop": st = _to_stream(_gen_regulator(), true)
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
 		"railgun": st = _to_stream(_gen_railgun())
@@ -1047,55 +1103,6 @@ static func _gen_pdc_hull_hit() -> PackedFloat32Array:
 		v += (sin(TAU * 680.0 * t) * 0.25 + sin(TAU * 1340.0 * t) * 0.14) * exp(-t * 65.0)
 		b[i] = v
 	return b
-
-## Two unequal breaths through a demand valve. Separate noise bands give
-## inspiration a sharper edge, with a damped valve click on each opening.
-static func _gen_regulator() -> PackedFloat32Array:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 44397
-	var b := _buf(6.65)
-	var lo := 0.0
-	var mid := 0.0
-	var hi := 0.0
-	var a := _lp_coef(195.0)
-	var c := _lp_coef(1180.0)
-	var d := _lp_coef(2960.0)
-	var throat := 0.0
-	var throat_prev := 0.0
-	var cavity := 0.0
-	var cavity_prev := 0.0
-	for i in b.size():
-		var t := float(i) / RATE
-		var second := t >= 3.21
-		var u := (t - 3.21) / 1.08 if second else t
-		var band := rng.randf_range(-1.0, 1.0)
-		lo += a * (band - lo)
-		mid += c * (band - mid)
-		hi += d * (band - hi)
-		var inhale := smoothstep(0.04, 0.34, u) * (1.0 - smoothstep(0.49, 1.23, u))
-		var exhale := smoothstep(1.35, 1.64, u) * (1.0 - smoothstep(1.77, 2.98, u))
-		# Two broad moving resonances. The higher one opens and closes
-		# with the jaw. The lower one is the volume inside the facepiece.
-		var flutter := 0.54 * sin(u * 16.1) + 0.33 * sin(u * 27.3) + 0.13 * sin(u * 8.5)
-		var a1 := 1.86 * cos(TAU / RATE * (670.0 + inhale * 391.0 - exhale * 214.0 + flutter * 38.0))
-		var next := (mid - lo) * 0.035 + a1 * throat - 0.8649 * throat_prev
-		throat_prev = throat
-		throat = next
-		next = (mid - lo) * 0.0067 + 1.935 * cavity - 0.9409 * cavity_prev
-		cavity_prev = cavity
-		cavity = next
-		var sound := (0.31 * (hi - mid) + throat * 0.85 + cavity * 0.68) * inhale
-		sound += (0.086 * (mid - lo) + throat + cavity * 1.21) * exhale * (0.67 if second else 0.84)
-		# Throat vibration begins part way into the release of air.
-		var voice := (117.0 if second else 108.0) * u - 2.7 * u * u + 0.058 * flutter
-		sound += exhale * exhale * (sin(TAU * voice) + 0.42 * sin(TAU * 2.0 * voice)) * 0.013
-		sound *= 1.0 + 0.18 * flutter
-		if u > 0.036 and u < 0.145:
-			var tick := u - 0.036
-			sound += (sin(tick * 4361.0) + 0.46 * band) * 0.14 * exp(-tick * 93.0)
-		b[i] = sound
-	return b
-
 
 ## Damped modes of a stressed frame, followed by loose fittings landing
 ## against the webbing. Use local noise so prewarming cannot alter battle RNG.

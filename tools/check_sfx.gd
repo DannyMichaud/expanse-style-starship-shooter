@@ -24,7 +24,7 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "regulator_loop", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop"]:
+		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			var bytes := stream.data
 			var peak := 0
@@ -34,16 +34,38 @@ func _process(_dt: float) -> bool:
 			if kind.ends_with("_loop"):
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+		for takes: Array in [mix.INTAKES, mix.RETURNS]:
+			_check(takes[0].data != takes[1].data, "Repeated identical breaths")
+			for take: AudioStreamWAV in takes:
+				_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect breath format")
+				var bytes := take.data
+				var peak := 0
+				for i in range(0, bytes.size(), 2):
+					peak = maxi(peak, absi(bytes.decode_s16(i)))
+				_check(peak >= 25000 and peak < 28000, "Breath is silent or clipped")
+				_check(absi(bytes.decode_s16(0)) < 8 and absi(bytes.decode_s16(bytes.size()-2)) < 8, "Breath has a hard edge")
 		_check(mix.stream("boot").data != mix.stream("boot_r").data, "Repeated identical footfalls")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
 			# Test perspective automation without needing a sound device.
-			mix._loops["regulator_loop"] = AudioStreamPlayer.new()
-			mix.add_child(mix._loops.regulator_loop)
+			mix._loops["heartbeat_loop"] = AudioStreamPlayer.new()
+			mix.add_child(mix._loops.heartbeat_loop)
+			var box := AABB(-Vector3.ONE * 6, Vector3.ONE * 12)
+			mix.set_crew_listener(true)
+			mix.set_compartment(box, Vector3.ZERO, false)
+			mix._perspective(1.0)
+			var size: float = mix._room.room_size
+			var wet: float = mix._room.wet
+			mix.set_compartment(box, Vector3(5, 0, 0), false)
+			mix._perspective(1.0)
+			_check(mix._room.room_size < size and mix._room.wet < wet, "Wall proximity did not shorten the return")
+			mix.set_compartment(box, Vector3.ZERO, true)
+			mix._perspective(1.0)
+			_check(mix._room.predelay_msec < 4.0, "Shaft has no close reflection")
 			mix.set_crew_listener(true, true, 0.0, 0.9)
 			mix._perspective(1.0)
-			_check(mix._hull_gain == 0 and mix._loop_target.regulator_loop > 0, "Lost suit isolation")
+			_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
 			_finish()
 			return false
 		mix.set_drive(0.83)
@@ -73,15 +95,18 @@ func _process(_dt: float) -> bool:
 		mix.play("boot")
 	if frames == 68:
 		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
+		_check(mix._breath.bus == mix.MIX_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")
 		mix.set_vent(1.0)
 		mix.play("frame_shock")
 		mix.set_crew_listener(true, false, 0.18, 0.7)
 	if frames == 92:
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
+	if frames == 121:
+		_check(mix._breath.stream in mix.RETURNS and mix._breath.playing, "No exhalation in vacuum")
 	if frames == 131:
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
-		_check(mix._hull_gain == 0 and mix._loop_target.regulator_loop > 0, "Lost suit isolation")
+		_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
 		mix.set_vent(0.0)
 		mix.set_drive(0.0)
 		mix.set_crew_listener(false)
@@ -89,6 +114,7 @@ func _process(_dt: float) -> bool:
 		mix.set_heartbeat(0.0)
 		mix.play("joint_tear")
 	if frames == 210:
+		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
 	if frames == 225:

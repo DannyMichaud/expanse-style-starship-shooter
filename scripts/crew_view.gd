@@ -277,6 +277,8 @@ func _process(dt: float) -> void:
 	var close := not outside and _span < 4.0
 	var delta := _focus.waypoint() - _focus.pos
 	var climbing := _focus.task in ["transit","brace"] and not _focus.buckled and absf(delta.z) > 0.02 and Vector2(delta.x,delta.y).length() < 0.02
+	if body == null:
+		_battle.sfx.set_compartment(_subject.structure.layout.sec_boxes[_focus.section_idx], _focus.pos, climbing)
 	_deck.visible = close
 	_key.visible = not close
 	for c: CrewMember in _suits:
