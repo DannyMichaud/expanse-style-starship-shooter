@@ -18,12 +18,12 @@ void vertex() {
 	// the aft axis before turning the quad towards the camera.
 	vec3 aft = normalize((VIEW_MATRIX * MODEL_MATRIX)[2].xyz);
 	float cosine = dot(aft, normalize(-center));
-	transmission = sz.x > 2.0 * sz.y ? smoothstep(0.54, 0.96, cosine) : smoothstep(-0.14, 0.69, cosine);
+	transmission = sz.x > 2.0 * sz.y ? 0.47 * smoothstep(0.64, 0.98, cosine) : 0.76 * smoothstep(-0.05, 0.73, cosine);
 	VERTEX = center + vec3(VERTEX.x * sz.x, VERTEX.y * sz.y, 0.0);
 }
 
 void fragment() {
 	vec4 g = texture(glow, UV);
 	ALBEDO = tint * g.rgb;
-	ALPHA = g.a * transmission;
+	ALPHA = g.a * (0.32 + 0.68 * g.a) * transmission;
 }

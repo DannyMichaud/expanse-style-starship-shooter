@@ -177,6 +177,7 @@ var hull_mesh: MeshInstance3D
 var _tear_glow: MeshInstance3D      # hot edges where the hull tore (break_away)
 var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section, MeshInstance3D flare, StandardMaterial3D flare_mat]
 var _drive_light: OmniLight3D
+var _drive_energy := 0.0
 var _plume_mat: ShaderMaterial
 var _rcs_fx: RcsFx
 var _throttle_vis := 0.0
@@ -339,11 +340,9 @@ func _build_drive_visuals() -> void:
 		if _flare_mesh == null:
 			_flare_mesh = QuadMesh.new()
 			_flare_mesh.size = Vector2.ONE
-	var total_r := 0.0
 	for di in def.drives.size():
 		var d: Dictionary = def.drives[di]
 		var r: float = d.radius
-		total_r = maxf(total_r, r)
 		var plume := MeshInstance3D.new()
 		plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if _instanced_plumes:
@@ -367,7 +366,7 @@ func _build_drive_visuals() -> void:
 			var gm := MeshInstance3D.new()
 			gm.mesh = inst_quad
 			gm.material_override = inst_flare_mat
-			gm.position = d.pos + Vector3(0, 0, r * 0.16)
+			gm.position = d.pos + Vector3(0, 0, -r * 0.35)
 			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
 			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
@@ -377,7 +376,7 @@ func _build_drive_visuals() -> void:
 			var gs := Sprite3D.new()
 			gs.texture = ShipBuilder.glow_texture()
 			gs.material_override = ShipBuilder.glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
-			gs.position = d.pos + Vector3(0, 0, r * 0.16)
+			gs.position = d.pos + Vector3(0, 0, -r * 0.35)
 			gs.pixel_size = r * 2.6 / 128.0
 			gs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			glow = gs
@@ -400,13 +399,11 @@ func _build_drive_visuals() -> void:
 		add_child(flare)
 		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat])
 	_drive_light = OmniLight3D.new()
-	_drive_light.light_color = Color(0.68, 0.84, 1.0)
-	_drive_light.omni_range = length * 1.8
-	_drive_light.omni_attenuation = 1.4
+	_drive_light.light_color = Color(0.59, 0.79, 1.0)
+	_drive_light.omni_attenuation = 2.0
 	_drive_light.light_energy = 0.0
 	_drive_light.shadow_enabled = false
-	if def.drives.size() > 0:
-		_drive_light.position = def.drives[0].pos + Vector3(0, 0, total_r * 3.0)
+	_place_drive_light()
 	add_child(_drive_light)
 	_rcs_fx = RcsFx.new(self)
 
@@ -1628,9 +1625,7 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 			pl[1].queue_free()
 			pl[5].queue_free()
 	_plumes = kept_plumes
-	if not _plumes.is_empty():
-		_drive_light.position.x = _plumes[0][3].x
-		_drive_light.position.y = _plumes[0][3].y
+	_place_drive_light()
 	_vis_throttle = -1.0
 	var hb: Array[AABB] = []
 	var aw := PackedFloat32Array()
@@ -1820,7 +1815,29 @@ func set_lod(near: bool, drive_light: bool) -> void:
 		_drive_light.visible = show_l
 		if show_l:
 			var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
-			_drive_light.light_energy = _throttle_vis * 7.5 * (1.0 - drive_dmg * 0.35)
+			_drive_light.light_energy = _throttle_vis * _drive_energy * (1.0 - drive_dmg * 0.35)
+
+
+## One inverse-square light per ship. Weight its position and flux by
+## active aperture area, so the liner is lit at any ship scale. Place the
+## effective source farther aft on a multi-bell cluster to soften hotspots.
+func _place_drive_light() -> void:
+	var centre := Vector3.ZERO
+	var area := 0.0
+	for p in _plumes:
+		var r: float = p[2]
+		centre += (p[3] as Vector3) * r * r
+		area += r * r
+	_drive_energy = area * 2.8
+	if area <= 0.0:
+		_drive_light.light_energy = 0.0
+		return
+	centre /= area
+	var extent := 0.0
+	for p in _plumes:
+		extent = maxf(extent, centre.distance_to(p[3]) + float(p[2]))
+	_drive_light.position = centre + Vector3.BACK * (sqrt(area) * 0.71 + extent * 0.39)
+	_drive_light.omni_range = extent * 2.0 + sqrt(area) * 2.4
 
 
 ## Drive plumes, glows, anamorphic flare, light and cold-gas RCS plumes.
@@ -1878,7 +1895,9 @@ func _update_visuals(dt: float) -> void:
 			var dp: Vector3 = p[3]
 			var flare: MeshInstance3D = p[5]
 			var plen := r * (7.0 + 26.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 + r * 0.1))
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 - r * 0.66))
+			# Stable, distinct flow on each bell, including after a section tears off.
+			p_vec.w = _plume_seed + dp.x * 0.091 + dp.y * 0.137
 			plume.set_instance_shader_parameter(&"params", p_vec)
 			glow_m.set_instance_shader_parameter(&"tint", g_tint)
 			if flare_vis_changed:
@@ -1897,7 +1916,7 @@ func _update_visuals(dt: float) -> void:
 			var flare: MeshInstance3D = p[5]
 			var flare_mat: StandardMaterial3D = p[6]
 			var plen := r * (7.0 + 26.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 + r * 0.1))
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 - r * 0.66))
 			glow.modulate = glow_col
 			if flare_vis_changed:
 				flare.visible = show_flare
@@ -1908,7 +1927,7 @@ func _update_visuals(dt: float) -> void:
 		_plume_mat.set_shader_parameter(&"throttle", t)
 		_plume_mat.set_shader_parameter(&"damage", drive_dmg)
 	if lod_drive_light:
-		_drive_light.light_energy = t * 7.5 * (1.0 - drive_dmg * 0.35)
+		_drive_light.light_energy = t * _drive_energy * (1.0 - drive_dmg * 0.35)
 
 
 func _log(text: String, severity: int) -> void:
