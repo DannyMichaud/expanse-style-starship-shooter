@@ -12,15 +12,15 @@ uniform float earth_map_size = 1.0;
 void sky() {
 	vec3 d = normalize(EYEDIR);
 	vec3 col;
+	float pixel = max(length(dFdx(d)), length(dFdy(d)));
 	if (earth_hit(d)) {
-		float pixel = max(length(dFdx(d)), length(dFdy(d)));
 		if (earth_baked && (earth_force_baked || pixel > earth_map_texel(earth_map_size) * 0.75)) {
 			col = rgbm_decode(textureLod(earth_map, earth_map_uv(d), 0.0));
 		} else {
 			col = earth_color(d);
 		}
 	} else {
-		col = space_color(d);
+		col = space_color(d, pixel);
 	}
 	COLOR = limb_halo(col, d);
 	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY

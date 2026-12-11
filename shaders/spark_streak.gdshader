@@ -5,6 +5,7 @@ shader_type spatial;
 //   MODEL_MATRIX[0].xyz = world velocity (m/s)
 //   MODEL_MATRIX[1].xyz = linear base RGB color
 //   MODEL_MATRIX[2].xyz = vec3(width_m, length_m, width_per_m)
+//   COLOR.rgb = encoded direction of travel relative to emitter
 //   INSTANCE_CUSTOM = vec4(spawn_time, duration, peak_energy, cool_shift)
 render_mode blend_add, unshaded, cull_disabled, skip_vertex_transform, shadows_disabled, depth_draw_never;
 
@@ -26,8 +27,7 @@ void vertex() {
 		float t = clamp(age / dur, 0.0, 1.0);
 		life_t = t;
 		vec3 v = MODEL_MATRIX[0].xyz;
-		float sp = length(v);
-		vec3 dir = sp > 1e-3 ? v / sp : vec3(0.0, 1.0, 0.0);
+		vec3 dir = normalize(COLOR.rgb * 2.0 - 1.0);
 		vec3 p = MODEL_MATRIX[3].xyz + v * age;
 		vec3 cam = INV_VIEW_MATRIX[3].xyz;
 		float d = length(p - cam);

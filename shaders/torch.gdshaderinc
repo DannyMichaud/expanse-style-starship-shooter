@@ -7,6 +7,7 @@ uniform vec3 edge_color : source_color = vec3(0.24, 0.48, 1.0);
 uniform float pinch_strength = 0.38;
 
 #ifdef INSTANCED_TORCH
+uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
 // intensity, throttle, damage, seed
 instance uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
 #else
@@ -101,6 +102,22 @@ void fragment() {
 		(core_tight * core_len * (1.7 + 1.25 * throttle) * diamond);
 	vec3 throat_glow = mix(edge_color, vec3(1.0, 0.99, 1.0), 0.78) * throat * f2 * (0.6 + 0.75 * core_mid) * (0.7 + 0.5 * throttle);
 
+#ifdef INSTANCED_TORCH
+	// A fast internal stream and a slower, streaked shear layer. The two
+	// surfaces of the cone sample different parcels of the same field.
+	vec2 section = normalize(radial + vec2(0.00001));
+	vec2 path = vec2(a * 0.88 - t * 0.71, a * 0.13 + seed) + section * vec2(0.027, 0.13);
+	float coarse = texture(flow, path).r;
+	float fine = texture(flow, path * 2.4 + vec2(t * 0.73, coarse * 0.068)).r;
+	float gas = clamp(0.67 * coarse + 0.33 * fine, 0.0, 1.0);
+	float mixing = smoothstep(0.012, 0.19, a);
+	float curl = abs(offset) + (gas - 0.5) * (0.12 + 0.36 * a);
+	float tendril = exp(-pow(abs(curl - 0.53) * 7.0, 2.0));
+	sheath *= mix(0.8, 0.18 + gas * gas * 3.9, mixing);
+	sheath += edge_color * tendril * (0.09 + gas * gas) * f2 * mixing;
+	filament *= (0.64 + 0.6 * gas) * mix(1.0, 0.48, mixing);
+	throat_glow *= 0.75 + 0.48 * fine;
+#endif
 	vec3 col = (sheath * fade + filament + throat_glow);
 	// When looking straight down the axis the near wall hides the far
 	// side. Prevent the entire expanding cylinder turning white.

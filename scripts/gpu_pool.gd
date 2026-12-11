@@ -10,8 +10,8 @@ var _free := PackedInt32Array()
 var _used := 0   # slots handed out so far (the drawn range)
 
 
-func _init(parent: Node3D, mesh: Mesh, count: int) -> void:
-	mm = ShipBuilder.pooled_multimesh(mesh, count, true)
+func _init(parent: Node3D, mesh: Mesh, count: int, colors := false) -> void:
+	mm = ShipBuilder.pooled_multimesh(mesh, count, true, colors)
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -48,10 +48,11 @@ func close(s: int) -> void:
 ## For instances that expire on their own in the shader: writes the next slot
 ## round-robin, reusing the oldest once all have been handed out. Don't mix
 ## with open()/close() on one pool.
-func cycle(xform: Transform3D, custom: Color) -> void:
+func cycle(xform: Transform3D, custom: Color) -> int:
 	var s := _used % mm.instance_count
 	_used += 1
 	if _used <= mm.instance_count:
 		mm.visible_instance_count = _used
 	mm.set_instance_transform(s, xform)
 	mm.set_instance_custom_data(s, custom)
+	return s

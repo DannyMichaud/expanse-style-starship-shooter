@@ -8,6 +8,7 @@ render_mode blend_add, unshaded, cull_disabled, skip_vertex_transform, shadows_d
 
 global uniform float battle_now;
 uniform vec3 color = vec3(1.0);   // sRGB, like a StandardMaterial3D albedo
+uniform bool moving = false;
 uniform float peak = 4.0;
 uniform sampler2D glow : source_color, filter_linear, repeat_disable;
 
@@ -26,7 +27,11 @@ void vertex() {
 		// Albedo colors are converted to linear after scaling, as a material's are.
 		tint = srgb_to_linear(color * (peak * (1.0 - age / dur)));
 		float size = length(MODEL_MATRIX[0].xyz);
-		vec3 center = (VIEW_MATRIX * vec4(MODEL_MATRIX[3].xyz, 1.0)).xyz;
+		vec3 position = MODEL_MATRIX[3].xyz;
+		if (moving) {
+			position += MODEL_MATRIX[1].xyz * age;
+		}
+		vec3 center = (VIEW_MATRIX * vec4(position, 1.0)).xyz;
 		VERTEX = center + vec3(VERTEX.xy * size, 0.0);   // camera-facing
 	}
 }

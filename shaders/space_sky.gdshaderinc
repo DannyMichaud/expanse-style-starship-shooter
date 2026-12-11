@@ -6,7 +6,7 @@
 uniform vec3 sun_dir = vec3(0.6, 0.35, -0.72);
 uniform vec3 earth_dir = vec3(0.0, -1.0, 0.0);
 uniform float earth_ang_radius = 0.94;
-uniform float star_intensity = 0.37;
+uniform float star_intensity = 0.27;
 uniform mat3 earth_rot = mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
 uniform sampler2D surface_map : filter_linear, repeat_enable;
 uniform sampler2D cloud_map : filter_linear, repeat_enable;
@@ -61,7 +61,7 @@ float fbm(vec3 p, int octaves) {
 	return v;
 }
 
-vec3 star_layer(vec3 d, float scale, float density, float bright) {
+vec3 star_layer(vec3 d, float scale, float density, float bright, float pixel) {
 	vec3 p = d * scale;
 	vec3 cell = floor(p);
 	vec3 f = fract(p);
@@ -69,9 +69,18 @@ vec3 star_layer(vec3 d, float scale, float density, float bright) {
 	float h = hash13(cell + 17.0);
 	if (h < density) {
 		vec3 o = hash33(cell) * 0.7 + 0.15;
-		float dist = length(f - o);
+		// Integrate the point spread across the pixel footprint. Only
+		// broaden the tangent plane. Broadening the depth would bring
+		// invisible stars into view as the camera zooms out.
+		vec3 delta = f - o;
+		float along = dot(delta, d);
+		float radial = max(0.0, dot(delta, delta) - along * along);
+		float footprint = scale * pixel;
+		float blur = 1.0 + 52.5 * footprint * footprint;
 		float mag = pow(hash13(cell + 5.3), 6.0);
-		float core = exp(-dist * dist * 315.0);
+		float core = exp(-315.0 * (along * along + radial / blur)) / blur;
+		// Stars smaller than the sampling grid merge into the background.
+		core *= 1.0 - smoothstep(0.25, 0.58, footprint);
 		float t = hash13(cell + 11.7);
 		vec3 tint = mix(vec3(1.0, 0.72, 0.5), vec3(0.7, 0.82, 1.0), t);
 		tint = mix(tint, vec3(1.0), 0.45);
@@ -80,11 +89,11 @@ vec3 star_layer(vec3 d, float scale, float density, float bright) {
 	return col;
 }
 
-vec3 starfield(vec3 d) {
+vec3 starfield(vec3 d, float pixel) {
 	vec3 col = vec3(0.0);
-	col += star_layer(d, 180.0, 0.35, 0.7);
-	col += star_layer(d, 420.0, 0.30, 0.35);
-	col += star_layer(d, 90.0, 0.10, 1.2);
+	col += star_layer(d, 180.0, 0.35, 0.7, pixel);
+	col += star_layer(d, 420.0, 0.30, 0.35, pixel);
+	col += star_layer(d, 90.0, 0.10, 1.2, pixel);
 	// Milky Way band along a tilted great circle.
 	vec3 gal_n = normalize(vec3(0.35, 0.6, -0.72));
 	float band = 1.0 - abs(dot(d, gal_n));
@@ -97,7 +106,7 @@ vec3 starfield(vec3 d) {
 		vec3 mw = mix(vec3(0.35, 0.33, 0.42), vec3(0.55, 0.45, 0.35), neb) * b * (0.3 + 0.9 * neb);
 		mw *= smoothstep(0.25, 0.65, dust + 0.2);
 		col += mw * 0.072;
-		col += star_layer(d, 700.0, 0.35 * b, 0.4 * b);
+		col += star_layer(d, 700.0, 0.35 * b, 0.4 * b, pixel);
 	}
 	return col * star_intensity;
 }
@@ -200,9 +209,9 @@ vec3 earth_color(vec3 d) {
 }
 
 // Stars and sun along a view ray d that misses the Earth.
-vec3 space_color(vec3 d) {
+vec3 space_color(vec3 d, float pixel) {
 	vec3 sd = normalize(sun_dir);
-	vec3 col = starfield(d);
+	vec3 col = starfield(d, pixel);
 	float sa = acos(clamp(dot(d, sd), -1.0, 1.0));
 	float disk = 1.0 - smoothstep(sun_size * 0.85, sun_size, sa);
 	col += vec3(1.0, 0.96, 0.9) * disk * 60.0;
@@ -233,7 +242,7 @@ vec3 limb_halo(vec3 col, vec3 d) {
 }
 
 vec3 sky_color(vec3 d) {
-	return limb_halo(earth_hit(d) ? earth_color(d) : space_color(d), d);
+	return limb_halo(earth_hit(d) ? earth_color(d) : space_color(d, 0.0), d);
 }
 
 // --- Earth map ---

@@ -1158,14 +1158,15 @@ static func material(livery: String, key: String) -> Material:
 ## `instance_count` slots into the MultiMesh AABB; garbage there makes the
 ## AABB inf/NaN, which breaks the renderer's transparent depth sort ("bad
 ## comparison function"). Zeroed slots are harmless points at the origin.
-static func pooled_multimesh(mesh: Mesh, count: int, custom_data := false) -> MultiMesh:
+static func pooled_multimesh(mesh: Mesh, count: int, custom_data := false, colors := false) -> MultiMesh:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = custom_data
+	mm.use_colors = colors
 	mm.mesh = mesh
 	mm.instance_count = count
 	var buf := PackedFloat32Array()
-	buf.resize(count * (16 if custom_data else 12))
+	buf.resize(count * (12 + (4 if custom_data else 0) + (4 if colors else 0)))
 	buf.fill(0.0)
 	mm.buffer = buf
 	mm.reset_instances_physics_interpolation()
@@ -1208,6 +1209,7 @@ static func epstein_plume_material() -> ShaderMaterial:
 	if _epstein_plume_mat == null:
 		_epstein_plume_mat = ShaderMaterial.new()
 		_epstein_plume_mat.shader = preload("res://shaders/epstein_plume.gdshader")
+		_epstein_plume_mat.set_shader_parameter(&"flow", _finish.noise_map())
 	return _epstein_plume_mat
 
 

@@ -70,6 +70,7 @@ var _hit_arcs: Array = []          # [Ship, entry_local, exit_local, age, durati
 var _pdc_heat: Dictionary = {}     # PDC -> heat (0..1)
 var _breach_fx: Dictionary = {}    # Ship -> {"max_t": float, "cd": float, "glow": Sprite3D, "mat": StandardMaterial3D, "rc": Vector3, "rr": float, "light_e": float}
 var _glitter: GpuPool
+var _spray_pool: GpuPool
 var _streaks: GpuPool
 var _cold_puffs: GpuPool
 var _ignitions: GpuPool
@@ -162,7 +163,8 @@ func _ready() -> void:
 	_sparks = GpuPool.new(self, spark_mesh, n_sparks)
 	var glitter_mat := spark_mat.duplicate() as ShaderMaterial
 	glitter_mat.set_shader_parameter(&"color", Vector3(0.85, 0.95, 1.0))
-	glitter_mat.set_shader_parameter(&"peak", 6.0)
+	glitter_mat.set_shader_parameter(&"peak", 3.2)
+	glitter_mat.set_shader_parameter(&"moving", true)
 	var glitter_mesh := QuadMesh.new()
 	glitter_mesh.size = Vector2.ONE
 	glitter_mesh.material = glitter_mat
@@ -172,7 +174,13 @@ func _ready() -> void:
 	var streak_quad := QuadMesh.new()
 	streak_quad.size = Vector2.ONE
 	streak_quad.material = streak_mat
-	_streaks = GpuPool.new(self, streak_quad, n_streaks)
+	_streaks = GpuPool.new(self, streak_quad, n_streaks, true)
+	var foil := BoxMesh.new()
+	foil.subdivide_depth = 1
+	var foil_mat := ShaderMaterial.new()
+	foil_mat.shader = preload("res://shaders/metal_spray.gdshader")
+	foil.material = foil_mat
+	_spray_pool = GpuPool.new(self, foil, 1536 if large_battle else 768)
 	var puff_mat := spark_mat.duplicate() as ShaderMaterial
 	puff_mat.set_shader_parameter(&"color", Vector3(0.76, 0.88, 1.0))
 	puff_mat.set_shader_parameter(&"peak", 2.2)
@@ -373,6 +381,46 @@ func rail_charging(rg: Railgun) -> void:
 	_arc_guns[rg] = v
 
 
+## Folds of incandescent foil, chips and dark plate fragments. Compute once
+## on impact, then leave the ballistic travel and spin to the GPU. Only
+## cosmetic material comes off here. The joint graph owns actual sections.
+func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count: int, speed: float) -> void:
+	var pos := ship.global_transform * local
+	var axis := (ship.global_basis * normal).normalized()
+	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
+	var forward := axis.cross(Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT).normalized()
+	var lateral := forward.cross(axis)
+	for i in count:
+		var angle := _vfx_rng.randf_range(0.0, TAU)
+		var radial := forward * sin(angle) + lateral * cos(angle)
+		var width := _vfx_rng.randf_range(0.025, 0.105) * diameter
+		var scale := Vector3(width, width * 0.098, width * _vfx_rng.randf_range(1.35, 3.3))
+		var direction := (axis + radial * _vfx_rng.randf_range(0.15, 2.9)).normalized()
+		var velocity := drift + direction * speed * _vfx_rng.randf_range(0.15, 1.25)
+		var spin := (radial + axis * _vfx_rng.randf_range(-0.8, 0.8)) * _vfx_rng.randf_range(2.5, 21.0)
+		var start := pos + (axis * 0.092 + radial * _vfx_rng.randf_range(0.03, 0.16)) * diameter
+		var heat := _vfx_rng.randf_range(0.24, 1.09) if i % 3 else 0.0
+		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start),
+			Color(battle.time, _vfx_rng.randf_range(0.74, 2.48), angle, heat))
+
+
+func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced: bool) -> void:
+	var local := p + n * diameter * 0.28
+	var pos := ship.global_transform * local
+	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
+	var light := Color(1.0, 0.52, 0.23) if pierced else Color(1.0, 0.77, 0.51)
+	_add_light(pos, light, diameter * 3.4, diameter * diameter * 3.2, 0.28, 2.65, ship, local)
+	_spawn_flash(pos, drift, diameter * 2.5, diameter * 2.5, light, 0.145, 4.8, 2.8)
+	_spray(ship, p, n, diameter, 32 if pierced else 12, 64.0 if pierced else 38.0)
+	if pierced and _items.size() < MAX_ACTIVE and _nearby(pos):
+		_cloud(pos, diameter * 1.64, Color(1.0, 0.48, 0.15), 0.41, drift + ship.global_basis * n * 17.0)
+
+
+func _nearby(pos: Vector3) -> bool:
+	var camera := get_viewport().get_camera_3d()
+	return camera != null and camera.global_position.distance_squared_to(pos) < 4600.0 * 4600.0
+
+
 ## A slug striking `ship` (`hit` from Ship.hit_test). One that punches
 ## through leaves glitter, molten slag droplets erupting from entry and exit,
 ## brief internal cyan/violet electrical arcs, and a pale cyan glow blooming
@@ -386,20 +434,23 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	if mark.is_empty():
 		return
 	entry = mark[0]
+	_impact_flash(ship, entry, mark[1], diameter, penetrated)
 	if hit.leak:
 		vent(ship, entry, mark[1])
 	var xf := ship.global_transform
 	var speck := clampf(ship.length * 0.012, 1.5, 6.0)
 	if not penetrated:
 		for k in 4:
-			_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(1.0, 2.5)), xf * entry),
+			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(1.0, 2.5), ship.velocity, Vector3.BACK), xf * entry),
 				Color(battle.time, 0.3, 0.0, 0.0))
 		return
 	var ex := _exit_scar(ship, hit, diameter * 1.4, 1.0)
 	var exit: Vector3 = ex[0] if not ex.is_empty() else entry
+	if not ex.is_empty():
+		_impact_flash(ship, exit, ex[1], diameter * 1.19, true)
 	for k in 14:
 		var p := entry.lerp(exit, randf()) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * speck
-		_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * speck * randf_range(0.8, 2.0)), xf * p),
+		_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(0.8, 2.0), ship.velocity, Vector3.BACK), xf * p),
 			Color(battle.time, randf_range(0.15, 0.4), 0.0, 0.0))
 	# Molten glowing slag droplets: back-spatter from entry and high-velocity jet from exit.
 	var w_entry := xf * entry
@@ -411,11 +462,11 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	for k in 10:
 		var sp_dir := (-w_dir * 0.55 + w_n * 0.45 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.55).normalized()
 		var v := ship.velocity + sp_dir * randf_range(45.0, 140.0)
-		_spawn_streak(w_entry, v, Vector3(1.0, randf_range(0.55, 0.78), 0.2), slag_scale * 0.45, slag_scale * 5.0, 0.0008, randf_range(0.4, 0.85), 4.5, 0.85)
+		_spawn_streak(w_entry, v, Vector3(1.0, randf_range(0.55, 0.78), 0.2), slag_scale * 0.45, slag_scale * 5.0, 0.0008, randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
 	for k in (14 if not ex.is_empty() else 0):
 		var ej_dir := (w_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.32).normalized()
 		var v := ship.velocity + ej_dir * randf_range(90.0, 260.0)
-		_spawn_streak(w_exit, v, Vector3(1.0, randf_range(0.48, 0.72), 0.16), slag_scale * 0.5, slag_scale * 7.5, 0.001, randf_range(0.45, 0.95), 5.0, 0.9)
+		_spawn_streak(w_exit, v, Vector3(1.0, randf_range(0.48, 0.72), 0.16), slag_scale * 0.5, slag_scale * 7.5, 0.001, randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
 		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
@@ -449,7 +500,7 @@ func ricochet(pos: Vector3, refl_dir: Vector3, normal: Vector3, ship_vel: Vector
 		var spd := base_spd * randf_range(0.65, 1.45)
 		var col := Vector3(1.0, randf_range(0.68, 0.88), randf_range(0.28, 0.48))
 		_spawn_streak(pos, ship_vel + d * spd, col, base_w * randf_range(0.7, 1.3), base_l * randf_range(0.6, 1.5),
-			0.00075 if is_rail else 0.00045, base_dur * randf_range(0.7, 1.35), 5.2 if is_rail else 4.2, 0.75)
+			0.00075 if is_rail else 0.00045, base_dur * randf_range(0.7, 1.35), 5.2 if is_rail else 4.2, 0.75, d)
 
 
 ## Pressurized cold-gas launch puff as a torpedo clears its tube.
@@ -462,7 +513,7 @@ func torpedo_launch_puff(pos: Vector3, ship_vel: Vector3, launch_dir: Vector3) -
 	for k in 5:
 		var d := (launch_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.45).normalized()
 		_spawn_streak(pos, ship_vel + d * randf_range(40.0, 95.0), Vector3(0.68, 0.86, 1.0),
-			0.35, 4.5, 0.0005, randf_range(0.3, 0.55), 2.4, 0.0)
+			0.35, 4.5, 0.0005, randf_range(0.3, 0.55), 2.4, 0.0, d)
 
 
 ## Subtle cold-gas attitude puff during a torpedo's 0.8s coast before ignition.
@@ -472,7 +523,7 @@ func torpedo_coast_puff(pos: Vector3, vel: Vector3, up_dir: Vector3) -> void:
 		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * randf_range(2.2, 4.0)), pos + d * 0.8),
 			Color(battle.time, randf_range(0.22, 0.38), 0.0, 0.0))
 		_spawn_streak(pos, vel + d * randf_range(25.0, 55.0), Vector3(0.72, 0.88, 1.0),
-			0.22, 2.8, 0.00035, randf_range(0.18, 0.32), 2.0, 0.0)
+			0.22, 2.8, 0.00035, randf_range(0.18, 0.32), 2.0, 0.0, d)
 
 
 ## Crisp bright fusion-drive ignition flash when a torpedo's drive lights up.
@@ -482,14 +533,18 @@ func torpedo_ignition(pos: Vector3, vel: Vector3, exhaust_dir: Vector3) -> void:
 	for k in 6:
 		var d := (exhaust_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.38).normalized()
 		_spawn_streak(pos, vel + d * randf_range(80.0, 175.0), Vector3(1.0, 0.86, 0.45),
-			0.32, 6.0, 0.0005, randf_range(0.16, 0.30), 4.2, 0.65)
+			0.32, 6.0, 0.0005, randf_range(0.16, 0.30), 4.2, 0.65, d)
 	_spawn_flash(pos, vel, 16.0, 0.48, Color(1.0, 0.88, 0.58), 0.16, 4.0)
 
 
 func _spawn_streak(pos: Vector3, vel: Vector3, color_lin: Vector3, width_m: float, length_m: float,
-		w_per_m: float, duration: float, peak_energy: float, cool_shift: float) -> void:
-	_streaks.cycle(Transform3D(Basis(vel, color_lin, Vector3(width_m, length_m, w_per_m)), pos),
+		w_per_m: float, duration: float, peak_energy: float, cool_shift: float, axis: Vector3) -> void:
+	var slot := _streaks.cycle(Transform3D(Basis(vel, color_lin, Vector3(width_m, length_m, w_per_m)), pos),
 		Color(battle.time, duration, peak_energy, cool_shift))
+	# Motion inherits ship velocity. Tail direction is relative to the
+	# source so a fast ship cannot align every spark with its orbit.
+	var encoded := axis * 0.5 + Vector3.ONE * 0.5
+	_streaks.mm.set_instance_color(slot, Color(encoded.x, encoded.y, encoded.z))
 
 
 ## A flat glow across the screen through `pos`, local to `parent`
@@ -738,7 +793,25 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	var c := j.region.get_center()
 	var size := clampf(sqrt(j.area) * 0.6, 8.0, 90.0)
 	var wp := ship.global_transform * c
-	explosion(wp, size, Color(1.0, 0.62, 0.32), true, 1.6, ship.velocity)
+	# Failure releases material around the actual circumference of the
+	# broken joint. Keep the large spherical flash for a reactor event.
+	var tf := HullFracture.tear_frame(ship.def, ship.structure.layout, ship.structure.layout.joints[j.index], j.a)
+	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * c)
+	var near := _nearby(wp)
+	battle.play_sound("explosion_small", wp)
+	_add_light(wp, Color(1.0, 0.49, 0.16), size * 1.85, size * size * 0.77, 0.53, 2.1, null, Vector3.ZERO, drift)
+	for k in (9 if near else 4):
+		var theta := k * TAU / (9.0 if near else 4.0) + 0.22
+		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
+		var edge: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * 0.89
+		var burst := ship.global_transform * edge
+		var jet := drift + ship.global_basis * out * _vfx_rng.randf_range(14.0, 38.0)
+		if near and k % 3 == 0:
+			_add_light(burst, Color(1.0,0.44,0.17), size * 0.95, size * size * 0.51, 0.46, 1.8, null, Vector3.ZERO, jet)
+		_spray(ship, edge, out, minf(size * 0.35, 12.0), 13 if near else 5, 53.0)
+		_spawn_flash(burst, jet, size * 0.7, size * 0.7, Color(1.0, 0.54, 0.27), 0.25, 3.6, 2.1)
+		if k % 2 == 0 and _items.size() < MAX_ACTIVE:
+			_cloud(burst, size * _vfx_rng.randf_range(0.37, 0.72), Color(1.0, 0.68, 0.33), _vfx_rng.randf_range(0.62, 1.31), jet)
 	debris(wp, ship.velocity, 16, clampf(size * 0.08, 0.8, 5.0), ship.def.livery)
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
@@ -793,7 +866,7 @@ func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 				vel += (node as Ship).velocity
 			elif node.get_parent() is ShipFragment:
 				vel += (node.get_parent() as ShipFragment).velocity
-			_spawn_streak(p, vel, Vector3(1.0, 0.55, 0.18), 0.12, 1.2, 0.0006, _vfx_rng.randf_range(0.25, 0.6), 4.0, 0.4)
+			_spawn_streak(p, vel, Vector3(1.0, 0.55, 0.18), 0.12, 1.2, 0.0006, _vfx_rng.randf_range(0.25, 0.6), 4.0, 0.4, dir)
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
@@ -832,6 +905,10 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 		_spawn_flash(pos, drift, size * 3.5, size * 0.027, sw_core, minf(duration * 0.18, 0.45), 2.25, 1.6)
 	if _items.size() > MAX_ACTIVE:
 		return
+	_cloud(pos, size, color, duration, drift)
+
+
+func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3) -> void:
 	var ball := MeshInstance3D.new()
 	ball.mesh = _sphere
 	var m := ShaderMaterial.new()
@@ -884,7 +961,7 @@ func warhead(pos: Vector3, drift: Vector3) -> void:
 	for k in 14:
 		var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
 		_spawn_streak(pos, drift + d * randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
-			0.75, 16.0, 0.0011, randf_range(0.32, 0.65), 5.5, 0.25)
+			0.75, 16.0, 0.0011, randf_range(0.32, 0.65), 5.5, 0.25, d)
 
 
 ## Dispersing fuel after an interception retains the craft's velocity.
@@ -1090,7 +1167,12 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 				var dist := _vfx_rng.randf_range(2.0, p.initial_velocity_max * 0.75)
 				var off := wdir * dist + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * (dist * 0.24)
 				var sz := clampf(p.scale_amount_min * _vfx_rng.randf_range(0.45, 0.95), 0.7, 3.2)
-				_glitter.cycle(Transform3D(Basis.from_scale(Vector3.ONE * sz), wp + off),
+				var drift := wdir * (p.initial_velocity_max * 0.63)
+				if par is Ship:
+					drift += (par as Ship).velocity
+				elif par.get_parent() is ShipFragment:
+					drift += (par.get_parent() as ShipFragment).velocity
+				_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * sz, drift, Vector3.BACK), wp + off),
 					Color(battle.time, _vfx_rng.randf_range(0.12, 0.28), 0.0, 0.0))
 		i += 1
 
@@ -1139,7 +1221,7 @@ func _step_reactor_breaches(dt: float) -> void:
 				var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
 				_spawn_streak(w_rc + d * rr * 0.6, ship.velocity + d * randf_range(40.0, 160.0 * (0.5 + prog)),
 					Vector3(0.42, 0.82, 1.0), clampf(rr * 0.08, 0.35, 1.6), clampf(rr * 0.8, 5.0, 20.0),
-					0.0009, randf_range(0.22, 0.5), 4.5 + prog * 3.0, 0.15)
+					0.0009, randf_range(0.22, 0.5), 4.5 + prog * 3.0, 0.15, d)
 	if not _breach_fx.is_empty():
 		_dead_keys.clear()
 		for s in _breach_fx:
