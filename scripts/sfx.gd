@@ -14,8 +14,6 @@ const POOL_SIZE := 20
 const MIX_BUS := &"SfxMix"
 const HULL_BUS := &"SfxHull"
 const SPACE_BUS := &"SfxSpace"
-const FAR_BUS := &"SfxFar"
-const FAR_DIST := 6000.0
 const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
@@ -74,6 +72,10 @@ var _pilot_stress := 0.0
 var _suit_stress := 0.0
 var _room: AudioEffectReverb
 var _pool: Array[AudioStreamPlayer] = []
+var _channels: Array[StringName] = []
+var _panners: Array[AudioEffectPanner] = []
+var _distance_filters: Array[AudioEffectLowPassFilter] = []
+var _variation := RandomNumberGenerator.new()
 var _rr := 0
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
@@ -167,12 +169,9 @@ func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist :
 	gain *= 1.0 - smoothstep(max_dist * 0.7, max_dist, d)
 	if gain < 0.003:
 		return
-	var pitch := lerpf(1.0, 0.8, d / max_dist) * randf_range(0.96, 1.04)
-	var bus := FAR_BUS if d > FAR_DIST else SPACE_BUS
+	var pitch := lerpf(1.0, 0.8, d / max_dist) * _variation.randf_range(0.96, 1.04)
 	var bearing := listener_pos.direction_to(world_pos).dot(right)
-	if absf(bearing) > 0.24:
-		bus = StringName(str(bus) + ("L" if bearing < 0.0 else "R"))
-	_play(kind, linear_to_db(gain), pitch * source_pitch, bus)
+	_play(kind, linear_to_db(gain), pitch * source_pitch, SPACE_BUS, bearing, d)
 
 
 func set_pdc_firing(active: bool, intensity := 1.0) -> void:
@@ -231,7 +230,7 @@ func stop_all() -> void:
 
 # --- Internals ----------------------------------------------------------------
 
-func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> void:
+func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearing := 0.0, distance := 0.0) -> void:
 	if _pool.is_empty():
 		return
 	var st: AudioStreamWAV = _streams.get(kind)
@@ -261,7 +260,16 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> voi
 		_rr = (_rr + 1) % POOL_SIZE
 	p.stop()
 	p.stream = st
-	p.bus = bus
+	if bus == SPACE_BUS:
+		# Each voice retains its own spectrum and bearing through the tail.
+		# Reusing a shared panner would drag earlier impacts across the field.
+		var slot := posmod(_rr - 1, POOL_SIZE)
+		var pan := 0.73 * clampf(bearing, -1.0, 1.0)
+		_panners[slot].pan = pan
+		_distance_filters[slot].cutoff_hz = 610.0 + 11000.0 / (1.0 + pow(distance / 1500.0, 2.45))
+		p.bus = _channels[slot]
+	else:
+		p.bus = bus
 	p.volume_db = volume_db + float(KIND_DB.get(kind, 0.0))
 	p.pitch_scale = maxf(pitch, 0.05)
 	p.play()
@@ -338,18 +346,18 @@ func _setup_buses() -> void:
 		AudioServer.add_bus_effect(_hull_bus, _room)
 	else:
 		_room = AudioServer.get_bus_effect(_hull_bus, 1)
-	var far := _bus(FAR_BUS, SPACE_BUS)
-	if AudioServer.get_bus_effect_count(far) == 0:
-		var lp := AudioEffectLowPassFilter.new()
-		lp.cutoff_hz = 900.0
-		AudioServer.add_bus_effect(far, lp)
-	for parent: StringName in [SPACE_BUS, FAR_BUS]:
-		for side in ["L", "R"]:
-			var channel := _bus(str(parent) + side, parent)
-			if AudioServer.get_bus_effect_count(channel) == 0:
-				var pan := AudioEffectPanner.new()
-				pan.pan = -0.63 if side == "L" else 0.63
-				AudioServer.add_bus_effect(channel, pan)
+	_channels.clear()
+	_panners.clear()
+	_distance_filters.clear()
+	for i in POOL_SIZE:
+		var channel := StringName("SfxBearing%d" % i)
+		var index := _bus(channel, SPACE_BUS)
+		if AudioServer.get_bus_effect_count(index) == 0:
+			AudioServer.add_bus_effect(index, AudioEffectLowPassFilter.new())
+			AudioServer.add_bus_effect(index, AudioEffectPanner.new())
+		_channels.append(channel)
+		_distance_filters.append(AudioServer.get_bus_effect(index, 0))
+		_panners.append(AudioServer.get_bus_effect(index, 1))
 	# A new battle can reuse the buses left by a previous overboard view.
 	_perspective(1.0)
 

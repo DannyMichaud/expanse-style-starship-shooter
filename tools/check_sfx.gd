@@ -4,6 +4,7 @@ extends SceneTree
 var frames := 0
 var mix
 var failed := false
+var first_channel := -1
 
 
 func _check(ok: bool, message: String) -> void:
@@ -46,10 +47,23 @@ func _process(_dt: float) -> bool:
 			return false
 		mix.set_drive(0.83)
 		mix.play_at("hull_hit", Vector3.LEFT * 450, Vector3.ZERO, 30000.0, Vector3.RIGHT)
-		_check(mix._pool[mix._rr - 1].bus == &"SfxSpaceL", "Left impact routed incorrectly")
+		first_channel = AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
+		_check(AudioServer.get_bus_send(first_channel) == mix.SPACE_BUS, "Lost exterior send")
+		_check(AudioServer.get_bus_effect(first_channel, 1).pan < -0.7, "Left impact routed incorrectly")
+		_check(AudioServer.get_bus_effect(first_channel, 0).cutoff_hz > 9000, "Nearby impact too muffled")
 	if frames == 24:
 		mix.play_at("hull_hit", Vector3.RIGHT * 6300, Vector3.ZERO, 30000.0, Vector3.RIGHT)
-		_check(mix._pool[mix._rr - 1].bus == &"SfxFarR", "Distant right impact routed incorrectly")
+		var right := AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
+		_check(AudioServer.get_bus_effect(right, 1).pan > 0.7, "Right impact routed incorrectly")
+		_check(AudioServer.get_bus_effect(right, 0).cutoff_hz < 1000, "Distant impact too bright")
+		_check(AudioServer.get_bus_effect(first_channel, 1).pan < -0.7, "New hit moved an old tail")
+	if frames == 33:
+		mix.play_at("hull_hit", Vector3(400, 0, -2000), Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		var middle := AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
+		var pan: float = AudioServer.get_bus_effect(middle, 1).pan
+		_check(pan > 0.12 and pan < 0.16, "Off-axis impact snapped to center")
+		var cutoff: float = AudioServer.get_bus_effect(middle, 0).cutoff_hz
+		_check(cutoff > 3500 and cutoff < 4600, "Midrange impact missing depth")
 	if frames == 48:
 		mix.set_heartbeat(0.71)
 		mix.set_crew_listener(true)
