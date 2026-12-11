@@ -891,6 +891,12 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 	if tf.hab:
 		_add_vent(node, ship.length, c, n, 30.0, side)
 	if _tear_fx.size() < MAX_TEAR_FX:
+		# Reflected light from one side of the opening cools with the torn
+		# edge. Keep the source with the rotating section, even in shadow.
+		var span := clampf(minf(tf.hu, tf.hv), 1.0, 42.0)
+		var rim: Vector3 = c + n * span * 0.37 + tf.u * span * 0.46 - tf.v * span * 0.23
+		_add_light(node.global_transform * rim, Color(1.0,0.57,0.31), span * 1.48,
+			span * span * 0.18, 15.0, 2.0, node, rim)
 		_tear_fx.append([node, c, n, tf.u, tf.v, tf.hu, tf.hv, TEAR_FX_TIME, 0.0])
 
 
@@ -918,16 +924,30 @@ func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 		var v: Vector3 = t[4]
 		var lp: Vector3 = t[1] + u * _vfx_rng.randf_range(-0.85, 0.85) * float(t[5]) + v * _vfx_rng.randf_range(-0.85, 0.85) * float(t[6])
 		var p := node.global_transform * lp
-		spark(p)
-		if _vfx_rng.randf() < 0.5:
-			var nw := (node.global_basis * (t[2] as Vector3)).normalized()
-			var dir := (nw + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * 0.5).normalized()
-			var vel := dir * _vfx_rng.randf_range(4.0, 18.0)
-			if node is Ship:
-				vel += (node as Ship).velocity
-			elif node.get_parent() is ShipFragment:
-				vel += (node.get_parent() as ShipFragment).velocity
-			_spawn_streak(p, vel, Vector3(1.0, 0.55, 0.18), 0.12, 1.2, 0.0006, _vfx_rng.randf_range(0.25, 0.6), 4.0, 0.4, dir)
+		# The piece's origin is its own centre of mass. Material at the
+		# rim leaves with the local tangential velocity as well as drift.
+		var drift: Vector3
+		var livery: String
+		if node is Ship:
+			var hull := node as Ship
+			drift = hull.velocity + hull.ang_vel.cross(hull.global_basis * lp)
+			livery = hull.def.livery
+		else:
+			var piece := node.get_parent() as ShipFragment
+			if piece == null:
+				continue
+			drift = piece.velocity + piece.ang_vel.cross(piece.global_basis * (node.transform * lp))
+			livery = piece.livery
+		var nw := node.global_basis * (t[2] as Vector3)
+		var span := clampf(minf(t[5], t[6]) * 0.024, 0.10, 0.46)
+		_spawn_flash(p, drift, span * 2.2, span * 1.5, Color(1.0,0.66,0.31), 0.068, 3.1, 2.0)
+		for k in (3 if life > 0.75 else 1):
+			var dir := (nw + _random_direction() * 0.93).normalized()
+			var speed := _vfx_rng.randf_range(4.0,18.0)
+			_spawn_streak(p, drift + dir * speed, Vector3(1.0,0.48,0.13), span * 0.29, speed * 0.034,
+				0.00019, _vfx_rng.randf_range(0.15,0.46), 3.7, 0.4, dir)
+		if life > 0.89 and _vfx_rng.randf() < 0.14:
+			debris(p, drift, 1, span * 2.4, livery, nw)
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
@@ -1351,13 +1371,15 @@ func _step_lights(dt: float, cp: Vector3, draw: bool) -> void:
 		var req: Array = _light_reqs[i]
 		req[6] += dt
 		var t: float = req[6] / req[7]
-		var attach: Node3D = req[1]
-		if t >= 1.0 or (attach != null and not is_instance_valid(attach)):
+		# A recycled fragment can vanish before its hot edge cools.
+		# Validate it before assigning to the typed attachment.
+		if t >= 1.0 or (typeof(req[1]) == TYPE_OBJECT and not is_instance_valid(req[1])):
 			n -= 1
 			_light_reqs[i] = _light_reqs[n]
 			_light_reqs.resize(n)
 			continue
 		if draw:
+			var attach: Node3D = req[1]
 			var wp: Vector3 = attach.global_transform * (req[2] as Vector3) if attach != null else (req[0] as Vector3) + (req[9] as Vector3) * float(req[6])
 			var lr: float = req[4]
 			var max_d := lr + 4000.0

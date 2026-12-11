@@ -83,6 +83,7 @@ var _cuts := {}       # section -> Array of tears (tear_frame + build params)
 var _solids := {}     # section -> hull pieces for _inside()
 var _mods := {}       # section -> [[AABB, module index, type]]
 var _scache := {}     # section -> {point: tear field}
+var _buckled := {}    # section -> {point: folded position}, shared by adjacent plates and trim
 var _emax := {}       # section -> plating split length near the tear
 var _band := {}       # section -> how far behind the tear the plating is lined inside
 var _fine := {}       # section -> how far behind the tear things are split finely (scorch, soot)
@@ -238,6 +239,19 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	var hu: float = cut.hu
 	var hv: float = cut.hv
 	var L := 2.0 * sqrt(hu * hv)
+	# An outrigger away from a transverse break can make an entire crew
+	# deck look like a shallow gouge. Measure the local hull at the seam
+	# for the exposed-room mesh only. Leave the simulation frame intact.
+	if not cut.through and absf(cut.n.z) > 0.99 and minf(hu, hv) >= 2.5 and habitable(def, lay, side):
+		var width := Vector2.ZERO
+		for i in lay.boxes.size():
+			var b: AABB = lay.boxes[i]
+			if lay.box_section[i] == side and absf(b.get_center().z - cut.c.z) <= b.size.z * 0.5 + cut.margin:
+				var r: Vector3 = (b.get_center() - cut.c).abs() + b.size * 0.5
+				width = width.max(Vector2(r.x, r.y))
+		if width != Vector2.ZERO and width.x * 0.75 <= hu and width.y * 0.75 <= hv:
+			cut.through = true
+			cut.hab = true
 	var hab: bool = cut.hab
 	cut["L"] = L
 	cut["seed"] = hash([def.id, ji, side])
@@ -258,6 +272,11 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	var cell := clampf(L / 15.0, 1.4, 4.0) / maxf(detail, 0.25)
 	cut["cell"] = cell
 	cut["pitch"] = deck_pitch(def.length)
+	# A pressure deck pulls back at a different angle from its outer
+	# armour. A shallow rake cuts across rooms instead of revealing a
+	# pristine floor when the seam is almost parallel to that deck.
+	var angle := TAU * _h(ji, side, 0, 61)
+	cut["rake"] = Vector2(cos(angle) / hu, sin(angle) / hv) * float(cut.pitch) * 0.54
 	var pos_ext: float = cut.hn + cut.amp + cut.margin * 2.0 + 2.0
 	cut["big"] = cut.d0 + cut.amp + pos_ext + 6.0
 	var nz := FastNoiseLite.new()
@@ -312,6 +331,8 @@ static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
 	eb *= eb
 	var e := sqrt(sqrt(ea * ea + eb * eb)) + 0.06 * nz.get_noise_2d(a * f1 * 0.8 + 101.0, b * f1 * 0.8 - 77.0)
 	var s := q.dot(cut.n) + float(cut.d0) + float(cut.amp) * j
+	if smooth and cut.hab:
+		s += maxf(0.0, float(cut.pitch) * 0.34 + (cut.rake as Vector2).dot(Vector2(a, b)))
 	if e > 1.0:
 		s -= minf((e - 1.0) / 0.12, 1.0) * float(cut.big)
 	return s
@@ -333,6 +354,7 @@ func _S(si: int, p: Vector3, smooth := false) -> float:
 
 func _setup_section(si: int) -> void:
 	_scache[si] = [{}, {}]
+	_buckled[si] = {}
 	var emax := INF
 	var band := 0.0
 	var fine := 0.0
@@ -608,8 +630,11 @@ func _skin(si: int, key: String, t0: int, t1: int) -> void:
 			pieces.append(x)
 	var at := _next + 1
 	var i := 0
+	# Stencils, windows and surface fittings share the bend. They have no
+	# pressure skin of their own to line or peel when a joint lets go.
+	var shell := key in ["hull", "hull2", "hull3", "alien", "alien2", "engine"]
 	while i < pieces.size():
-		_tasks.insert(at, _skin_tris.bind(si, out, base, pieces.slice(i, i + SKIN_PIECES)))
+		_tasks.insert(at, _skin_tris.bind(si, out, base, shell, pieces.slice(i, i + SKIN_PIECES)))
 		at += 1
 		i += SKIN_PIECES
 
@@ -627,17 +652,56 @@ static func _copy_run(out: Array, verts: PackedVector3Array, norms: PackedVector
 	cols.append_array(add)
 
 
-func _skin_tris(si: int, out: Array, base: Color, ts: Array) -> void:
+func _skin_tris(si: int, out: Array, base: Color, shell: bool, ts: Array) -> void:
 	for t: Array in ts:
-		_skin_tri(si, out, base, t)
+		_skin_tri(si, out, base, shell, t)
 
 
-func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
+func _nearest_cut(si: int, p: Vector3) -> Dictionary:
+	var cuts: Array = _cuts[si]
+	var patch: Dictionary = cuts[0]
+	if cuts.size() > 1:
+		var nearest := INF
+		for cut: Dictionary in cuts:
+			var distance := absf(_field(cut, p))
+			if distance < nearest:
+				nearest = distance
+				patch = cut
+	return patch
+
+
+# Buckling falls away behind the fracture. Sample in the joint frame,
+# independent of vertex normal, so both sides of a chamfer and any painted
+# marks on it bend together. Only the visual mesh is changed.
+func _fold(si: int, p: Vector3, s: float) -> Vector3:
+	var cache: Dictionary = _buckled[si]
+	var prior: Variant = cache.get(p)
+	if prior != null:
+		return prior
+	var cut := _nearest_cut(si, p)
+	var q := p - (cut.c as Vector3)
+	var x := q.dot(cut.u) / float(cut.hu)
+	var y := q.dot(cut.v) / float(cut.hv)
+	var radial: Vector3 = cut.u * x + cut.v * y
+	var nz: FastNoiseLite = cut.noise
+	var fold := nz.get_noise_2d(x * 1.9 + 8.2, y * 1.9 - 4.3)
+	var buckle := nz.get_noise_2d(x * 4.7, y * 4.7)
+	var w := smoothstep(-minf(float(cut.t) * 6.0, float(_fine[si])), 0.0, s)
+	var delta: Vector3 = radial * (0.27 + fold * 1.8 + buckle * 0.48) + cut.n * (0.76 * fold - 0.69 * buckle)
+	var moved := p + delta * (float(cut.t) * 1.9 * w)
+	cache[p] = moved
+	return moved
+
+
+func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 	if _inside(si, ((t[0] as Vector3) + t[1] + t[2]) / 3.0, 0.3, 0.3):
 		return   # buried in the hull (the ends of bands and plates): would show in the tear
 	var kept: Array = []
 	var segs: Array = []
-	_cut_tri(si, t, _emax[si], kept, segs)
+	# Only load-bearing skins need dense tessellation at the exposed
+	# sandwich. The attached covers can be cut at their own coarser scale.
+	var emax: float = _emax[si]
+	_cut_tri(si, t, emax * (1.1 if shell else 1.9), kept, segs)
 	var ov: PackedVector3Array = out[0]
 	var on: PackedVector3Array = out[1]
 	var ot: PackedColorArray = out[2]
@@ -646,7 +710,21 @@ func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
 	var th: float = cut0.t
 	var scorch: float = cut0.amp * 0.8 + 2.5
 	var band: float = _band[si]
+	var reach := minf(float(_fine[si]), 6.0 * th) if _cuts[si].size() == 1 else float(_fine[si])
 	for k: Array in kept:
+		var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
+		var tilt := Vector3.ZERO
+		if smax > -reach:
+			var a: Vector3 = k[0]
+			var b: Vector3 = k[1]
+			var c: Vector3 = k[2]
+			k[0] = _fold(si, a, k[9])
+			k[1] = _fold(si, b, k[10])
+			k[2] = _fold(si, c, k[11])
+			var old := (c - a).cross(b - a).normalized()
+			var bent: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
+			if old.dot(bent) > 0.1:
+				tilt = bent - old
 		for v in 3:
 			var s: float = k[9 + v]
 			var p: Vector3 = k[v]
@@ -655,32 +733,24 @@ func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
 				m = clampf(1.0 + s / scorch, 0.0, 1.0)
 				m = m * m * clampf(0.45 + 0.6 * (cut0.noise as FastNoiseLite).get_noise_3d(p.x * 0.4, p.y * 0.4, p.z * 0.4), 0.15, 0.85)
 			ov.append(p)
-			on.append(k[3 + v])
+			on.append(k[3 + v] if tilt == Vector3.ZERO else ((k[3 + v] as Vector3) + tilt).normalized())
 			ot.append(base.lerp(SOOT, m))
-		var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
-		if smax > -band:
+		if shell and smax > -band:
 			# The back of the plating, seen through the tear.
 			for v: int in [0, 2, 1]:
 				var n: Vector3 = k[3 + v]
 				_put(inner, (k[v] as Vector3) - n * th, -n, _shade(C_INNER, k[9 + v], _ao[si]))
-	if segs.is_empty():
+	if segs.is_empty() or not shell:
 		return
 	var tear: Array = result.tear
-	var emax: float = _emax[si]
 	for sg: Array in segs:
-		var q0: Vector3 = sg[0]
-		var q1: Vector3 = sg[1]
+		var patch := _nearest_cut(si, (sg[0] + sg[1]) * 0.5)
+		var q0 := _fold(si, sg[0], 0.0)
+		var q1 := _fold(si, sg[1], 0.0)
+		sg[0] = q0
+		sg[1] = q1
 		var fn: Vector3 = sg[2]
 		var od: Vector3 = sg[3]
-		# Neighbouring joints on one section have independent heat maps.
-		var patch := cut0
-		if _cuts[si].size() > 1:
-			var nearest := INF
-			for cut: Dictionary in _cuts[si]:
-				var distance := absf(_field(cut, (q0 + q1) * 0.5))
-				if distance < nearest:
-					nearest = distance
-					patch = cut
 		var h0 := _heat(patch, q0)
 		var h1 := _heat(patch, q1)
 		var c0 := Color(h0, _hp(q0, 9), 0.0)
@@ -689,11 +759,29 @@ func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
 		# shares its end points and heat values with its neighbours.
 		var b0 := q0 - fn * th
 		var b1 := q1 - fn * th
-		_tri_put(tear, q0, q1, b1, od, c0, c1, Color(h1,c1.g,1.0))
-		_tri_put(tear, q0, b1, b0, od, c0, Color(h1,c1.g,1.0), Color(h0,c0.g,1.0))
+		# A recessed core sits between two sheared face sheets. Retract
+		# along the joint axis so neighbouring edges agree at every corner.
+		var inset: Vector3 = patch.n * th * 0.32
+		var a0 := q0 - fn * (th * 0.22) - inset
+		var a1 := q1 - fn * (th * 0.22) - inset
+		var d0 := b0 + fn * (th * 0.18) - inset
+		var d1 := b1 + fn * (th * 0.18) - inset
+		_rim(tear, q0, q1, a0, a1, (od - fn).normalized(), c0, c1, 0.0, 0.22)
+		_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
+		_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
 		var mid := (q0 + q1) * 0.5
-		if _hp(mid, 11) < 0.16 and q0.distance_to(q1) > emax * 0.28:
-			_peel(out, inner, tear, sg, mid, base, emax, h0, h1)
+		if _hp(mid, 11) < 0.23 and q0.distance_to(q1) > emax * 0.28:
+			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
+
+
+static func _rim(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3, normal: Vector3,
+		left: Color, right: Color, start: float, end: float) -> void:
+	left.b = start
+	right.b = start
+	var l := Color(left.r, left.g, end)
+	var r := Color(right.r, right.g, end)
+	_tri_put(tear, a, b, d, normal, left, right, r)
+	_tri_put(tear, a, d, c, normal, left, r, l)
 
 
 ## Two unequal folds rooted at the exact clipped edge. A dark reverse,
@@ -1043,6 +1131,7 @@ func _furnish(g: Dictionary, k: int) -> void:
 	var z1 := z0 + pz
 	var hc := cs * 0.5
 	var tris: Array = []       # plates and frames, torn along the interior tear
+	var partitions: Array = [] # cabin walls crossing the break
 	var thin: Array = []       # walls and fittings: standing whole, or gone with their cell
 	var glow: Array = []
 	for j in ny:
@@ -1091,7 +1180,10 @@ func _furnish(g: Dictionary, k: int) -> void:
 					var ax := Vector3.RIGHT if dirn == 0 else Vector3.UP
 					var along := Vector3.UP if dirn == 0 else Vector3.RIGHT
 					var wc := p + ax * hc
-					_wall(thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
+					# Only the exposed course is cut through. Deeper partitions
+					# and the clean ship viewer keep their complete door frames.
+					var exposed: bool = g.cut.has("noise") and maxf(sv[idx], sv[nidx]) > -maxf(cs, pz) * 0.55
+					_wall(partitions if exposed else thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
 					if col == C_SHAFT:
 						_box(thin, Vector3(wc.x, wc.y, z1 - ts - 0.2), Vector3(tw, tw, 0.2) + along.abs() * (hc - 0.02), C_HAZARD)
 					_add_whole(si, thin, INTERIOR, minf(sv[idx] if keep0 else 0.0, sv[nidx] if keep1 else 0.0))
@@ -1132,6 +1224,7 @@ func _furnish(g: Dictionary, k: int) -> void:
 				thin.clear()
 				glow.clear()
 	_emit_later(si, tris, INTERIOR, ts, true, cs * 1.1)   # (the interior tears in broad lobes)
+	_emit_later(si, partitions, INTERIOR, tw, false, maxf(cs, pz))
 
 
 ## Adds pieces `tris` to `key` whole, shaded as at tear field `s`, and clears them.
@@ -1432,6 +1525,24 @@ func _machinery(si: int, open_x := INF) -> void:
 
 # --- Wreckage -----------------------------------------------------------------
 
+# An I section tears unevenly. The flanges stay in the plane of the bend
+# but can project beyond the fractured web by different amounts.
+static func _girder(tris: Array, hot: Array, a: Vector3, b: Vector3, w: float,
+		across: Vector3, last: bool) -> void:
+	var z := a.direction_to(b)
+	var frame := Basis(across, z.cross(across), z)
+	var h := a.distance_to(b) * 0.5
+	var mid := (a + b) * 0.5
+	_box(tris, mid, Vector3(w * 0.09, w * 0.52, h), C_FRAME * 0.78, 51, frame)
+	for side: float in [-1.0, 1.0]:
+		var off := frame.y * (w * 0.52 * side)
+		var delta := w * (0.56 * _hp(b + off, 45) - 0.21) if last else w * 0.04
+		var depth := maxf(0.02, h + delta)
+		_box(tris, mid + off + z * (depth - h), Vector3(w * 0.46, w * 0.105, depth), C_STEEL, 31, frame)
+		if last:
+			_box(hot, a + off + z * depth * 2.0, Vector3(w * 0.46, w * 0.105, w * 0.04), C_STEEL, 47, frame)
+
+
 ## Girders, pipes and cable runs torn off with ragged ends, sticking out of
 ## the break. Their ends glow with the plating's edge.
 func _stubs(si: int, cut: Dictionary) -> void:
@@ -1485,13 +1596,28 @@ func _stubs(si: int, cut: Dictionary) -> void:
 			var a: Vector3 = pts[s]
 			var b: Vector3 = pts[s + 1]
 			var last := s == pts.size() - 2
-			var tip := b if not last else a.lerp(b, 0.75)
-			if kind < 0.45 or kind >= 0.8:
-				_beam(tris, a, tip, w, col)
+			if kind < 0.45:
+				_girder(tris, hot, a, b, w, bend_ax, last)
+			elif kind < 0.8:
+				_cyl(tris, a, b, w * 0.5, 8, col, false)
+				if last:
+					# Match _cyl's ring. Only the annular lip is hot.
+					var z := a.direction_to(b)
+					var r := z.cross(Vector3.UP if absf(z.y) < 0.9 else Vector3.RIGHT).normalized() * w * 0.5
+					for j in 8:
+						var r1 := r.rotated(z, TAU / 8.0)
+						_quad(hot, b + r, b + r1, b + r1 * 0.78, b + r * 0.78, z, col)
+						_quad(tris, b + r * 0.78, b + r1 * 0.78, a + r1 * 0.78, a + r * 0.78,
+							-(r + r1).normalized(), SOOT)
+						r = r1
 			else:
-				_cyl(tris, a, tip, w * 0.5, 6, col, false)
-			if last:
-				_beam(hot, tip, b, w * (0.9 if kind < 0.45 or kind >= 0.8 else 0.8), col)
+				_cyl(tris, a, b, w * 0.5, 5, col, false)
+				if last:
+					for strand in 3:
+						var fan := bend_ax.rotated(d, TAU * strand / 3.0)
+						var tip := b + (d + fan * 0.31) * w * (1.6 + 3.0 * _hp(b, 52 + strand))
+						_beam(tris, b + fan * w * 0.28, tip, w * 0.18, C_PIPES[strand])
+						_beam(hot, tip, tip + d * w * 0.68, w * 0.14, col)
 	var ch := _chunk(INTERIOR)
 	var ao: float = _ao[si]
 	for t: Array in tris:
@@ -1500,4 +1626,4 @@ func _stubs(si: int, cut: Dictionary) -> void:
 	var tear: Array = result.tear
 	for t: Array in hot:
 		for k in 3:
-			_put(tear, t[k], t[3 + k], Color(0.6 + 0.4 * _hp(t[k], 107), 0.3, 0))
+			_put(tear, t[k], t[3 + k], Color(0.23 + 0.56 * _hp(t[k], 107), 0.3, 0))
