@@ -26,6 +26,9 @@ varying vec3 radial_view;
 varying vec3 axis_view;
 #ifdef INSTANCED_TORCH
 varying float axis_fade;
+varying float flow_time;
+varying float pressure;
+varying float spread;
 #endif
 
 void vertex() {
@@ -37,14 +40,27 @@ void vertex() {
 	float throttle = params.y;
 	float damage = params.z;
 	float seed = params.w;
-#endif
-#ifdef INSTANCED_TORCH
 	// Use the camera-to-bell angle for this whole cone. Per-pixel VIEW
 	// points away from the axis at the frame edges when flying through
 	// the exhaust, which would turn the entire viewport into a flare.
 	vec3 bell = MODELVIEW_MATRIX[3].xyz + 0.5 * MODELVIEW_MATRIX[1].xyz;
 	float off_axis = length(cross(bell, axis_view));
 	axis_fade = smoothstep(0.062, 0.325, off_axis / max(length(bell), 0.001));
+	// Recover the bell radius from the unscaled mesh at this ring.
+	// Larger bells carry larger, slower features. Keep the flow clock
+	// independent of throttle so a change in power never jumps the phase.
+	float radius = length(radial) / mix(0.52, 1.65, along);
+	float scale = smoothstep(3.0, 21.0, radius);
+	vec3 nozzle = fract(vec3(0.71, 1.33, 2.51) * seed + vec3(0.29, 0.81, 0.42));
+	flow_time = battle_now * (0.91 + 0.35 * nozzle.x - 0.29 * scale);
+	float phase = flow_time - along * 0.87;
+	float ripple = sin(phase * 5.7 + seed * 3.1) * sin(phase * 2.1 - seed * 8.3);
+	pressure = nozzle.y - 0.5 + 0.36 * ripple;
+	// A cooler, shorter jet loses its visible outer sheath first.
+	spread = 0.53 + 0.28 * nozzle.z + 0.38 * throttle - 0.10 * pressure;
+	// Scale about the nozzle plane, inside the original culling volume.
+	float reach = 0.80 + 0.15 * throttle + 0.21 * pressure - 0.18 * damage;
+	VERTEX.y = 0.5 - along * min(1.0, reach);
 #endif
 	// Subtle magnetic-bottle pinch shimmer & shock diamonds along the cone.
 	float t = battle_now;
@@ -55,7 +71,8 @@ void vertex() {
 	float rad_mod = neck * (1.0 + pinch_wave * pinch_strength * (0.4 + 0.6 * throttle) * (1.0 - along * 0.45) + dmg_jitter);
 #ifdef INSTANCED_TORCH
 	// The collimated jet gradually expands into a diffuse outer wake.
-	rad_mod *= 0.88 + 0.09 * smoothstep(0.0, 0.09, along) + 0.50 * smoothstep(0.10, 0.71, along);
+	rad_mod *= 0.88 + 0.09 * smoothstep(0.0, 0.09, along)
+		+ (spread - 0.54) * smoothstep(0.08, 0.61, along);
 #endif
 	VERTEX.x *= rad_mod;
 	VERTEX.z *= rad_mod;
@@ -107,23 +124,24 @@ void fragment() {
 	// streamers. Coarse eddies bend the finer filaments. The two sides
 	// of the envelope sample independent slices of the same flow.
 	vec2 section = normalize(radial + vec2(0.00001));
-	vec2 path = vec2(a * 0.79 - t * 0.63, seed + 0.18 * offset) + section * vec2(0.04, 0.14);
+	vec2 path = vec2(a * 0.79 - flow_time * 0.63, seed + 0.18 * offset) + section * vec2(0.04, 0.14);
 	float coarse = texture(flow, path).r;
-	float fine = texture(flow, path * vec2(2.76, 3.11) + vec2(t * 0.84, coarse * 0.08)).r;
-	float wisps = texture(flow, vec2(a * 1.16 - t * 1.02, seed + offset * 0.97 + 0.17 * coarse)).r;
+	float fine = texture(flow, path * vec2(2.76, 3.11) + vec2(flow_time * 0.84, coarse * 0.08)).r;
+	float wisps = texture(flow, vec2(a * 1.16 - flow_time * 1.02, seed + offset * 0.97 + 0.17 * coarse)).r;
 	float gas = clamp(0.68 * coarse + 0.32 * fine, 0.0, 1.0);
 	float mixing = smoothstep(0.005, 0.19, a);
 	float shroud = offset + (gas - 0.5) * (0.13 + 0.71 * a);
-	float density = exp(-shroud * shroud * 3.9);
+	float density = exp(-shroud * shroud * 3.9 / spread);
 	float feather = 1.0 - smoothstep(0.58, 0.96, abs(offset));
-	float lace = gas * gas * (0.6 + 2.5 * wisps);
+	float lace = gas * gas * (0.28 + 3.15 * wisps);
 	float ion = 1.0 - smoothstep(0.004, 0.27, a);
 	vec3 sheath = mix(edge_color, core_color, 0.23 * ion) * density * feather
-		* (0.084 + 0.51 * lace);
+		* (0.057 + 0.53 * lace) * (1.0 + pressure * mixing * 0.43)
+		* (0.42 + 0.58 * throttle);
 	float centre = offset + (coarse - 0.5) * (0.065 + a * 0.17);
 	float hot = exp(-centre * centre * (22.0 + 38.0 * a));
 	float cooling = smoothstep(0.015, 0.39, a);
-	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * 6.4)
+	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * (7.8 - 1.4 * throttle - 2.7 * pressure))
 		* (0.8 + throttle * 0.71) * (0.42 + 1.07 * fine) * mix(1.0, 0.53, mixing) * tip_kill;
 	throat_glow *= (0.22 + 0.33 * fine) * density;
 #else

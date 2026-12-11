@@ -272,7 +272,7 @@ static func _new_def(id: String, cls: String, faction: String, role: String, len
 		"id": id, "class_name": cls, "faction": faction, "livery": faction, "tech": FACTION_TECH[faction],
 		"role": role, "length": length,
 		"parts": [], "modules": [], "crew": [], "railguns": [], "pdcs": [], "tubes": [],
-		"drives": [], "lights": [], "sections": [], "description": "", "names": [],
+		"drives": [], "rcs_mounts": [], "lights": [], "sections": [], "description": "", "names": [],
 	}
 
 
@@ -753,6 +753,8 @@ static func _truss(d: Dictionary, p0: Vector3, p1: Vector3, side: Vector3, gap: 
 ## RCS thruster cluster: four small dark nozzle blocks on a base, facing `normal`.
 static func _rcs(d: Dictionary, pos: Vector3, normal: Vector3, s: float) -> void:
 	var y := normal.normalized()
+	# The four outlets share one exhaust envelope, seated just inside the lip.
+	d.rcs_mounts.append({"pos": pos + y * (0.54 * s), "dir": y})
 	var ref := Vector3.BACK if absf(y.z) < 0.9 else Vector3.UP
 	var z := (ref - y * ref.dot(y)).normalized()
 	var b := Basis(y.cross(z), y, z)

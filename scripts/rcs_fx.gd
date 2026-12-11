@@ -64,7 +64,7 @@ func _init(p_ship: Ship) -> void:
 		var ref := Vector3.BACK if absf(y.z) < 0.9 else Vector3.UP
 		var x := y.cross(ref).normalized()
 		var z := x.cross(y)
-		_mm.set_instance_transform(i, Transform3D(Basis(x, y, z), pos + y * 0.12))
+		_mm.set_instance_transform(i, Transform3D(Basis(x, y, z), pos))
 		_mm.set_instance_custom_data(i, Color(0.0, _seed[i], _len[i], _rad[i]))
 	_mm.reset_instances_physics_interpolation()
 
@@ -80,56 +80,50 @@ func _init(p_ship: Ship) -> void:
 	ship.add_child(_mmi)
 
 
-## Builds one shared low-poly open cone + crossed axial mist fins along +Y
-## (y = 0 at nozzle throat, y = 1 at tip; 24 triangles total).
+## Shared exhaust sleeve with a closed throat. The shader integrates a
+## projected gas column across it, including when looking into the jet.
 static func _build_shared() -> void:
 	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	var segs := 8
-	var r0 := 0.14
-	var r1 := 1.0
-	for i in segs:
-		var a0 := TAU * float(i) / float(segs)
-		var a1 := TAU * float(i + 1) / float(segs)
-		var c0 := cos(a0)
-		var s0 := sin(a0)
-		var c1 := cos(a1)
-		var s1 := sin(a1)
-		var p00 := Vector3(c0 * r0, 0.0, s0 * r0)
-		var p10 := Vector3(c1 * r0, 0.0, s1 * r0)
-		var p01 := Vector3(c0 * r1, 1.0, s0 * r1)
-		var p11 := Vector3(c1 * r1, 1.0, s1 * r1)
-		var n0 := Vector3(c0, 0.22, s0).normalized()
-		var n1 := Vector3(c1, 0.22, s1).normalized()
-		verts.append(p00); norms.append(n0)
-		verts.append(p10); norms.append(n1)
-		verts.append(p11); norms.append(n1)
-		verts.append(p00); norms.append(n0)
-		verts.append(p11); norms.append(n1)
-		verts.append(p01); norms.append(n0)
-	# Crossed axial fins ensure soft volume even when viewed near end-on.
-	for fin in 2:
-		var ang := fin * PI * 0.5
-		var ax := Vector3(cos(ang), 0.0, sin(ang))
-		var fn := Vector3(-sin(ang), 0.0, cos(ang))
-		var a0 := ax * (r0 * 0.85)
-		var a1 := ax * (r1 * 0.72) + Vector3(0.0, 0.92, 0.0)
-		var b0 := -ax * (r0 * 0.85)
-		var b1 := -ax * (r1 * 0.72) + Vector3(0.0, 0.92, 0.0)
-		verts.append(b0); norms.append(fn)
-		verts.append(a0); norms.append(fn)
-		verts.append(a1); norms.append(fn)
-		verts.append(b0); norms.append(fn)
-		verts.append(a1); norms.append(fn)
-		verts.append(b1); norms.append(fn)
+	const SEGS := 8
+	for i in SEGS:
+		var a := TAU * float(i) / SEGS
+		var b := TAU * float(i + 1) / SEGS
+		var u := Vector3(cos(a), 0.0, sin(a))
+		var v := Vector3(cos(b), 0.0, sin(b))
+		var u0 := u * 0.12
+		var v0 := v * 0.12
+		var u1 := u + Vector3.UP
+		var v1 := v + Vector3.UP
+		verts.append_array([u0, v0, v1, u0, v1, u1, u0, Vector3.ZERO, v0])
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = norms
 	_plume_mesh = ArrayMesh.new()
 	_plume_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	_plume_mat = ShaderMaterial.new()
 	_plume_mat.shader = preload("res://shaders/rcs_plume.gdshader")
+	_plume_mat.set_shader_parameter(&"flow", preload("res://scripts/hull_finish.gd").noise_map())
+
+
+## Prefer the modeled ports. For missing faces and organic hulls the
+## collision boxes can straddle open space, so sample the actual profile.
+func _mount(probe: Vector3, dir: Vector3, face: String, fore: bool) -> Vector3:
+	for mount: Dictionary in ship.def.get("rcs_mounts", []):
+		if mount.dir == dir and (mount.pos.z < 0.0) == fore:
+			return mount.pos
+	var best := -INF
+	var pos := Vector3.ZERO
+	for part: Dictionary in ship.def.parts:
+		if part.kind != "loft" or not part.collide or part.xf != Transform3D.IDENTITY:
+			continue
+		var sections: Array = part.sections
+		if probe.z < sections.front()[0] or probe.z > sections.back()[0]:
+			continue
+		var point := ShipDefs.hull_point(sections, probe.z, face)
+		if point.dot(dir) > best:
+			best = point.dot(dir)
+			pos = point
+	return pos if best > -INF else ship.surface_point(probe)[0]
 
 
 ## Computes surface-seated bow/stern/flank attitude & translation nozzle layout
@@ -159,15 +153,18 @@ func _compute_nozzles() -> Array[Dictionary]:
 			# Port (-X exhaust -> pushes +X -> yaw right (-Y) if fore, yaw left (+Y) if aft)
 			[Vector3(-probe_x, 0.0, z), Vector3.LEFT, Vector3(0.0, sgn_z, 0.0), Vector3.RIGHT],
 		]
-		for c in cardinals:
-			var sp := ship.surface_point(c[0])
+		var faces := ["top", "bottom", "right", "left"]
+		var flank_start := out.size() + 2
+		for i in cardinals.size():
+			var c: Array = cardinals[i]
+			var sp := _mount(c[0], c[1], faces[i], fore)
 			out.append({
-				"pos": sp[0], "dir": c[1], "fore": fore,
+				"pos": sp, "dir": c[1], "fore": fore,
 				"torque": c[2], "trans": c[3], "len": plen, "rad": prad,
 			})
 		# 4 tangential flank roll jets on port & starboard clusters.
-		var stbd_p: Vector3 = ship.surface_point(Vector3(probe_x, 0.0, z))[0]
-		var port_p: Vector3 = ship.surface_point(Vector3(-probe_x, 0.0, z))[0]
+		var stbd_p: Vector3 = out[flank_start].pos
+		var port_p: Vector3 = out[flank_start + 1].pos
 		# Starboard firing +Y pushes stbd down -> roll -Z; firing -Y pushes stbd up -> roll +Z.
 		out.append({"pos": stbd_p, "dir": Vector3.UP, "fore": fore, "torque": Vector3(0, 0, -1), "trans": Vector3.ZERO, "len": plen * 0.78, "rad": prad * 0.85})
 		out.append({"pos": stbd_p, "dir": Vector3.DOWN, "fore": fore, "torque": Vector3(0, 0, 1), "trans": Vector3.ZERO, "len": plen * 0.78, "rad": prad * 0.85})

@@ -128,13 +128,9 @@ func _ready() -> void:
 	add_child(mi)
 	_vent_mesh = QuadMesh.new()
 	_vent_mesh.size = Vector2.ONE
-	var vm := StandardMaterial3D.new()
-	vm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	vm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	vm.albedo_texture = ShipBuilder.glow_texture()
-	vm.vertex_color_use_as_albedo = true
-	vm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	vm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var vm := ShaderMaterial.new()
+	vm.shader = preload("res://shaders/hull_vent.gdshader")
+	vm.set_shader_parameter(&"vapor", preload("res://scripts/hull_finish.gd").noise_map())
 	_vent_mesh.material = vm
 	_vent_gradient = Gradient.new()
 	_vent_gradient.set_color(0, Color(0.86, 0.94, 1.0, 0.62))
@@ -465,10 +461,12 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	if not ex.is_empty() and _hit_arcs.size() < 24:
 		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
 	# The glow shows through the entry and exit holes.
-	var size := clampf(ship.length * 0.11, 4.5, 30.0)
-	var glows := [entry - dir * speck]
+	# Keep the discharge against the actual facet. From oblique angles a
+	# free billboard several metres off the skin drifts clear of the hole.
+	var size := diameter * 1.12
+	var glows := [entry + mark[1] * (diameter * 0.03)]
 	if not ex.is_empty():
-		glows.append(exit + dir * speck)
+		glows.append(exit + ex[1] * (diameter * 0.04))
 	for p: Vector3 in glows:
 		if _items.size() > MAX_ACTIVE:
 			return
@@ -569,32 +567,31 @@ func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3
 	p.local_coords = true
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.visibility_range_end = clampf(length * 40.0, 5500.0, 10000.0)
-	p.position = local_p + local_n * 0.5
+	p.position = local_p + local_n * 0.06
 	p.direction = local_n
-	p.spread = 32.0
+	p.particle_flag_align_y = true
+	p.spread = 19.0
 	p.gravity = Vector3.ZERO
 	var s := clampf(length * 0.02, 1.5, 8.0)
 	p.initial_velocity_min = s * 5.0
 	p.initial_velocity_max = s * 11.0
-	p.scale_amount_min = s * 0.55
-	p.scale_amount_max = s * 1.75
+	p.scale_amount_min = s * 0.44
+	p.scale_amount_max = s * 1.25
 	p.color_ramp = _vent_gradient
-	p.damping_min = 1.8
-	p.damping_max = 3.6
 	parent.add_child(p)
 	p.emitting = true
 	_vents.append([p, duration, _vfx_rng.randf_range(0.04, 0.14)])
 
 
-## Spend the existing 242 triangles on six radial rings. The inner three
-## trace the floor, sheared face and crest, so each petal can fold separately.
+## Concentrate the same triangle budget on the cut face and crest. A
+## single broad ring carries the soot falloff out onto intact material.
 static func _scar_disc() -> ArrayMesh:
-	const SEGMENTS := 22
+	const SEGMENTS := 27
 	var points := PackedVector3Array([Vector3.ZERO])
 	var normals := PackedVector3Array([Vector3.BACK])
 	var tex := PackedVector2Array([Vector2.ZERO])
 	var indices := PackedInt32Array()
-	for radius: float in [0.195, 0.274, 0.344, 0.45, 0.62, 1.0]:
+	for radius: float in [0.194, 0.258, 0.332, 0.505, 1.0]:
 		var start := points.size()
 		for i in SEGMENTS:
 			var p := Vector2.from_angle(i * TAU / SEGMENTS) * radius
@@ -628,11 +625,15 @@ static func _scar_disc() -> ArrayMesh:
 func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole: float, face := AABB(), travel := Vector3.ZERO) -> void:
 	if not is_instance_valid(ship) or local_n.length_squared() < 1e-6:
 		return
-	var fit := Ship.fit_to_face(local_p, local_n, face, size)
-	var vs := ship.visual_surface(fit[0], local_n.normalized(), fit[1])
-	local_p = vs[0]
-	local_n = vs[1]
-	size = fit[1]
+	# Mesh contacts are already on the struck facet. Lifting them onto the
+	# tallest nearby fitting can leave the entire hole hovering above it.
+	# Reserve the footprint search for fallback hits on collision boxes.
+	if face.size != Vector3.ZERO:
+		var fit := Ship.fit_to_face(local_p, local_n, face, size)
+		var vs := ship.visual_surface(fit[0], local_n.normalized(), fit[1])
+		local_p = vs[0]
+		local_n = vs[1]
+		size = fit[1]
 	var entry: Dictionary = _scars.get(ship, {})
 	if entry.is_empty():
 		var mm := ShipBuilder.pooled_multimesh(_scar_mesh, clampi(int(ship.length * 0.4), SCARS_MIN, SCARS_MAX), true)
@@ -657,7 +658,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	var idx: int = entry.next % mm.instance_count   # ring buffer: oldest scars are reused
 	entry.next += 1
 	mm.visible_instance_count = mini(entry.next, mm.instance_count)
-	mm.set_instance_transform(idx, Transform3D(b, local_p + n * clampf(0.015 * size, 0.012, 0.09)))
+	mm.set_instance_transform(idx, Transform3D(b, local_p + n * clampf(0.007 * size, 0.008, 0.045)))
 	var seed := _vfx_rng.randf()
 	mm.set_instance_custom_data(idx, Color(battle.time, seed, hole, minf(SCAR_COOL_TIME, size * 4.0)))
 	# Scars are fixed in ship space: no interpolating in from whatever the
@@ -1211,9 +1212,9 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 				var wdir := (par.global_basis * p.direction).normalized()
 				var wp := par.global_transform * p.position
 				var dist := _vfx_rng.randf_range(2.0, p.initial_velocity_max * 0.75)
-				var off := wdir * dist + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * (dist * 0.24)
-				var sz := clampf(p.scale_amount_min * _vfx_rng.randf_range(0.45, 0.95), 0.7, 3.2)
-				var drift := wdir * (p.initial_velocity_max * 0.63)
+				var off := wdir * dist + Vector3(_vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1), _vfx_rng.randfn(0, 1)) * (dist * 0.13)
+				var sz := clampf(p.scale_amount_min * _vfx_rng.randf_range(0.17, 0.44), 0.21, 1.5)
+				var drift := off.normalized() * (p.initial_velocity_max * 0.63)
 				if par is Ship:
 					drift += (par as Ship).velocity
 				elif par.get_parent() is ShipFragment:
@@ -1486,6 +1487,7 @@ func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
 		var fade := 1.0 - float(ha[3]) / float(ha[4])
 		var span := clampf(ship.length * 0.055, 2.2, 12.0)
 		var w := clampf(ship.length * 0.0008, 0.025, 0.18) * fade
+		w *= lerpf(0.13, 1.0, smoothstep(30.0, 420.0, minf(cp.distance_to(w_entry),cp.distance_to(w_exit))))
 		for p: Vector3 in [w_entry, w_exit]:
 			var out := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * span * randf_range(0.5, 1.2)
 			var c_glow := Color(RAIL_ARC_GLOW.lerp(RAIL_HIT_GLOW, randf() * 0.65), 0.75 * fade)
@@ -1750,7 +1752,7 @@ func step(dt: float) -> void:
 				var at: float = it[1] - RAIL_HIT_DELAY
 				var m: StandardMaterial3D = data.mat
 				var g: float = 0.0 if at < 0.0 else minf(at / 0.08, 1.0) * (1.0 - at / (it[2] - RAIL_HIT_DELAY))
-				m.albedo_color = Color(RAIL_HIT_GLOW.r * g * 2.45, RAIL_HIT_GLOW.g * g * 2.45, RAIL_HIT_GLOW.b * g * 2.45, 1.0)
+				m.albedo_color = Color(RAIL_HIT_GLOW * (g * 0.83), 1.0)
 				var sp := node as Sprite3D
 				sp.pixel_size = float(data.size) * (0.5 + 0.5 * clampf(at * 3.0, 0.0, 1.0)) / 128.0
 		i += 1
