@@ -25,7 +25,7 @@ func _process(_dt: float) -> bool:
 			mix._setup_buses()
 		mix.stop_all()
 		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop",
-				"tester_clip", "tester_draw", "tester_seat"]:
+				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			var bytes := stream.data
 			var peak := 0
@@ -35,6 +35,10 @@ func _process(_dt: float) -> bool:
 			if kind.ends_with("_loop"):
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
+			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
+		for i in mix.HITS.size():
+			_check(mix.stream(mix.HITS[i]).data != mix.stream(mix.HITS[i-1]).data, "Identical hull takes")
 		for takes: Array in [mix.INTAKES, mix.RETURNS]:
 			_check(takes[0].data != takes[1].data, "Repeated identical breaths")
 			for take: AudioStreamWAV in takes:
@@ -71,18 +75,21 @@ func _process(_dt: float) -> bool:
 			return false
 		mix.set_drive(0.83)
 		mix.play_at("hull_hit", Vector3.LEFT * 450, Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		_check(mix._pool[mix._rr - 1].stream == mix.stream(mix.HITS[0]), "Incorrect first contact")
 		first_channel = AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
 		_check(AudioServer.get_bus_send(first_channel) == mix.SPACE_BUS, "Lost exterior send")
 		_check(AudioServer.get_bus_effect(first_channel, 1).pan < -0.7, "Left impact routed incorrectly")
 		_check(AudioServer.get_bus_effect(first_channel, 0).cutoff_hz > 9000, "Nearby impact too muffled")
 	if frames == 24:
 		mix.play_at("hull_hit", Vector3.RIGHT * 6300, Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		_check(mix._pool[mix._rr - 1].stream == mix.stream(mix.HITS[1]), "Repeating the first contact")
 		var right := AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
 		_check(AudioServer.get_bus_effect(right, 1).pan > 0.7, "Right impact routed incorrectly")
 		_check(AudioServer.get_bus_effect(right, 0).cutoff_hz < 1000, "Distant impact too bright")
 		_check(AudioServer.get_bus_effect(first_channel, 1).pan < -0.7, "New hit moved an old tail")
 	if frames == 33:
 		mix.play_at("hull_hit", Vector3(400, 0, -2000), Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		_check(mix._pool[mix._rr - 1].stream == mix.stream(mix.HITS[2]), "Missing third contact")
 		var middle := AudioServer.get_bus_index(mix._pool[mix._rr - 1].bus)
 		var pan: float = AudioServer.get_bus_effect(middle, 1).pan
 		_check(pan > 0.12 and pan < 0.16, "Off-axis impact snapped to center")

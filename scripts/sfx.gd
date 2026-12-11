@@ -12,6 +12,10 @@ const RATE := 22050
 const POOL_SIZE := 20
 const INTAKES := [preload("res://assets/suit/intake_a.wav"), preload("res://assets/suit/intake_b.wav")]
 const RETURNS := [preload("res://assets/suit/return_a.wav"), preload("res://assets/suit/return_b.wav")]
+const HITS := ["hull_hit", "hull_hit_skin", "hull_hit_brace"]
+const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
+	preload("res://assets/hull/brace.wav")]
+const STRAIN := preload("res://assets/hull/strain.wav")
 const MIX_BUS := &"SfxMix"
 const HULL_BUS := &"SfxHull"
 const SPACE_BUS := &"SfxSpace"
@@ -56,6 +60,7 @@ const ALL_KINDS := [
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
 	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
+	"hull_hit_skin", "hull_hit_brace",
 ]
 
 static var _streams: Dictionary = {}
@@ -88,6 +93,7 @@ var _panners: Array[AudioEffectPanner] = []
 var _distance_filters: Array[AudioEffectLowPassFilter] = []
 var _variation := RandomNumberGenerator.new()
 var _rr := 0
+var _hit_take := 0
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
 var _loop_gain: Dictionary = {}       # name -> current linear gain
@@ -259,17 +265,21 @@ func stop_all() -> void:
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearing := 0.0, distance := 0.0) -> void:
 	if _pool.is_empty():
 		return
-	var st: AudioStreamWAV = _streams.get(kind)
-	if st == null:
-		st = _ensure_stream(kind)
-	if st == null:
-		push_warning("Sfx: unknown sound '%s'" % kind)
-		return
 	var now := Time.get_ticks_msec()
 	var r: Array = _recent.get(kind, [0, 0])
 	if now - int(r[0]) >= 1000:
 		r = [now, 0]
 	if int(r[1]) >= int(RATE_LIMIT.get(kind, 20)):
+		return
+	# All takes share one rate limit, gain, and spatial routing. Only
+	# accepted events advance the sequence, independent of the battle RNG.
+	var take := kind
+	if kind == "hull_hit":
+		take = HITS[_hit_take]
+		_hit_take = (_hit_take + 1) % HITS.size()
+	var st := _ensure_stream(take)
+	if st == null:
+		push_warning("Sfx: unknown sound '%s'" % kind)
 		return
 	r[1] = int(r[1]) + 1
 	_recent[kind] = r
@@ -450,7 +460,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"torpedo_launch": st = _to_stream(_gen_torpedo())
 		"explosion_small": st = _to_stream(_gen_explosion_small())
 		"explosion_large": st = _to_stream(_gen_explosion_large())
-		"hull_hit": st = _to_stream(_gen_hull_hit())
+		"hull_hit", "hull_hit_skin", "hull_hit_brace": st = _to_stream(_gen_hull_hit(HITS.find(kind)))
 		"hit_confirm": st = _to_stream(_gen_hit_confirm())
 		"ui_click": st = _to_stream(_gen_ui_click())
 		"ui_toggle": st = _to_stream(_gen_ui_toggle())
@@ -710,11 +720,23 @@ static func _gen_explosion_large() -> PackedFloat32Array:
 	return b
 
 
+## Fold a short recording into the vibration of the frame once at warmup.
+## No extra audio player, so the two layers always share the same filter.
+static func _contact(b: PackedFloat32Array, source: AudioStreamWAV, gain: float) -> void:
+	if source.format != AudioStreamWAV.FORMAT_16_BITS or source.stereo or source.mix_rate != RATE:
+		push_error("Hull recordings require uncompressed 16-bit mono PCM at 22050 Hz")
+		return
+	var pcm := source.data
+	for i in mini(b.size(), pcm.size() >> 1):
+		b[i] += pcm.decode_s16(i * 2) * (gain / 32768.0)
+
+
 ## An impact excites several modes of the frame, followed by loose
 ## fittings settling against it. Distinct delays prevent a single bell tone.
-static func _gen_hull_hit() -> PackedFloat32Array:
+static func _gen_hull_hit(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 49021
+	rng.seed = 49021 + take * 341
+	var resonance: float = [1.0, 1.26, 0.78][take]
 	var b := _buf(1.8)
 	var low := 0.0
 	var body := 0.0
@@ -726,14 +748,14 @@ static func _gen_hull_hit() -> PackedFloat32Array:
 		low += 0.034 * (w - low)
 		body += 0.147 * (w - body)
 		high += 0.61 * (w - high)
-		phase += TAU * (43.1 + 72.0 * exp(-t * 26.0)) / RATE
+		phase += TAU * (43.1 + 72.0 * exp(-t * 26.0)) * resonance / RATE
 		var thump := sin(phase) * 0.72 + 2.1 * low + 0.36 * (body - low)
 		b[i] = thump * exp(-t * 6.6) + 0.99 * (high - body) * exp(-t * 83.0)
 	# The local panel rings first. The next two frames respond later and
 	# lower. Short hard ticks ride the slower secondary impacts.
 	for event in 18:
 		var delay := 0.001 + event * 0.0054 if event < 3 else rng.randf_range(0.016, 0.45)
-		var f := 247.0 / (1.0 + 0.79 * event) if event < 3 else rng.randf_range(379.0, 2300.0)
+		var f := 247.0 * resonance / (1.0 + 0.79 * event) if event < 3 else rng.randf_range(379.0, 2300.0)
 		var level := 0.17 if event < 3 else rng.randf_range(0.026, 0.16) * exp(-delay * 6.8)
 		var decay := 7.2 + 1.4 * event if event < 3 else rng.randf_range(34.0, 108.0)
 		var start := roundi(RATE * delay)
@@ -742,6 +764,7 @@ static func _gen_hull_hit() -> PackedFloat32Array:
 			var angle := TAU * f * (t + 0.00027 * (1.0 - exp(-t * 65.0)))
 			var ring := sin(angle) + 0.63 * sin(angle * 1.581) + 0.29 * sin(angle * 2.83)
 			b[start+i] += level * (ring * exp(-decay*t) + rng.randf_range(-0.9,0.9) * exp(-205.0*t))
+	_contact(b, CONTACTS[take], 1.65)
 	return b
 
 
@@ -1131,6 +1154,7 @@ static func _gen_shock() -> PackedFloat32Array:
 			var angle := t * TAU * freq
 			b[start+i] += level * exp(-decay*t) * (sin(angle) + 0.51 * sin(angle*1.643) + 0.19 * sin(angle*3.715))
 	# Short, progressively darker returns through the suspension and shell.
+	_contact(b, CONTACTS[2], 1.13)
 	for bounce in [0.013, 0.037, 0.063]:
 		var lag := roundi(RATE * bounce)
 		var reflected := 0.0
@@ -1211,7 +1235,7 @@ static func _gen_tear() -> PackedFloat32Array:
 		mid += 0.48 * (noise - mid)
 		var load := (1.0 - smoothstep(0.29, 0.56, t)) * (0.35 + 0.65 * smoothstep(0.0, 0.27, t))
 		phase += TAU / RATE * (238.0 + 131.0 * load + 67.0 * low)
-		b[i] = (low * 2.2 + (mid - low) * 0.26 + sin(phase) * 0.13 + sin(phase * 1.43) * 0.076) * load
+		b[i] = (low * 2.2 + (mid - low) * 0.26 + sin(phase) * 0.048 + sin(phase * 1.43) * 0.027) * load
 		var u := t - 0.314
 		if u > 0.0:
 			b[i] += (low * 3.6 + 0.71 * sin(TAU * (38.0 * u - exp(-38.0 * u)))) * exp(-4.9 * u)
@@ -1221,12 +1245,13 @@ static func _gen_tear() -> PackedFloat32Array:
 		var start := int((0.104 * (event >> 3) + (0.0 if first else rng.randf_range(0.0, 0.18))) * RATE)
 		var f := rng.randf_range(140.0, 280.0) if first else rng.randf_range(413.0, 2190.0)
 		var decay := 8.0 if first else rng.randf_range(19.0, 88.0)
-		var strength := 0.54 if first else rng.randf_range(0.06, 0.29)
+		var strength := 0.23 if first else rng.randf_range(0.06, 0.29)
 		for i in int(6.0 * RATE / decay):
 			var t := float(i) / RATE
 			var angle := TAU * f * t
 			var ring := sin(angle) + 0.61 * sin(angle * 1.54) + 0.24 * sin(angle * 3.61)
 			b[start + i] += strength * (ring * exp(-decay * t) + rng.randf_range(-1.0, 1.0) * exp(-210.0 * t))
+	_contact(b, STRAIN, 1.14)
 	return b
 
 
