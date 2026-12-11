@@ -247,8 +247,18 @@ vec3 earth_color(vec3 d) {
 // Stars and sun along a view ray d that misses the Earth.
 vec3 space_color(vec3 d, float pixel) {
 	vec3 sd = normalize(sun_dir);
-	vec3 col = starfield(d, pixel);
 	float sa = acos(clamp(dot(d, sd), -1.0, 1.0));
+	// Contrast drops around the sun and the sunlit edge of the planet.
+	// Evaluate the illumination of the nearest point on the limb, so
+	// faint stars remain visible over the night side in the same shot.
+	vec3 c = normalize(earth_dir);
+	float b = dot(c, d);
+	vec3 lateral = (d - c * b) * inversesqrt(max(1.0 - b * b, 1e-5));
+	float horizon = cos(earth_ang_radius);
+	vec3 limb_normal = lateral * horizon - c * sin(earth_ang_radius);
+	float daylight = smoothstep(-0.16, 0.53, dot(limb_normal, sd));
+	float glare = smoothstep(horizon - 0.53, horizon, b) * daylight;
+	vec3 col = starfield(d, pixel) * (1.0 - 0.982 * glare) * smoothstep(0.025, 0.51, sa);
 	float disk = 1.0 - smoothstep(sun_size * 0.85, sun_size, sa);
 	col += vec3(1.0, 0.96, 0.9) * disk * 60.0;
 	col += vec3(1.0, 0.85, 0.65) * exp(-sa / (sun_size * 1.6)) * 2.0;
