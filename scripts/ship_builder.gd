@@ -166,6 +166,13 @@ static func fracture_enabled() -> bool:
 ## Starts building the torn hulls for the masks a ship may soon break into
 ## (ShipStructure, as a joint weakens), so they are ready when it does.
 static func prefetch_fracture(def: Dictionary, masks: Array) -> void:
+	if masks.size() < 2 or not fracture_enabled():
+		return
+	# The first group stays with the ship. Start its collision tree on a
+	# worker now, but collect it on exactly the same simulation tick as
+	# a cold build. Web builds construct the tree synchronously on demand.
+	if not OS.has_feature("web"):
+		section_tri(def, masks[0], false)
 	var g := get_geometry(def)
 	for m: int in masks:
 		_start_fracture(def, g, m)
@@ -210,6 +217,11 @@ static func pump_fractures(budget_usec := 3000) -> void:
 		var g: Dictionary = job[0]
 		var mask: int = job[2]
 		g.frac[mask] = hf.result
+		# The worker can finish while the joint is still holding. Retain
+		# the finished mesh, otherwise a later break must merge the same
+		# surfaces a second time, on the simulation thread.
+		if job[5] != null and not g.masks.has(mask):
+			g.masks[mask] = ArrayMesh.new()
 		if g.masks.has(mask):
 			var merged: Dictionary = job[5] if job[5] != null else _merged(g.sec_surf, job[1], mask, hf.result)
 			_set_surfaces(g.masks[mask], job[1], merged)

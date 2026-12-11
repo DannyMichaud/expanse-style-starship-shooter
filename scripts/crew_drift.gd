@@ -44,9 +44,8 @@ func step(dt: float, camera_pos: Vector3) -> void:
 		position = _exit + _coast * _duration + velocity * (age - _duration)
 	basis = Basis(_spin.normalized(), _spin.length() * age) * _rotation * UPRIGHT
 	member.update_medical(dt, true)
-	if _rig != null and (_tracked or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
-		if _tracked:
-			_rig.set_closeup(true, member)
+	if _rig != null and (_tracked or _rig._close or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
+		_rig.set_closeup(_tracked, member)
 		_rig.pose(age, "adrift" if member.capable() else "down", false)
 
 
@@ -73,10 +72,7 @@ func outward() -> Vector3:
 	return (velocity - _coast).normalized()
 
 
+## The camera toggles tracking between physics steps. Change the interpolated
+## suit mesh only on the next simulation tick, including on release.
 func follow(enabled: bool) -> void:
-	if _tracked == enabled:
-		return
 	_tracked = enabled
-	if _rig != null:
-		_rig.set_closeup(enabled, member)
-		_rig.pose(age, "adrift" if member.capable() else "down", false)
