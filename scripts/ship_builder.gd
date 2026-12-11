@@ -51,7 +51,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.greeble > 0:
 			_emit_greebles(sf, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles)
 	for l in def.lights:
-		var s: float = l.size
+		var s: float = l.size * 0.72
 		_emit_box(sec_surf[_item_section(lay, l, "pos")], "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
 	# Kept per section: once a ship loses sections, what is left and what
 	# broke away are drawn from the same arrays (section_mesh).
@@ -905,39 +905,47 @@ static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 		_emit_box(surfaces, "hull2", xf * lock, Vector3(0.067, 0.116, 0.14) * radius)
 
 
-## `mats`: greeble materials for 55% / 20% / 25% of the boxes.
+## Surface-mounted equipment covers. The foot follows the slope between
+## the two mounting points and the outer bevel catches grazing light.
 static func _emit_greebles(surfaces: Dictionary, part: Dictionary, rng: RandomNumberGenerator, length: float, mats: Array) -> void:
 	var secs: Array = part.sections
 	var z0: float = secs[0][0]
-	var z1: float = secs[secs.size() - 1][0]
-	var span := z1 - z0
+	var span: float = secs.back()[0] - z0
 	var xf: Transform3D = part.xf
 	for i in part.greeble:
 		var z := z0 + span * rng.randf_range(0.12, 0.92)
-		var e := ShipDefs.hull_extent(secs, z)
-		var w: float = e[0] * 0.5
-		var h: float = e[1] * 0.5
-		var cy: float = e[2]
-		var cx: float = e[3]
-		var inset: float = 1.0 - part.chamfer
 		var sz := length * rng.randf_range(0.006, 0.022)
-		var box_size := Vector3(sz * rng.randf_range(0.6, 2.0), sz * rng.randf_range(0.25, 0.6), sz * rng.randf_range(0.8, 3.0))
-		var p: Vector3
+		var w := sz * rng.randf_range(0.6, 2.0)
+		var h := sz * rng.randf_range(0.25, 0.6)
+		var l := minf(sz * rng.randf_range(0.8, 3.0), span * 0.14)
 		var face := rng.randi() % 4
-		match face:
-			0:
-				p = Vector3(cx + rng.randf_range(-w, w) * inset * 0.8, cy + h + box_size.y * 0.4, z)
-			1:
-				p = Vector3(cx + rng.randf_range(-w, w) * inset * 0.8, cy - h - box_size.y * 0.4, z)
-			2:
-				box_size = Vector3(box_size.y, box_size.x, box_size.z)
-				p = Vector3(cx - w - box_size.x * 0.4, cy + rng.randf_range(-h, h) * inset * 0.8, z)
-			_:
-				box_size = Vector3(box_size.y, box_size.x, box_size.z)
-				p = Vector3(cx + w + box_size.x * 0.4, cy + rng.randf_range(-h, h) * inset * 0.8, z)
+		var offset := rng.randf_range(-0.80, 0.80) * (1.0 - float(part.chamfer))
 		var roll := rng.randf()
 		var key: String = mats[0] if roll < 0.55 else (mats[1] if roll < 0.75 else mats[2])
-		_emit_box(surfaces, key, xf * Transform3D(Basis.IDENTITY, p), box_size)
+		var normal: Vector3 = [Vector3.UP, Vector3.DOWN, Vector3.LEFT, Vector3.RIGHT][face]
+		var across := normal.cross(Vector3.BACK)
+		var a := _foot(secs, z - l * 0.5, normal, across, offset)
+		var b := _foot(secs, z + l * 0.5, normal, across, offset)
+		var up := (b - a).cross(across).normalized()
+		var base := xf * Transform3D(Basis(across, up, across.cross(up)), (a + b) * 0.5)
+		# Don't bridge a corner on a strongly tapered nose.
+		var mid := _foot(secs, z, normal, across, offset)
+		if absf(up.dot(mid - (a + b) * 0.5)) > h * 0.27:
+			continue
+		var outer := _panel_loop(w, l, -h * 0.17)
+		var shoulder := _panel_loop(w, l, h * 0.64)
+		var lid := _panel_loop(w * 0.86, l * 0.88, h)
+		var skin := _surf(surfaces, key)
+		_panel_band(_surf(surfaces, "dark"), base, outer, shoulder)
+		_panel_band(skin, base, shoulder, lid)
+		for j in range(1, 7):
+			_tri(skin, base, lid[0], lid[j], lid[j + 1], Vector3.UP)
+
+
+static func _foot(sections: Array, z: float, normal: Vector3, across: Vector3, t: float) -> Vector3:
+	var e := ShipDefs.hull_extent(sections, z)
+	var extent := Vector3(e[0], e[1], 0.0) * 0.5
+	return Vector3(e[3], e[2], z) + extent * (normal + across * t)
 
 
 # --- Materials -------------------------------------------------------------
@@ -986,8 +994,8 @@ static func material(livery: String, key: String) -> Material:
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
-	if key in ["_hull_panel", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
-		var vc := key in ["_hull_panel", "_interior"]
+	if key in ["_hull_panel", "_paint", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
+		var vc := key in ["_hull_panel", "_interior", "_paint"]
 		var base := Color.WHITE
 		var metal: float = info.get("metallic", 0.3)
 		var rough: float = info.roughness
@@ -998,8 +1006,11 @@ static func material(livery: String, key: String) -> Material:
 				metal = 0.74
 				rough = 0.57
 				span = 8.0
+			"_paint":
+				metal = 0.025
+				rough = 0.72
 			"_interior":
-				metal = 0.35
+				metal = 0.23
 				rough = 0.8
 				span = 6.0
 			"hull3":
@@ -1007,33 +1018,24 @@ static func material(livery: String, key: String) -> Material:
 			"hull", "hull2", "accent":
 				base = info[key]
 		_mat_cache[ck] = _finish.material(base, rough, metal, vc, span)
+		var coating := _mat_cache[ck] as ShaderMaterial
 		if key == "_interior":
-			_mat_cache[ck].set_shader_parameter(&"panel_depth", 0.22)
+			coating.set_shader_parameter(&"panel_depth", 0.29)
+		elif key == "_paint":
+			coating.set_shader_parameter(&"panel_depth", 0.56)
+		elif key == "engine":
+			coating.set_shader_parameter(&"heat_treated", true)
 		return _mat_cache[ck]
+	if key == "_alien":
+		var composite := ShaderMaterial.new()
+		composite.shader = preload("res://shaders/grown_shell.gdshader")
+		composite.set_shader_parameter(&"grain", _finish.noise_map())
+		_mat_cache[ck] = composite
+		return composite
 	var m := StandardMaterial3D.new()
 	match key:
-		"_paint":
-			m.albedo_color = Color.WHITE
-			m.vertex_color_use_as_albedo = true
-			m.vertex_color_is_srgb = true
-			m.metallic = 0.1
-			m.roughness = 0.6
-		"_alien":
-			# Protomolecule-grown carbon-silicate: seamless, glossy, faintly
-			# iridescent at grazing angles (colour per vertex).
-			m.albedo_color = Color.WHITE
-			m.vertex_color_use_as_albedo = true
-			m.vertex_color_is_srgb = true
-			m.metallic = 0.4
-			m.roughness = 0.38
-			m.clearcoat_enabled = true
-			m.clearcoat = 0.35
-			m.clearcoat_roughness = 0.2
-			m.rim_enabled = true
-			m.rim = 0.35
-			m.rim_tint = 0.8
 		"_nav_light":
-			m.albedo_color = Color(11.0, 11.0, 11.0).linear_to_srgb()
+			m.albedo_color = Color(9.0, 9.0, 9.0).linear_to_srgb()
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

@@ -1861,7 +1861,7 @@ func _update_visuals(dt: float) -> void:
 	var flare_vis_changed := show_flare != _vis_flare
 	_vis_flare = show_flare
 	var glow_alpha := clampf(0.45 + t * 0.85, 0.0, 1.0)
-	var fe := pow(flare_t, 1.15) * (2.65 - drive_dmg * 1.05) if show_flare else 0.0
+	var fe := pow(flare_t, 1.15) * (1.24 - drive_dmg * 0.65) if show_flare else 0.0
 	var intensity := clampf(0.32 + t * 0.68, 0.0, 1.05)
 	if _instanced_plumes:
 		var p_vec := Vector4(intensity, t, drive_dmg, _plume_seed)
@@ -1884,7 +1884,7 @@ func _update_visuals(dt: float) -> void:
 			if flare_vis_changed:
 				flare.visible = show_flare
 			if show_flare:
-				flare.scale = Vector3(r * (8.0 + 13.0 * flare_t), r * (0.10 + 0.16 * flare_t), 1.0)
+				flare.scale = Vector3(r * (5.0 + 9.0 * flare_t), r * (0.09 + 0.085 * flare_t), 1.0)
 				flare.set_instance_shader_parameter(&"tint", f_tint)
 	else:
 		var glow_col := Color(1.0, 1.0, 1.0, glow_alpha)
@@ -1902,7 +1902,7 @@ func _update_visuals(dt: float) -> void:
 			if flare_vis_changed:
 				flare.visible = show_flare
 			if show_flare:
-				flare.scale = Vector3(r * (8.0 + 13.0 * flare_t), r * (0.10 + 0.16 * flare_t), 1.0)
+				flare.scale = Vector3(r * (5.0 + 9.0 * flare_t), r * (0.09 + 0.085 * flare_t), 1.0)
 				flare_mat.albedo_color = flare_col
 		_plume_mat.set_shader_parameter(&"intensity", intensity)
 		_plume_mat.set_shader_parameter(&"throttle", t)

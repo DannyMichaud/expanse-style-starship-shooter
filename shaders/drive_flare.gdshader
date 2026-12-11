@@ -9,14 +9,21 @@ uniform sampler2D glow : source_color, filter_linear, repeat_disable;
 // Linear HDR RGB tint (converted from StandardMaterial3D sRGB albedo_color).
 instance uniform vec3 tint = vec3(1.0);
 
+varying float transmission;
+
 void vertex() {
 	vec2 sz = vec2(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz));
 	vec3 center = (VIEW_MATRIX * vec4(MODEL_MATRIX[3].xyz, 1.0)).xyz;
+	// A streak only forms when the lens can see into the bell. Derive
+	// the aft axis before turning the quad towards the camera.
+	vec3 aft = normalize((VIEW_MATRIX * MODEL_MATRIX)[2].xyz);
+	float cosine = dot(aft, normalize(-center));
+	transmission = sz.x > 2.0 * sz.y ? smoothstep(0.54, 0.96, cosine) : smoothstep(-0.14, 0.69, cosine);
 	VERTEX = center + vec3(VERTEX.x * sz.x, VERTEX.y * sz.y, 0.0);
 }
 
 void fragment() {
 	vec4 g = texture(glow, UV);
 	ALBEDO = tint * g.rgb;
-	ALPHA = g.a;
+	ALPHA = g.a * transmission;
 }

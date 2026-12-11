@@ -21,10 +21,14 @@ uniform float seed = 0.0;
 
 varying float along;
 varying vec2 radial;
+varying vec3 radial_view;
+varying vec3 axis_view;
 
 void vertex() {
 	along = clamp(0.5 - VERTEX.y, 0.0, 1.0); // 0 at nozzle, 1 at tail
 	radial = VERTEX.xz;
+	axis_view = normalize(MODELVIEW_MATRIX[1].xyz);
+	radial_view = normalize(MODELVIEW_MATRIX[0].xyz) * VERTEX.x + normalize(MODELVIEW_MATRIX[2].xyz) * VERTEX.z;
 #ifdef INSTANCED_TORCH
 	float throttle = params.y;
 	float damage = params.z;
@@ -50,12 +54,18 @@ void fragment() {
 #endif
 	float angle_rad = atan(radial.y, radial.x + 1e-6);
 	float t = battle_now;
-	float facing = clamp(abs(dot(normalize(NORMAL), VIEW)), 0.0, 1.0);
-	// Blinding tight blue-white magnetic core + vivid outer plasma sheath.
-	float f2 = facing * facing;
-	float core_tight = pow(f2, 7.0);
-	float core_mid = f2 * f2;
+	// Integrate a hot filament and a cooler envelope across the projected
+	// cone. The distance from the projected axis is independent of the
+	// mesh's longitudinal scale and continuous around the circumference.
+	vec3 across = cross(VIEW, axis_view);
+	float width = max(length(across), 0.001);
+	float offset = dot(normalize(radial_view), across) / width;
 	float a = clamp(along, 0.0, 1.0);
+	float roll = sin(a * 25.0 - t * 19.0 + seed) * 0.025;
+	float r2 = (offset + roll) * (offset + roll);
+	float f2 = max(0.0, 1.0 - r2);
+	float core_tight = exp(-r2 * (12.0 + 28.0 * a));
+	float core_mid = exp(-r2 * 5.4);
 
 	// Seamless angular + axial plasma turbulence streaming out of the magnetic nozzle.
 	float s1 = sin(a * 18.0 - t * 40.0 + seed * 13.0 + cos(angle_rad * 3.0 + seed) * 1.25);
@@ -65,11 +75,11 @@ void fragment() {
 	float diamond = 1.0 + 0.28 * pinch_strength * exp(-a * 3.8) * cos(a * 34.0 - t * 32.0 + seed * 9.0);
 
 	// Incandescent nozzle throat glow right at the bell exit lip.
-	float th = a * 11.764706;
+	float th = a * 23.0;
 	float throat = exp(-th * th);
 	// Smoothly zero out before the geometric cone end so no cut-off edge ever shows.
-	float tip_kill = smoothstep(1.0, 0.72, a);
-	float core_len = exp(-a * 2.55) * smoothstep(1.0, 0.48, a);
+	float tip_kill = (1.0 - smoothstep(0.72, 1.0, a));
+	float core_len = exp(-a * 4.7) * (1.0 - smoothstep(0.43, 1.0, a));
 	float fade = pow(max(1.0 - a, 1e-5), 2.15) * tip_kill;
 
 	// Drive damage sputtering: erratic magnetic containment dips + hot liner orange-amber flashes.
@@ -86,11 +96,15 @@ void fragment() {
 	// Fade the grazing edge of both faces. Keep the white filament much
 	// narrower than the blue halo so the bell reads even at full burn.
 	float streams = 0.8 + 0.2 * sin(angle_rad * 21.0 + s1 + a * 8.0 - t * 17.0);
-	vec3 sheath = mix(edge_color, core_color, 0.28 * core_mid) * f2 * (0.29 + 0.73 * core_mid) * turb * streams;
-	vec3 filament = core_color * (core_tight * core_len * (1.6 + 0.85 * throttle) * diamond);
+	vec3 sheath = mix(edge_color, core_color, 0.18 * core_mid) * f2 * f2 * (0.17 + 0.57 * core_mid) * turb * streams;
+	vec3 filament = mix(core_color, edge_color, smoothstep(0.05, 0.72, a)) *
+		(core_tight * core_len * (1.7 + 1.25 * throttle) * diamond);
 	vec3 throat_glow = mix(edge_color, vec3(1.0, 0.99, 1.0), 0.78) * throat * f2 * (0.6 + 0.75 * core_mid) * (0.7 + 0.5 * throttle);
 
 	vec3 col = (sheath * fade + filament + throat_glow);
+	// When looking straight down the axis the near wall hides the far
+	// side. Prevent the entire expanding cylinder turning white.
+	col *= mix(0.16 + 0.84 * throat, 1.0, smoothstep(0.0, 0.17, width));
 #ifndef INSTANCED_TORCH
 	if (tail_mix > 0.001) {
 		vec3 cooled = tail_color * f2 * (0.65 + 1.5 * core_mid) * fade * turb;

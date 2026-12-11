@@ -6,6 +6,7 @@ const SHADER := preload("res://shaders/hull_finish.gdshader")
 static var _surface: ImageTexture
 static var _relief: ImageTexture
 static var _noise: ImageTexture
+static var _abrasion: ImageTexture
 
 var _rng := RandomNumberGenerator.new()
 var _map := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
@@ -24,11 +25,30 @@ static func noise_map() -> ImageTexture:
 	return _noise
 
 
+# Sparse impact pits, paired tool scratches and scuffs. Keep them on a
+# separate scale from the plate relief so large parts do not repeat marks.
+func _abrasions() -> ImageTexture:
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_L8)
+	for i in 1320:
+		var center := Vector2i(_rng.randi_range(0, SIZE - 1), _rng.randi_range(0, SIZE - 1))
+		var extent := _rng.randf()
+		var steps := 1 + int(58.0 * pow(extent, 8.0))
+		var drift := Vector2.from_angle(_rng.randf_range(-PI, PI))
+		var grain := _rng.randf_range(0.22, 1.0)
+		for j in steps:
+			var pixel := (center + Vector2i.ONE * SIZE + Vector2i((drift * j).round())) % SIZE
+			var v := grain * _rng.randf_range(0.51, 1.0) * (1.0 - 0.76 * float(j) / steps)
+			img.set_pixelv(pixel, Color(v, v, v))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func material(base: Color, roughness: float, metal: float, vertex_paint: bool, scale_m: float) -> ShaderMaterial:
 	if _surface == null:
 		_rng.seed = 1337
 		_split(Rect2i(0, 0, SIZE, SIZE))
-		_height.bump_map_to_normal_map(2.6)
+		_abrasion = _abrasions()
+		_height.bump_map_to_normal_map(1.8)
 		_height.generate_mipmaps()
 		_map.generate_mipmaps()
 		_relief = ImageTexture.create_from_image(_height)
@@ -38,6 +58,7 @@ func material(base: Color, roughness: float, metal: float, vertex_paint: bool, s
 	m.set_shader_parameter(&"plates", _surface)
 	m.set_shader_parameter(&"relief", _relief)
 	m.set_shader_parameter(&"grain", noise_map())
+	m.set_shader_parameter(&"abrasion", _abrasion)
 	m.set_shader_parameter(&"base", base)
 	m.set_shader_parameter(&"vertex_paint", vertex_paint)
 	m.set_shader_parameter(&"finish", Vector3(roughness, metal, scale_m))
@@ -64,12 +85,20 @@ func _split(r: Rect2i) -> void:
 		_split(b)
 		return
 	var z := _rng.randf_range(0.52, 0.68)
-	var paint := Color(_rng.randf_range(0.56, 0.98), _rng.randf_range(0.32, 0.87), 0.0)
+	var paint := Color(_rng.randf_range(0.68, 0.98), _rng.randf_range(0.38, 0.8), 0.0)
 	_stamp(r, Color(0.095, 0.94, 0), 0.18)
-	_stamp(r.grow(-1), Color(0.46, 0.48, 0.13), z - 0.14)
+	_stamp(r.grow(-1), Color(0.34, 0.54, 0.035), z - 0.14)
 	_stamp(r.grow(-2), paint, z)
 	var x := r.position.x
 	var y := r.position.y
+	# Pressed corner gussets and narrow fastener strips are part of the
+	# relief map. The alternating heights catch grazing sunlight.
+	if w > 50 and h > 50 and _rng.randf() < 0.44:
+		for flip in [false, true]:
+			var py := y + (h - 7 if flip else 5)
+			_stamp(Rect2i(x + 11, py, w - 22, 2), Color(0.35, 0.72, 0.02), z - 0.048)
+			for px in range(x + 14, x + w - 12, 10):
+				_stamp(Rect2i(px, py, 2, 2), Color(0.72, 0.49, 0.28), z + 0.025)
 	if _rng.randf() < 0.62:
 		for px in [x + 5, x + w - 8]:
 			for py in [y + 5, y + h - 8]:
@@ -92,9 +121,9 @@ func _split(r: Rect2i) -> void:
 		_stamp(Rect2i(hatch.position + Vector2i(4, 4), Vector2i(4, 7)), well, z - 0.2)
 	elif roll < 0.68:
 		# Inspection stencils, paired latch tabs and a recessed stringer.
-		_stamp(Rect2i(x + 10, y + 9, 5, 9), Color(0.91, 0.6, 0.96), z)
+		_stamp(Rect2i(x + 10, y + 9, 4, 7), Color(0.87, 0.6, 0.33), z)
 		for i in 3:
-			_stamp(Rect2i(x + 18, y + 9 + i * 3, _rng.randi_range(5, 15), 1), Color(0.9, 0.6, 0.85), z)
+			_stamp(Rect2i(x + 18, y + 9 + i * 3, _rng.randi_range(5, 15), 1), Color(0.9, 0.6, 0.33), z)
 		_stamp(Rect2i(x + 8, y + h - 13, w - 16, 3), well, z - 0.18)
 		for i in [12, w - 18]:
 			_stamp(Rect2i(x + i, y + h - 15, 6, 7), Color(0.65, 0.38, 0.32), z + 0.1)

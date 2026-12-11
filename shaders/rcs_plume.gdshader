@@ -41,7 +41,7 @@ void fragment() {
 	float ang = atan(local_pos.z, local_pos.x + 0.00001);
 	float radius = length(local_pos.xz) / (0.14 + along * 0.86);
 	float axial = 1.0 - smoothstep(0.0, 0.72, radius);
-	float column = max(axial, edge * edge);
+	float column = max(axial, edge * edge * edge) * (1.0 - smoothstep(0.31, 0.98, radius) * (1.0 - edge));
 	// Fast-moving cold-gas vapor streaks shooting out of the nozzle.
 	float flow1 = 0.5 + 0.5 * sin(along * 11.0 - battle_now * 34.0 + seed * 23.0 + cos(ang * 3.0 + seed * 7.0) * 1.4);
 	float flow2 = 0.5 + 0.5 * sin(along * 21.0 - battle_now * 52.0 - seed * 13.0 + sin(ang * 5.0 - seed * 5.0) * 1.1);
@@ -49,13 +49,13 @@ void fragment() {
 	// Crisp backlit core right at the nozzle orifice, expanding into soft blue-white nitrogen steam.
 	float th = along * 7.692308;
 	float throat = exp(-th * th);
-	float fade = smoothstep(0.0, 0.04, along) * pow(clamp(1.0 - along, 0.0, 1.0), 2.1) * smoothstep(1.0, 0.82, along);
+	float fade = smoothstep(0.0, 0.04, along) * pow(clamp(1.0 - along, 0.0, 1.0), 2.1) * (1.0 - smoothstep(0.82, 1.0, along));
 	// Subtle valve flutter for authentic pulsed attitude jets.
 	float flutter = 0.88 + 0.12 * sin(battle_now * 37.0 + seed * 41.0);
 	vec3 nozzle_col = vec3(0.90, 0.96, 1.0);
 	vec3 mist_col = vec3(0.46, 0.72, 0.98);
 	vec3 col = mix(mist_col, nozzle_col, clamp(throat * 0.82 + edge * 0.30, 0.0, 1.0));
 	float alpha_strength = (fade * column * mist + throat * 0.65 * column) * intensity * flutter;
-	ALBEDO = col * alpha_strength * 1.08;
+	ALBEDO = col * alpha_strength * 0.69;
 	ALPHA = 1.0;
 }

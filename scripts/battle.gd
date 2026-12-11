@@ -204,7 +204,7 @@ func _ready() -> void:
 	# Faint key light riding with the camera so hulls on the night side of the
 	# sun still read as shapes instead of silhouettes. Kept well under the sun.
 	var fill := DirectionalLight3D.new()
-	fill.light_energy = 0.4
+	fill.light_energy = 0.25
 	fill.light_color = Color(0.75, 0.82, 1.0)
 	fill.light_specular = 0.15
 	fill.shadow_enabled = false
@@ -287,19 +287,21 @@ func _build_environment() -> void:
 	we.environment = env
 	add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.light_energy = 2.65
+	sun.light_energy = 3.1
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
+	sun.shadow_bias = 0.045
+	sun.shadow_normal_bias = 0.75
 	sun.directional_shadow_max_distance = 3000.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if is_web else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_split_1 = 0.055
+	sun.directional_shadow_split_1 = 0.034
 	sun.directional_shadow_split_2 = 0.16
 	sun.directional_shadow_split_3 = 0.42
 	sun.directional_shadow_blend_splits = true
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.4
+	earthshine.light_energy = 0.57
 	earthshine.light_color = Color(0.45, 0.6, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
