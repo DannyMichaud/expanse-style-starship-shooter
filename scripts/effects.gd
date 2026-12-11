@@ -755,7 +755,7 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 ## sparking, and venting if there was air in it. `boxes` (ship space) and
 ## `mass_t` make it a solid piece of wreckage that rounds and torpedoes hit.
 func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: Vector3, w: Vector3, torn: Array,
-		boxes: Array[AABB], mass_t: float) -> void:
+		boxes: Array[AABB], mass_t: float) -> ShipFragment:
 	var f := ShipFragment.new()
 	f.velocity = vel
 	f.ang_vel = w
@@ -795,6 +795,19 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 		var old: ShipFragment = fragments.pop_front()
 		old.alive = false
 		old.queue_free()
+	return f
+
+
+## Residual flare on a detached compartment. Only the visual pool is involved.
+func fragment_flare(pos: Vector3, drift: Vector3, size: float, dt: float) -> void:
+	var tint := Color(1.0, 0.59, 0.26)
+	_spawn_flash(pos, drift, size * 2.8, size * 2.8, Color(1.0, 0.89, 0.73), 0.18, 3.1, 2.0)
+	# The CPU pools advance once later this tick. The GPU flash above starts
+	# at battle.time and already compensates for physics interpolation.
+	var previous := pos - drift * dt
+	_add_light(previous, tint, size * 4.0, size * size * 0.18, 0.65, 2.0, null, Vector3.ZERO, drift)
+	if _items.size() < MAX_ACTIVE:
+		_cloud(previous, size, tint, 0.91, drift).reset_physics_interpolation()
 
 
 ## Moves the scars on sections `mask` of `ship` to `body` (a piece torn off).
@@ -967,7 +980,7 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	_cloud(pos, size, color, duration, drift)
 
 
-func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3) -> void:
+func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3) -> MeshInstance3D:
 	var ball := MeshInstance3D.new()
 	ball.mesh = _sphere
 	var m := ShaderMaterial.new()
@@ -981,6 +994,7 @@ func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vec
 	ball.scale = Vector3.ONE * (size * 0.25)
 	add_child(ball)
 	_items.append([ball, 0.0, duration, "explosion", {"mat": m, "size": size, "drift": drift}])
+	return ball
 
 
 ## Expanding ionized plasma shockwave shell (nuclear warheads & reactor breaches).

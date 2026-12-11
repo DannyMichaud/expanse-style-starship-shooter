@@ -741,9 +741,13 @@ func server_on_ejection(s: Ship, launch: Dictionary) -> void:
 	Net.broadcast_battle_event("crew_overboard", {"nid": s.net_id, "launch": launch})
 
 
-func server_on_breakup(s: Ship, motion: Dictionary) -> void:
-	Net.broadcast_battle_event("breakup", {"nid": s.net_id, "attached": s.structure.attached,
-		"motion": motion, "manifest": _manifest(s)})
+func server_on_breakup(s: Ship, motion: Dictionary, flare := {}) -> void:
+	var event := {"nid": s.net_id, "attached": s.structure.attached,
+		"motion": motion, "manifest": _manifest(s)}
+	# Live events only. A roster snapshot intentionally skips old debris.
+	if not flare.is_empty():
+		event.flare = flare
+	Net.broadcast_battle_event("breakup", event)
 
 
 func server_on_ship_destroyed(s: Ship, source: Ship, kind: String, origin: Vector3, reach: float) -> void:
@@ -1745,7 +1749,7 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			if s != null:
 				if data.has("manifest"):
 					_sync_manifest(s, data.manifest)
-				s.structure.apply_remote_break(data.attached, data.motion)
+				s.structure.apply_remote_break(data.attached, data.motion, data.get("flare", {}))
 		"ship_destroyed":
 			var nid: int = int(data.get("nid", 0))
 			var kind: String = String(data.get("kind", "hull"))

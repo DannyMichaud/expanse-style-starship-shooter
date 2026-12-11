@@ -179,6 +179,7 @@ func _check_failures(battle: Node) -> bool:
 	_check(joints[ids.shoulders].frac() > 0.0 and joints[ids.shoulders].frac() < 1.0, "Expected a strained joint")
 	_check(s.structure.attached == (attached & ~(1 << ids.skirt)), "Only the skirt should separate")
 	_check(battle.effects.fragments.size() == before + 1, "Reactor created unearned fragments")
+	_check(battle.effects.fragments.back()._flare_at < 0.0, "A consumed failure scheduled a second flash")
 
 	# A second magazine has a different position. Damage the adjacent
 	# command joint but leave all sections attached, even on total loss.
@@ -279,6 +280,38 @@ func _check_transmission(battle: Node) -> bool:
 		_check(ship.alive and local.detached and ship.breach_timer < 0.0,
 			id + " detached countdown destroyed the surviving hull")
 		_check(model.internal_blast(ship, local, 1.0, null) == 0.0, id + " detached module still active")
+		if not _check_fragment_flare(battle, ship, point):
+			return false
+	return not _failed
+
+
+func _check_fragment_flare(battle: Node, ship: Node, point: Vector3) -> bool:
+	var fx = battle.effects
+	var count: int = fx.fragments.size()
+	var piece = fx.fragments.back()
+	var start: float = battle.time
+	var hp: float = ship.structure.joints[0].hp
+	piece.step(0.05)
+	_check(is_equal_approx(piece._flare_at, start + 0.1), "Countdown lost when the deck separated")
+	battle.time = start + 0.11
+	piece.step(0.06)
+	var light: Array = fx._light_reqs.back()
+	var center: Vector3 = piece.body.global_transform * point
+	_check(piece._flare_at < 0.0 and center.is_equal_approx(light[0] + light[9] * 0.06),
+		"Flash missed its moving compartment")
+	var drift: Vector3 = piece.velocity + piece.ang_vel.cross(center - piece.global_position)
+	_check(drift.is_equal_approx(light[9]), "Flash ignored fragment spin")
+	piece.step(0.02)
+	_check(is_same(light, fx._light_reqs.back()), "A detached countdown triggered twice")
+	piece.carry_flare({"at": start, "origin": point, "size": 5.0})
+	_check(piece._flare_at < 0.0, "A stale breakup event replayed its flash")
+	piece.carry_flare({"at": start + 0.2, "origin": point, "size": 5.0})
+	battle.time = start + 1.0
+	piece.step(0.02)
+	_check(piece._flare_at < 0.0 and is_same(light, fx._light_reqs.back()), "Clock jump replayed an expired flash")
+	battle.time = start
+	_check(ship.alive and ship.structure.joints[0].hp == hp and fx.fragments.size() == count,
+		"Detached visual changed the surviving hull")
 	return not _failed
 
 

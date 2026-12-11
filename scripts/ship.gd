@@ -1554,7 +1554,7 @@ func darken_hull(mi: MeshInstance3D) -> void:
 ## the joints in `torn`. Everything on them leaves the ship: components, crew,
 ## guns, tubes, drive nozzles and hull. Each piece tumbles off as wreckage;
 ## what stays fights on with the remaining systems.
-func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
+func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}) -> void:
 	var lay := structure.layout
 	var piece := PackedInt32Array()   # per section: index into groups, -1 = still attached
 	piece.resize(lay.sections.size())
@@ -1569,14 +1569,20 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 	var kept_mods: Array[ShipModule] = []
 	var kept_ext: Array[ShipModule] = []
 	for m in modules:
-		if piece[lay.module_section[m.id]] < 0:
+		var group := piece[lay.module_section[m.id]]
+		if group < 0:
 			kept_mods.append(m)
 			if m.external:
 				kept_ext.append(m)
 			continue
 		m.detached = true
 		if m == _breach_module:
-			# The failing module just left with this piece.
+			# Only a still-running countdown goes with the piece. An actual
+			# ship loss already consumed its event before resolving the tear.
+			if alive and not net_remote and breach_timer > 0.0 and _breach_load > 0.0:
+				flare = {"piece": groups[group], "origin": m.aabb.get_center(),
+					"at": battle.time + breach_timer,
+					"size": minf(42.0, m.aabb.size.length() * 1.8 * sqrt(_breach_load))}
 			breach_timer = -1.0
 			_breach_module = null
 		if m.type == "magazine" and m.losses == 0:
@@ -1694,7 +1700,10 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 		var com := _section_centre(g)
 		if net_remote:
 			if motion.has(g):
-				battle.effects.break_off(self, g, com, riders[gi], motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g))
+				var part: ShipFragment = battle.effects.break_off(self, g, com, riders[gi],
+					motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g))
+				if flare.get("piece", 0) == g:
+					part.carry_flare(flare)
 			else:
 				# Joining after separation. The old debris has already dispersed.
 				for node: Node3D in riders[gi]:
@@ -1714,7 +1723,9 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 		var w := ang_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * speed / maxf(size, 10.0) * 0.6
 		if net_id > 0:
 			motion[g] = PackedVector3Array([v, w])
-		battle.effects.break_off(self, g, com, riders[gi], v, w, torn, piece_boxes[gi], mass_of(g))
+		var fragment: ShipFragment = battle.effects.break_off(self, g, com, riders[gi], v, w, torn, piece_boxes[gi], mass_of(g))
+		if flare.get("piece", 0) == g:
+			fragment.carry_flare(flare)
 		velocity -= push * minf(vol_g / maxf(vol_kept, 1e-3), 1.0)
 		if alive:
 			var what := _piece_name(g)
@@ -1730,7 +1741,7 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary) -> void:
 	if net_remote:
 		return
 	if net_id > 0 and battle.net_sync != null:
-		battle.net_sync.server_on_breakup(self, motion)
+		battle.net_sync.server_on_breakup(self, motion, flare)
 	if alive:
 		_update_condition()
 		_check_out_of_action()
