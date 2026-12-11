@@ -259,7 +259,8 @@ func _process(dt: float) -> void:
 	var outside: bool = _battle.effects.adrift.has(_focus)
 	var pressure: float = 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var effort := clampf(0.17 * _subject.g_load + (1.0 - pressure) * 0.53 + (1.0 - _focus.oxygen), 0.0, 1.0)
-	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead())
+	var pulse := 1.0 if _focus.unconscious else clampf((_focus.g_stress - 3.2) / (CrewMember.BLACKOUT_STRESS - 3.2), 0.0, 1.0)
+	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead(), _subject.power(), pulse)
 	if _listener == _focus and _aboard and (outside or _last_pressure - pressure > 0.21):
 		_battle.sfx.play("frame_shock", -1.0 if outside else -4.0)
 	_aboard = not outside

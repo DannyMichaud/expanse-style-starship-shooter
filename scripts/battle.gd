@@ -860,13 +860,13 @@ func _mark_breach(s: Ship, duration: float) -> void:
 
 
 ## Positional one-shot relative to the camera; the player's own ship plays at full volume.
-func play_sound(kind: String, pos: Vector3, own := false) -> void:
+func play_sound(kind: String, pos: Vector3, own := false, pitch := 1.0) -> void:
 	if own:
-		sfx.play(kind)
+		sfx.play(kind, 0.0, pitch)
 	elif Game.observer_wide and director != null:
-		sfx.play_at(kind, pos, director.wide_focus, 45000.0, camera.global_basis.x)
+		sfx.play_at(kind, pos, director.wide_focus, 45000.0, camera.global_basis.x, pitch)
 	elif camera != null:
-		sfx.play_at(kind, pos, camera.global_position, 30000.0, camera.global_basis.x)
+		sfx.play_at(kind, pos, camera.global_position, 30000.0, camera.global_basis.x, pitch)
 
 
 func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> void:

@@ -23,7 +23,7 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "regulator_loop", "boot", "drive_loop"]:
+		for kind in ["frame_shock", "regulator_loop", "boot", "drive_loop", "joint_tear", "cabin_loop"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			var bytes := stream.data
 			var peak := 0
@@ -51,9 +51,13 @@ func _process(_dt: float) -> bool:
 		mix.play_at("hull_hit", Vector3.RIGHT * 6300, Vector3.ZERO, 30000.0, Vector3.RIGHT)
 		_check(mix._pool[mix._rr - 1].bus == &"SfxFarR", "Distant right impact routed incorrectly")
 	if frames == 48:
+		mix.set_heartbeat(0.71)
 		mix.set_crew_listener(true)
+		_check(mix._loop_target.cabin_loop > 0.99, "Pressure and power should run the blower")
+		_check(mix._loop_target.heartbeat_loop == 0.0, "Unexpected pulse in calm crew member")
 		mix.play("boot")
 	if frames == 68:
+		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
 		mix.set_vent(1.0)
 		mix.play("frame_shock")
 		mix.set_crew_listener(true, false, 0.18, 0.7)
@@ -61,12 +65,18 @@ func _process(_dt: float) -> bool:
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
 	if frames == 131:
+		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
 		_check(mix._hull_gain == 0 and mix._loop_target.regulator_loop > 0, "Lost suit isolation")
+		mix.set_vent(0.0)
+		mix.set_drive(0.0)
 		mix.set_crew_listener(false)
-	if frames == 152:
+		_check(mix._loop_target.heartbeat_loop > 0.7, "Pilot pulse failed to return")
+		mix.set_heartbeat(0.0)
+		mix.play("joint_tear")
+	if frames == 210:
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
-	if frames == 168:
+	if frames == 225:
 		_finish()
 	return false
 

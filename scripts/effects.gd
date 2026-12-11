@@ -798,7 +798,11 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	var tf := HullFracture.tear_frame(ship.def, ship.structure.layout, ship.structure.layout.joints[j.index], j.a)
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * c)
 	var near := _nearby(wp)
-	battle.play_sound("explosion_small", wp)
+	# Wider joints release over a longer interval. A crew member aboard
+	# hears the frame directly, even when the exterior camera is far away.
+	var contact: bool = ship == battle._audio_ship or (ship.is_player and not battle.observer)
+	var pitch := lerpf(1.25, 0.69, smoothstep(2.0, 75.0, sqrt(j.area)))
+	battle.play_sound("joint_tear", wp, contact, pitch)
 	_add_light(wp, Color(1.0, 0.49, 0.16), size * 1.85, size * size * 0.77, 0.53, 2.1, null, Vector3.ZERO, drift)
 	for k in (9 if near else 4):
 		var theta := k * TAU / (9.0 if near else 4.0) + 0.22
