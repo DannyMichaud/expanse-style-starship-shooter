@@ -4,7 +4,7 @@ extends Node
 ## AudioStreamWAVs. Recorded breaths have a separate dry voice so they
 ## remain close to the listener even when a hull is venting.
 ##
-## One-shots use a small round-robin player pool; the PDC buzz, the torpedo
+## One-shots use a small round-robin player pool; the PDC clatter, the torpedo
 ## klaxon and the drive rumble are seamless loops on dedicated players whose
 ## volume is faded in _process.
 
@@ -53,7 +53,7 @@ const LOOP_DB := {
 }
 const LOOP_FADE := {
 	"cabin_loop": 6.0,
-	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0, "flow_loop": 1.4,
+	"pdc_loop": 14.0, "alarm_loop": 10.0, "drive_loop": 3.0, "flow_loop": 1.4,
 	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
@@ -165,7 +165,13 @@ func _process(dt: float) -> void:
 		var tg: float = _loop_target[n]
 		if n == "vent_loop" and _inside:
 			tg *= sqrt(_pressure)
-		g = move_toward(g, tg, LOOP_FADE[n] * dt)
+		if n == "pdc_loop":
+			# Follow the relative change in level. A quiet source previously
+			# reached full volume in one frame, chattering across cuts.
+			var rate: float = LOOP_FADE[n] if tg > g else 21.0
+			g = lerpf(g, tg, 1.0 - exp(-rate * dt))
+		else:
+			g = move_toward(g, tg, LOOP_FADE[n] * dt)
 		_loop_gain[n] = g
 		if g <= 0.001:
 			if p.playing:
@@ -638,15 +644,37 @@ static func _gen_pdc_single() -> PackedFloat32Array:
 
 
 static func _gen_pdc_loop() -> PackedFloat32Array:
-	# 50 rounds per second; tails wrap around so the loop is seamless.
-	var b := _buf(1.0)
-	var step := RATE / 50
-	for s in 50:
-		_add_pdc_shot(b, s * step + randi_range(-12, 12) + 12, randf_range(0.8, 1.0), true)
-	# Mechanical hum of the feed (50 whole cycles per loop).
+	# Small clusters of recorded metal transients. A longer, damped
+	# return under the sharp contacts carries across the loop boundary.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 63479
+	var b := _buf(2.15)
+	var samples := [CONTACTS[0].data, CONTACTS[1].data, CONTACTS[2].data]
+	var cursor := 0
+	while cursor < b.size():
+		var gap := rng.randf_range(0.015, 0.025) * RATE
+		var energy := rng.randf_range(0.72, 1.0)
+		var count := rng.randi_range(3, 8)
+		for j in count:
+			var pcm: PackedByteArray = samples[rng.randi_range(0, 2)]
+			var level := energy * (1.28 if j == 0 else rng.randf_range(0.58, 1.0))
+			var pitch := rng.randf_range(0.92, 1.42)
+			var offset := rng.randi_range(55, 1340)
+			var available := int(((pcm.size() >> 1) - offset - 1) / pitch)
+			var length := mini(int(RATE * (0.065 if j == 0 else 0.041)), available)
+			for i in length:
+				var pos := i * pitch
+				var idx := (offset + int(pos)) * 2
+				var v := lerpf(pcm.decode_s16(idx), pcm.decode_s16(idx + 2), pos - int(pos)) / 32768.0
+				var u := 1.0 - float(i) / length
+				b[(cursor + i) % b.size()] += v * u * level * minf(i * 0.055, 1.0)
+			cursor += int(gap * rng.randf_range(0.78, 1.23))
+			if cursor >= b.size():
+				break
+		cursor += int(rng.randf_range(0.009, 0.036) * RATE)
 	for i in b.size():
-		b[i] += sin(TAU * 50.0 * i / RATE) * 0.08
-	_lowpass_wrap(b, 3200.0)
+		b[i] = tanh(1.25 * b[i])
+	_lowpass_wrap(b, 1580.0)
 	return b
 
 
@@ -693,8 +721,12 @@ static func _gen_railgun(take: int) -> PackedFloat32Array:
 static func _gen_torpedo(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 27907 - 21 * take
-	var release: float = [0.043, 0.083, 0.027][take]
-	var length: float = [0.53, 0.41, 0.73][take]
+	var release: float = [0.047, 0.106, 0.012][take]
+	var length: float = [0.52, 0.34, 0.85][take]
+	var brightness: float = [0.12, 0.057, 0.08][take]
+	var mass: float = [0.7, 1.1, 0.38][take]
+	var delay: float = [0.0, 0.016, 0.072][take]
+	var decay: float = [22.0, 13.0, 18.0][take]
 	var b := _buf(1.1)
 	var low := 0.0
 	var mid := 0.0
@@ -702,21 +734,36 @@ static func _gen_torpedo(take: int) -> PackedFloat32Array:
 	var phase := 0.0
 	var flow := 0.0
 	var flutter := 0.0
+	var resonance := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
 		var w := rng.randf_range(-1.0, 1.0)
-		low += 0.047 * (w - low)
-		mid += 0.20 * (w - mid)
-		high += 0.58 * (w - high)
-		phase += TAU * (49.0 + 8.0 * take + 28.0 * exp(-t * 24.0)) / RATE
-		var thunk := (sin(phase) * 0.69 + low * 2.7) * exp(-t * 14.0)
+		low += 0.036 * (w - low)
+		mid += 0.21 * (w - mid)
+		high += brightness * (mid - high)
+		resonance += 0.043 * (low - resonance)
+		var onset := maxf(t - delay, 0.0)
+		phase += TAU * (49.0 + 8.0 * take + 28.0 * exp(-onset * 24.0)) / RATE
+		var thunk := (sin(phase) * 0.53 + low * 2.1) * mass * (1.0 - exp(-onset * 370.0)) * exp(-onset * decay)
 		var u := maxf(t - release, 0.0) / length
 		if i % 128 == 0:
 			flutter = rng.randf_range(0.53, 1.31)
 		flow += 0.008 * (flutter - flow)
-		var gas := 2.35 * low + (mid - low) + (high - mid) * 0.68 * exp(-u * 4.3)
-		b[i] = thunk + gas * flow * (1.0 - exp(-u * 25.0)) * exp(-u * 2.98)
-	_contact(b, CONTACTS[(take + 1) % CONTACTS.size()], 0.91)
+		var gas := low * 0.52 + high * 1.34 + resonance * 1.5
+		b[i] = thunk + gas * flow * (1.0 - exp(-u * 14.0)) * exp(-u * 2.98)
+	# The initial latch is dry and distinct from a full-volume hit.
+	# Let the pressure tail emerge from underneath it at its own pace.
+	_contact(b, CONTACTS[(take + 1) % CONTACTS.size()], 0.37 if take == 1 else 0.09)
+	if take == 0:
+		_contact(b, preload("res://assets/hull/slate.wav"), 0.32)
+	elif take == 2:
+		_contact(b, preload("res://assets/hull/ratchet_b.wav"), 0.04)
+	# Soften the return first. This leaves a short bright leading
+	# edge even when several pressure tails overlap.
+	var soft := 0.0
+	for i in b.size():
+		soft += 0.21 * (b[i] - soft)
+		b[i] = lerpf(soft, b[i], 0.16 + 0.61 * maxf(0.0, 1.0 - float(i) / (RATE * 0.055)))
 	return b
 
 

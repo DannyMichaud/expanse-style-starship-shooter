@@ -13,6 +13,20 @@ func _check(ok: bool, message: String) -> void:
 		failed = true
 
 
+# A strong return every 20 ms turns the whole bed into a pitched buzz.
+# Compare with the delayed waveform, independent of playback gain.
+func _check_clatter() -> void:
+	var pcm: PackedByteArray = mix.stream("pdc_loop").data
+	var lag := int(mix.RATE / 50) * 2
+	var power := 0.0
+	var correlation := 0.0
+	for i in range(lag, pcm.size(), 2):
+		var sample := pcm.decode_s16(i)
+		power += sample * sample
+		correlation += sample * pcm.decode_s16(i - lag)
+	_check(power > 0.0 and absf(correlation) < 0.30 * power, "Pitched buzz in continuous clatter")
+
+
 func _process(_dt: float) -> bool:
 	if current_scene == null or current_scene.name != "Battle":
 		return false
@@ -24,7 +38,7 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "joint_tear", "cabin_loop",
+		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace",
 				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click",
 				"rail_ricochet"] + mix.DISCHARGES + mix.LAUNCHES + mix.PUNCHES:
@@ -38,6 +52,7 @@ func _process(_dt: float) -> bool:
 			if kind.ends_with("_loop"):
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+		_check_clatter()
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -90,6 +105,14 @@ func _process(_dt: float) -> bool:
 			_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
 			_finish()
 			return false
+		mix.set_pdc_firing(true, 0.15)
+		mix._process(1.0 / 30.0)
+		var attack: float = mix._loop_gain.pdc_loop
+		_check(attack > 0.0 and attack < 0.12, "Quiet loop switched on abruptly")
+		mix.set_pdc_firing(false)
+		mix._process(1.0 / 30.0)
+		_check(mix._loop_gain.pdc_loop > 0.0 and mix._loop_gain.pdc_loop < attack, "Missing loop release")
+		mix.stop_all()
 		mix.set_drive(0.83)
 		mix.play_at("hull_hit", Vector3.LEFT * 450, Vector3.ZERO, 30000.0, Vector3.RIGHT)
 		_check(mix._pool[mix._rr - 1].stream == mix.stream(mix.HITS[0]), "Incorrect first contact")
