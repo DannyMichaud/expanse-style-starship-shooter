@@ -5,6 +5,8 @@ extends Node3D
 ## and debris are GPU/MultiMesh-pooled with a fixed OmniLight3D pool so massive
 ## 50v50 ToT salvos never spike draw calls or scene-node churn.
 
+enum Scrap { PLATE, FRAME, DUCT }
+
 const MAX_ACTIVE := 160          # remaining node-based items (fireballs, shockwaves, rail hit glows)
 const MAX_SPARKS := 512          # hull-impact sparks alive at once (GPU-faded ring)
 const SPARK_LIFE := 0.25
@@ -58,8 +60,7 @@ var battle: Node
 var _items: Array = []           # [node, age, duration, kind, data]
 var _sphere: SphereMesh
 var _shockwave_sphere: SphereMesh
-var _debris_meshes: Dictionary = {}
-var _debris_pools: Dictionary = {}  # livery -> pool dict (MultiMesh + packed arrays)
+var _debris_pools: Dictionary = {}  # (livery, shape) -> MultiMesh + packed arrays
 var _trail_mesh: ImmediateMesh
 var _trail_open := false         # _trail_mesh has a surface begun this frame
 var _cam_fwd := Vector3.FORWARD
@@ -278,7 +279,6 @@ func _exit_tree() -> void:
 	adrift.clear()
 	_items.clear()
 	_debris_pools.clear()
-	_debris_meshes.clear()
 	_rail_trails.clear()
 	_rail_flashes.clear()
 	_arc_guns.clear()
@@ -563,14 +563,14 @@ func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3
 	var p := CPUParticles3D.new()
 	p.mesh = _vent_mesh
 	p.amount = 28
-	p.lifetime = 1.5
+	p.lifetime = 0.87
 	p.local_coords = true
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.visibility_range_end = clampf(length * 40.0, 5500.0, 10000.0)
 	p.position = local_p + local_n * 0.06
 	p.direction = local_n
 	p.particle_flag_align_y = true
-	p.spread = 19.0
+	p.spread = 14.0
 	p.gravity = Vector3.ZERO
 	var s := clampf(length * 0.02, 1.5, 8.0)
 	p.initial_velocity_min = s * 5.0
@@ -848,7 +848,7 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	battle.play_sound("joint_tear", wp, contact, pitch)
 	_add_light(wp, Color(1.0, 0.49, 0.16), size * 1.85, size * size * 0.77, 0.53, 2.1, null, Vector3.ZERO, drift)
 	for k in (9 if near else 4):
-		var theta := k * TAU / (9.0 if near else 4.0) + 0.22
+		var theta := (k + _vfx_rng.randf_range(-0.27, 0.27)) * TAU / (9.0 if near else 4.0)
 		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var edge: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * 0.89
 		var burst := ship.global_transform * edge
@@ -856,10 +856,22 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		if near and k % 3 == 0:
 			_add_light(burst, Color(1.0,0.44,0.17), size * 0.95, size * size * 0.51, 0.46, 1.8, null, Vector3.ZERO, jet)
 		_spray(ship, edge, out, minf(size * 0.35, 12.0), 13 if near else 5, 53.0)
-		_spawn_flash(burst, jet, size * 0.7, size * 0.7, Color(1.0, 0.54, 0.27), 0.25, 3.6, 2.1)
+		# Limit intense light to isolated knots of shearing material.
+		# Evenly exposed billboards would make a ring of identical orbs.
+		var hot := _vfx_rng.randf()
+		var span := size * (0.23 + hot * 0.36)
+		_spawn_flash(burst, jet, span, span, Color(1.0, 0.54 + 0.23 * hot, 0.27),
+			0.09 + hot * 0.12, 1.3 + hot * 1.55, 2.3)
 		if k % 2 == 0 and _items.size() < MAX_ACTIVE:
 			_cloud(burst, size * _vfx_rng.randf_range(0.37, 0.72), Color(1.0, 0.68, 0.33), _vfx_rng.randf_range(0.62, 1.31), jet)
-	debris(wp, ship.velocity, 16, clampf(size * 0.08, 0.8, 5.0), ship.def.livery)
+	# Release strips from the perimeter of the torn joint. Even a large
+	# piece starts with the local motion of the hull at its old location.
+	var phase := _vfx_rng.randf_range(0.0, TAU)
+	for i in 16:
+		var theta := phase + i * (TAU / 16.0) + _vfx_rng.randf_range(-0.12, 0.12)
+		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
+		var local: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * _vfx_rng.randf_range(0.81, 0.98)
+		_shed(ship, local, out, 1, clampf(size * 0.08, 0.8, 5.0))
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
 		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
@@ -1031,12 +1043,15 @@ func muzzle_flash(pos: Vector3, dir: Vector3, size: float, color: Color) -> void
 	_add_light(wp, color, size * 20.0, 6.0, 0.35, 1.0)
 
 
-func _get_debris_pool(livery: String) -> Dictionary:
-	if _debris_pools.has(livery):
-		return _debris_pools[livery]
-	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery), MAX_DEBRIS_PER_LIVERY, false)
+func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
+	var key := livery + str(shape)
+	if _debris_pools.has(key):
+		return _debris_pools[key]
+	# Split the original budget in the same proportions as the emissions.
+	var capacity := MAX_DEBRIS_PER_LIVERY / (2 if shape == Scrap.PLATE else 4)
+	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity)
 	var mmi := MultiMeshInstance3D.new()
-	mmi.name = "Debris_" + livery
+	mmi.name = "Debris_" + key
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
@@ -1050,30 +1065,31 @@ func _get_debris_pool(livery: String) -> Dictionary:
 	var age_arr := PackedFloat32Array()
 	var dur_arr := PackedFloat32Array()
 	var rot_arr: Array[Basis] = []
-	pos_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	vel_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	w_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	scl_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	age_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	dur_arr.resize(MAX_DEBRIS_PER_LIVERY)
-	rot_arr.resize(MAX_DEBRIS_PER_LIVERY)
+	pos_arr.resize(capacity)
+	vel_arr.resize(capacity)
+	w_arr.resize(capacity)
+	scl_arr.resize(capacity)
+	age_arr.resize(capacity)
+	dur_arr.resize(capacity)
+	rot_arr.resize(capacity)
 	var pool := {
 		"mm": mm, "mmi": mmi, "count": 0, "next": 0,
 		"pos": pos_arr, "vel": vel_arr, "rot": rot_arr, "w": w_arr, "scl": scl_arr,
 		"age": age_arr, "dur": dur_arr,
 	}
-	_debris_pools[livery] = pool
+	_debris_pools[key] = pool
 	return pool
 
 
 func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: Vector3, scl: Vector3, dur: float) -> void:
 	var idx: int
 	var cnt: int = pool.count
-	if cnt < MAX_DEBRIS_PER_LIVERY:
+	var capacity: int = pool.pos.size()
+	if cnt < capacity:
 		idx = cnt
 		pool.count = cnt + 1
 	else:
-		idx = int(pool.next) % MAX_DEBRIS_PER_LIVERY
+		idx = int(pool.next) % capacity
 		pool.next = idx + 1
 	pool.pos[idx] = p
 	pool.vel[idx] = v
@@ -1090,14 +1106,41 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 		mmi.visible = true
 
 
-func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, livery: String) -> void:
-	var pool := _get_debris_pool(livery)
+func _random_direction() -> Vector3:
+	var y := _vfx_rng.randf_range(-1.0, 1.0)
+	var theta := _vfx_rng.randf_range(0.0, TAU)
+	var r := sqrt(maxf(0.0, 1.0 - y * y))
+	return Vector3(r * cos(theta), y, r * sin(theta))
+
+
+func _shed(ship: Ship, local: Vector3, normal: Vector3, count: int, size: float) -> void:
+	var offset := ship.global_basis * local
+	var drift := ship.velocity + ship.ang_vel.cross(offset)
+	debris(ship.global_position + offset, drift, count, size, ship.def.livery, ship.global_basis * normal)
+
+
+func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, livery: String, outward := Vector3.ZERO) -> void:
+	if size <= 0.0:
+		return
+	outward = outward.normalized()
 	for i in count:
-		var s := size * randf_range(0.4, 1.6)
-		var scl := Vector3(s * randf_range(0.5, 2.0), s * randf_range(0.2, 0.6), s * randf_range(0.5, 2.0))
-		var v := base_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * randf_range(5.0, 40.0)
-		var w := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 3.0
-		_add_debris_piece(pool, pos, v, Basis.IDENTITY, w, scl, randf_range(8.0, 20.0))
+		var roll := _vfx_rng.randf()
+		var shape := Scrap.PLATE if roll < 0.5 else (Scrap.FRAME if roll < 0.75 else Scrap.DUCT)
+		var pool := _get_debris_pool(livery, shape)
+		# More splinters than large pieces. A similar impulse gives a
+		# small splinter a faster tumble and a longer outward trajectory.
+		var fraction := _vfx_rng.randf()
+		var s := size * (0.32 + 1.28 * fraction * fraction)
+		var scl := Vector3(_vfx_rng.randf_range(0.5, 1.55), _vfx_rng.randf_range(0.48, 1.14),
+				_vfx_rng.randf_range(0.7, 1.6)) * s
+		var offset := _random_direction()
+		var axis := _random_direction()
+		var direction := (outward + offset * 0.78).normalized()
+		var v := base_vel + direction * _vfx_rng.randf_range(10.0, 26.0) / sqrt(s / size)
+		var normal := outward if outward != Vector3.ZERO else direction
+		var rot := Basis(normal, _vfx_rng.randf_range(0.0, TAU)) * Basis(Quaternion(Vector3.UP, normal))
+		var w := axis * _vfx_rng.randf_range(1.4, 5.5) / sqrt(maxf(0.26, s))
+		_add_debris_piece(pool, pos, v, rot, w, scl, _vfx_rng.randf_range(8.0, 20.0))
 
 
 ## Match the flash and scars to the internal blast. Real sections only
@@ -1109,7 +1152,6 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	var reactor := kind == "reactor"
 	var color := Color(1.0, 0.95, 0.85) if reactor else Color(1.0, 0.7, 0.4)
 	explosion(world, reach * (4.0 if reactor else 3.0), color, true, 3.0 if reactor else 2.6, ship.velocity)
-	debris(world, ship.velocity, 24, clampf(reach * 0.08, 0.35, 3.0), ship.def.livery)
 	var damage_size := clampf(reach * 0.6, 2.0, 25.0)
 	for axis: Vector3 in [Vector3.LEFT, Vector3.RIGHT, Vector3.UP, Vector3.DOWN]:
 		var outside := origin + axis * reach
@@ -1119,6 +1161,8 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 		var point: Vector3 = wall[0]
 		var normal: Vector3 = wall[1]
 		var size := minf(damage_size, origin.distance_to(point) * 1.15)
+		# An enclosed failure has no path to eject scrap into space.
+		_shed(ship, point, normal, 6, clampf(size * 0.15, 0.18, 3.0))
 		hull_scar(ship, point, normal, size, 0.8)
 		for i in 6:
 			var scatter := Vector3(_vfx_rng.randf_range(-0.38, 0.38), _vfx_rng.randf_range(-0.38, 0.38),
@@ -1645,24 +1689,36 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	_trail_mesh.surface_add_vertex(b0)
 
 
-func _debris_mesh(livery: String) -> Mesh:
-	if _debris_meshes.has(livery):
-		return _debris_meshes[livery]
-	# Buckled plating and two ribs, cached as a single multi-surface mesh.
+func _debris_mesh(livery: String, shape: Scrap) -> Mesh:
 	var scrap := {}
-	ShipBuilder._emit_loft(scrap, {"sections": [[-0.54, 0.56, 0.16, 0.14, 0.12],
-		[-0.23, 0.93, 0.23, -0.12, 0.0], [0.3, 0.86, 0.14, -0.04, -0.06],
-		[0.48, 0.38, 0.09, 0.28, -0.26]], "xf": Transform3D.IDENTITY,
-		"chamfer": 0.45, "round": 0, "mat": "hull2"})
-	for side in [-1.0, 1.0]:
-		ShipBuilder._emit_box(scrap, "metal", Transform3D(Basis(Vector3.UP, side * 0.14),
-			Vector3(side * 0.19, -0.18, 0)), Vector3(0.07, 0.32, 0.85))
+	match shape:
+		Scrap.FRAME:
+			# A twisted I-section with one torn flange.
+			for side: float in [-1.0, 1.0]:
+				var flange := Transform3D(Basis(Vector3.FORWARD, side * 0.14), Vector3(0, side * 0.14, 0))
+				ShipBuilder._emit_box(scrap, "metal", flange, Vector3(0.3, 0.045, 1.5 + 0.12 * side))
+			ShipBuilder._emit_box(scrap, "metal", Transform3D.IDENTITY, Vector3(0.055, 0.28, 1.52))
+		Scrap.DUCT:
+			# A folded channel with an exposed bundle on the ripped side.
+			ShipBuilder._emit_loft(scrap, {"sections": [[-0.63,0.36,0.17,0,0],
+				[0.12,0.36,0.17,0,0], [0.44,0.26,0.1,0.13,0.08]], "xf": Transform3D.IDENTITY,
+				"chamfer": 0.34, "round": 0, "mat": "hull"})
+			for i in 3:
+				var wire := Transform3D(Basis(Vector3.RIGHT, -0.29 * i), Vector3(0.02 + 0.064 * i, 0.073 * i, 0.5))
+				ShipBuilder._emit_box(scrap, "metal", wire, Vector3(0.035, 0.035, 0.48 + 0.11 * i))
+		Scrap.PLATE:
+			ShipBuilder._emit_loft(scrap, {"sections": [[-0.54, 0.56, 0.16, 0.14, 0.12],
+				[-0.23, 0.93, 0.23, -0.12, 0.0], [0.3, 0.86, 0.14, -0.04, -0.06],
+				[0.48, 0.38, 0.09, 0.28, -0.26]], "xf": Transform3D.IDENTITY,
+				"chamfer": 0.45, "round": 0, "mat": "hull2"})
+			for side in [-1.0, 1.0]:
+				ShipBuilder._emit_box(scrap, "metal", Transform3D(Basis(Vector3.UP, side * 0.14),
+					Vector3(side * 0.19, -0.18, 0)), Vector3(0.07, 0.32, 0.85))
 	var bm := ArrayMesh.new()
 	var merged := {}
 	for key: String in scrap:
 		ShipBuilder._merge_chunk(merged, livery, key, [PackedVector3Array(scrap[key][0]), PackedVector3Array(scrap[key][1])])
 	ShipBuilder._set_surfaces(bm, livery, merged)
-	_debris_meshes[livery] = bm
 	return bm
 
 
