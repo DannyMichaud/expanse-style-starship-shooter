@@ -273,7 +273,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var shoulder := chest + torso * Vector3(0.218 * side, 0.077, 0)
 		var raise := 0.14
 		var bend := 0.36
-		var spread := 0.12
+		var spread := 0.088 if buckled else 0.12
 		if loose:
 			raise = 0.34 + cycle * 0.45
 			bend = 0.77 + sin(time * 1.9 + side) * 0.38
@@ -285,8 +285,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			raise = -cycle * 0.63 if walking else 1.3 - cycle * 1.13
 			bend = 0.87 if walking else 0.63 - cycle * 0.37
 		elif working or buckled:
-			raise = 0.55 + cycle * (0.35 if working else 0.07)
-			bend = 0.87 + (0.27 if working else 0.09) * sin(time * 3.1 + side)
+			raise = 0.55 + cycle * (0.35 if working else 0.023)
+			bend = 0.87 + (0.27 if working else 0.027) * sin(time * 3.1 + side)
 		var upper := torso * Basis(Vector3.BACK, side * spread) * Basis(Vector3.RIGHT, -raise)
 		var fore := upper * Basis(Vector3.RIGHT, -bend) * Basis(Vector3.UP, -side * 0.23)
 		var elbow := shoulder - upper.y * 0.302
@@ -386,10 +386,12 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			_link(Vector3(side * 0.286, 0.045, -0.22), Vector3(side * 0.048, 0.083, 0.14), 0.026, SEAL)
 			_part(Vector3(side * 0.13, -0.758, 0.009), Vector3(0.126, 0.215, 0.14), SEAL, Basis.IDENTITY, 0.48)
 			_link(Vector3(side * 0.147, -0.75, -0.09), Vector3(side * 0.147, -0.74, -0.327), 0.064, METAL)
-		_link(Vector3(-0.326, -0.18, -0.33), Vector3(-0.326, -0.145, 0.61), 0.036, METAL)
-		var panel := Basis(Vector3.RIGHT, 0.44)
-		_part(Vector3(0, -0.129, 0.61), Vector3(0.34, 0.143, 0.029), SEAL, panel, 0.28)
-		_part(Vector3(0, -0.119, 0.58), Vector3(0.311, 0.114, 0.005), LAMP, panel, 0.3, 0.2, 0.0, 1.15)
+		# The deck supplies the detailed control yoke in close-up.
+		if not _close:
+			_link(Vector3(-0.326, -0.18, -0.33), Vector3(-0.326, -0.145, 0.61), 0.036, METAL)
+			var panel := Basis(Vector3.RIGHT, 0.44)
+			_part(Vector3(0, -0.129, 0.61), Vector3(0.34, 0.143, 0.029), SEAL, panel, 0.28)
+			_part(Vector3(0, -0.119, 0.58), Vector3(0.311, 0.114, 0.005), LAMP, panel, 0.3, 0.2, 0.0, 1.15)
 	var count := _count if buckled else suit_count
 	if multimesh.visible_instance_count != count:
 		multimesh.visible_instance_count = count

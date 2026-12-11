@@ -13,7 +13,10 @@ var _subject: Ship
 var _viewport: SubViewport
 var _cam: Camera3D
 var _mesh: MeshInstance3D
-var _exterior: MeshInstance3D
+var _eva: SubViewport
+var _flight_cam: Camera3D
+var _drifter: CrewDrift
+var _orbit_sign := 1.0
 var _build: HullFracture
 var _mask := 0
 var _suits := {}
@@ -30,7 +33,6 @@ var _key: DirectionalLight3D
 var _light: OmniLight3D
 var _rim: OmniLight3D
 var _cabin: Sky
-var _space: Sky
 var _lens: CameraAttributesPractical
 var _frame: Rect2
 
@@ -113,13 +115,11 @@ func _open() -> void:
 	_viewport.add_child(_rim)
 	_mesh = MeshInstance3D.new()
 	_viewport.add_child(_mesh)
-	_exterior = MeshInstance3D.new()
-	_viewport.add_child(_exterior)
-	_space = _battle.get_viewport().find_world_3d().environment.sky
 	_cabin = Sky.new()
 	_cabin.radiance_size = Sky.RADIANCE_SIZE_256
 	var material := ShaderMaterial.new()
 	material.shader = preload("res://shaders/cabin_radiance.gdshader")
+	material.set_shader_parameter(&"room", preload("res://assets/finishes/deck_radiance.jpg"))
 	_cabin.sky_material = material
 	for c in people:
 		var rig := CrewRig.new(c.base_role, c.slot, _subject.faction)
@@ -144,7 +144,13 @@ func _close() -> void:
 	_subject = null
 	_viewport.queue_free()
 	_cabin = null
-	_space = null
+	if is_instance_valid(_drifter):
+		_drifter.follow(false)
+	_drifter = null
+	if _eva != null:
+		_eva.queue_free()
+		_eva = null
+		_flight_cam = null
 	_lens = null
 
 
@@ -186,6 +192,48 @@ func _roster() -> Array:
 	return roster
 
 
+## Space uses the live battle world. The actual departing suit, debris,
+## illumination, torn plating and other ships must all share one timeline.
+func _follow(body: CrewDrift, portrait: float) -> void:
+	if is_instance_valid(_drifter) and _drifter != body:
+		_drifter.follow(false)
+	if body != null and _drifter != body:
+		# Start on the sunlit side of the departure path, then keep the
+		# choice stable when the ship turns or breaks up.
+		var out := body.outward()
+		var axis := _subject.global_basis.y
+		if absf(out.dot(axis)) >= 0.9:
+			axis = _subject.global_basis.z
+		_orbit_sign = 1.0 if axis.cross(out).dot(_battle.SUN_DIR) >= 0 else -1.0
+	_drifter = body
+	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
+	if body == null:
+		if _eva != null:
+			_eva.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		return
+	body.follow(true)
+	if _eva == null:
+		_eva = SubViewport.new()
+		_eva.world_3d = _battle.get_viewport().find_world_3d()
+		_eva.msaa_3d = _viewport.msaa_3d
+		add_child(_eva)
+		_flight_cam = Camera3D.new()
+		_flight_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_flight_cam.attributes = _lens
+		_eva.add_child(_flight_cam)
+	_eva.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_eva.size = Vector2i(_frame.size)
+	var ship_basis := _subject.get_global_transform_interpolated().basis
+	var normal := body.outward()
+	var up := ship_basis.y if absf(normal.dot(ship_basis.y)) < 0.9 else ship_basis.z
+	var sweep := smoothstep(0.12, 0.96, body.age)
+	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
+	var pose := body.get_global_transform_interpolated()
+	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
+	_flight_cam.set_perspective(48.0, 0.035, _battle.camera.far)
+	_flight_cam.look_at_from_position(focus + dir * (_span * 1.18), focus, up)
+
+
 func _process(dt: float) -> void:
 	if not is_instance_valid(_subject) or _battle.ended or _battle.hud.menus.is_any_open():
 		_close()
@@ -223,24 +271,19 @@ func _process(dt: float) -> void:
 	_key.visible = not close
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
-		rig.visible = roster.has(c)
+		rig.visible = not outside and roster.has(c) and not _battle.effects.adrift.has(c)
 		if close and c != _focus:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
-			rig.visible = rig.visible and not climbing and not c.buckled and not _battle.effects.adrift.has(c) and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
-		rig.set_closeup(rig.visible and c == _focus and _span < 3.8)
+			rig.visible = rig.visible and not climbing and not c.buckled and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
+		rig.set_closeup(rig.visible and c == _focus and close)
 		if not rig.visible:
 			# Next time this sailor enters the bay, start at their live
 			# position without blending from a different deck.
 			rig._last_pos = Vector3.INF
 			continue
-		var body: CrewDrift = _battle.effects.adrift.get(c)
-		if body != null:
-			rig.transform = _subject.global_transform.affine_inverse() * body.global_transform
-			rig.pose(body.age, "adrift" if c.capable() else "down", false)
-		else:
-			rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
-				_subject.g_load, _battle.time, dt, not close)
+		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
+			_subject.g_load, _battle.time, dt, not close)
 	var person: CrewRig = _suits[_focus]
 	var step := floori(person._phase / PI)
 	if _listener == _focus and step != _last_step and not climbing and not outside \
@@ -251,22 +294,11 @@ func _process(dt: float) -> void:
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	_mesh.visible = not outside and not close and _build == null
-	_exterior.visible = outside
+	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
+	_follow(_battle.effects.adrift.get(_focus), portrait)
 	var env := _cam.environment
-	var dist := 0.0
-	if outside:
-		_exterior.mesh = _subject.hull_mesh.mesh
-		env.background_mode = Environment.BG_SKY
-		env.sky = _space
-		env.sky_rotation = _subject.global_basis.inverse().get_euler()
-		var flight: CrewDrift = _battle.effects.adrift[_focus]
-		var normal := _subject.global_basis.inverse() * flight.outward()
-		var axis := Vector3.UP if absf(normal.y) < 0.9 else Vector3.BACK
-		var dir := normal.rotated(axis, clampf(1.12 + _angle, 0.3, 1.51))
-		dist = _span * 1.18
-		_cam.set_perspective(48.0, 0.04, _subject.length * 6.0 + 300.0)
-		_cam.look_at_from_position(focus + dir * dist, focus, axis)
-	else:
+	var dist := _span * 1.18
+	if not outside:
 		env.background_mode = Environment.BG_COLOR
 		env.sky = _cabin
 		env.sky_rotation = Vector3.ZERO
@@ -288,6 +320,7 @@ func _process(dt: float) -> void:
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
+	_lens.exposure_multiplier = 1.59 if outside else 1.0
 	_lens.dof_blur_far_enabled = env.ssao_enabled and _span < 4.5
 	if _lens.dof_blur_far_enabled:
 		_lens.dof_blur_far_distance = dist + 0.51
@@ -309,7 +342,6 @@ func _process(dt: float) -> void:
 		_rim.position = person.position + Vector3(-1.22, 0.81, -1.41)
 		_rim.light_energy = 8.4
 		_rim.light_color = Color("89caff")
-	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
 
@@ -327,7 +359,7 @@ func _draw() -> void:
 	var pressure := 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var color := ALERT if outside or pressure < 0.4 else CYAN
 	draw_rect(Rect2(Vector2.ZERO, size), INK)
-	draw_texture_rect(_viewport.get_texture(), _frame, false)
+	draw_texture_rect((_eva if is_instance_valid(_drifter) and _eva != null else _viewport).get_texture(), _frame, false)
 	draw_rect(_frame, Color(color, 0.48), false, 1.5)
 	draw_string(font, at - Vector2(0, 34), "CREW   /   %s     ·     %02d / %02d" % [_subject.ship_name.to_upper(), roster.find(_focus) + 1, roster.size()], HORIZONTAL_ALIGNMENT_LEFT, inner, 14, CYAN)
 	draw_string(font, at, "%s    /    %s" % [_focus.title().to_upper(), _focus.task_label], HORIZONTAL_ALIGNMENT_LEFT, inner * 0.6, 22, TEXT)

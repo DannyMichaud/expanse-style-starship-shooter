@@ -13,6 +13,7 @@ const WARM := Color("ffa250")
 static var _room: ArrayMesh
 static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
+var _origin_x := INF
 var _finish: ShaderMaterial
 var _mount := MeshInstance3D.new()
 
@@ -40,11 +41,28 @@ func _init(trim: Color) -> void:
 	add_child(_mount)
 
 
+## The fourth wall is installed only for the lighting bake.
+static func reflected_wall() -> ArrayMesh:
+	var m := Parts.new()
+	for i in range(-4,5):
+		var x := i*1.32
+		m.box(Vector3(x,1.4,-3.42),Vector3(1.29,2.8,0.34),INK,Parts.PAINT,0.08)
+		m.box(Vector3(x,1.43,-3.21),Vector3(1.18,0.84,0.094),SEAL,Parts.DISPLAY,0.034)
+		m.box(Vector3(x,2.14,-3.19),Vector3(1.11,0.051,0.14),COOL,Parts.LIGHT,0.01)
+		m.box(Vector3(x,0.47,-3.19),Vector3(0.64,0.051,0.14),WARM,Parts.LIGHT,0.01)
+		m.box(Vector3(x,0.866,-3.04),Vector3(1.18,0.08,0.54),EDGE,Parts.STEEL,0.026)
+	return m.build()
+
+
 func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	# Floor cassettes and equipment repeat at 1.32 and 6.4 m respectively.
 	# Rebase on a whole repeat so the crew can pass down a long corridor.
 	mesh = _shaft if climbing else _room
-	var origin := Vector3(snappedf(p.x, 2.64), snappedf(p.y, 6.4), p.z + 0.94)
+	# Allow for short crossings of a cell boundary without shifting the
+	# rear wall halfway through a stride.
+	if absf(_origin_x - p.x) > 2.46 or seated or climbing:
+		_origin_x = snappedf(p.x, 2.64)
+	var origin := Vector3(_origin_x, snappedf(p.y, 6.4), p.z + 0.94)
 	if climbing:
 		origin = Vector3(p.x, p.y, snappedf(p.z, 2.9))
 	transform = Transform3D(DECK, origin)
@@ -97,6 +115,36 @@ static func _pedestal(m: Parts) -> void:
 		m.box(Vector3(0,0.519,side*0.283), Vector3(1.63,0.074,0.08), FACE, Parts.STEEL, 0.029)
 		m.box(Vector3(0,0.524,side*0.326), Vector3(0.68,0.034,0.008), WARM, Parts.HAZARD, 0)
 
+	# Console gantry and load-bearing hand controls. The grip centre
+	# coincides with the closed glove at the midpoint of its resting pose.
+	var screen := Basis(Vector3.BACK, 0.53) * Basis(Vector3.UP, -PI * 0.5)
+	var pivot := Vector3(0.047, 1.543, 0)
+	m.box(pivot, Vector3(0.678,0.271,0.046), INK, Parts.PAINT, 0.038, screen)
+	for side: float in [-1.0, 1.0]:
+		var end := pivot + Vector3.BACK * 0.316 * side
+		var anchor := Vector3(0.345,0.536,side*0.305)
+		var hinge := Vector3(0.345,1.217,side*0.316)
+		m.pipe(anchor, hinge, 0.028, EDGE)
+		m.pipe(hinge, end, 0.021, EDGE)
+		m.pipe(anchor, anchor.lerp(hinge,0.57), 0.052, FACE, Parts.PAINT)
+		for pt: Vector3 in [anchor,hinge,end]:
+			m.box(pt, Vector3(0.107,0.088,0.072), FACE, Parts.PAINT, 0.025)
+			m.box(pt + Vector3.BACK*0.035*side, Vector3(0.056,0.053,0.007), INK, Parts.RUBBER, 0.022)
+		var grip := Vector3(-0.186,1.457,side*0.262)
+		var base := Vector3(0.037,1.392,side*0.268)
+		m.pipe(end, base, 0.025, EDGE)
+		m.pipe(base, grip+Vector3.RIGHT*0.042, 0.024, EDGE)
+		m.pipe(grip-Vector3.RIGHT*0.092,grip+Vector3.RIGHT*0.076,0.025,INK,Parts.RUBBER)
+		m.box(grip-Vector3.RIGHT*0.082,Vector3(0.037,0.074,0.071),FACE,Parts.PAINT,0.015)
+		m.box(grip+Vector3(-0.082,0.037,0),Vector3(0.021,0.007,0.029),WARM,Parts.TRIM)
+		var display := pivot + screen*Vector3(side*0.153,0,0.027)
+		m.box(display,Vector3(0.296,0.224,0.011),SEAL,Parts.DISPLAY,0.012,screen)
+		m.box(pivot+screen*Vector3(side*0.159,0,-0.025),Vector3(0.24,0.156,0.016),FACE,Parts.GRILLE,0.017,screen)
+		# The limb restraints and shock rails sit on the same sled.
+		m.box(Vector3(0.83,0.87,side*0.152), Vector3(0.108,0.316,0.265),INK,Parts.RUBBER,0.04)
+		m.box(Vector3(0.914,0.86,side*0.152), Vector3(0.064,0.526,0.269),FACE,Parts.PAINT,0.031)
+		m.box(Vector3(0.948,0.89,side*0.152), Vector3(0.018,0.081,0.224),WARM,Parts.TRIM,0.005)
+
 
 static func _bay(m: Parts, index: int) -> void:
 	var x := index * 1.6
@@ -144,7 +192,7 @@ static func _bay(m: Parts, index: int) -> void:
 		m.pipe(a,a+Vector3.UP*2.36,0.045 if j else 0.061,EDGE if j else INK)
 	for j in 5:
 		m.box(Vector3(x+0.751,0.44+j*0.453,back+0.255),Vector3(0.132,0.053,0.431),FACE)
-	for j in 6:
+	for j in 7:
 		var z := back + 0.793 + j * 1.32
 		var floor_rot := Basis(Vector3.RIGHT,-PI*0.5)
 		m.box(Vector3(x,-0.053,z), Vector3(1.6,1.32,0.092), INK, Parts.RUBBER, 0, floor_rot)

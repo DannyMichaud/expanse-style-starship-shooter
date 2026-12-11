@@ -14,6 +14,7 @@ var _exit: Vector3
 var _coast: Vector3
 var _duration: float
 var _rig: CrewRig
+var _tracked := false
 
 
 func _init(c: CrewMember, ship: Ship, launch: Dictionary) -> void:
@@ -41,9 +42,18 @@ func step(dt: float, camera_pos: Vector3) -> void:
 		position = _exit + _coast * _duration + velocity * (age - _duration)
 	basis = Basis(_spin.normalized(), _spin.length() * age) * _rotation
 	member.update_medical(dt, true)
-	if _rig != null and position.distance_squared_to(camera_pos) < 1600.0 * 1600.0:
+	if _rig != null and (_tracked or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
 		_rig.pose(age, "adrift" if member.capable() else "down", false)
 
 
 func outward() -> Vector3:
 	return (velocity - _coast).normalized()
+
+
+func follow(enabled: bool) -> void:
+	if _tracked == enabled:
+		return
+	_tracked = enabled
+	if _rig != null:
+		_rig.set_closeup(enabled)
+		_rig.pose(age, "adrift" if member.capable() else "down", false)
