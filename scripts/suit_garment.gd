@@ -1,0 +1,187 @@
+extends "res://scripts/close_mesh.gd"
+## One skinned surface for the near suit's sleeves, legs and joint fittings.
+## Each side uses the existing upper arm, forearm, thigh, shin and boot poses.
+const SIDES := 24
+const FABRIC := 0.4
+const TROUSER := 0.5
+const GASKET := Color("151a20")
+const ALLOY := Color("778088")
+const CARBON := Color("363b40")
+static var _pattern: ArrayMesh
+var _skin := PackedVector2Array()
+
+
+func fitted(plate: Color, cloth: Color, trim: Color) -> MeshInstance3D:
+	if _pattern == null:
+		_cut(-1.0,0)
+		_cut(1.0,5)
+		var data := []
+		data.resize(Mesh.ARRAY_MAX)
+		data[Mesh.ARRAY_VERTEX] = _v
+		data[Mesh.ARRAY_NORMAL] = _n
+		data[Mesh.ARRAY_COLOR] = _c
+		data[Mesh.ARRAY_TEX_UV] = _uv
+		data[Mesh.ARRAY_TEX_UV2] = _skin
+		data[Mesh.ARRAY_INDEX] = _idx
+		_pattern = ArrayMesh.new()
+		_pattern.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,data)
+		_pattern.custom_aabb = AABB(Vector3.ONE * -1.35,Vector3.ONE * 2.7)
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://shaders/suit_garment.gdshader")
+	m.set_shader_parameter(&"twill",preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
+	m.set_shader_parameter(&"wear",preload("res://scripts/hull_finish.gd").noise_map())
+	m.set_shader_parameter(&"plate",plate)
+	m.set_shader_parameter(&"cloth",cloth)
+	m.set_shader_parameter(&"trim",trim)
+	var part := MeshInstance3D.new()
+	part.mesh = _pattern
+	part.material_override = m
+	return part
+
+
+static func joint(palette: PackedVector4Array, index: int, rot: Basis, p: Vector3) -> void:
+	var i := index*3
+	palette[i] = Vector4(rot.x.x,rot.x.y,rot.x.z,p.x)
+	palette[i+1] = Vector4(rot.y.x,rot.y.y,rot.y.z,p.y)
+	palette[i+2] = Vector4(rot.z.x,rot.z.y,rot.z.z,p.z)
+
+
+func _bind(index: int, blend := 0.0) -> void:
+	while _skin.size() < _v.size():
+		_skin.append(Vector2(index,blend))
+
+
+## Compute normals across successive cross sections, sharing the seam normal
+## while allowing UV to wrap. Fabric rows span both links of a joint.
+func _loft(rings: Array[PackedVector3Array], color: Color, bone := -1, pivot := 0.0) -> void:
+	for j in rings.size():
+		var pts := rings[j]
+		var norm := PackedVector3Array()
+		var above := rings[maxi(j-1,0)]
+		var below := rings[mini(j+1,rings.size()-1)]
+		for i in SIDES + 1:
+			var edge := pts[(i+1)%SIDES] - pts[posmod(i-1,SIDES)]
+			norm.append(edge.cross(below[i]-above[i]).normalized())
+		var d := -pts[0].y
+		row(pts,norm,color,d if bone >= 0 else float(j)/(rings.size()-1),j==0)
+		if bone >= 0:
+			_bind(bone,smoothstep(pivot-0.096,pivot+0.096,d))
+
+
+## Tapered fabric tube. Bias-cut folds gather above and below the joint
+## and flatten where the stitched upper-arm band constrains the fabric.
+func _sleeve(side: float, bone: int, leg: bool) -> void:
+	var rings: Array[PackedVector3Array] = []
+	var pivot := 0.410 if leg else 0.302
+	var steps := 80 if leg else 60
+	for j in steps+1:
+		var d := lerpf(0.012,0.81 if leg else 0.576,float(j)/steps)
+		var joint_d := absf(d-pivot)
+		var radius := (0.105 if leg else 0.084) - (0.023 if leg else 0.017)*smoothstep(0.07,0.81 if leg else 0.53,d)
+		var joint_weight := 1.0 - smoothstep(0.047,0.195,joint_d)
+		var band := 0.0 if leg else 1.0 - smoothstep(0.013,0.031,absf(d-0.126))
+		var pts := PackedVector3Array()
+		for i in SIDES+1:
+			var a := TAU*i/SIDES
+			var bias := d + 0.013*sin(a*2.0+side+d*16.0) + 0.006*cos(a*3.0-d*19.0)
+			var fold := sin(117.0*bias + 1.8*cos(d*15.0+side)) + 0.32*sin(198.0*bias)
+			var r := radius + (0.002 + 0.0038*joint_weight)*fold*(1.0-band)
+			r += 0.001*band + 0.0018*cos(a*3.0 + d*14.0)
+			r += 0.0029*joint_weight*cos(163.0*d + 1.64*cos(a) + 0.46*sin(a*3.0))
+			# The sleeve turns inward under the palm gasket. Leave the
+			# pressure seal seated when the hand turns around the grips.
+			if not leg:
+				r *= 1.0 - 0.86*smoothstep(0.546,0.576,d)
+			pts.append(Vector3(cos(a)*r,-d,sin(a)*r))
+		rings.append(pts)
+	_loft(rings,Color(Color.WHITE,TROUSER if leg else FABRIC),bone,pivot)
+
+
+## Profile tuples contain the distance from the articulation and the
+## two cross-section radii. The shoulder shell slopes down on the outside.
+func _shell(profile: Array, color: Color, shift := Vector3.ZERO, slope := 0.0) -> void:
+	var rings: Array[PackedVector3Array] = []
+	if shift.z > 0.0:
+		profile.push_front(Vector3(profile.front().x,0.0001,0.0001))
+		profile.append(Vector3(profile.back().x,0.0001,0.0001))
+	for p: Vector3 in profile:
+		var pts := PackedVector3Array()
+		for i in SIDES+1:
+			var theta := TAU*i/SIDES
+			var x := cos(theta)
+			var z := sin(theta)
+			var bevel := 0.72 if slope != 0.0 else 0.9
+			var dx := p.y*signf(x)*pow(absf(x),bevel)
+			var dz := p.z*signf(z)*pow(absf(z),bevel)
+			pts.append(shift+Vector3(dx,-p.x-dx*slope,dz))
+		rings.append(pts)
+	_loft(rings,color)
+
+
+func _collar(d: float, radius: float, side: float) -> void:
+	_shell([Vector3(d+0.01,radius-0.007,radius-0.007),Vector3(d+0.028,radius-0.012,radius-0.012),
+		Vector3(d+0.036,0.031,0.031),Vector3(d+0.037,0.005,0.005)],Color(GASKET,RUBBER))
+	_shell([Vector3(d-0.029,radius-0.018,radius-0.018),Vector3(d-0.023,radius,radius),
+		Vector3(d+0.019,radius,radius),Vector3(d+0.024,radius-0.019,radius-0.019)],Color(GASKET,RUBBER))
+	for edge: float in [-1.0,1.0]:
+		var y := d+0.014*edge
+		var r := radius+0.002
+		_shell([Vector3(y-0.004,r-0.004,r-0.004),Vector3(y-0.003,r,r),
+			Vector3(y+0.003,r,r),Vector3(y+0.004,r-0.003,r-0.003)],Color(ALLOY,STEEL))
+	for i in 5:
+		var turn := Basis(Vector3.UP,i*TAU/5.0+0.15*side)
+		var lock := Vector3.DOWN*d+turn.z*(radius+0.001)
+		box(lock,Vector3(0.028,0.019,0.009),CARBON,RUBBER,0.003,turn)
+		box(lock+turn.z*0.005,Vector3(0.018,0.006,0.003),ALLOY,STEEL,0.001,turn)
+
+
+func _cut(side: float, bone: int) -> void:
+	_sleeve(side,bone,false)
+	var offset := Vector3(0.016*side,0,0)
+	_shell([Vector3(-0.088,0.004,0.004),Vector3(-0.084,0.054,0.062),
+		Vector3(-0.068,0.077,0.091),Vector3(-0.041,0.086,0.105),
+		Vector3(0.048,0.087,0.108),Vector3(0.063,0.082,0.105),
+		Vector3(0.066,0.076,0.096)],Color(Color.WHITE,PAINT),offset,side*0.18)
+	_shell([Vector3(0.058,0.078,0.10),Vector3(0.065,0.082,0.104),
+		Vector3(0.075,0.084,0.103),Vector3(0.083,0.066,0.084)],Color(GASKET,RUBBER),offset,side*0.18)
+	for turn: float in [-0.61,0.61]:
+		var n := Vector3(sin(turn),0,cos(turn))
+		var at := offset+Vector3(n.x*0.096,-0.042-0.016*side*n.x,n.z*0.113)
+		pipe(at-n*0.012,at+n*0.003,0.005,GASKET,RUBBER,12)
+		pipe(at,at+n*0.004,0.003,ALLOY,STEEL,6)
+	_bind(bone)
+	_collar(0.229,0.078,side)
+	# Low forearm guard, articulated clear of the cuff.
+	_shell([Vector3(0.047,0.032,0.006),Vector3(0.054,0.051,0.022),
+		Vector3(0.067,0.062,0.031),Vector3(0.181,0.058,0.029),
+		Vector3(0.193,0.052,0.022),Vector3(0.198,0.031,0.006)],
+		Color(Color.WHITE,PAINT),Vector3(0,0,0.056))
+	for i in 3:
+		box(Vector3(0,-0.083-i*0.012,0.086),Vector3(0.051,0.005,0.003),GASKET,RUBBER,0.002)
+	_bind(bone+1)
+	_sleeve(side,bone+2,true)
+	_shell([Vector3(0.251,0.097,0.097),Vector3(0.256,0.108,0.108),
+		Vector3(0.285,0.108,0.108),Vector3(0.29,0.095,0.095)],Color(GASKET,RUBBER))
+	_bind(bone+2)
+	# Knee cup overlaps the top of a tapered shin guard.
+	_shell([Vector3(-0.085,0.052,0.022),Vector3(-0.063,0.076,0.046),
+		Vector3(-0.021,0.086,0.057),Vector3(0.026,0.083,0.058),
+		Vector3(0.058,0.074,0.049),Vector3(0.076,0.047,0.019)],
+		Color(Color.WHITE,PAINT),Vector3(0,0,0.057))
+	box(Vector3(0,-0.004,0.111),Vector3(0.085,0.058,0.012),CARBON,RUBBER,0.016)
+	_shell([Vector3(0.086,0.053,0.031),Vector3(0.101,0.078,0.049),
+		Vector3(0.143,0.081,0.051),Vector3(0.24,0.067,0.043),
+		Vector3(0.257,0.059,0.039),Vector3(0.267,0.037,0.022)],
+		Color(Color.WHITE,PAINT),Vector3(0,0,0.052))
+	_collar(0.302,0.09,side)
+	_bind(bone+3)
+	box(Vector3(0,-0.002,0.032),Vector3(0.172,0.148,0.267),GASKET,RUBBER,0.043)
+	_shell([Vector3(-0.036,0.057,0.035),Vector3(-0.029,0.078,0.054),
+		Vector3(-0.012,0.089,0.065),Vector3(0.051,0.091,0.069),
+		Vector3(0.066,0.084,0.064),Vector3(0.071,0.078,0.061)],
+		Color(Color.WHITE,PAINT),Vector3(0,0,0.143))
+	for i in 3:
+		var tab := Vector3(0,0.064-i*0.005,0.015+i*0.035)
+		box(tab,Vector3(0.144,0.024,0.023),CARBON,RUBBER,0.006)
+		box(tab+Vector3.UP*0.013,Vector3(0.06,0.005,0.015),ALLOY,STEEL,0.002)
+	_bind(bone+4)

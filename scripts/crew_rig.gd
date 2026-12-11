@@ -17,10 +17,13 @@ const LAMP := Color(0.36, 0.86, 1.0)
 const STRIPE := {"captain": Color(1.0, 0.72, 0.18), "engineer": Color(1.0, 0.29, 0.055),
 	"crew": Color(0.21, 0.84, 0.58), "pilot": Color(0.19, 0.61, 1.0), "gunner": Color(0.91, 0.14, 0.105)}
 const FINISH := preload("res://scripts/hull_finish.gd")
+const Garment := preload("res://scripts/suit_garment.gd")
 const Tester := preload("res://scripts/repair_kit.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
 static var _shape: SphereMesh
 static var _close_shape: SphereMesh
+var _garment: MeshInstance3D
+var _palette := PackedVector4Array()
 var _helmet: MeshInstance3D
 var _controls: MeshInstance3D
 var _tester: MeshInstance3D
@@ -85,6 +88,9 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 	_close = enabled
 	_ready_parts = false
 	if enabled and _helmet == null:
+		_garment = Garment.new().fitted(_plate,_cloth,_trim)
+		_palette.resize(30)
+		add_child(_garment)
 		var builder := preload("res://scripts/pressure_helmet.gd").new()
 		_helmet = MeshInstance3D.new()
 		_helmet.mesh = builder.model()
@@ -92,6 +98,7 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		add_child(_helmet)
 	if _helmet != null:
 		_helmet.visible = enabled
+		_garment.visible = enabled
 		_controls.visible = enabled
 	if _tester != null:
 		_tester.hide()
@@ -459,16 +466,21 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			elbow = shoulder + direction * span + pole * sqrt(maxf(0.0, 0.302 * 0.302 - span * span))
 			upper = Basis(Quaternion(-upper.y, (elbow - shoulder).normalized())) * upper
 			fore = Basis(Quaternion(-fore.y, (wrist - elbow).normalized())) * fore
-		# Keep the sleeve's cross-section aligned with its band when the
-		# wearer twists a raised arm. A shortest-arc link can roll here.
-		_part((shoulder + elbow) * 0.5, Vector3(0.086, 0.17, 0.086), _cloth,
-			upper * Basis(Vector3.RIGHT, PI), 0.55, 0.54, 0.12, 0.0, false, true)
-		_part(shoulder + upper.x * side * 0.017, Vector3(0.088, 0.097, 0.11), _plate, upper, 0.62)
-		_part(elbow, Vector3.ONE * 0.084, SEAL)
-		_part((elbow+wrist)*0.5, Vector3(0.078,0.156,0.078), _cloth, fore * Basis(Vector3.RIGHT, PI), 0.58)
-		_part(elbow - fore.y * 0.131 + fore.z * 0.045, Vector3(0.074, 0.105, 0.039), _plate, fore, 0.5)
-		_part(elbow - fore.y * 0.06, Vector3(0.081, 0.014, 0.082), SEAL, fore, 0.41)
-		_part(wrist + fore.y * 0.038, Vector3(0.089, 0.028, 0.089), SEAL, fore, 0.45)
+		var first := 0 if side < 0.0 else 5
+		if _close:
+			Garment.joint(_palette,first,upper,shoulder+_shift)
+			Garment.joint(_palette,first+1,fore,elbow+_shift)
+		else:
+			# Keep the sleeve's cross-section aligned with its band when the
+			# wearer twists a raised arm. A shortest-arc link can roll here.
+			_part((shoulder + elbow) * 0.5, Vector3(0.086, 0.17, 0.086), _cloth,
+				upper * Basis(Vector3.RIGHT, PI), 0.55, 0.54, 0.12, 0.0, false, true)
+			_part(shoulder + upper.x * side * 0.017, Vector3(0.088, 0.097, 0.11), _plate, upper, 0.62)
+			_part(elbow, Vector3.ONE * 0.084, SEAL)
+			_part((elbow+wrist)*0.5, Vector3(0.078,0.156,0.078), _cloth, fore * Basis(Vector3.RIGHT, PI), 0.58)
+			_part(elbow - fore.y * 0.131 + fore.z * 0.045, Vector3(0.074, 0.105, 0.039), _plate, fore, 0.5)
+			_part(elbow - fore.y * 0.06, Vector3(0.081, 0.014, 0.082), SEAL, fore, 0.41)
+			_part(wrist + fore.y * 0.038, Vector3(0.089, 0.028, 0.089), SEAL, fore, 0.45)
 		# Turn both wrists inward and curl the fingertips around a grip.
 		var grip := 0.26 if loose or limp else lerpf(0.65, 0.58 + 0.24 * cycle, work)
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
@@ -542,22 +554,31 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			thigh = Basis(axis, up, axis.cross(up))
 			up = (knee - foot).normalized()
 			shin = Basis(axis, up, axis.cross(up))
-		_part((hip+knee)*0.5, Vector3(0.109,0.234,0.112), _cloth, thigh * Basis(Vector3.RIGHT, PI), 0.51)
+		if _close:
+			Garment.joint(_palette,first+2,thigh,hip+_shift)
+			Garment.joint(_palette,first+3,shin,knee+_shift)
+			Garment.joint(_palette,first+4,boot,foot+_shift)
+		else:
+			_part((hip+knee)*0.5, Vector3(0.109,0.234,0.112), _cloth, thigh * Basis(Vector3.RIGHT, PI), 0.51)
 		_part(hip - thigh.y * 0.187 + thigh.z * 0.087, Vector3(0.078, 0.114, 0.031), WEAVE, thigh, 0.42)
 		_part(hip - thigh.y * 0.116 + thigh.z * 0.112, Vector3(0.076, 0.025, 0.009), SEAL, thigh, 0.35)
 		_part(hip - thigh.y * 0.136 + thigh.z * 0.125, Vector3(0.019, 0.02, 0.008), METAL, thigh, 0.35)
-		_part(hip - thigh.y * 0.279, Vector3(0.11, 0.021, 0.11), SEAL, thigh, 0.58)
-		_part(knee, Vector3.ONE * 0.098, SEAL)
-		_part(knee + shin.z * 0.065, Vector3(0.092, 0.097, 0.06), _plate, shin, 0.48)
-		_part((knee+foot)*0.5, Vector3(0.094,0.217,0.094), _cloth, shin * Basis(Vector3.RIGHT, PI), 0.52)
-		_part(foot + shin.y * 0.217, Vector3(0.095, 0.115, 0.102), _plate, shin, 0.55)
-		_part(foot + shin.y * 0.112, Vector3(0.095, 0.019, 0.10), _trim, shin, 0.51)
-		_part(foot + boot.z * 0.055, Vector3(0.092, 0.101, 0.159), SEAL, boot, 0.45)
+		if not _close:
+			_part(hip - thigh.y * 0.279, Vector3(0.11, 0.021, 0.11), SEAL, thigh, 0.58)
+			_part(knee, Vector3.ONE * 0.098, SEAL)
+			_part(knee + shin.z * 0.065, Vector3(0.092, 0.097, 0.06), _plate, shin, 0.48)
+			_part((knee+foot)*0.5, Vector3(0.094,0.217,0.094), _cloth, shin * Basis(Vector3.RIGHT, PI), 0.52)
+			_part(foot + shin.y * 0.217, Vector3(0.095, 0.115, 0.102), _plate, shin, 0.55)
+			_part(foot + shin.y * 0.112, Vector3(0.095, 0.019, 0.10), _trim, shin, 0.51)
+			_part(foot + boot.z * 0.055, Vector3(0.092, 0.101, 0.159), SEAL, boot, 0.45)
 		_part(foot + boot.z * 0.055 - boot.y * 0.087, Vector3(0.096, 0.026, 0.16), WEAVE, boot, 0.34)
-		_part(foot + boot.z * 0.166, Vector3(0.094, 0.072, 0.054), _plate, boot, 0.43)
+		if not _close:
+			_part(foot + boot.z * 0.166, Vector3(0.094, 0.072, 0.054), _plate, boot, 0.43)
 		for lug in 4:
 			_part(foot + boot.z * (lug * 0.078 - 0.063) - boot.y * 0.114,
 				Vector3(0.088, 0.009, 0.022), SEAL, boot, 0.33)
+	if _close:
+		_garment.material_override.set_shader_parameter(&"palette",_palette)
 	# The last instances are the gimballed couch and its instrument bar.
 	# The same rig can leave the station without carrying the chair along.
 	_shift = Vector3.ZERO
