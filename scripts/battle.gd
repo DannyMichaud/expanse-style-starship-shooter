@@ -314,7 +314,7 @@ func _build_environment() -> void:
 	# The planet subtends a broad patch of sky. Leave the narrow specular
 	# reflections to the sky map and the sun, including during a roll.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.68
+	earthshine.light_energy = 0.81
 	earthshine.light_specular = 0.12
 	earthshine.light_color = Color(0.61, 0.76, 1.0)
 	earthshine.shadow_enabled = false

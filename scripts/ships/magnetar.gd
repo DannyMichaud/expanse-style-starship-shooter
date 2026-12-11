@@ -183,6 +183,32 @@ static func _shoulders(d: Dictionary, hull: Array, deck: Array, dir: float, rise
 		_loft(d, _smooth(ledge, 2), "alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 
 
+# The high dorsal and ventral shoulders sweep back into the shell.
+# Each crest follows the curvature of the pressure hull, sweeping past
+# the raised human deck and leaving the centre of the deck clear.
+static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
+	for side: float in [-1.0, 1.0]:
+		var sweep := 0.99 + 0.08 * dir * side + 0.09 * sin(z)
+		var shoulder := 1.0 if z > 0.0 else -1.0
+		var root: Array = []
+		var fold: Array = []
+		var ridge: Array = []
+		# Station, lateral offset, width, height and thickness.
+		for p: Array in [[-73,43,3,-4,3],[-52,34,18,3,17],[-34,26,22,10,25],
+				[-21,21,23,16,23],[-8,22,21,18,16],[5,24,18,18,17],
+				[19,22,16,22,22],[31,18,16,22,23],[45,12,14,13,18],[61,7,3,0,4]]:
+			var pt := round_point(hull,z + p[0] * sweep,PI * 0.5 * dir)
+			var x: float = pt.x + p[1] * side
+			var y: float = pt.y + p[3] * dir * (sweep - 0.073 + shoulder * 0.21 * sin(p[0] * 0.047))
+			root.append(_sec(pt.z,p[2] * 1.24,p[4] * 1.41,y - dir * p[4] * 0.54,x + side * p[2] * 0.16))
+			fold.append(_sec(pt.z,p[2],p[4],y,x))
+			ridge.append(_sec(pt.z,p[2] * 0.3,p[4] * 0.39,y + dir * p[4] * 0.29,x + side * p[2] * 0.33))
+		var xf := Transform3D.IDENTITY
+		_loft(d, root, "cover_alien2", xf, {"round": 8, "collide": false})
+		_loft(d, _smooth(fold,2), "alien2", xf, {"round": 10, "collide": false})
+		_loft(d, _smooth(ridge,2), "alien2", xf, {"round": 6, "collide": false})
+
+
 # Narrow pressure windows set back under a continuous brow. Sills and
 # struts are physical pieces so the strip goes dark when viewed on edge.
 static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: float, chamfer: float) -> void:
@@ -272,6 +298,7 @@ static func build() -> Dictionary:
 		var bb := _tier(d, body, [[z - 30, 26, 2.0], [z - 24, 34, 13], [z + 24, 36, 13.5], [z + 30, 28, 2.0]], dir, "hull2",
 			{"chamfer": 0.3, "greeble": 10, "collide": false})
 		_shoulders(d, body, bb, dir, 13.0)
+		_mantle(d, body, z, dir)
 		_band(d, bb, z - 20.0, z - 18.0, "stripe", 0.5, 0.3)
 		var p := round_point(body, z, PI * 0.5 * dir)
 		_railgun(d, "turret", p + Vector3(0, dir * 13.5, 0), Vector3.UP * dir, RAIL_LACONIAN_HEAVY,
