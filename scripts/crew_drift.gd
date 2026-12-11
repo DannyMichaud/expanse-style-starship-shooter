@@ -3,6 +3,8 @@ extends Node3D
 ## Follow a short pressure-driven path through the breach, then coast without
 ## drag. Position is evaluated from launch to avoid accumulating metre-scale
 ## rounding errors alongside a fast-moving ship.
+# A standing suit points its head toward the bow, not the ship's dorsal axis.
+const UPRIGHT := Basis(Vector3.DOWN, Vector3.FORWARD, Vector3.RIGHT)
 var member: CrewMember
 var source_ship_id: int
 var velocity: Vector3
@@ -27,7 +29,7 @@ func _init(c: CrewMember, ship: Ship, launch: Dictionary) -> void:
 	_rotation = launch.rotation
 	_spin = launch.spin
 	_duration = maxf(0.05, 2.0 * _start.distance_to(_exit) / maxf(velocity.distance_to(_coast), 1.0))
-	transform = Transform3D(_rotation, _start)
+	transform = Transform3D(_rotation * UPRIGHT, _start)
 	if DisplayServer.get_name() != "headless":
 		_rig = CrewRig.new(c.base_role, c.slot, ship.faction)
 		_rig.visibility_range_end = 1600.0
@@ -40,12 +42,31 @@ func step(dt: float, camera_pos: Vector3) -> void:
 		position = _start.lerp(_exit, pow(age / _duration, 2)) + _coast * age
 	else:
 		position = _exit + _coast * _duration + velocity * (age - _duration)
-	basis = Basis(_spin.normalized(), _spin.length() * age) * _rotation
+	basis = Basis(_spin.normalized(), _spin.length() * age) * _rotation * UPRIGHT
 	member.update_medical(dt, true)
 	if _rig != null and (_tracked or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
 		if _tracked:
 			_rig.set_closeup(true, member)
 		_rig.pose(age, "adrift" if member.capable() else "down", false)
+
+
+## Camera and simulation share the same crossing time. Use the launch
+## frame until clear of the hull, even if the parent changes course.
+func seconds_clear() -> float:
+	return age - _duration
+
+
+func deck_pose() -> Transform3D:
+	var travel := (_exit - _start) * pow(clampf(age / _duration, 0.0, 1.0), 2)
+	var inverse := _rotation.transposed()
+	return Transform3D(inverse * basis, member.pos + inverse * travel)
+
+
+func deck_up() -> Vector3:
+	var up := -_rotation.z
+	if absf(up.dot(outward())) > 0.9:
+		up = _rotation.y
+	return up
 
 
 func outward() -> Vector3:

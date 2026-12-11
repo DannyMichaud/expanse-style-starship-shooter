@@ -236,6 +236,17 @@ func _check_crew(battle: Node) -> bool:
 		return false
 	var drift = battle.effects.adrift[c]
 	_check(drift.velocity.x > s.velocity.x and drift.velocity.y > s.velocity.y, "Lost pressure impulse or parent rotation")
+	var crossing_time: float = -drift.seconds_clear()
+	var departure: Transform3D = drift.deck_pose()
+	_check(crossing_time > 0.0 and departure.origin.is_equal_approx(c.pos) and departure.basis.y.is_equal_approx(Vector3.FORWARD),
+		"Ejection must start at the crew member's deck location and attitude")
+	drift.step(crossing_time * 0.5, Vector3.ZERO)
+	var halfway: Transform3D = drift.deck_pose()
+	_check(drift.seconds_clear() < 0.0, "Camera left the deck before the suit")
+	drift.step(crossing_time * 0.5, Vector3.ZERO)
+	var cleared: Transform3D = drift.deck_pose()
+	_check(absf(drift.seconds_clear()) < 0.001 and (halfway.origin - departure.origin).is_equal_approx((cleared.origin - departure.origin) * 0.25),
+		"Deck camera and accelerating body diverged during ejection")
 	drift.step(1.0, Vector3.ZERO)
 	var prior: Transform3D = drift.transform
 	drift.step(0.5, Vector3.ZERO)

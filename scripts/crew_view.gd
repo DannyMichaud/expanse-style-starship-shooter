@@ -26,6 +26,7 @@ var _aboard := true
 var _last_pressure := 1.0
 var _last_step := -1
 var _span := 2.65
+var _zoom_goal := 0.0
 var _angle := 0.28
 const Deck := preload("res://scripts/crew_deck.gd")
 var _deck: Deck
@@ -127,6 +128,7 @@ func _open() -> void:
 		_suits[c] = rig
 	_mask = 0
 	_span = 2.65
+	_zoom_goal = 0.0
 	_angle = 0.28
 	show()
 	set_process(true)
@@ -172,7 +174,8 @@ func _input(ev: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if ev.is_action_pressed("cam_in") or ev.is_action_pressed("cam_out"):
-		_span = clampf(_span * (0.8 if ev.is_action_pressed("cam_in") else 1.25), 0.74, _subject.length * 1.35)
+		var start := _zoom_goal if _zoom_goal > 0.0 else _span
+		_zoom_goal = clampf(start * (0.8 if ev.is_action_pressed("cam_in") else 1.25), 0.74, _subject.length * 1.35)
 	elif ev is InputEventKey and ev.pressed and ev.keycode in [KEY_LEFT, KEY_RIGHT]:
 		var roster := _roster()
 		if not roster.is_empty():
@@ -201,9 +204,7 @@ func _follow(body: CrewDrift, portrait: float) -> void:
 		# Start on the sunlit side of the departure path, then keep the
 		# choice stable when the ship turns or breaks up.
 		var out := body.outward()
-		var axis := _subject.global_basis.y
-		if absf(out.dot(axis)) >= 0.9:
-			axis = _subject.global_basis.z
+		var axis := body.deck_up()
 		_orbit_sign = 1.0 if axis.cross(out).dot(_battle.SUN_DIR) >= 0 else -1.0
 	_drifter = body
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
@@ -223,10 +224,9 @@ func _follow(body: CrewDrift, portrait: float) -> void:
 		_eva.add_child(_flight_cam)
 	_eva.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_eva.size = Vector2i(_frame.size)
-	var ship_basis := _subject.get_global_transform_interpolated().basis
 	var normal := body.outward()
-	var up := ship_basis.y if absf(normal.dot(ship_basis.y)) < 0.9 else ship_basis.z
-	var sweep := smoothstep(0.12, 0.96, body.age)
+	var up := body.deck_up()
+	var sweep := smoothstep(0.0, 1.12, body.seconds_clear())
 	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
 	var pose := body.get_global_transform_interpolated()
 	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
@@ -238,6 +238,11 @@ func _process(dt: float) -> void:
 	if not is_instance_valid(_subject) or _battle.ended or _battle.hud.menus.is_any_open():
 		_close()
 		return
+	if _zoom_goal > 0.0:
+		_span = lerpf(_span, _zoom_goal, 1.0 - exp(-18.0 * dt))
+		if absf(_span - _zoom_goal) < _zoom_goal * 0.002:
+			_span = _zoom_goal
+			_zoom_goal = 0.0
 	var roster := _roster()
 	if roster.is_empty():
 		_close()
@@ -256,14 +261,18 @@ func _process(dt: float) -> void:
 		_mesh.mesh = mesh
 		_mesh.visible = true
 		_build = null
-	var outside: bool = _battle.effects.adrift.has(_focus)
-	var pressure: float = 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
+	var body: CrewDrift = _battle.effects.adrift.get(_focus)
+	# A launch starts inside. The exterior lens would otherwise look at
+	# solid plating while the suit is still travelling through the opening.
+	var crossing := body != null and body.seconds_clear() < 0.0 and _span < 4.0
+	var outside := body != null and not crossing
+	var pressure: float = 0.0 if body != null else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var effort := clampf(0.17 * _subject.g_load + (1.0 - pressure) * 0.53 + (1.0 - _focus.oxygen), 0.0, 1.0)
 	var pulse := 1.0 if _focus.unconscious else clampf((_focus.g_stress - 3.2) / (CrewMember.BLACKOUT_STRESS - 3.2), 0.0, 1.0)
 	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead(), _subject.power(), pulse)
-	if _listener == _focus and _aboard and (outside or _last_pressure - pressure > 0.21):
-		_battle.sfx.play("frame_shock", -1.0 if outside else -4.0)
-	_aboard = not outside
+	if _listener == _focus and _aboard and (body != null or _last_pressure - pressure > 0.21):
+		_battle.sfx.play("frame_shock", -1.0 if body != null else -4.0)
+	_aboard = body == null
 	_last_pressure = pressure
 	var close := not outside and _span < 4.0
 	var delta := _focus.waypoint() - _focus.pos
@@ -272,7 +281,7 @@ func _process(dt: float) -> void:
 	_key.visible = not close
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
-		rig.visible = not outside and roster.has(c) and not _battle.effects.adrift.has(c)
+		rig.visible = (crossing and c == _focus) or (not outside and roster.has(c) and not _battle.effects.adrift.has(c))
 		if close and c != _focus:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
@@ -282,6 +291,10 @@ func _process(dt: float) -> void:
 			# Next time this sailor enters the bay, start at their live
 			# position without blending from a different deck.
 			rig._last_pos = Vector3.INF
+			continue
+		if crossing and c == _focus:
+			rig.transform = body.deck_pose()
+			rig.pose(body.age, "adrift" if c.capable() else "down", false)
 			continue
 		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 			_subject.g_load, _battle.time, dt, not close)
@@ -296,7 +309,7 @@ func _process(dt: float) -> void:
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
-	_follow(_battle.effects.adrift.get(_focus), portrait)
+	_follow(body if outside else null, portrait)
 	var env := _cam.environment
 	var dist := _span * 1.18
 	if not outside:
@@ -305,7 +318,7 @@ func _process(dt: float) -> void:
 		env.sky_rotation = Vector3.ZERO
 		var dir := Vector3(cos(_angle), 0.06, sin(_angle)).normalized()
 		if close:
-			_deck.station(person.position, _focus.buckled, _subject.crew_sys.section_pressure[_focus.section_idx], climbing)
+			_deck.station(_focus.pos if crossing else person.position, _focus.buckled, pressure, climbing)
 			var azimuth := _angle + (0.08 if _focus.buckled else 0.0)
 			var elevation := lerpf(0.57, 0.91, portrait) if _focus.buckled else 0.078
 			dir = Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
@@ -321,7 +334,8 @@ func _process(dt: float) -> void:
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
-	_lens.exposure_multiplier = 1.59 if outside else 1.0
+	var exposure := 1.59 if outside else (1.25 if crossing else 1.0)
+	_lens.exposure_multiplier = lerpf(_lens.exposure_multiplier, exposure, 1.0 - exp(-7.0 * dt))
 	_lens.dof_blur_far_enabled = env.ssao_enabled and _span < 4.5
 	if _lens.dof_blur_far_enabled:
 		_lens.dof_blur_far_distance = dist + 0.51
@@ -356,7 +370,10 @@ func _draw() -> void:
 	var at := Vector2(safe, 65.0)
 	var roster := _roster()
 	var outside: bool = _battle.effects.adrift.has(_focus)
+	var crossing := outside and not is_instance_valid(_drifter)
 	var section := "OVERBOARD" if outside else _subject.crew_sys.section_name(_focus.section_idx).to_upper()
+	if crossing:
+		section = "DECOMPRESSION"
 	var pressure := 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var color := ALERT if outside or pressure < 0.4 else CYAN
 	draw_rect(Rect2(Vector2.ZERO, size), INK)
@@ -369,4 +386,4 @@ func _draw() -> void:
 	var footer := Vector2(safe, size.y - 31)
 	draw_string(font, footer, "←  →   Crew      /      Wheel   Zoom      /      Mouse   Orbit      /      F6   Return", HORIZONTAL_ALIGNMENT_LEFT, inner, 15, MUTED)
 	var state := "OPENING SECTION" if _build != null and _span >= 4.0 and not outside else ("FREE DRIFT" if outside else ("RESTRAINED" if _focus.buckled else "UNRESTRAINED"))
-	draw_string(font, footer, state, HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)
+	draw_string(font, footer, "CROSSING BREACH" if crossing else state, HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)

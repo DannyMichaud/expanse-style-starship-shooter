@@ -228,9 +228,13 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var time := t + _offset
 	var breath := 0.0 if limp else sin(time * 2.3 + 0.16 * sin(time * 0.75)) * 0.006
 	var grounded := walking or (not moving and not buckled and not loose and not limp)
-	var gait := _gait if grounded else 0.0
-	var strain := _effort if grounded else 0.0
-	var work := smoothstep(0.0, 1.0, _work) if grounded else 0.0
+	# For a departing suit t is its flight age. Preserve the last loaded
+	# stance briefly while the torso unloads and the arms fly out.
+	var release := smoothstep(0.0, 0.24, t) if loose else 0.0
+	var load_factor := 1.0 - release if grounded or loose else 0.0
+	var gait := _gait * load_factor
+	var strain := _effort * load_factor
+	var work := smoothstep(0.0, 1.0, _work) * load_factor
 	var swing := sin(_phase if moving and not walking else time * 1.35)
 	var lean := 0.42 if limp else (-0.12 if buckled else 0.25 * work + 0.105 * gait + 0.081 * strain)
 	# The pelvis drops during double support and shifts over the stance
@@ -343,9 +347,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var bend := 0.36
 		var spread := 0.088 if buckled else 0.12
 		if loose:
-			raise = 0.34 + cycle * 0.45
-			bend = 0.77 + sin(time * 1.9 + side) * 0.38
-			spread = 0.95 + side * 0.5 + cycle * 0.16
+			raise = lerpf(0.14 + 0.41 * work, 0.34 + cycle * 0.45, release)
+			bend = lerpf(0.36 + 0.51 * work, 0.77 + sin(time * 1.9 + side) * 0.38, release)
+			spread = lerpf(0.12, 0.95 + side * 0.5 + cycle * 0.16, release)
 		elif limp:
 			raise = -0.16
 			bend = 0.22
@@ -414,9 +418,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			lift = 0.44 + cycle * 0.35
 			knee_bend = lift + 0.33
 		elif loose:
-			lift = 0.22 + cycle * 0.34
-			knee_bend = 0.51 + cycle * 0.27
-		var thigh := Basis(Vector3.BACK, side * (0.3 if loose else 0.065)) * Basis(Vector3.RIGHT, -lift)
+			lift = lerpf(lift, 0.22 + cycle * 0.34, release)
+			knee_bend = lerpf(knee_bend, 0.51 + cycle * 0.27, release)
+		var thigh := Basis(Vector3.BACK, side * lerpf(0.065, 0.3, release)) * Basis(Vector3.RIGHT, -lift)
 		var shin := thigh * Basis(Vector3.RIGHT, knee_bend)
 		var knee := hip - thigh.y * 0.41
 		var foot := knee - shin.y * 0.401
