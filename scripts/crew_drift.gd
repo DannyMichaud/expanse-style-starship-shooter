@@ -4,6 +4,7 @@ extends Node3D
 ## drag. Position is evaluated from launch to avoid accumulating metre-scale
 ## rounding errors alongside a fast-moving ship.
 var member: CrewMember
+var source_ship_id: int
 var velocity: Vector3
 var age := 0.0
 var _rotation: Basis
@@ -15,8 +16,9 @@ var _duration: float
 var _rig: CrewRig
 
 
-func _init(c: CrewMember, faction: String, launch: Dictionary) -> void:
+func _init(c: CrewMember, ship: Ship, launch: Dictionary) -> void:
 	member = c
+	source_ship_id = ship.get_instance_id()
 	_start = launch.start
 	_exit = launch.exit
 	_coast = launch.coast
@@ -26,7 +28,7 @@ func _init(c: CrewMember, faction: String, launch: Dictionary) -> void:
 	_duration = maxf(0.05, 2.0 * _start.distance_to(_exit) / maxf(velocity.distance_to(_coast), 1.0))
 	transform = Transform3D(_rotation, _start)
 	if DisplayServer.get_name() != "headless":
-		_rig = CrewRig.new(c.base_role, c.slot, faction)
+		_rig = CrewRig.new(c.base_role, c.slot, ship.faction)
 		_rig.visibility_range_end = 1600.0
 		add_child(_rig)
 

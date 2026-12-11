@@ -252,6 +252,9 @@ func _check_crew(battle: Node) -> bool:
 	torn.structure.damage(joint, joint.hp, [])
 	torn.structure.flush()
 	_check(battle.effects.adrift.has(free), "Torn pressure deck did not expel unrestrained crew")
+	var view = load("res://scripts/crew_view.gd")
+	var people = view.tracked_crew(s, battle.effects.adrift)
+	_check(people.has(c) and not people.has(free), "Reopened camera lost crew or mixed ships")
 
 	# A moving articulated rig keeps finite, independent transforms. The
 	# couch disappears as its occupant leaves the station.
@@ -259,14 +262,20 @@ func _check_crew(battle: Node) -> bool:
 	var seated: int = rig.multimesh.visible_instance_count
 	rig.aboard(Vector3.ZERO, Vector3.UP, "transit", false, 0.8, 1.0, 0.1, false)
 	var first: float = rig._phase
-	var elbow: Transform3D = rig.multimesh.get_instance_transform(36)
+	var initial := PackedVector3Array()
+	for i in rig.multimesh.visible_instance_count:
+		initial.append(rig.multimesh.get_instance_transform(i).origin)
 	rig.aboard(Vector3.UP * 0.32, Vector3.UP, "transit", false, 0.8, 1.1, 0.1, false)
 	_check(rig.multimesh.visible_instance_count < seated, "Crew carried the couch on a repair")
 	_check(rig._phase > first and rig.position.y > 0, "Gait did not advance with transit")
+	var articulated := 0
+	for i in rig.multimesh.visible_instance_count:
+		var tr: Transform3D = rig.multimesh.get_instance_transform(i)
+		_check(tr.is_finite(), "Non-finite suit geometry")
+		if initial[i].distance_to(tr.origin) > 0.08:
+			articulated += 1
 	# The dummy headless renderer always returns identity transforms.
 	if DisplayServer.get_name() != "headless":
-		_check(elbow != rig.multimesh.get_instance_transform(36), "No articulation during transit")
-	for i in rig.multimesh.visible_instance_count:
-		_check(rig.multimesh.get_instance_transform(i).is_finite(), "Non-finite suit geometry")
+		_check(articulated > 10, "No limb articulation during transit")
 	rig.free()
 	return not _failed

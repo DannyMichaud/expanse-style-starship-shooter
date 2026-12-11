@@ -32,12 +32,25 @@ func _ready() -> void:
 	set_process(false)
 
 
+## Include launches that occurred while the camera was closed. Slot numbers
+## are local to a hull, so match the ship itself even on identical classes.
+static func tracked_crew(ship: Ship, adrift: Dictionary) -> Array[CrewMember]:
+	var people := ship.crew.duplicate()
+	for body: CrewDrift in adrift.values():
+		if body.source_ship_id == ship.get_instance_id():
+			people.append(body.member)
+	return people
+
+
 func _open() -> void:
 	_subject = _battle.player if Net.is_client() else _battle.controller.view_ship()
-	if not is_instance_valid(_subject) or _subject.crew.is_empty():
+	if not is_instance_valid(_subject):
+		return
+	var people := tracked_crew(_subject, _battle.effects.adrift)
+	if people.is_empty():
 		_battle.hud.flash("No crew aboard")
 		return
-	_focus = _subject.crew[0]
+	_focus = people[0]
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
 	_viewport.msaa_3d = Viewport.MSAA_2X
@@ -72,7 +85,7 @@ func _open() -> void:
 	_exterior = MeshInstance3D.new()
 	_viewport.add_child(_exterior)
 	_cam.environment.sky = _battle.get_viewport().find_world_3d().environment.sky
-	for c in _subject.crew:
+	for c in people:
 		var rig := CrewRig.new(c.base_role, c.slot, _subject.faction)
 		_viewport.add_child(rig)
 		_suits[c] = rig

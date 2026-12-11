@@ -63,6 +63,11 @@ var _loop_pitch: Dictionary = {}      # name -> pitch_scale
 
 
 func _ready() -> void:
+	# Silent test runs and dedicated servers have no output to drain
+	# pending voices on exit. Movie capture can still request a mix.
+	if AudioServer.get_driver_name() == "Dummy" and Engine.get_write_movie_path().is_empty():
+		set_process(false)
+		return
 	_ensure_ui_streams()
 	_ensure_far_bus()
 	for i in POOL_SIZE:
@@ -187,6 +192,8 @@ func stop_all() -> void:
 # --- Internals ----------------------------------------------------------------
 
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> void:
+	if _pool.is_empty():
+		return
 	var st: AudioStreamWAV = _streams.get(kind)
 	if st == null:
 		st = _ensure_stream(kind)

@@ -422,7 +422,7 @@ func leave_ship(c: CrewMember, launch: Dictionary) -> void:
 	c.buckled = false
 	c.in_vacuum = true
 	if not launch.is_empty():
-		ship.battle.effects.eject_crew(c, ship.faction, launch)
+		ship.battle.effects.eject_crew(c, ship, launch)
 	_refresh_cache()
 
 

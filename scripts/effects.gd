@@ -220,8 +220,8 @@ func _process(dt: float) -> void:
 		RenderLod.update(battle, dt)
 
 
-func eject_crew(c: CrewMember, faction: String, launch: Dictionary) -> void:
-	var body := CrewDrift.new(c, faction, launch)
+func eject_crew(c: CrewMember, ship: Ship, launch: Dictionary) -> void:
+	var body := CrewDrift.new(c, ship, launch)
 	add_child(body)
 	body.reset_physics_interpolation()
 	adrift[c] = body
