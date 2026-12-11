@@ -314,14 +314,14 @@ func _build_environment() -> void:
 	# The planet subtends a broad patch of sky. Leave the narrow specular
 	# reflections to the sky map and the sun, including during a roll.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.81
+	earthshine.light_energy = 0.90
 	earthshine.light_specular = 0.12
 	earthshine.light_color = Color(0.61, 0.76, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	add_child(earthshine)
 	# The sunward limb returns more light than the planet's night side.
-	earthshine.global_basis = Basis.looking_at(Vector3(-SUN_DIR.x * 0.28, 1.0, -SUN_DIR.z * 0.28).normalized(), Vector3.FORWARD)
+	earthshine.global_basis = Basis.looking_at(Vector3(-SUN_DIR.x * 0.4, 1.0, -SUN_DIR.z * 0.4).normalized(), Vector3.FORWARD)
 
 
 func _spawn_fleets() -> void:

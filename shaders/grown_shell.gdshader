@@ -86,4 +86,10 @@ void fragment() {
 		CLEARCOAT_ROUGHNESS = 0.32;
 		EMISSION = vec3(0.007, 0.043, 0.075) * vein * (0.22 + edge);
 	}
+	// A long grazing path through the fibrous skin spreads the reflection
+	// over more than one ridge. Retain a thin wet edge on the crests.
+	float grazing = smoothstep(0.24, 0.84, edge);
+	ROUGHNESS = min(1.0, ROUGHNESS + 0.096 * grazing);
+	CLEARCOAT_ROUGHNESS += 0.18 * grazing;
+	CLEARCOAT *= 1.0 - 0.42 * grazing;
 }

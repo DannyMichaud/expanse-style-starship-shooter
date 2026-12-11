@@ -163,10 +163,16 @@ void fragment() {
 	float skin = abs(shroud) - (0.27 - 0.11 * mixing + 0.07 * (pulse - 0.5));
 	sheath += mix(edge_color, core_color, 0.3) * exp(-skin * skin * 380.0)
 		* (0.5 + 0.5 * strands) * ion * throttle;
-	float centre = offset + (coarse - 0.5) * (0.049 + a * 0.23);
-	float hot = exp(-centre * centre * (29.0 + 66.0 * a - 12.0 * flux));
-	float cooling = smoothstep(0.013, 0.22 + 0.13 * pressure + 0.08 * flux, a);
-	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * (10.8 - 1.7 * throttle - 4.3 * pressure))
+	// The boundary of the white core breaks up well before the wake.
+	// Keep one steady axial strand as the surrounding gas cools unevenly.
+	float bell = fract(seed * 3.793 + 0.42);
+	float erosion = smoothstep(0.012, 0.17, a);
+	float centre = offset + (coarse - 0.5) * (0.049 + a * 0.23) + 0.16 * curl * erosion;
+	float hot = exp(-centre * centre * (32.0 + 69.0 * a - 12.0 * flux + 14.0 * (1.0 - bell)));
+	float heat = clamp(0.11 + 0.55 * bell + 0.36 * pressure + 0.29 * flux, 0.0, 1.0);
+	float age = a * (1.0 + erosion * (0.49 - 0.75 * strands + 0.42 * abs(centre)));
+	float cooling = smoothstep(0.008, 0.096 + 0.19 * heat, age);
+	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-age * (16.0 - 1.7 * throttle - 7.6 * heat))
 		* (1.32 + throttle * 1.06) * (0.56 + 0.91 * fine) * mix(1.0, 0.19 + flux, mixing) * tip_kill;
 	throat_glow *= (0.29 + 0.44 * fine) * density;
 #else

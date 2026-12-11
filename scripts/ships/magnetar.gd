@@ -209,6 +209,31 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 		_loft(d, _smooth(ridge,2), "alien2", xf, {"round": 6, "collide": false})
 
 
+# The sponson skin curls back over the edges of the pressure deck.
+# Leave the central escape hatches and the windows below the rim exposed.
+static func _deck_rim(d: Dictionary, hab: Array, side: float) -> void:
+	# Station, distance from the deck centre, width, lift and thickness.
+	var profile := [
+		[-56, 4, 4, -1, 3], [-51, 6, 16, 0, 7], [-43, 8, 15, 2, 7],
+		[-32, 12, 13, 2, 5], [-15, 13, 9, 1, 4], [8, 11, 12, 2, 6],
+		[34, 11, 11, 1, 4], [49, 12, 12, 2, 6], [64, 7, 16, 3, 8],
+		[70, 5, 13, 2, 6], [76, 3, 4, -1, 3]]
+	for dir: float in [-1.0, 1.0]:
+		var rim: Array = []
+		var crest: Array = []
+		for p: Array in profile:
+			var pt := hull_point(hab, p[0], "top")
+			# Outer lips turn in sooner, following the sweep of the fin.
+			var shift: float = dir * side * sin(p[0] * 0.055)
+			var x: float = pt.x + dir * (p[1] + shift)
+			var y: float = pt.y + p[3] + shift * 0.7
+			rim.append(_sec(pt.z, p[2], p[4], y, x))
+			crest.append(_sec(pt.z, p[2] * 0.35, p[4] * 0.36,
+				y + p[4] * 0.41, x + dir * p[2] * 0.25))
+		_loft(d, _smooth(rim, 2), "alien", Transform3D.IDENTITY, {"round": 10, "collide": false})
+		_loft(d, _smooth(crest, 2), "alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
+
+
 # Narrow pressure windows set back under a continuous brow. Sills and
 # struts are physical pieces so the strip goes dark when viewed on edge.
 static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: float, chamfer: float) -> void:
@@ -451,6 +476,7 @@ static func build() -> Dictionary:
 		_plate(d, hab, -44.0, 64.0, "top", -0.8, 0.8, 0.5, "hull3", 0.3)
 		_band(d, hab, -40.0, -38.0, "stripe", 0.5, 0.3)
 		_shoulders(d, spon, hab, 1.0, 10.0)
+		_deck_rim(d, hab, sx)
 		_gallery(d, hab, -42.0, 61.0, 0.61, 0.3)
 		_text(d, "21" if sx < 0 else "12", hull_point(hab, 40.0, "left" if sx < 0 else "right", 0.0, 0.3, 0.5),
 			Vector3(sx, 0, 0), Vector3.UP, 5.0)

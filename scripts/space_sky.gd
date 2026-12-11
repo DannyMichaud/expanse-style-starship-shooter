@@ -63,7 +63,7 @@ static func apply_lighting(env: Environment) -> void:
 	# The blue Earth fills a large solid angle. Retain a diffuse contribution
 	# outside its direct reflection, especially on leeward armor.
 	env.ambient_light_color = Color("95add2")
-	env.ambient_light_sky_contribution = 0.51
+	env.ambient_light_sky_contribution = 0.57
 	env.ambient_light_energy = 1.38
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
