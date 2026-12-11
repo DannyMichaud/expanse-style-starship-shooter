@@ -105,6 +105,16 @@ void fragment() {
 		CLEARCOAT_ROUGHNESS = 0.044;
 		float fresnel = pow(1.0 - max(0.0, dot(NORMAL, VIEW)), 3.0);
 		EMISSION = fresnel * vec3(0.032, 0.095, 0.15);
+		if (id > 0.715) {
+			// The face shield has a clear hard coat outside a tinted
+			// laminate. The compressed edge catches more oblique light.
+			float bevel = smoothstep(0.456, 0.498, border);
+			ALBEDO = mix(vec3(0.003,0.011,0.019), vec3(0.011,0.066,0.082), fresnel);
+			ROUGHNESS = clamp(0.062 + 0.11 * smudge + 0.07 * bevel, 0.045, 0.17);
+			METALLIC = 0.28;
+			SPECULAR = 0.74;
+			EMISSION += vec3(0.033,0.107,0.128) * bevel * (0.19 + fresnel);
+		}
 	} else {
 		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));
 		ALBEDO *= 0.038 + slot;
