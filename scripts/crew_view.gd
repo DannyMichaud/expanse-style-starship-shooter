@@ -15,6 +15,7 @@ var _cam: Camera3D
 var _mesh: MeshInstance3D
 var _eva: SubViewport
 var _flight_cam: Camera3D
+var _tracked_body: CrewDrift
 var _drifter: CrewDrift
 var _orbit_sign := 1.0
 var _build: HullFracture
@@ -148,8 +149,9 @@ func _close() -> void:
 	_subject = null
 	_viewport.queue_free()
 	_cabin = null
-	if is_instance_valid(_drifter):
-		_drifter.follow(false)
+	if is_instance_valid(_tracked_body):
+		_tracked_body.follow(false)
+	_tracked_body = null
 	_drifter = null
 	if _eva != null:
 		_eva.queue_free()
@@ -199,9 +201,16 @@ func _roster() -> Array:
 
 ## Space uses the live battle world. The actual departing suit, debris,
 ## illumination, torn plating and other ships must all share one timeline.
-func _follow(body: CrewDrift, portrait: float) -> void:
-	if is_instance_valid(_drifter) and _drifter != body:
-		_drifter.follow(false)
+func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
+	# Prepare the exterior rig on a physics tick while the interior lens
+	# still sees the suit. Otherwise the first frame in space uses fleet LOD.
+	if target != _tracked_body:
+		if is_instance_valid(_tracked_body):
+			_tracked_body.follow(false)
+		_tracked_body = target
+		if target != null:
+			target.follow(true)
+	var body := target if not crossing else null
 	if body != null and _drifter != body:
 		# Start on the sunlit side of the departure path, then keep the
 		# choice stable when the ship turns or breaks up.
@@ -214,7 +223,6 @@ func _follow(body: CrewDrift, portrait: float) -> void:
 		if _eva != null:
 			_eva.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
-	body.follow(true)
 	if _eva == null:
 		_eva = SubViewport.new()
 		_eva.world_3d = _battle.get_viewport().find_world_3d()
@@ -232,8 +240,31 @@ func _follow(body: CrewDrift, portrait: float) -> void:
 	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
 	var pose := body.get_global_transform_interpolated()
 	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
-	_flight_cam.set_perspective(48.0, 0.035, _battle.camera.far)
-	_flight_cam.look_at_from_position(focus + dir * (_span * 1.18), focus, up)
+	# Carry the last shoulder angle and lens across a near-side breach.
+	# For other exit faces this would put the camera inside solid armor.
+	var fov := 48.0
+	var dist := _span * 1.18
+	var shoulder := body._rotation * _deck_direction(false, portrait)
+	if _span < 4.0 and body.seconds_clear() < 0.45 and up == -body._rotation.z:
+		var match_weight := smoothstep(0.5, 0.79, shoulder.dot(normal))
+		match_weight *= (1.0 - smoothstep(3.6, 4.0, _span)) * (1.0 - smoothstep(0.0, 0.45, body.seconds_clear()))
+		var deck_fov := _deck_fov()
+		dist = lerpf(dist, 0.5 * _span / tan(deg_to_rad(deck_fov * 0.5)), match_weight)
+		fov = lerpf(fov, deck_fov, match_weight)
+		focus += up * (0.052 * match_weight)
+		dir = dir.slerp(shoulder, match_weight)
+	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
+	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
+
+
+func _deck_fov() -> float:
+	return lerpf(34.0, 54.0, smoothstep(0.92, 3.6, _span))
+
+
+func _deck_direction(seated: bool, portrait: float) -> Vector3:
+	var azimuth := _angle + (0.08 if seated else 0.0)
+	var elevation := lerpf(0.57, 0.91, portrait) if seated else 0.078
+	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
 
 
 func _process(dt: float) -> void:
@@ -328,7 +359,7 @@ func _process(dt: float) -> void:
 		focus -= person.basis.y * (0.29 * portrait * effort_focus)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
-	_follow(body if outside else null, portrait)
+	_follow(body, portrait, crossing)
 	var env := _cam.environment
 	var dist := _span * 1.18
 	if not outside:
@@ -338,9 +369,7 @@ func _process(dt: float) -> void:
 		var dir := Vector3(cos(_angle), 0.06, sin(_angle)).normalized()
 		if close:
 			_deck.station(_focus.pos if crossing else person.position, _focus.buckled, pressure, climbing)
-			var azimuth := _angle + (0.08 if _focus.buckled else 0.0)
-			var elevation := lerpf(0.57, 0.91, portrait) if _focus.buckled else 0.078
-			dir = Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
+			dir = _deck_direction(_focus.buckled, portrait)
 			if _focus.buckled:
 				focus += Vector3.FORWARD * lerpf(0.10, 0.016, portrait)
 			else:
@@ -349,7 +378,7 @@ func _process(dt: float) -> void:
 		# layout. Pull back toward an elevation for a whole-ship view.
 		var fov := lerpf(34.0, 12.0, smoothstep(5.0, 22.0, _span))
 		if close:
-			fov = lerpf(34.0, 54.0, smoothstep(0.92, 3.6, _span))
+			fov = _deck_fov()
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
