@@ -672,23 +672,67 @@ func _skin_tri(si: int, out: Array, base: Color, t: Array) -> void:
 		var q1: Vector3 = sg[1]
 		var fn: Vector3 = sg[2]
 		var od: Vector3 = sg[3]
-		var h0 := _heat(cut0, q0)
-		var h1 := _heat(cut0, q1)
-		_quad_raw(tear, q0, q1, q1 - fn * th, q0 - fn * th, od, Color(h0, _hp(q0, 9), 0), Color(h1, _hp(q1, 9), 0))
-		# Plating peeled out by the blast.
+		# Neighbouring joints on one section have independent heat maps.
+		var patch := cut0
+		if _cuts[si].size() > 1:
+			var nearest := INF
+			for cut: Dictionary in _cuts[si]:
+				var distance := absf(_field(cut, (q0 + q1) * 0.5))
+				if distance < nearest:
+					nearest = distance
+					patch = cut
+		var h0 := _heat(patch, q0)
+		var h1 := _heat(patch, q1)
+		var c0 := Color(h0, _hp(q0, 9), 0.0)
+		var c1 := Color(h1, _hp(q1, 9), 0.0)
+		# Blue encodes depth into the exposed sandwich. Each segment
+		# shares its end points and heat values with its neighbours.
+		var b0 := q0 - fn * th
+		var b1 := q1 - fn * th
+		_tri_put(tear, q0, q1, b1, od, c0, c1, Color(h1,c1.g,1.0))
+		_tri_put(tear, q0, b1, b0, od, c0, Color(h1,c1.g,1.0), Color(h0,c0.g,1.0))
 		var mid := (q0 + q1) * 0.5
-		if _hp(mid, 11) < 0.12 and q0.distance_to(q1) > emax * 0.25:
-			var ln := emax * (0.6 + 1.2 * _hp(mid, 13))
-			var tip := mid + od * ln + fn * ln * (0.1 + 0.6 * _hp(mid, 17)) + (q1 - q0).normalized() * ln * (_hp(mid, 19) - 0.5) * 0.6
-			var w0 := mid.lerp(q0, 2.4)
-			var w1 := mid.lerp(q1, 2.4)
-			var pn := (w1 - w0).cross(tip - w0).normalized()
-			if pn.dot(fn) < 0.0:
-				pn = -pn
-			_tri_put(out, w0, w1, tip, pn, base.lerp(SOOT, 0.3), base.lerp(SOOT, 0.3), base.lerp(SOOT, 0.65))
-			var bc := C_INNER * 1.3
-			_tri_put(inner, w0 - pn * 0.02, w1 - pn * 0.02, tip - pn * 0.02, -pn, bc, bc, bc)
-			_tri_put(tear, w0, w1, w0.lerp(tip, 0.1).lerp(w1.lerp(tip, 0.1), 0.5), od, Color(h0, 0.5, 0), Color(h1, 0.5, 0), Color((h0 + h1) * 0.5, 0.5, 0))
+		if _hp(mid, 11) < 0.16 and q0.distance_to(q1) > emax * 0.28:
+			_peel(out, inner, tear, sg, mid, base, emax, h0, h1)
+
+
+## Two unequal folds rooted at the exact clipped edge. A dark reverse,
+## exposed side walls and a hot, skewed end keep the sheet solid edge-on.
+static func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
+		base: Color, scale: float, h0: float, h1: float) -> void:
+	var left: Vector3 = sg[0]
+	var right: Vector3 = sg[1]
+	var normal: Vector3 = sg[2]
+	var outward: Vector3 = sg[3]
+	var across := (right - left).normalized()
+	var length := scale * (0.7 + 1.6 * _hp(mid, 13))
+	var angle := 0.24 + 0.91 * _hp(mid, 17)
+	var twist := (_hp(mid, 19) - 0.5) * 0.62
+	var gauge := scale * 0.074
+	var back_l := left - normal * gauge
+	var back_r := right - normal * gauge
+	var face := base.lerp(SOOT, 0.26)
+	var heat := Color(0.19 + 0.55 * (h0 + h1), 0.31, 0.14)
+	for i in 2:
+		var a := angle * (0.35 if i == 0 else 1.17)
+		var tangent := outward * cos(a) + normal * sin(a)
+		var folded := normal * cos(a) - outward * sin(a)
+		var reach := length * (0.56 if i == 0 else 0.44)
+		var tip_l := left.lerp(right, 0.04 if i == 0 else 0.21) + tangent * reach * (1.0 + twist)
+		var tip_r := right.lerp(left, 0.08 if i == 0 else 0.34) + tangent * reach * (1.0 - twist)
+		var under_l := tip_l - folded * gauge
+		var under_r := tip_r - folded * gauge
+		var burnt := base.lerp(SOOT, 0.59 if i == 0 else 0.89)
+		_quad_raw(out, left, tip_l, tip_r, right, folded, face, burnt)
+		_quad_raw(inner, back_l, under_l, under_r, back_r, -folded, C_INNER, SOOT)
+		_quad_raw(tear, left, tip_l, under_l, back_l, -across, heat, heat)
+		_quad_raw(tear, right, tip_r, under_r, back_r, across, heat, heat)
+		face = burnt
+		left = tip_l
+		right = tip_r
+		back_l = under_l
+		back_r = under_r
+	_quad_raw(tear, left, right, back_r, back_l, outward, heat, heat)
 
 
 ## How hot the plating tore at `p`: in patches along the edge, some of it dark.
@@ -1244,10 +1288,43 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 			if _state(g, i + e.x, j + e.y, k) == OUT:
 				fits = false
 		if fits:
-			var tc := C_TANK.lerp(C_STEEL, _h(di, dj, 0, 109) * 0.6)
-			_cyl(tris, Vector3(p.x, p.y, z0), Vector3(p.x, p.y, z1), hc * 2.5, 16, tc, false)
+			# Saddles between adjacent cells tie the cylinders into the
+			# frame. Clip the long members with the surrounding plate.
+			var brace := clampf(hc * 0.31, 0.16, 0.53)
+			var hub := Vector3(p.x, p.y, z0 + ts)
+			var right := Vector3.RIGHT * (hc * 2.88)
+			var up := Vector3.UP * (hc * 2.88)
+			if posmod(kk,3) == 0:
+				_beam(tris, hub-right-up, hub+right-up, brace, C_STEEL)
+				_beam(tris, hub-right-up, hub-right+up, brace, C_STEEL)
+				# Two opposing saddle braces hug the circular shell.
+				for s: float in [-1.0,1.0]:
+					_beam(thin, hub + s*(right + up*0.23), hub + s*(right*0.23 + up), brace*0.72, C_FRAME)
+			_box(thin, hub-right-up+Vector3.BACK*(0.5*(z1-z0)-ts),
+				Vector3(brace*0.68,brace*0.68,(z1-z0)*0.5), C_STEEL, 15)
+			# A narrower return vessel sits beside each pair of main
+			# cylinders. Its diameter and clamp positions stay aligned
+			# through every deck that the vessel spans.
+			var narrow := posmod(di + 2*dj, 9) == 3
+			var radius := hc * (1.81 if narrow else 2.5)
+			var tc := C_TANK.lerp(C_STEEL, _h(di, dj, 0, 109) * 0.64)
+			var a := Vector3(p.x,p.y,z0)
+			var b := Vector3(p.x,p.y,z1)
+			_cyl(tris, a, b, radius, 16, tc if not narrow else C_STEEL, false)
 			if posmod(kk, 3) == 0:
-				_cyl(tris, Vector3(p.x, p.y, z0), Vector3(p.x, p.y, z0 + 0.35), hc * 2.58, 16, C_HAZARD, false)
+				_cyl(tris, a, a+Vector3.BACK*0.35, radius+0.08*hc, 16, C_HAZARD, false)
+			if narrow:
+				for x: float in [-1.0,1.0]:
+					var offset := Vector3.RIGHT*x*2.22*hc
+					_cyl(thin, a+offset, b+offset, hc*0.23, 6, C_COPPER, false)
+			# Ends exposed through a cut are hollow. Only vessels at a
+			# surviving bulkhead get a diaphragm and a central coupling.
+			for step: int in [-1,1]:
+				if _state(g, i, j, k+step) == SOLID:
+					var cap := b if step > 0 else a
+					var axis := Vector3.FORWARD * step * minf(0.8, hc)
+					_cyl(thin, cap, cap+axis*0.54, radius*0.97, 12, C_STEEL)
+					_cyl(thin, cap+axis*0.54, cap+axis, radius*0.31, 8, tc)
 			return
 	if kk % 2 == 0 and _h(di, dj, kk, 103) < 0.2:
 		# Cross bracing between the frames.
