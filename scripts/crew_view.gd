@@ -19,6 +19,9 @@ var _cam: Camera3D
 var _mesh: MeshInstance3D
 var _eva: SubViewport
 var _flight_cam: Camera3D
+var _contact: MeshInstance3D
+var _jamb: MeshInstance3D
+var _bridge_active := false
 var _tracked_body: CrewDrift
 var _drifter: CrewDrift
 var _spill: OmniLight3D
@@ -158,6 +161,8 @@ func _close() -> void:
 	_subject = null
 	_untrack()
 	_viewport.queue_free()
+	_contact = null
+	_jamb = null
 	_cabin = null
 	_drifter = null
 	if _eva != null:
@@ -210,6 +215,9 @@ func _roster() -> Array:
 
 
 func _untrack() -> void:
+	_bridge_active = false
+	if _jamb != null:
+		_jamb.hide()
 	# Unpair the lights before changing layers. Removing both on the same
 	# frame while lit can leave the renderer pointing at freed geometry.
 	if _eva != null:
@@ -273,6 +281,8 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_tracked_body = target
 		if target != null:
 			target.follow(true)
+	if crossing:
+		_bridge_active = true
 	var body := target if not crossing else null
 	if body != null and _drifter != body:
 		# Start on the sunlit side of the departure path, then keep the
@@ -330,6 +340,88 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		dir = dir.slerp(shoulder, match_weight)
 	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
+	if _bridge_active:
+		_departure(body, pose, dist)
+
+
+# Match the empty bay to the departing camera for the last fraction of
+# the crossing. Render it behind the real suit, never a second copy of the
+# person. The lens continues to move in the inertial frame of the opening.
+func _departure(body: CrewDrift, pose: Transform3D, distance: float) -> void:
+	var clear := body.seconds_clear()
+	var normal := body._start.direction_to(body._exit)
+	# Only the front cutaway has a torn wall. Stop projecting the bay
+	# if the lens has orbited behind it or zoomed back to section scale.
+	if clear >= 0.225 or _span >= 4.0 or normal.dot(body._rotation.x) <= 0.77 \
+			or _flight_cam.basis.z.dot(normal) <= 0.42:
+		_bridge_active = false
+		if _jamb != null:
+			_jamb.hide()
+		return
+	if _jamb == null:
+		_jamb = MeshInstance3D.new()
+		_jamb.mesh = QuadMesh.new()
+		_jamb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var panel := ShaderMaterial.new()
+		panel.shader = preload("res://shaders/cabin_departure.gdshader")
+		panel.render_priority = -90
+		panel.set_shader_parameter(&"bay", _viewport.get_texture())
+		_jamb.material_override = panel
+		_flight_cam.add_child(_jamb)
+	_jamb.show()
+	_deck.show()
+	_key.hide()
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var inverse := body._rotation.transposed()
+	var opening := pose.origin - (body.velocity - body._coast) * clear
+	var offset := (_flight_cam.position - opening) + (body._exit - body._start)
+	_cam.transform = Transform3D(inverse * _flight_cam.basis, body.member.pos + inverse * offset)
+	_cam.fov = _flight_cam.fov
+	_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
+	var depth := distance + 1.15
+	var height := 2.0 * depth * tan(deg_to_rad(_flight_cam.fov) * 0.5)
+	_jamb.position.z = -depth
+	_jamb.scale = Vector3(height * _frame.size.aspect(), height, 1.0)
+	var material := _jamb.material_override as ShaderMaterial
+	var eye := _flight_cam.transform.affine_inverse()
+	material.set_shader_parameter(&"observer", _flight_cam.position)
+	material.set_shader_parameter(&"age", clear)
+	material.set_shader_parameter(&"mouth", eye * opening)
+	material.set_shader_parameter(&"rim", eye.basis * Basis.looking_at(-normal, -body._rotation.z))
+
+
+# The grate is 0.94 m below the pelvis. Project the actual animated soles
+# onto its local plane so an airborne boot loses its contact shadow.
+func _ground(person: CrewRig, active: bool) -> void:
+	if not active:
+		if _contact != null:
+			_contact.hide()
+		return
+	if _contact == null:
+		_contact = MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(1.72,1.76)
+		_contact.mesh = plane
+		_contact.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var finish := ShaderMaterial.new()
+		finish.shader = preload("res://shaders/suit_contact.gdshader")
+		_contact.material_override = finish
+		_viewport.add_child(_contact)
+	_contact.show()
+	_contact.transform = Transform3D(Deck.DECK, person.position + Vector3.BACK * 0.933)
+	var material := _contact.material_override as ShaderMaterial
+	var bones := person._palette
+	# The pressure garment packs three rows per joint, with the boot
+	# last in each five-joint chain. Use its solved pose including gait.
+	for side in 2:
+		var i := (4 + side * 5) * 3
+		var ankle := Vector3(bones[i].w,bones[i+1].w,bones[i+2].w)
+		var up := Vector3(bones[i+1].x,bones[i+1].y,bones[i+1].z)
+		var forward := Vector3(bones[i+2].x,bones[i+2].y,bones[i+2].z)
+		var heel := person.basis*(ankle - up*0.123 - forward*0.085)
+		var toe := person.basis*(ankle - up*0.123 + forward*0.193)
+		material.set_shader_parameter(&"left_heel" if side == 0 else &"right_heel",Vector3(-heel.y,heel.x,0.94-heel.z))
+		material.set_shader_parameter(&"left_toe" if side == 0 else &"right_toe",Vector3(-toe.y,toe.x,0.94-toe.z))
 
 
 func _deck_fov() -> float:
@@ -424,6 +516,8 @@ func _process(dt: float) -> void:
 			continue
 		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 			_subject.g_load, _battle.time, dt, not close)
+	_ground(person, close and body == null and _focus.capable() and not _focus.buckled and not climbing
+		and (_subject.g_load > 0.35 or _focus.task not in ["transit","brace"]))
 	var step := floori(person._phase / PI)
 	if _listener == _focus and step != _last_step and not climbing and not outside \
 			and _focus.task in ["transit", "brace"] and not _focus.buckled and _subject.g_load > 0.35:
@@ -457,7 +551,7 @@ func _process(dt: float) -> void:
 	_follow(body, portrait, crossing)
 	var env := _cam.environment
 	var dist := _span * 1.18
-	var clear := smoothstep(-0.134, 0.0, body.seconds_clear()) if crossing else 0.0
+	var clear := smoothstep(-0.134, 0.0, body.seconds_clear()) if crossing or _bridge_active else 0.0
 	if not outside:
 		env.background_mode = Environment.BG_COLOR
 		# The cabin occupies less of the visor as the wearer passes the jamb.
@@ -488,12 +582,12 @@ func _process(dt: float) -> void:
 	_focus_lens(person, body if outside else null, env.ssao_enabled, dt)
 	_light.position = focus + Vector3(1.25, 0.95, -0.37)
 	_light.light_color = Color("87caff") if outside or not _focus.in_vacuum else Color("ff6d46")
-	_rim.visible = not outside
+	_rim.visible = not outside or _bridge_active
 	_rim.position = focus + Vector3(-0.64, -0.93, -0.74)
-	_light.shadow_enabled = close
+	_light.shadow_enabled = close or _bridge_active
 	_light.light_energy = 1.6
 	_rim.light_energy = 3.2
-	if close:
+	if close or _bridge_active:
 		_light.shadow_bias = 0.028
 		_light.shadow_normal_bias = 0.53
 		_light.position = person.position + KEY_MOUNT
@@ -502,7 +596,7 @@ func _process(dt: float) -> void:
 		_rim.position = person.position + RIM_MOUNT
 		_rim.light_energy = 8.4 - 0.8 * clear
 		_rim.light_color = Color("89caff")
-		if crossing:
+		if crossing or _bridge_active:
 			_light.light_color = Color("ffe5c5").lerp(Color("ff6541"), smoothstep(0.11, 0.31, body.age))
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
