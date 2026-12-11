@@ -20,6 +20,8 @@ const FINISH := preload("res://scripts/hull_finish.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
 static var _shape: SphereMesh
 static var _close_shape: SphereMesh
+var _helmet: MeshInstance3D
+var _close := false
 var _branch: int
 var _plate: Color
 var _cloth: Color
@@ -54,6 +56,18 @@ static func _id_tapes() -> ImageTexture:
 
 
 func set_closeup(enabled: bool) -> void:
+	if enabled == _close:
+		return
+	_close = enabled
+	_ready_parts = false
+	if enabled and _helmet == null:
+		var builder := preload("res://scripts/pressure_helmet.gd").new()
+		_helmet = MeshInstance3D.new()
+		_helmet.mesh = builder.model()
+		_helmet.material_override = builder.finish(_trim, 3.6)
+		add_child(_helmet)
+	if _helmet != null:
+		_helmet.visible = enabled
 	if enabled and _close_shape == null:
 		_close_shape = SphereMesh.new()
 		_close_shape.radius = 1.0
@@ -75,6 +89,7 @@ func _init(role: String, index: int, faction: String) -> void:
 		_shape.rings = 10
 		var mat := ShaderMaterial.new()
 		mat.shader = preload("res://shaders/pressure_suit.gdshader")
+		mat.set_shader_parameter(&"twill", preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
 		mat.set_shader_parameter(&"tapes", _id_tapes())
 		mat.set_shader_parameter(&"textile", FINISH.noise_map())
 		_shape.material = mat
@@ -131,9 +146,9 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var moving := task == "transit" or (task == "brace" and not buckled)
 	var delta := goal - p
 	var local_pos := p
-	var walk := moving and g > 0.35
+	var walk := moving and g > 0.35 and Vector2(delta.x, delta.y).length_squared() > 0.0004
 	if _last_pos.is_finite():
-		_phase += minf(_last_pos.distance_to(p), 1.0) * (4.6 if walk else 1.3)
+		_phase += minf(_last_pos.distance_to(p), 1.0) * (6.49 if walk else 1.3)
 	var target := Basis(Vector3.DOWN, Vector3.FORWARD, Vector3.RIGHT)
 	if buckled:
 		target = Basis(Vector3.UP, PI - (0.52 if section_view else 0.0))
@@ -201,38 +216,43 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	_part(neck + torso.y * 0.024, Vector3(0.159, 0.014, 0.152), METAL, torso, 0.65, 0.28, 0.68)
 	_part(neck - torso.y * 0.008, Vector3(0.158, 0.008, 0.151), _trim, torso, 0.7)
 	var head := torso * Basis(Vector3.UP, 0.0 if limp else sin(time * 1.3) * 0.28) * Basis(Vector3.RIGHT,
-		0.49 if limp else (0.18 + 0.09 * sin(time * 1.9) if buckled or working else -0.11))
+		0.49 if limp else (0.09 + 0.064 * sin(time * 1.9) if buckled or working else -0.11))
 	var helmet := neck + head.y * 0.174
-	_part(helmet, Vector3(0.15, 0.175, 0.16), _plate, head, 0.82)
-	_part(helmet + head.z * 0.076, Vector3(0.157, 0.12, 0.114), SEAL, head, 0.68)
-	_part(helmet + head.z * 0.089, Vector3(0.151, 0.098, 0.13), Color(0.056, 0.107, 0.138), head, 0.84, 0.086, 0.57)
-	_part(helmet + head * Vector3(0, -0.116, 0.128), Vector3(0.096, 0.031, 0.058), METAL, head, 0.44)
-	for i in 5:
-		_part(helmet + head * Vector3((i - 2) * 0.023, -0.117, 0.186), Vector3(0.006, 0.017, 0.005), SEAL, head, 0.38)
-	_part(helmet + head.y * 0.159, Vector3(0.018, 0.019, 0.10), _trim, head)
-	_part(helmet + head * Vector3(0, 0.112, 0.091), Vector3(0.114, 0.018, 0.058), _plate, head, 0.6)
+	if _close:
+		_helmet.transform = Transform3D(head, helmet)
+	else:
+		_part(helmet, Vector3(0.15, 0.175, 0.16), _plate, head, 0.82)
+		_part(helmet + head.z * 0.076, Vector3(0.157, 0.12, 0.114), SEAL, head, 0.68)
+		_part(helmet + head.z * 0.089, Vector3(0.151, 0.098, 0.13), Color(0.056, 0.107, 0.138), head, 0.84, 0.086, 0.57)
+		_part(helmet + head * Vector3(0, -0.116, 0.128), Vector3(0.096, 0.031, 0.058), METAL, head, 0.44)
+		for i in 5:
+			_part(helmet + head * Vector3((i - 2) * 0.023, -0.117, 0.186), Vector3(0.006, 0.017, 0.005), SEAL, head, 0.38)
+		_part(helmet + head.y * 0.159, Vector3(0.018, 0.019, 0.10), _trim, head)
+		_part(helmet + head * Vector3(0, 0.112, 0.091), Vector3(0.114, 0.018, 0.058), _plate, head, 0.6)
 	for side: float in [-1.0, 1.0]:
 		var cycle := swing * side
 		# Reinforced jaw rails, pack frame and waist service fittings.
-		_link(helmet + head * Vector3(side * 0.133, -0.036, 0.06),
-			helmet + head * Vector3(side * 0.077, -0.115, 0.144), 0.022, _plate)
+		if not _close:
+			_link(helmet + head * Vector3(side * 0.133, -0.036, 0.06),
+				helmet + head * Vector3(side * 0.077, -0.115, 0.144), 0.022, _plate)
 		_part(chest + torso * Vector3(side * 0.15, 0.0, -0.243), Vector3(0.015, 0.19, 0.022), SEAL, torso)
 		_part(chest + torso * Vector3(side * 0.146, 0.122, -0.246), Vector3(0.021, 0.027, 0.025), _trim, torso, 0.4)
 		_part(Vector3(side * 0.115, 0.067, 0.132), Vector3(0.045, 0.054, 0.028), WEAVE, Basis.IDENTITY, 0.36)
 		_part(Vector3(side * 0.115, 0.09, 0.158), Vector3(0.047, 0.016, 0.006), SEAL, Basis.IDENTITY, 0.36)
-		_part(helmet + head.x * side * 0.149, Vector3(0.024, 0.078, 0.069), METAL, head)
-		var lamp := helmet + head * Vector3(side * 0.148, 0.039, 0.067)
-		_part(lamp, Vector3(0.024, 0.022, 0.036), SEAL, head, 0.44)
-		_part(lamp + head.z * 0.034, Vector3(0.014, 0.009, 0.005), LAMP, head, 0.39, 0.3, 0.0, 3.6)
-		# Paired clamps lock the visor hinge to the chin frame.
-		var jaw := helmet + head * Vector3(0.119 * side, -0.071, 0.112)
-		_part(jaw, Vector3(0.026, 0.034, 0.028), _plate, head, 0.42)
-		_part(jaw + head.z * 0.025, Vector3(0.013, 0.017, 0.008), SEAL, head, 0.36)
-		_part(jaw + head.z * 0.032, Vector3(0.008, 0.006, 0.003), _trim, head, 0.42)
-		var pivot := helmet + head * Vector3(side * 0.169, -0.007, -0.009)
-		_part(pivot, Vector3(0.012, 0.044, 0.044), SEAL, head)
-		_part(pivot + head.x * side * 0.01, Vector3(0.006, 0.031, 0.031), METAL, head, 0.9, 0.33, 0.74)
-		_part(pivot + head.x * side * 0.015, Vector3(0.003, 0.016, 0.016), _trim, head)
+		if not _close:
+			_part(helmet + head.x * side * 0.149, Vector3(0.024, 0.078, 0.069), METAL, head)
+			var lamp := helmet + head * Vector3(side * 0.148, 0.039, 0.067)
+			_part(lamp, Vector3(0.024, 0.022, 0.036), SEAL, head, 0.44)
+			_part(lamp + head.z * 0.034, Vector3(0.014, 0.009, 0.005), LAMP, head, 0.39, 0.3, 0.0, 3.6)
+			# Paired clamps lock the visor hinge to the chin frame.
+			var jaw := helmet + head * Vector3(0.119 * side, -0.071, 0.112)
+			_part(jaw, Vector3(0.026, 0.034, 0.028), _plate, head, 0.42)
+			_part(jaw + head.z * 0.025, Vector3(0.013, 0.017, 0.008), SEAL, head, 0.36)
+			_part(jaw + head.z * 0.032, Vector3(0.008, 0.006, 0.003), _trim, head, 0.42)
+			var pivot := helmet + head * Vector3(side * 0.169, -0.007, -0.009)
+			_part(pivot, Vector3(0.012, 0.044, 0.044), SEAL, head)
+			_part(pivot + head.x * side * 0.01, Vector3(0.006, 0.031, 0.031), METAL, head, 0.9, 0.33, 0.74)
+			_part(pivot + head.x * side * 0.015, Vector3(0.003, 0.016, 0.016), _trim, head)
 		var buckle := chest + torso * Vector3(side * 0.126, -0.058, 0.173)
 		_link(buckle, torso * Vector3(side * 0.09, 0.112, 0.157), 0.017, _trim, 0.36)
 		_link(chest + torso * Vector3(side * 0.125, 0.131, 0.159),
@@ -242,7 +262,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		_part(buckle, Vector3(0.031, 0.032, 0.013), METAL, torso, 0.3, 0.37, 0.71)
 		_part(buckle + torso.z * 0.014, Vector3(0.021, 0.019, 0.006), SEAL, torso, 0.31)
 		_part(buckle + torso.z * 0.022, Vector3(0.017, 0.006, 0.003), _trim, torso, 0.32)
-		_part(helmet + head * Vector3(side * 0.153, -0.022, 0.022), Vector3(0.028, 0.017, 0.045), _trim, head, 0.42)
+		if not _close:
+			_part(helmet + head * Vector3(side * 0.153, -0.022, 0.022), Vector3(0.028, 0.017, 0.045), _trim, head, 0.42)
 		# Flexible umbilicals curve from the helmet ring to the pack.
 		var port := neck + torso * Vector3(side * 0.126, -0.017, 0.063)
 		var elbow_joint := chest + torso * Vector3(side * 0.19, 0.189, -0.011)
@@ -277,7 +298,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		_part(shoulder + upper.x * side * 0.017, Vector3(0.088, 0.097, 0.11), _plate, upper, 0.62)
 		_part(shoulder - upper.y * 0.126, Vector3(0.101, 0.015, 0.101), _trim, upper, 0.39)
 		_part(elbow, Vector3.ONE * 0.084, SEAL)
-		_link(elbow, wrist, 0.079, _cloth, 0.56)
+		_part((elbow+wrist)*0.5, Vector3(0.078,0.156,0.078), _cloth, fore * Basis(Vector3.RIGHT, PI), 0.58)
 		_part(elbow - fore.y * 0.131 + fore.z * 0.045, Vector3(0.074, 0.105, 0.039), _plate, fore, 0.5)
 		_part(elbow - fore.y * 0.06, Vector3(0.081, 0.014, 0.082), SEAL, fore, 0.41)
 		_part(wrist + fore.y * 0.038, Vector3(0.089, 0.028, 0.089), SEAL, fore, 0.45)
@@ -292,7 +313,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 				Vector3(0.003, 0.005, 0.034 - 0.007 * chevron), _stripe, upper, 0.29)
 		_part(wrist + fore * Vector3(side * 0.073, 0.14, 0.0), Vector3(0.015, 0.049, 0.045), SEAL, fore, 0.35)
 		_part(wrist + fore * Vector3(side * 0.087, 0.14, 0.0), Vector3(0.003, 0.035, 0.028), LAMP, fore, 0.35, 0.4, 0.0, 1.8)
-		var hip := Vector3(side * 0.102, -0.042, 0)
+		var hip := Vector3(side * 0.102, -0.050, 0)
 		var lift := 0.53 if buckled else (0.33 if working else 0.08)
 		var knee_bend := lift + 0.13
 		if moving:
@@ -305,22 +326,52 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var shin := thigh * Basis(Vector3.RIGHT, knee_bend)
 		var knee := hip - thigh.y * 0.41
 		var foot := knee - shin.y * 0.401
-		_link(hip, knee, 0.109, _cloth, 0.51)
+		# During stance the boot travels backwards at deck speed. Move
+		# the knee to the intersection of the two leg links and keep
+		# the sole parallel to the deck through the entire contact arc.
+		var boot := shin
+		if walking or (not moving and not buckled and not loose and not limp):
+			var phase := fposmod(_phase / TAU + (0.5 if side > 0.0 else 0.0), 1.0)
+			var reach := 0.242
+			var stride := 0.0
+			var toe := 0.0
+			if walking:
+				if phase < 0.5:
+					stride = (1.0 - 4.0 * phase) * reach
+				else:
+					var swing_t := phase * 2.0 - 1.0
+					stride = -reach * cos(PI * swing_t)
+					toe = 0.137 * pow(sin(PI * swing_t), 2.0)
+			elif working:
+				stride = 0.13 * side
+			foot = Vector3(0.134 * side, -0.815 + toe, stride)
+			var down := (foot - hip).normalized()
+			var axis := Vector3.BACK.cross(down).normalized()
+			var forward := down.cross(axis)
+			var distance := hip.distance_to(foot)
+			var link := distance * 0.5 + (0.41 * 0.41 - 0.401 * 0.401) / (2.0 * distance)
+			knee = hip + down * link + forward * sqrt(maxf(0.0, 0.41 * 0.41 - link * link))
+			var up := (hip - knee).normalized()
+			thigh = Basis(axis, up, axis.cross(up))
+			up = (knee - foot).normalized()
+			shin = Basis(axis, up, axis.cross(up))
+			boot = Basis(Vector3.UP, side * 0.071)
+		_part((hip+knee)*0.5, Vector3(0.109,0.234,0.112), _cloth, thigh * Basis(Vector3.RIGHT, PI), 0.51)
 		_part(hip - thigh.y * 0.187 + thigh.z * 0.087, Vector3(0.078, 0.114, 0.031), WEAVE, thigh, 0.42)
 		_part(hip - thigh.y * 0.116 + thigh.z * 0.112, Vector3(0.076, 0.025, 0.009), SEAL, thigh, 0.35)
 		_part(hip - thigh.y * 0.136 + thigh.z * 0.125, Vector3(0.019, 0.02, 0.008), METAL, thigh, 0.35)
 		_part(hip - thigh.y * 0.279, Vector3(0.11, 0.021, 0.11), SEAL, thigh, 0.58)
 		_part(knee, Vector3.ONE * 0.098, SEAL)
 		_part(knee + shin.z * 0.065, Vector3(0.092, 0.097, 0.06), _plate, shin, 0.48)
-		_link(knee, foot, 0.094, _cloth, 0.52)
+		_part((knee+foot)*0.5, Vector3(0.094,0.217,0.094), _cloth, shin * Basis(Vector3.RIGHT, PI), 0.52)
 		_part(foot + shin.y * 0.217, Vector3(0.095, 0.115, 0.102), _plate, shin, 0.55)
 		_part(foot + shin.y * 0.112, Vector3(0.095, 0.019, 0.10), _trim, shin, 0.51)
-		_part(foot + shin.z * 0.055, Vector3(0.092, 0.101, 0.159), SEAL, shin, 0.45)
-		_part(foot + shin.z * 0.055 - shin.y * 0.087, Vector3(0.096, 0.026, 0.16), WEAVE, shin, 0.34)
-		_part(foot + shin.z * 0.166, Vector3(0.094, 0.072, 0.054), _plate, shin, 0.43)
+		_part(foot + boot.z * 0.055, Vector3(0.092, 0.101, 0.159), SEAL, boot, 0.45)
+		_part(foot + boot.z * 0.055 - boot.y * 0.087, Vector3(0.096, 0.026, 0.16), WEAVE, boot, 0.34)
+		_part(foot + boot.z * 0.166, Vector3(0.094, 0.072, 0.054), _plate, boot, 0.43)
 		for lug in 4:
-			_part(foot + shin.z * (lug * 0.078 - 0.063) - shin.y * 0.114,
-				Vector3(0.088, 0.009, 0.022), SEAL, shin, 0.33)
+			_part(foot + boot.z * (lug * 0.078 - 0.063) - boot.y * 0.114,
+				Vector3(0.088, 0.009, 0.022), SEAL, boot, 0.33)
 	# The last instances are the gimballed couch and its instrument bar.
 	# The same rig can leave the station without carrying the chair along.
 	var suit_count := _count

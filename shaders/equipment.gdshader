@@ -1,0 +1,89 @@
+shader_type spatial;
+render_mode diffuse_burley, specular_schlick_ggx;
+uniform sampler2D coating : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D scuff : filter_linear_mipmap, repeat_enable;
+uniform vec4 trim : source_color = vec4(0.87, 0.32, 0.12, 1.0);
+uniform float pressure = 1.0;
+uniform float detail_scale = 1.0;
+varying vec3 part;
+varying vec3 face;
+
+void vertex() {
+	part = VERTEX;
+	face = NORMAL;
+	if (!OUTPUT_IS_SRGB) {
+		COLOR.rgb = pow(COLOR.rgb, vec3(2.2));
+	}
+}
+
+float line(float d, float width) {
+	return 1.0 - smoothstep(width, width + max(0.0001, fwidth(d)), abs(d));
+}
+
+vec3 instrument(vec2 uv, float id) {
+	vec2 q = uv * vec2(1.6, 1.0);
+	vec2 dial = q - vec2(0.54, 0.51);
+	float r = length(dial);
+	float reticle = line(r - 0.3, 0.004) + line(r - 0.22, 0.001) + line(r - 0.19, 0.001);
+	reticle += line(min(abs(dial.x), abs(dial.y)), 0.001) * step(r, 0.36);
+	float arc = atan(dial.y, dial.x);
+	reticle += step(0.54, cos(arc * 40.0)) * line(r - 0.27, 0.016);
+	float scan = step(0.1, cos(3.0 * arc + id + TIME * 0.45)) * line(r - 0.24, 0.01);
+	float grid = line(fract(q.x * 12.0) - 0.5, 0.004) + line(fract(q.y * 12.0) - 0.5, 0.004);
+	float row = floor(q.y * 16.0);
+	float length_bar = 1.21 + 0.25 * sin(row * 82.0 + id + TIME * 0.18);
+	float bars = step(0.99, q.x) * step(q.x, length_bar) * line(fract(q.y * 16.0) - 0.5, 0.13);
+	float rule = line(abs(q.y - 0.5) - 0.427, 0.005);
+	vec3 blue = vec3(0.21, 0.69, 1.0);
+	vec3 amber = vec3(1.0, 0.38, 0.048);
+	return blue * (0.042 + grid * 0.055 + reticle + bars * 0.9) + amber * (rule + scan * 1.9);
+}
+
+void fragment() {
+	vec3 n = abs(face);
+	vec2 uv = (n.z > max(n.x,n.y) ? part.xy : vec2(n.y > n.x ? part.x : part.y, part.z)) * detail_scale;
+	vec3 grain = texture(coating, uv * 0.72).rgb;
+	float smudge = texture(scuff, uv * 0.72).r - 0.284;
+	vec2 q = abs(UV - 0.5);
+	float border = max(q.x, q.y);
+	float edge = smoothstep(0.44, 0.5, border);
+	float wear = smoothstep(0.23, 0.5, grain.r + 0.08 * edge);
+	float id = COLOR.a;
+	ALBEDO = (id > 0.85 ? trim.rgb : COLOR.rgb) * clamp(1.0 + 4.4 * (grain.g - 0.244), 0.46, 1.65);
+	ROUGHNESS = clamp(0.41 + 1.44 * smudge, 0.2, 0.74);
+	METALLIC = 0.27;
+	if (id < 0.05 || id > 0.85) {
+		ALBEDO = mix(ALBEDO, vec3(0.29), wear * 0.68);
+		METALLIC += wear * 0.48;
+	} else if (id < 0.15) {
+		METALLIC = 0.83;
+		ROUGHNESS *= 0.74;
+	} else if (id < 0.25) {
+		METALLIC = 0.0;
+		ROUGHNESS += 0.21;
+	} else if (id < 0.35) {
+		vec3 lamp = mix(vec3(1.0, 0.065, 0.012), COLOR.rgb, smoothstep(0.03, 0.54, pressure));
+		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
+	} else if (id < 0.45) {
+		EMISSION = instrument(UV, floor(part.x * 1.7)) * (1.0 - smoothstep(0.45, 0.48, border));
+		ROUGHNESS = 0.19;
+	} else if (id < 0.55) {
+		vec2 cell = fract(uv * vec2(26.0, 46.0)) - 0.5;
+		float tread = line(length(cell * vec2(0.82, 1.6)) - 0.27, 0.053);
+		ALBEDO *= 0.69 + 0.74 * tread;
+		ROUGHNESS += 0.16 - tread * 0.26;
+	} else if (id < 0.65) {
+		ALBEDO *= 0.08 + 0.92 * step(0.49, fract((uv.x + uv.y) * 7.5));
+	} else if (id < 0.75) {
+		METALLIC = 0.48;
+		ROUGHNESS = clamp(0.072 + 0.41 * smudge, 0.047, 0.22);
+		CLEARCOAT = 1.0;
+		CLEARCOAT_ROUGHNESS = 0.044;
+		float fresnel = pow(1.0 - max(0.0, dot(NORMAL, VIEW)), 3.0);
+		EMISSION = fresnel * vec3(0.032, 0.095, 0.15);
+	} else {
+		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));
+		ALBEDO *= 0.038 + slot;
+		ROUGHNESS -= 0.18 * slot;
+	}
+}

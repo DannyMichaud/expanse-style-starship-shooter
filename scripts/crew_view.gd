@@ -18,8 +18,11 @@ var _build: HullFracture
 var _mask := 0
 var _suits := {}
 var _focus: CrewMember
-var _span := 4.6
+var _span := 2.65
 var _angle := 0.28
+const Deck := preload("res://scripts/crew_deck.gd")
+var _deck: Deck
+var _key: DirectionalLight3D
 var _light: OmniLight3D
 var _rim: OmniLight3D
 var _cabin: Sky
@@ -90,7 +93,11 @@ func _open() -> void:
 	key.shadow_enabled = true
 	key.directional_shadow_max_distance = 35
 	key.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	_key = key
 	_viewport.add_child(key)
+	var uniform: Array = CrewRig.UNIFORMS.get(_subject.faction, CrewRig.UNIFORMS.UNN)
+	_deck = Deck.new(uniform[2])
+	_viewport.add_child(_deck)
 	_light = OmniLight3D.new()
 	_light.omni_range = 5.0
 	_light.light_energy = 1.6
@@ -115,7 +122,7 @@ func _open() -> void:
 		_viewport.add_child(rig)
 		_suits[c] = rig
 	_mask = 0
-	_span = 4.6
+	_span = 2.65
 	_angle = 0.28
 	show()
 	set_process(true)
@@ -194,9 +201,19 @@ func _process(dt: float) -> void:
 		_mesh.mesh = mesh
 		_mesh.visible = true
 		_build = null
+	var outside: bool = _battle.effects.adrift.has(_focus)
+	var close := not outside and _span < 4.0
+	var delta := _focus.waypoint() - _focus.pos
+	var climbing := _focus.task in ["transit","brace"] and not _focus.buckled and absf(delta.z) > 0.02 and Vector2(delta.x,delta.y).length() < 0.02
+	_deck.visible = close
+	_key.visible = not close
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
 		rig.visible = roster.has(c)
+		if close and c != _focus:
+			# The near bay ends at the adjacent decks and the cut plane.
+			var offset := c.pos - _focus.pos
+			rig.visible = rig.visible and not climbing and not c.buckled and not _battle.effects.adrift.has(c) and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
 		if not rig.visible:
 			continue
 		rig.set_closeup(c == _focus and _span < 3.8)
@@ -206,12 +223,11 @@ func _process(dt: float) -> void:
 			rig.pose(body.age, "adrift" if c.capable() else "down", false)
 		else:
 			rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
-				_subject.g_load, _battle.time, dt, true)
+				_subject.g_load, _battle.time, dt, not close)
 	var person: CrewRig = _suits[_focus]
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
-	var focus := person.position + person.basis.y * (0.63 * portrait)
-	var outside: bool = _battle.effects.adrift.has(_focus)
-	_mesh.visible = not outside and _build == null
+	var focus := person.position + person.basis.y * (0.685 * portrait)
+	_mesh.visible = not outside and not close and _build == null
 	_exterior.visible = outside
 	var env := _cam.environment
 	var dist := 0.0
@@ -232,9 +248,20 @@ func _process(dt: float) -> void:
 		env.sky = _cabin
 		env.sky_rotation = Vector3.ZERO
 		var dir := Vector3(cos(_angle), 0.06, sin(_angle)).normalized()
+		if close:
+			_deck.station(person.position, _focus.buckled, _subject.crew_sys.section_pressure[_focus.section_idx], climbing)
+			var azimuth := _angle + (0.08 if _focus.buckled else 0.0)
+			var elevation := lerpf(0.57, 0.91, portrait) if _focus.buckled else 0.078
+			dir = Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
+			if _focus.buckled:
+				focus += Vector3.FORWARD * lerpf(0.10, 0.016, portrait)
+			else:
+				focus += Vector3.FORWARD * 0.052
 		# A long lens at deck scale gives depth without bending the room
 		# layout. Pull back toward an elevation for a whole-ship view.
 		var fov := lerpf(34.0, 12.0, smoothstep(5.0, 22.0, _span))
+		if close:
+			fov = lerpf(34.0, 54.0, smoothstep(0.92, 3.6, _span))
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
@@ -247,6 +274,18 @@ func _process(dt: float) -> void:
 	_light.light_color = Color("87caff") if outside or not _focus.in_vacuum else Color("ff6d46")
 	_rim.visible = not outside
 	_rim.position = focus + Vector3(-0.64, -0.93, -0.74)
+	_light.shadow_enabled = close
+	_light.light_energy = 1.6
+	_rim.light_energy = 3.2
+	if close:
+		_light.shadow_bias = 0.028
+		_light.shadow_normal_bias = 0.53
+		_light.position = person.position + Vector3(1.04, -1.12, -1.57)
+		_light.light_energy = 6.6
+		_light.light_color = Color("ff6541") if _focus.in_vacuum else Color("ffe5c5")
+		_rim.position = person.position + Vector3(-1.22, 0.81, -1.41)
+		_rim.light_energy = 8.4
+		_rim.light_color = Color("89caff")
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
@@ -273,5 +312,5 @@ func _draw() -> void:
 	draw_string(font, at, "%s    ·    O₂ %d%%    ·    SUIT %d%%" % [_focus.status_text(), roundi(_focus.oxygen * 100), roundi(_focus.suit_integrity * 100)], HORIZONTAL_ALIGNMENT_RIGHT, inner, 17, TEXT)
 	var footer := Vector2(safe, size.y - 31)
 	draw_string(font, footer, "←  →   Crew      /      Wheel   Zoom      /      Mouse   Orbit      /      F6   Return", HORIZONTAL_ALIGNMENT_LEFT, inner, 15, MUTED)
-	var state := "OPENING SECTION" if _build != null else ("FREE DRIFT" if outside else ("RESTRAINED" if _focus.buckled else "UNRESTRAINED"))
+	var state := "OPENING SECTION" if _build != null and _span >= 4.0 and not outside else ("FREE DRIFT" if outside else ("RESTRAINED" if _focus.buckled else "UNRESTRAINED"))
 	draw_string(font, footer, state, HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)

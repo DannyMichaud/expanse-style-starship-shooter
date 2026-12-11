@@ -264,7 +264,21 @@ func _check_crew(battle: Node) -> bool:
 	rig.set_closeup(true)
 	_check(rig.multimesh.mesh.radial_segments > distant.radial_segments, "Portrait did not refine suit geometry")
 	_check(rig.multimesh.mesh.material == distant.material, "Portrait lost suit finish")
+	rig.pose(0.4, "station", true)
+	_check(rig._helmet.visible and rig._helmet.transform.is_finite(), "Portrait helmet not on the rig")
+	_check(rig._helmet.mesh.get_surface_count() == 1, "Portrait helmet must batch as one mesh")
+	var deck = load("res://scripts/crew_deck.gd").new(Color.ORANGE)
+	var station := Vector3(-4.9, 2.25, -7.1)
+	deck.station(station, true, 1.0, false)
+	_check((deck.transform * deck._mount.position).is_equal_approx(station + Vector3.BACK * 0.94),
+		"Couch left its suspension")
+	var bay: Mesh = deck.mesh
+	deck.station(station, false, 0.12, true)
+	_check(not deck._mount.visible and deck.mesh != bay, "Climber carried a couch or floor into the lift")
+	deck.free()
 	rig.set_closeup(false)
+	rig.pose(0.5, "station", true)
+	_check(not rig._helmet.visible and rig.multimesh.visible_instance_count == seated, "Portrait leaked into cutaway")
 	_check(rig.multimesh.mesh == distant and seated <= rig.multimesh.instance_count, "Invalid suit LOD or capacity")
 	rig.aboard(Vector3.ZERO, Vector3.UP, "transit", false, 0.8, 1.0, 0.1, false)
 	var first: float = rig._phase

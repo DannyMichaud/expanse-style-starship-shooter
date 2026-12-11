@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
+uniform sampler2D twill : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D textile : filter_linear_mipmap, repeat_enable;
 uniform sampler2D tapes : filter_linear_mipmap, repeat_disable;
 varying vec3 finish;
@@ -17,10 +18,10 @@ void vertex() {
 	// pressure garment toward the wrist or ankle and bunch the sleeve.
 	if (COLOR.a > 0.52 && COLOR.a < 0.61) {
 		float y = VERTEX.y;
-		float fold = 19.0 * y + 2.3 * VERTEX.x + 3.8 * VERTEX.z;
-		float scale = 1.01 - 0.104 * y + 0.027 * sin(fold) + 0.014 * sin(2.2 * fold);
+		float fold = 19.0 * y + 3.7 * VERTEX.x + 4.7 * VERTEX.z + 2.9 * sin(y * 3.7 + VERTEX.x * 3.0);
+		float scale = 1.01 - 0.104 * y + 0.056 * sin(fold) + 0.027 * sin(2.2 * fold);
 		VERTEX.xz *= scale;
-		NORMAL.y += 0.072 - 0.125 * cos(fold);
+		NORMAL.y += 0.072 - 0.31 * cos(fold) - 0.12 * cos(2.2 * fold);
 		NORMAL = normalize(NORMAL);
 	}
 	finish = INSTANCE_CUSTOM.yzw;
@@ -74,8 +75,11 @@ void fragment() {
 	} else if (COLOR.a < 0.63 || (COLOR.a > 0.81 && COLOR.a < 0.93)) {
 		float seam = groove(abs(p.x) - 0.65, 0.016, pixel);
 		float thread = sin(43.0 * p.y) * 0.5 + 0.5;
-		float cloth = sin((p.x + p.z) * 105.0) * sin(p.y * 125.0);
-		float fold = cos(p.y * 19.0 + 2.3 * p.x + 3.8 * p.z);
+		vec2 twine = texture(twill, (p.xy + p.z * vec2(-0.42,0.31)) * vec2(0.47,0.77)).rg - 0.5;
+		float cloth = dot(twine, vec2(2.8, 1.3));
+		vec3 across = normalize(cross(NORMAL, abs(NORMAL.y) < 0.96 ? vec3(0,1,0) : vec3(0,0,1)));
+		NORMAL = normalize(NORMAL + (across * twine.x + cross(across,NORMAL) * twine.y) * 1.42);
+		float fold = cos(19.0 * p.y + 3.7 * p.x + 4.7 * p.z + 2.9 * sin(p.y * 3.7 + p.x * 3.0));
 		ALBEDO *= 0.91 + weight * seam * (thread * 1.8 - 0.55) + 0.47 * grit + 0.24 * stain
 			+ 0.3 * cloth * (1.0 - smoothstep(0.008, 0.038, pixel));
 		if (COLOR.a > 0.52 && COLOR.a < 0.61) {
