@@ -20,8 +20,13 @@ static func build() -> Dictionary:
 	_section(d, "fore", "Main Body")
 	_section(d, "aft", "Shoulder Block", "fore")
 	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "fore"})
+	_chines(d.parts[-1])
 	_loft(d, spine, "hull", Transform3D.IDENTITY, {"chamfer": 0.6, "greeble": 14, "section": "fore"})
+	_upper_decks(d.parts[-1])
 	_loft(d, bay, "hull2", Transform3D.IDENTITY, {"chamfer": 0.5, "section": "fore"})
+	# A narrow ramp joins the keel to the forward end of the hangar.
+	_skin(d.parts[-1], [_sec(-61, 8, 3, -17.5), _sec(-48, 16, 11, -22), _sec(-39, 15, 5, -30),
+		_sec(-35, 10, 3, -30)], "hull3", 0.69)
 	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": shc, "greeble": 24, "section": "aft"})
 	# Livery: orange rails along the flank creases and the prow, grey spine deck
 	for side in [-1.0, 1.0]:
@@ -164,3 +169,42 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(0, -24.0, -20.0))
 	_crew(d, "crew", Vector3(-20.0, 8.0, 30.0))
 	return d
+
+
+## The underbody flares in two stages. The forward chine wraps round
+## the shoulder while the deeper return disappears into the hangar sill.
+static func _chines(body: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(body, [_sec(-80, 3, 2, -14, s * 26), _sec(-74, 5, 6, -13.8, s * 27.5),
+			_sec(-59, 8, 9, -15.5, s * 29.3), _sec(-44, 10, 10, -16.4, s * 29.5),
+			_sec(-32, 9, 7, -16.4, s * 27.5), _sec(-26, 6, 2, -16, s * 24)], "hull2", 0.71)
+		_skin(body, [_sec(-64, 1, 0.8, -14.2, s * 31.4), _sec(-58, 1.6, 2.4, -15, s * 33),
+			_sec(-46, 1.6, 2.4, -16, s * 34.1), _sec(-37, 1, 1.3, -16, s * 32.3)], "accent")
+		_skin(body, [_sec(-39, 6, 3, -17, s * 24), _sec(-27, 12, 8, -19, s * 24),
+			_sec(-5, 10, 9, -20.5, s * 19), _sec(10, 6, 4, -18, s * 14)], "hull3", 0.66)
+
+
+## An offset relay spine rises above the bridge, separated from the
+## paired aft load arches by the painted, open section of the upper deck.
+static func _upper_decks(spine: Dictionary) -> void:
+	_skin(spine, [_sec(-91, 6, 3, 28), _sec(-80, 12, 6, 34), _sec(-65, 15, 9, 36),
+		_sec(-58, 14, 8, 36), _sec(-51, 10, 3, 34.5)], "hull2", 0.67)
+	_skin(spine, [_sec(-79, 3.4, 1.3, 36.6, -1.4), _sec(-67, 6.6, 4, 39.6, -1.7),
+		_sec(-59, 5, 4, 40.2, -1.7), _sec(-55, 3, 2, 38.1, -1.7)], "hull3")
+	for s: float in [-1, 1]:
+		_skin(spine, [_sec(-82, 2, 1, 34.8, 4.4 * s), _sec(-69, 2.8, 2.3, 38.4, 6.6 * s),
+			_sec(-60, 2.8, 2.1, 38.6, 6.6 * s), _sec(-55, 2, 1, 36.6, 5.5 * s)], "metal", 0.72)
+		# The sloped buttresses carry the tall spine down to the crew
+		# deck. Leave a visible channel between them for the service run.
+		_skin(spine, [_sec(-52, 1.8, 1.8, 18.4, 14.6 * s), _sec(-41, 9, 6.7, 20.8, 17.8 * s),
+			_sec(-33, 8.5, 7.1, 21.2, 17.4 * s), _sec(-18, 4, 4.4, 19.4, 16.8 * s),
+			_sec(-15, 1.9, 2.4, 18.8, 15 * s)], "hull2", 0.67)
+		_skin(spine, [_sec(-41, 0.8, 1.1, 20.9, 22.2 * s), _sec(-33, 1.1, 1.9, 21.35, 21.6 * s),
+			_sec(-19, 0.67, 0.92, 19.58, 18.9 * s)], "metal", 0.64)
+		_skin(spine, [_sec(-9, 4, 3, 33, 8 * s), _sec(3, 7, 5, 35.5, 8.2 * s),
+			_sec(16, 7, 5, 39.5, 7.4 * s), _sec(25, 6, 6, 40, 6.5 * s),
+			_sec(34, 5, 6, 35, 8 * s), _sec(45, 4, 2, 33, 9 * s)], "hull3", 0.71)
+		_skin(spine, [_sec(8, 3.4, 2.7, 34, 7 * s), _sec(16, 5.6, 8, 36, 7.3 * s),
+			_sec(23, 5.3, 8.3, 36.7, 7.5 * s), _sec(28, 3, 3, 34.8, 7.6 * s)], "hull2")
+		_skin(spine, [_sec(15, 3, 1.6, 41.4, 7.5 * s), _sec(21, 4, 1.9, 42.3, 6.8 * s),
+			_sec(28, 2, 1.4, 40.6, 7 * s)], "accent", 0.63)

@@ -56,6 +56,9 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		# Major fittings get first pick of each facet. Smaller covers must
 		# not occupy a tray or overlap each other on this loft.
 		var cells := reserved.duplicate() if fabricated and part.greeble > 0 else reserved
+		if part.has("skins"):
+			for skin: Dictionary in part.skins:
+				_emit_loft(sf, skin, true)
 		if part.has("port"):
 			_emit_port(hardware, Transform3D(part.xf.basis, part.port))
 		if part.has("coupling"):
@@ -839,6 +842,9 @@ static func _clip_stroke(poly: Array, axis: Vector3, boundary: float) -> Array:
 static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
 	var boxes: Array[AABB] = []
 	for part: Dictionary in def.parts:
+		if part.has("skins"):
+			for skin: Dictionary in part.skins:
+				boxes.append_array(_loft_boxes(skin))
 		if part.has("coupling"):
 			boxes.append(part.coupling * AABB(Vector3(-3.3, -0.35, -5.9), Vector3(6.6, 2.2, 11.8)))
 		if part.has("raceways"):

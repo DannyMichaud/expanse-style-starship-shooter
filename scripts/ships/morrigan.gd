@@ -16,9 +16,31 @@ static func build() -> Dictionary:
 	_section(d, "fore", "Fore Hull")
 	_section(d, "aft", "Aft Hull", "fore")
 	_loft(d, fwd, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 24, "section": "fore"})
+	# Folded gunwales rise above the forward well deck. The exposed
+	# leading knuckles break their outline just behind the chisel bow.
+	for s: float in [-1, 1]:
+		_skin(d.parts[-1], [_sec(-59.6, 2.3, 1.2, 9.7, s * 8), _sec(-51, 4.6, 5, 9, s * 9.4),
+			_sec(-37, 5.8, 6, 10.5, s * 9.8), _sec(-29, 5, 6, 10.3, s * 10),
+			_sec(-13, 3.6, 3.1, 9.4, s * 10)], "hull3", 0.68)
+		_skin(d.parts[-1], [_sec(-52, 1.1, 1, 10.3, s * 10.4), _sec(-43, 2.2, 1.8, 12.2, s * 10.4),
+			_sec(-34, 1.6, 1.3, 13.4, s * 10.5), _sec(-26, 1, 0.6, 12.4, s * 10.3)], "accent")
+		_skin(d.parts[-1], [_sec(-48, 0.4, 0.5, 9.7, s * 11.76), _sec(-37, 0.57, 1.1, 10.6, s * 12.72),
+			_sec(-30, 0.5, 0.84, 10.4, s * 12.52), _sec(-21, 0.43, 0.4, 9.7, s * 12.1)], "dark")
+		for post in [Vector3(11.93, 9.99, -46), Vector3(12.52, 10.55, -39), Vector3(12.4, 10.2, -27)]:
+			_skin(d.parts[-1], [_sec(post.z - 0.43, 1, 1.74, post.y, post.x * s),
+				_sec(post.z + 0.43, 1, 1.74, post.y, post.x * s)], "metal", 0.57)
 	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "aft"})
+	# Taper the deep aft keel up into the annular drive shroud.
+	_skin(d.parts[-1], [_sec(15, 7, 2, -13.4), _sec(26, 18, 6, -14),
+		_sec(37, 19, 7, -14), _sec(47, 12, 4, -13.5), _sec(51, 7, 2, -11.8)], "hull2", 0.68)
 	var deck := _tier(d, aft, [[-12, 14, 0.5], [-2, 20, 8.0], [40, 20, 8.0], [48, 16, 5.0]], 1.0, "hull2",
 		{"greeble": 10, "chamfer": 0.25, "section": "aft"})
+	for s: float in [-1, 1]:
+		_skin(d.parts[-1], [_sec(-6, 3, 3, 11, s * 8.4), _sec(5, 5.4, 7.4, 12.5, s * 10.4),
+			_sec(17, 5.6, 6, 13, s * 10.9), _sec(27, 4, 4, 13.6, s * 10),
+			_sec(32, 2, 2, 13, s * 9.5)], "hull2", 0.69)
+		_skin(d.parts[-1], [_sec(2, 1.5, 1, 14, s * 11.5), _sec(9, 2.7, 2.4, 15.6, s * 11.8),
+			_sec(18, 2.8, 2.5, 15.8, s * 11.9), _sec(26, 1.5, 1, 14.9, s * 10.3)], "hull3", 0.55)
 	var bridge := _tier(d, deck, [[0, 8, 0.5], [4, 12, 2.4], [16, 12, 2.4], [20, 8, 0.5]], 1.0, "hull3", {"collide": false, "chamfer": 0.3})
 	_strip(d, hull_point(bridge, 1.0, "top", 0.0, 0.3, 0.05), hull_point(bridge, 3.6, "top", 0.0, 0.3, 0.05),
 		Vector3(0, 1, -0.6), 0.15, 7.0, "window")

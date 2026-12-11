@@ -296,6 +296,14 @@ static func _box(d: Dictionary, center: Vector3, size: Vector3, mat: String, col
 		Transform3D(basis, center), {"chamfer": 0.0, "collide": collide})
 
 
+## A skin bonded to an existing loft, in its own coordinate frame.
+## It follows that loft onto wreckage without adding another hull box.
+static func _skin(part: Dictionary, sections: Array, mat: String, chamfer := 0.45) -> void:
+	if not part.has("skins"):
+		part["skins"] = []
+	part.skins.append({"xf": part.xf, "mat": mat, "sections": sections, "round": 0, "chamfer": chamfer})
+
+
 ## A formed cover or retaining shoe. Keep a flat mounting face along
 ## local -Y, with a clipped end return and bevels on the exposed edges.
 static func _casting(d: Dictionary, center: Vector3, size: Vector3, mat: String, basis := Basis.IDENTITY) -> void:

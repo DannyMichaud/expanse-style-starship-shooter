@@ -19,7 +19,21 @@ static func build() -> Dictionary:
 	_section(d, "fore", "Fore Hull")
 	_section(d, "aft", "Drive Housing", "fore")
 	_loft(d, body, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 18, "section": "fore"})
+	for side: float in [-1, 1]:
+		# A low waist rib ties the two shoulders together. Step up
+		# around the number panel instead of running a full-height slab.
+		_skin(d.parts[-1], [_sec(-19, 0.9, 2, -0.7, side * 7.6), _sec(-16, 2.4, 3.7, -0.1, side * 8.1),
+			_sec(-11, 2.2, 3.2, 0.6, side * 8.1), _sec(-2, 2, 2.2, 1, side * 8.2),
+			_sec(6, 1.1, 1.2, 1.4, side * 7.65)], "hull", 0.63)
+		_skin(d.parts[-1], [_sec(-16, 0.54, 0.72, 0.1, side * 9.14), _sec(-10, 0.46, 1, 0.54, side * 9.21),
+			_sec(-4, 0.37, 0.63, 0.87, side * 9.12)], "metal")
 	_loft(d, roof, "hull", Transform3D.IDENTITY, {"chamfer": 1.0, "section": "fore"})
+	# A low, swept bridge cowl interrupts the ridgeline. The cap is
+	# biased to port, leaving a narrow exposed ledge on its starboard side.
+	_skin(d.parts[-1], [_sec(-26, 3.5, 2, 9.5), _sec(-21, 8, 5, 10.9),
+		_sec(-15, 9, 4.6, 11), _sec(-7, 6, 1.7, 10.7)], "hull3", 0.72)
+	_skin(d.parts[-1], [_sec(-23, 2, 1, 12, -1), _sec(-19, 4.4, 1.8, 13.7, -1),
+		_sec(-12, 3.3, 1.2, 12.6, -1)], "hull2")
 	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16, "section": "aft"})
 	# Livery: pale roof plates rimmed in orange, orange keel chamfers, black flanks
 	for side in [-1.0, 1.0]:
@@ -45,6 +59,12 @@ static func build() -> Dictionary:
 		# Lower flank sponsons amidships
 		var sp := [_sec(-5, 4, 5, -5.0, 8.8 * side), _sec(13, 4, 5, -5.0, 8.8 * side)]
 		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
+		# Deep canoe-shaped shoes run under the lower side galleries.
+		_skin(d.parts[-1], [_sec(-14, 1.4, 1.5, -6.4, side * 6.8), _sec(-5, 5.9, 4.8, -6.65, side * 7.9),
+			_sec(3, 6, 5.1, -7, side * 7.7), _sec(10, 5.3, 4.6, -7.1, side * 8.1),
+			_sec(14, 3.4, 3.4, -6, side * 7.2)], "hull", 0.74)
+		_skin(d.parts[-1], [_sec(-13, 1.2, 0.6, -6.51, side * 7.5), _sec(-6, 1.1, 0.94, -5.67, side * 10.35),
+			_sec(-4, 1, 1, -5.38, side * 10.4)], "accent")
 		_plate(d, sp, -4.0, 12.0, f, -0.7, 0.7, 0.2, "accent", 0.4)
 		# Twin antenna prongs off the nose
 		_box(d, Vector3(3.2 * side, -0.8, -42.0), Vector3(1.4, 1.6, 4.0), "hull2")

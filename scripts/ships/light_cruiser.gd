@@ -34,12 +34,15 @@ static func build() -> Dictionary:
 		_plate(d, head, -41.5, -13.0, f, -0.95, 0.25, 0.3, "hull2", ch)
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
-		var sh := [_sec(-40.0, 0.6, 9.0, 1.5, 8.6 * side), _sec(-37.5, 1.6, 12.0, 1.5, 9.0 * side),
-			_sec(-15.0, 1.6, 12.0, 1.5, 9.0 * side), _sec(-13.0, 0.6, 9.0, 1.5, 8.6 * side)]
-		_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "collide": false})
-		_plate(d, sh, -36.5, -16.0, f, -0.8, 0.8, 0.14, "hull2", 0.3)
-		_plate(d, sh, -37.5, -15.0, f, 0.72, 0.95, 0.16, "accent", 0.3)
-		_text(d, "MCRN", hull_point(sh, -26.0, f, 0.2, 0.3, 0.1), Vector3(side, 0, 0), Vector3.UP, 2.4)
+		# An asymmetric cheek rises toward the aft shoulder. The leading
+		# bevel seats in the prow and the aft edge returns to the neck.
+		var sh := [_sec(-40.5, 1.3, 5.6, 0.9, 8.22 * side), _sec(-37, 2.1, 10, 1.1, 8.74 * side),
+			_sec(-31, 2.4, 11.1, 1.4, 8.85 * side), _sec(-20, 2.75, 12, 2, 8.92 * side),
+			_sec(-15.0, 1.8, 8.9, 2.7, 8.8 * side), _sec(-12.4, 1, 4.2, 3.1, 8.26 * side)]
+		_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": 0.55, "collide": false})
+		_plate(d, sh, -36.5, -16.0, f, -0.8, 0.8, 0.14, "hull2", 0.55)
+		_plate(d, sh, -37.5, -15.0, f, 0.72, 0.95, 0.16, "accent", 0.55)
+		_text(d, "MCRN", hull_point(sh, -26.0, f, 0.2, 0.55, 0.1), Vector3(side, 0, 0), Vector3.UP, 2.4)
 	for f in ["top", "bottom"]:
 		_plate(d, head, -40.0, -14.0, f, -0.8, 0.8, 0.25, "hull2", ch)
 	_plate(d, head, -21.0, -13.0, "top", -0.6, 0.6, 1.4, "hull3", ch)
@@ -82,11 +85,33 @@ static func build() -> Dictionary:
 			# Cowl: a slab across the pod's outer corner, raked at the front
 			var arm := Basis(Vector3.BACK, atan2(-sx, sy))
 			var r := c.length() + 5.0
-			var cowl := [_sec(4.0, 6.0, 1.0, r - 1.0), _sec(10.0, 11.0, 2.4, r), _sec(39.0, 11.0, 2.4, r), _sec(40.5, 8.0, 1.2, r - 0.4)]
-			_loft(d, cowl, "hull2", Transform3D(arm, Vector3.ZERO), {"chamfer": 0.3, "collide": false})
+			# Wrap a pair of swept cheeks down the sides of the cowl,
+			# leaving the central warning stripe and beacons exposed.
+			var cowl := [_sec(4, 4, 1.4, r - 2.3), _sec(10, 9.5, 3.8, r - 0.7),
+				_sec(24, 11, 4.4, r - 1), _sec(34, 9, 3.6, r - 0.6), _sec(39, 7, 2.6, r - 0.1),
+				_sec(40.5, 4.8, 1.4, r - 0.6)]
+			_loft(d, cowl, "hull2", Transform3D(arm, Vector3.ZERO), {"chamfer": 0.68, "collide": false})
+			for edge: float in [-1, 1]:
+				_skin(d.parts[-1], [_sec(8, 2.3, 1.8, r - 2.6, edge * 2.6), _sec(15, 4.3, 5.8, r - 1.9, edge * 4.6),
+					_sec(27, 4.7, 6.4, r - 0.7, edge * 4.5), _sec(32, 3.8, 5.3, r - 0.2, edge * 4),
+					_sec(37, 2.2, 3, r - 1.3, edge * 3.5)], "hull", 0.76)
+				# A return strip and two short ties follow each changing slope.
+				_skin(d.parts[-1], [_sec(13, 0.72, 0.44, r + 0.4, edge * 4.2),
+					_sec(15, 1.1, 0.48, r + 1, edge * 4.6), _sec(27, 1.2, 0.62, r + 2.5, edge * 4.5),
+					_sec(32, 1, 0.5, r + 2.42, edge * 4), _sec(35, 0.55, 0.5, r + 0.92, edge * 3.65)], "dark")
+				for z: float in [17.5, 26]:
+					var y := r + 1 + (z - 15) * 0.125
+					_skin(d.parts[-1], [_sec(z - 0.6, 2.8, 1.17, y - 0.12, edge * 4.45),
+						_sec(z + 0.6, 2.8, 1.17, y + 0.03, edge * 4.45)], "metal", 0.7)
+				_skin(d.parts[-1], [_sec(15, 0.44, 0.82, r - 1.9, edge * 6.67),
+					_sec(23, 0.56, 1.62, r - 1.1, edge * 6.84),
+					_sec(27, 0.44, 0.83, r - 0.7, edge * 6.84)], "hull3", 0.72)
 			_loft(d, [_sec(10.5, 1.4, 0.4, r + 1.25), _sec(36.0, 1.4, 0.4, r + 1.25)], "accent", Transform3D(arm, Vector3.ZERO),
 				{"chamfer": 0.0, "collide": false})
-			_box(d, Vector3(sx * 11.0, sy * 11.0, 22.0), Vector3(3.0, 6.0, 22.0), "hull2", false, arm)
+			# The diagonal strut widens into a shoe where it meets the pod.
+			_loft(d, [_sec(9, 1.8, 5.8, 15.4), _sec(14, 4.8, 8.8, 15.2),
+				_sec(27, 4.3, 8.8, 15.4), _sec(33, 2.7, 6.8, 15.7)], "hull2",
+				Transform3D(arm, Vector3.ZERO), {"chamfer": 0.58, "collide": false})
 			_bell(d, c, [[36.5, 4.7], [37.6, 4.9], [38.2, 3.4]], "hull2", Basis.IDENTITY, 16)
 			_ring(d, c, [[36.8, 5.9], [39.0, 5.9]], "hull2", Basis(Vector3.BACK, PI / 8.0), 8)
 			_bell(d, c, [[38.2, 2.8], [40.0, 3.4], [42.3, 4.1], [44.5, 4.5]], "engine", Basis.IDENTITY, 16)
