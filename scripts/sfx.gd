@@ -15,6 +15,8 @@ const RETURNS := [preload("res://assets/suit/return_a.wav"), preload("res://asse
 const HITS := ["hull_hit", "hull_hit_skin", "hull_hit_brace"]
 const DISCHARGES := ["railgun", "railgun_b", "railgun_c"]
 const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
+const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate"]
+const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen": PUNCHES}
 const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
 	preload("res://assets/hull/brace.wav")]
 const STRAIN := preload("res://assets/hull/strain.wav")
@@ -65,7 +67,7 @@ const ALL_KINDS := [
 	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
 	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
 	"hull_hit_skin", "hull_hit_brace",
-	"railgun_b", "railgun_c", "torpedo_launch_b", "torpedo_launch_c",
+	"railgun_b", "railgun_c", "torpedo_launch_b", "torpedo_launch_c", "rail_pen_skin", "rail_pen_plate",
 ]
 
 static var _streams: Dictionary = {}
@@ -99,8 +101,7 @@ var _distance_filters: Array[AudioEffectLowPassFilter] = []
 var _variation := RandomNumberGenerator.new()
 var _rr := 0
 var _hit_take := 0
-var _last_discharge := -1
-var _last_launch := -1
+var _last_take: Dictionary = {}
 var _ratchet_return := false
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
 var _loops: Dictionary = {}           # name -> AudioStreamPlayer
@@ -278,10 +279,13 @@ func stop_all() -> void:
 
 # --- Internals ----------------------------------------------------------------
 
-func _alternate(previous: int, count: int) -> int:
-	if previous < 0:
-		return _variation.randi_range(0, count - 1)
-	return (previous + _variation.randi_range(1, count - 1)) % count
+func _alternate(kind: String) -> String:
+	var choices: Array = VARIANTS[kind]
+	var previous: int = _last_take.get(kind, -1)
+	var step := _variation.randi_range(1, choices.size() if previous < 0 else choices.size() - 1)
+	var index := (previous + step) % choices.size()
+	_last_take[kind] = index
+	return choices[index]
 
 
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearing := 0.0, distance := 0.0) -> void:
@@ -299,12 +303,8 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	if kind == "hull_hit":
 		take = HITS[_hit_take]
 		_hit_take = (_hit_take + 1) % HITS.size()
-	elif kind == "railgun":
-		_last_discharge = _alternate(_last_discharge, DISCHARGES.size())
-		take = DISCHARGES[_last_discharge]
-	elif kind == "torpedo_launch":
-		_last_launch = _alternate(_last_launch, LAUNCHES.size())
-		take = LAUNCHES[_last_launch]
+	elif VARIANTS.has(kind):
+		take = _alternate(kind)
 	elif kind == "brace_ratchet":
 		if _ratchet_return:
 			take = "brace_ratchet_b"
@@ -512,7 +512,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"vent_loop": st = _to_stream(_gen_vent_loop(), true)
 		"torp_ping": st = _to_stream(_gen_torp_ping())
 		"heartbeat_loop": st = _to_stream(_gen_heartbeat_loop(), true)
-		"rail_pen": st = _to_stream(_gen_rail_pen())
+		"rail_pen", "rail_pen_skin", "rail_pen_plate": st = _to_stream(_gen_rail_pen(PUNCHES.find(kind)))
 		"rail_ricochet": st = _to_stream(_gen_rail_ricochet())
 		"pdc_hull_hit": st = _to_stream(_gen_pdc_hull_hit())
 	if st != null:
@@ -1102,27 +1102,29 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 	return b
 
 
-## Visceral penetrating railgun slug impact: hull punch, metallic shred & spall.
-static func _gen_rail_pen() -> PackedFloat32Array:
+## A heavy impact through the frame. The recording, depth and duration
+## change together so consecutive contacts do not share a metallic tail.
+static func _gen_rail_pen(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 94705
-	var b := _buf(1.45)
+	rng.seed = 94705 + take * 317
+	var size: float = [1.0, 0.76, 1.22][take]
+	var b := _buf(1.45 * size)
 	var low := 0.0
 	var high := 0.0
 	var body := 0.0
 	var phase := 0.0
 	for i in b.size():
-		var t := float(i) / RATE
+		var t := float(i) / (RATE * size)
 		var w := rng.randf_range(-1.0, 1.0)
-		low += 0.081 * (w - low)
+		low += (0.081 / size) * (w - low)
 		high += 0.46 * (w - high)
-		body += 0.028 * (low - body)
-		phase += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / RATE
+		body += (0.028 / size) * (low - body)
+		phase += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / (RATE * size)
 		var thump := sin(phase) * (1.0 - exp(-t * 450.0)) + low * 1.83 + 3.4 * body
 		var rasp := (w - high) * exp(-t * 55.0) + (high - low) * exp(-t * 10.5)
 		b[i] = tanh(thump * exp(-t * 4.5) + rasp)
-	_contact(b, CONTACTS[2], 1.31)
-	_contact(b, STRAIN, 0.61)
+	_contact(b, CONTACTS[2 - take], 1.31)
+	_contact(b, STRAIN, 0.61 if take == 0 else 0.18)
 	return b
 
 
