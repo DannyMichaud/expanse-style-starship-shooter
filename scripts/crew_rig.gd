@@ -18,12 +18,14 @@ const STRIPE := {"captain": Color(1.0, 0.72, 0.18), "engineer": Color(1.0, 0.29,
 	"crew": Color(0.21, 0.84, 0.58), "pilot": Color(0.19, 0.61, 1.0), "gunner": Color(0.91, 0.14, 0.105)}
 const FINISH := preload("res://scripts/hull_finish.gd")
 const Garment := preload("res://scripts/suit_garment.gd")
+const Glove := preload("res://scripts/suit_glove.gd")
 const Tester := preload("res://scripts/repair_kit.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
 static var _shape: SphereMesh
 static var _close_shape: SphereMesh
 var _garment: MeshInstance3D
 var _palette := PackedVector4Array()
+var _gloves: Array[MeshInstance3D] = []
 var _helmet: MeshInstance3D
 var _controls: MeshInstance3D
 var _tester: MeshInstance3D
@@ -99,10 +101,18 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		_helmet.mesh = builder.model()
 		_helmet.material_override = builder.finish(_trim, 3.6)
 		add_child(_helmet)
+		for side: float in [-1.0, 1.0]:
+			var glove := MeshInstance3D.new()
+			glove.mesh = Glove.new().model(side)
+			glove.material_override = _controls.material_override
+			add_child(glove)
+			_gloves.append(glove)
 	if _helmet != null:
 		_helmet.visible = enabled
 		_garment.visible = enabled
 		_controls.visible = enabled
+		for glove in _gloves:
+			glove.visible = enabled
 	if _tester != null:
 		_tester.hide()
 	if enabled and _close_shape == null:
@@ -182,6 +192,53 @@ func _part(p: Vector3, r: Vector3, color: Color, rot := Basis.IDENTITY, curve :=
 func _link(a: Vector3, b: Vector3, r: float, color: Color, curve := 0.67) -> void:
 	var rot := Basis(Quaternion(Vector3.UP, (b - a).normalized()))
 	_part((a + b) * 0.5, Vector3(r, a.distance_to(b) * 0.5 + r * 0.22, r), color, rot, curve)
+
+
+## Each digit follows its own knuckle arc. With a full grasp, the middle
+## phalanx lies along the far side of the 32 mm grip. Extra effort closes
+## just the distal pad, keeping the loaded joints clear of the handle.
+func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: float, seated: bool) -> void:
+	_gloves[0 if side < 0.0 else 1].transform = Transform3D(hand, wrist + _shift)
+	var angles := Glove.REST if seated else Glove.ANGLES
+	if seated:
+		hold = 1.0
+		grip = 1.0
+	for finger in 4:
+		var joint := wrist + hand * Glove.knuckle(side, finger)
+		var curl := lerpf(grip + (finger - 1.5) * 0.078, 1.0, hold)
+		var spread := side * (1.5 - finger) * 0.064 * (1.0 - curl)
+		var axis := hand * Basis(Vector3.BACK, spread)
+		var width := 0.012 - 0.001 * maxf(finger - 1, 0.0)
+		for segment in 3:
+			var angle := angles[segment] * curl
+			var length := Glove.LENGTHS[segment]
+			if segment == 0:
+				length += 0.0012 * (finger - 1) ** 2
+				angle -= 0.041 * (finger - 1) ** 2 * curl
+			if segment == 2:
+				length -= 0.003 * absf(finger - 1)
+				angle += maxf(0.0, grip - 1.0) * 1.2
+			var bone := axis * Basis(Vector3.RIGHT, -angle)
+			var center := joint - bone.y * (length * 0.5)
+			_part(center, Vector3(width, length * 0.5 + 0.005, 0.012),
+				SEAL if segment == 2 else WEAVE, bone, 0.73)
+			_part(center - bone.z * 0.011, Vector3(width * 0.83, length * 0.404, 0.0036),
+				_plate, bone, 0.65, 0.42, 0.24)
+			joint -= bone.y * length
+			if segment == 0:
+				_part(joint, Vector3(width, 0.011, 0.013), SEAL, bone, 0.88)
+	# Oppose the thumb across the inside of the bar as the four fingers
+	# close around its outside. Let the web open again in free flight.
+	var padding := Vector3(0.0, 0.009, 0.009) if seated else Vector3.ZERO
+	var root := wrist + hand * Vector3(0.034 * side,-0.022,0.012)
+	var hinge := wrist + hand * (padding + Vector3((0.059 - 0.014 * hold) * side,-0.048,0.034 + 0.013 * grip))
+	var tip := wrist + hand * (padding + Vector3((0.062 - 0.038 * hold) * side,-0.081 + 0.016 * hold,0.037 + 0.034 * grip))
+	_link(root, hinge, 0.021, WEAVE)
+	_link(hinge, tip, 0.016, SEAL)
+	var distal := (tip - hinge).normalized()
+	var outside := (hand.x * side).slide(distal).normalized()
+	var nail := Basis(distal.cross(outside), distal, outside)
+	_part(hinge.lerp(tip, 0.54) + outside * 0.014, Vector3(0.012,0.016,0.004), _plate, nail, 0.54)
 
 
 ## Couch backs face aft. Under thrust feet point toward the drive. In free
@@ -456,13 +513,17 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		# Solve both links against the gantry or the current pump position.
 		# Interpolate the endpoint during approach, keeping limb lengths fixed.
 		var grasp := Basis.IDENTITY
-		if (_close and buckled and not limp) or hold > 0.0:
-			var target := Vector3(0.262 * side, 0.173, 0.409)
+		var seated := _close and buckled and not limp
+		if seated or hold > 0.0:
+			# The control bars on the couch run vertically. Their diameter
+			# puts the wrist 9 mm farther outboard than the pump handle.
+			grasp = Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.UP, -side * PI * 0.5)
+			var target := Vector3(0.262 * side, 0.186, 0.517) - grasp * Glove.GANTRY
 			var outward := 0.22
 			if hold > 0.0:
-				grasp = tool.basis * Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.UP, -side * PI * 0.5)
+				grasp = tool.basis * grasp
 				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * Tester.STROKE * pull,0,0)
-				target = wrist.lerp(handle - grasp * Vector3(0,-0.088,0.049), hold)
+				target = wrist.lerp(handle - grasp * Glove.GRIP, hold)
 				outward = 0.65 - 0.24 * lift_tool
 			var reach := (target - shoulder).limit_length(0.563)
 			wrist = shoulder + reach
@@ -493,23 +554,23 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		# Turn both wrists inward and curl the fingertips around a grip.
 		var grip := 0.26 if loose or limp else lerpf(0.65, 0.58 + 0.24 * cycle, work)
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
-		if _close and buckled and not limp:
-			hand = Basis(Vector3.RIGHT, -1.48) * Basis(Vector3.UP, -side * 1.47)
+		if seated:
+			hand = grasp
 		elif hold > 0.0:
 			hand = hand.slerp(grasp, hold)
 			grip = lerpf(grip, 1.02 + 0.065 * pull, hold)
-		_part(wrist - hand.y * 0.053, Vector3(0.054, 0.069, 0.036), _cloth, hand)
-		var thumb := Vector3(side * 0.043, -0.062 + 0.012 * hold, 0.027 + 0.014 * hold)
-		_part(wrist + hand * thumb, Vector3(0.019, 0.046, 0.02),
-			SEAL, hand * Basis(Vector3.RIGHT, -0.69 - 0.42 * hold))
-		for finger in 4:
-			var pad := Vector3((finger - 1.5) * 0.025, -0.102 + absf(finger - 1.5) * 0.006, 0.008)
-			var phalanx := hand * Basis(Vector3.RIGHT, -grip - 0.12 * finger)
-			var joint := wrist + hand * pad
-			_part(joint - phalanx.y * 0.021, Vector3(0.013, 0.028, 0.015), WEAVE, phalanx, 0.66)
-			if _close:
-				var tip := phalanx * Basis(Vector3.RIGHT, -grip * 1.53)
-				_part(joint - phalanx.y * 0.041 - tip.y * 0.018, Vector3(0.012, 0.024, 0.014), SEAL, tip)
+		if _close:
+			_pose_glove(wrist, hand, side, grip, hold, seated)
+		else:
+			_part(wrist - hand.y * 0.053, Vector3(0.054, 0.069, 0.036), _cloth, hand)
+			var thumb := Vector3(side * 0.043, -0.062 + 0.012 * hold, 0.027 + 0.014 * hold)
+			_part(wrist + hand * thumb, Vector3(0.019, 0.046, 0.02),
+				SEAL, hand * Basis(Vector3.RIGHT, -0.69 - 0.42 * hold))
+			for finger in 4:
+				var pad := Vector3((finger - 1.5) * 0.025, -0.102 + absf(finger - 1.5) * 0.006, 0.008)
+				var phalanx := hand * Basis(Vector3.RIGHT, -grip - 0.12 * finger)
+				var joint := wrist + hand * pad
+				_part(joint - phalanx.y * 0.021, Vector3(0.013, 0.028, 0.015), WEAVE, phalanx, 0.66)
 		_part(shoulder + upper * Vector3(0.102 * side, 0, 0), Vector3(0.009, 0.044, 0.051), SEAL, upper, 0.35)
 		for chevron in 3:
 			_part(shoulder + upper * Vector3(0.113 * side, (chevron - 1) * 0.019, 0),
