@@ -24,7 +24,7 @@ func _process(_delta: float) -> bool:
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
 	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
-			and _check_crew(current_scene) and not _failed:
+			and _check_transmission(current_scene) and _check_crew(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
 		quit(0)
 	else:
@@ -214,6 +214,71 @@ func _check_failures(battle: Node) -> bool:
 	weak._update_breach(0.11)
 	_check(seam.hp == 0.0 and weak.structure.broken_up(), "Blast did not finish a weakened joint")
 	_check(battle.effects.fragments.size() == before + 2, "Wrong number of ruptured joints")
+	return not _failed
+
+
+func _check_transmission(battle: Node) -> bool:
+	var model := load("res://scripts/damage_model.gd")
+	# A second failure can occur before the first damaged joint is flushed.
+	# Exercise the same geometry either side of that connectivity change.
+	for cut: bool in [false, true]:
+		var s = _fresh_ship(battle, "corvette")
+		var isolated = s.crew[0]
+		isolated.pos = Vector3(0, 0, 2)
+		var nearby = s.crew[1]
+		nearby.pos = s.mod.shop.aabb.get_center()
+		var seam = s.structure.joints[1]
+		if cut:
+			s.structure.damage(seam, seam.hp, [])
+		model.blast(s, nearby.pos, 15.0, 24.0, null, true)
+		_check(nearby.hp < 100.0 and s.mod.shop.frac() < 1.0, "Failure missed its own compartment")
+		_check((isolated.hp == 100.0) == cut and (s.mod.quarters.frac() == 1.0) == cut,
+			"Crew and equipment did not respect the severed section")
+		_check((s.structure.joints[0].frac() == 1.0) == cut, "Shock crossed a failed connection")
+		s.structure.flush()
+		_check(s.structure.broken_up() == cut, "Structural isolation split a healthy hull")
+
+	# On a forked hull, a short line across empty space is not a path through
+	# the bridge. Pressure and crew assignments must also use the side decks.
+	for id: String in ["anvil", "crucible"]:
+		var ship = _fresh_ship(battle, id)
+		var lay: Dictionary = ship.structure.layout
+		for m in ship.modules:
+			if m.type in ["compartment", "magazine"]:
+				var si: int = lay.module_section[m.id]
+				_check(si != lay.core and si == ship.structure.section_at(m.aabb.get_center()),
+					id + " side compartment assigned to the bridge")
+		for i in ship.def.crew.size():
+			_check(lay.crew_section[i] == ship.structure.section_at(ship.def.crew[i].pos),
+				id + " crew berth on wrong deck")
+		var local = ship.mod.magazine
+		var point: Vector3 = local.aabb.get_center()
+		if id == "crucible":
+			var opposite = ship.crew[1]
+			opposite.pos = ship.mod.magazine2.aabb.get_center()
+			model.blast(ship, point, 47.0, 24.0, null, true)
+			_check(ship.structure.joints[0].frac() < 1.0 and ship.structure.joints[1].frac() == 1.0,
+				"Shock took a shortcut across the fork")
+			model.blast(ship, point, 75.0, 24.0, null, true)
+			_check(opposite.hp == 100.0 and ship.mod.magazine2.frac() == 1.0,
+				"Internal failure crossed empty space between side decks")
+			model.blast(ship, point, 145.0, 8.0, null, true)
+			_check(opposite.hp < 100.0 and ship.mod.magazine2.frac() < 1.0,
+				"Connected side decks blocked all transmission")
+		model.internal_blast(ship, local, 0.01, null)
+		var side: int = lay.module_section[local.id]
+		_check(ship.crew_sys.section_pressure[side] < 1.0 and ship.crew_sys.section_pressure[lay.core] == 1.0,
+			id + " failure vented the wrong deck")
+		# A pending failure leaves with the deck that owns its component.
+		ship._start_breach(local, 0.1)
+		for j in ship.structure.joints:
+			if j.a == side:
+				ship.structure.damage(j, j.hp, [])
+		ship.structure.flush()
+		ship._update_breach(0.2)
+		_check(ship.alive and local.detached and ship.breach_timer < 0.0,
+			id + " detached countdown destroyed the surviving hull")
+		_check(model.internal_blast(ship, local, 1.0, null) == 0.0, id + " detached module still active")
 	return not _failed
 
 

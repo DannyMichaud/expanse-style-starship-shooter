@@ -534,6 +534,8 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 ## sets the reach, and a partly spent magazine releases less energy. Keep
 ## the load at ignition, since it has already left the inventory.
 static func internal_blast(ship: Ship, failed: ShipModule, load_fraction: float, source: Ship) -> float:
+	if failed.detached:
+		return 0.0
 	var scale := sqrt(clampf(load_fraction, 0.0, 1.0))
 	var radius := failed.aabb.size.length() * 1.15 * scale
 	blast(ship, failed.aabb.get_center(), radius, failed.max_hp * 5.0 * scale, source, true)
@@ -544,23 +546,27 @@ static func internal_blast(ship: Ship, failed: ShipModule, load_fraction: float,
 ## components from blasts originating outside the ship.
 static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship, internal := false) -> Array:
 	var report: Array = []
+	var paths := ship.structure.failure_paths(local_p) if internal else null
 	var shield := 1.0 if internal else clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
 	if ship.crew_sys != null:
 		ship.crew_sys.blast_opening(local_p, radius, dmg * shield, internal)
 		ship.crew_sys.on_penetration(local_p, dmg * shield, true)
 	for m in ship.modules:
-		var d := Ship.aabb_distance(m.aabb, local_p)
+		var d := paths.distance_to(ship.structure.layout.module_section[m.id], m.aabb) \
+			if internal else Ship.aabb_distance(m.aabb, local_p)
 		if d < radius:
 			var f := 1.0 - d / radius
 			ship.damage_module(m, dmg * f * f * (1.0 if m.external else shield), source, report)
 	for c in ship.crew:
 		if c.dead():
 			continue
-		var d := maxf(0.0, c.pos.distance_to(local_p) - ship.crew_radius)
+		var distance := paths.distance_to(ship.structure.section_at(c.pos), AABB(c.pos, Vector3.ZERO)) \
+			if internal else c.pos.distance_to(local_p)
+		var d := maxf(0.0, distance - ship.crew_radius)
 		if d < radius:
 			var f := 1.0 - d / radius
 			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report, true)
-	ship.structure.blast(local_p, radius, dmg, report, internal)
+	ship.structure.blast(local_p, radius, dmg, report, internal, paths)
 	return report
 
 

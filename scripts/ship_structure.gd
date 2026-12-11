@@ -50,6 +50,24 @@ class Joint:
 		hp = minf(max_hp * REPAIR_CAP, hp + amount)
 
 
+## One snapshot per internal failure. A section has one parent in the hull
+## layout, so the route to it is unique. An unreachable section stays at INF.
+class FailurePaths:
+	var origin: Vector3
+	var travel := PackedFloat64Array()
+	var entry: Array[AABB] = []
+
+	func distance_to(section: int, box: AABB) -> float:
+		if is_inf(travel[section]):
+			return INF
+		# Bound travel by both the straight line and the gaps between
+		# consecutive contact patches. Broad joints can transmit anywhere
+		# along their face without forcing a detour through the centre.
+		var region := entry[section]
+		var gap := Vector3.ZERO.max(region.position - box.end).max(box.position - region.end)
+		return maxf(Ship.aabb_distance(box, origin), travel[section] + gap.length())
+
+
 var ship: Ship
 var layout: Dictionary          # the class's (ShipBuilder._layout)
 var joints: Array[Joint] = []   # holding attached sections together, intact or not yet torn
@@ -88,13 +106,45 @@ func has_section(si: int) -> bool:
 
 # --- Damage -------------------------------------------------------------------
 
+## Snapshot the intact tree before applying this failure, including previous
+## cuts awaiting flush(). A seam failing in this event cannot retroactively
+## change its propagation according to module or joint iteration order.
+func failure_paths(p: Vector3) -> FailurePaths:
+	var paths := FailurePaths.new()
+	paths.origin = p
+	paths.travel.resize(layout.sections.size())
+	paths.travel.fill(INF)
+	paths.entry.resize(layout.sections.size())
+	var start := section_at(p)
+	if not has_section(start):
+		return paths
+	paths.travel[start] = 0.0
+	paths.entry[start] = AABB(p, Vector3.ZERO)
+	var pending: Array[int] = [start]
+	while not pending.is_empty():
+		var section: int = pending.pop_back()
+		for j in joints:
+			if j.hp <= 0.0 or (j.a != section and j.b != section):
+				continue
+			var other := j.b if j.a == section else j.a
+			if is_inf(paths.travel[other]):
+				paths.travel[other] = paths.distance_to(section, j.region)
+				paths.entry[other] = j.region
+				pending.append(other)
+	return paths
+
+
 ## Distance to the contact patch, so a blast next to one end of a long
 ## joint still loads it. Both external and internal hits spend its real HP.
-func blast(p: Vector3, radius: float, dmg: float, report: Array, internal := false) -> void:
+func blast(p: Vector3, radius: float, dmg: float, report: Array, internal := false,
+		paths: FailurePaths = null) -> void:
+	if internal and paths == null:
+		paths = failure_paths(p)
 	var reach := radius * (INTERNAL_REACH if internal else BLAST_REACH)
 	var shock := dmg * (INTERNAL_SHOCK if internal else BLAST)
 	for j in joints:
-		var d := Ship.aabb_distance(j.region, p)
+		# On the section tree the farther endpoint is entered via this joint.
+		var d := maxf(paths.travel[j.a], paths.travel[j.b]) if internal else Ship.aabb_distance(j.region, p)
 		if d < reach:
 			damage(j, shock * (1.0 - d / reach), report)
 
