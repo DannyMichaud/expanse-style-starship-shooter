@@ -135,31 +135,40 @@ void fragment() {
 	// separately so the whole cross section responds to a pressure dip.
 	float pulse = texture(flow, vec2(a * 0.34 - flow_time * 0.36, seed * 0.71)).r;
 	float mixing = smoothstep(0.018, 0.32, a);
-	float shroud = offset + (gas - 0.5) * (0.12 + 0.83 * a);
+	// Confined flow stays on the thrust axis. The cooler skin rolls
+	// away from it in asymmetric eddies, with a different phase per bell.
+	float curl = texture(flow, vec2(0.97 * a - 0.49 * flow_time, seed * 1.81)).r - 0.5;
+	float wake = smoothstep(0.059, 0.64, a);
+	float shroud = offset + (gas - 0.5) * (0.12 + 0.95 * a) + curl * wake * 1.21;
 	float density = exp(-shroud * shroud * (5.5 - 2.8 * mixing) / spread);
 	float feather = 1.0 - smoothstep(0.58, 0.96, abs(offset));
 	float strands = smoothstep(0.26, 0.90, 0.73 * wisps + 0.27 * fine);
 	float flux = smoothstep(0.17, 0.83, pulse + 0.24 * pressure);
 	// The outer, slower strands cool first. Break the shared end plane
 	// into tongues of different lengths using the advected density field.
-	float reach = clamp(0.74 + 0.14 * pressure + 0.18 * flux + 0.13 * strands
+	float reach = clamp(0.67 + 0.23 * pressure + 0.24 * flux + 0.26 * strands
 		- 0.35 * abs(shroud), 0.43, 1.0);
 	fade *= 1.0 - smoothstep(0.17, reach, a);
 	float ion = 1.0 - smoothstep(0.017, 0.23, a);
-	float lace = gas * gas * (0.42 + 2.45 * strands) * (0.63 + 0.87 * flux);
-	vec3 sheath = mix(edge_color, core_color, 0.11 * ion + 0.07 * strands) * density * feather
-		* (0.078 + 0.53 * lace) * (0.42 + 0.58 * throttle);
+	float lace = gas * gas * (0.35 + 2.74 * strands) * (0.52 + 1.17 * flux);
+	// Dense streaks linger as the fine spray fades. Expose the dark
+	// gaps between them preferentially on the cool side of the jet.
+	float stream = smoothstep(0.36, 0.71, wisps + 0.26 * (coarse - 0.5));
+	lace *= mix(1.0, 0.60 + 0.63 * stream, mixing);
+	vec3 cool = mix(edge_color, vec3(0.064, 0.30, 0.73), 0.28 + 0.29 * flux);
+	vec3 sheath = mix(cool, core_color, 0.17 * ion + 0.08 * strands) * density * feather
+		* (0.070 + 0.55 * lace) * (0.42 + 0.58 * throttle);
 	// A narrow hot boundary follows the edge of the confined flow.
 	// Its two lines merge as soon as the jet starts to spread.
 	float skin = abs(shroud) - (0.27 - 0.11 * mixing + 0.07 * (pulse - 0.5));
 	sheath += mix(edge_color, core_color, 0.3) * exp(-skin * skin * 380.0)
 		* (0.5 + 0.5 * strands) * ion * throttle;
 	float centre = offset + (coarse - 0.5) * (0.049 + a * 0.23);
-	float hot = exp(-centre * centre * (23.0 + 66.0 * a - 10.0 * flux));
-	float cooling = smoothstep(0.014, 0.255 + 0.09 * pressure, a);
+	float hot = exp(-centre * centre * (29.0 + 66.0 * a - 12.0 * flux));
+	float cooling = smoothstep(0.013, 0.22 + 0.13 * pressure + 0.08 * flux, a);
 	vec3 filament = mix(core_color, edge_color, cooling) * hot * exp(-a * (10.8 - 1.7 * throttle - 4.3 * pressure))
 		* (1.32 + throttle * 1.06) * (0.56 + 0.91 * fine) * mix(1.0, 0.19 + flux, mixing) * tip_kill;
-	throat_glow *= (0.34 + 0.49 * fine) * density;
+	throat_glow *= (0.29 + 0.44 * fine) * density;
 #else
 	float angle_rad = atan(radial.y, radial.x + 1e-6);
 	float core_len = exp(-a * 4.7) * (1.0 - smoothstep(0.43, 1.0, a));

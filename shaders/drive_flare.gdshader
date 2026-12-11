@@ -10,6 +10,8 @@ uniform sampler2D glow : source_color, filter_linear, repeat_disable;
 instance uniform vec3 tint = vec3(1.0);
 
 varying float transmission;
+varying float streak;
+varying float aperture;
 
 void vertex() {
 	vec2 sz = vec2(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz));
@@ -18,12 +20,24 @@ void vertex() {
 	// the aft axis before turning the quad towards the camera.
 	vec3 aft = normalize((VIEW_MATRIX * MODEL_MATRIX)[2].xyz);
 	float cosine = dot(aft, normalize(-center));
-	transmission = sz.x > 2.0 * sz.y ? 0.47 * smoothstep(0.64, 0.98, cosine) : 0.76 * smoothstep(-0.05, 0.73, cosine);
+	streak = step(2.0 * sz.y, sz.x);
+	aperture = smoothstep(0.80, 0.998, cosine);
+	transmission = mix(0.74 * smoothstep(-0.05, 0.73, cosine),
+		0.31 * smoothstep(0.67, 0.98, cosine), streak);
 	VERTEX = center + vec3(VERTEX.x * sz.x, VERTEX.y * sz.y, 0.0);
 }
 
 void fragment() {
 	vec4 g = texture(glow, UV);
-	ALBEDO = tint * g.rgb;
-	ALPHA = g.a * (0.32 + 0.68 * g.a) * transmission;
+	// A compact, hot aperture sits within a cooler scattering halo.
+	// Preserve the liner silhouette as the camera passes behind a bell.
+	vec2 p = 2.0 * UV - 1.0;
+	float r2 = dot(p, p);
+	float core = exp(-r2 * 104.0);
+	float halo = g.a * (0.24 + 0.34 * g.a);
+	vec3 bell = vec3(0.62, 0.82, 1.0) * halo + vec3(1.14, 0.97, 0.79) * core * (0.44 + 0.79 * aperture);
+	// Keep the optical streak thin at the ends, with a faint blue skirt.
+	float line = (0.18 * g.a + 0.82 * exp(-p.y * p.y * 32.0)) * exp(-p.x * p.x * 8.9);
+	ALBEDO = tint * mix(bell, vec3(line), streak);
+	ALPHA = transmission;
 }
