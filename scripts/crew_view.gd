@@ -302,7 +302,7 @@ func _process(dt: float) -> void:
 	var step := floori(person._phase / PI)
 	if _listener == _focus and step != _last_step and not climbing and not outside \
 			and _focus.task in ["transit", "brace"] and not _focus.buckled and _subject.g_load > 0.35:
-		_battle.sfx.play("boot", -1.2 if step % 2 else 0.0, 0.91 if step % 2 else 1.03)
+		_battle.sfx.play("boot_r" if step % 2 else "boot", -1.2 if step % 2 else 0.0, 0.96 if step % 2 else 1.03)
 	_last_step = step
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)

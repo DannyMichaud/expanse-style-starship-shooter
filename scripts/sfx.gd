@@ -18,7 +18,7 @@ const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
-	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5,
+	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
 	"ui_lock": -12.0, "ui_warn": -10.5, "pdc_single": -10.0,
@@ -27,7 +27,7 @@ const KIND_DB := {
 }
 ## Max plays per kind per second, to keep dense fights from turning to mud.
 const RATE_LIMIT := {
-	"joint_tear": 4, "frame_shock": 3, "boot": 5,
+	"joint_tear": 4, "frame_shock": 3, "boot": 5, "boot_r": 5,
 	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
 	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "ui_toggle": 16,
 	"ui_lock": 12, "ui_warn": 8, "pdc_single": 30,
@@ -48,7 +48,7 @@ const LOOP_FADE := {
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := [
-	"frame_shock", "regulator_loop", "boot", "cabin_loop", "joint_tear",
+	"frame_shock", "regulator_loop", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
@@ -380,7 +380,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 	match kind:
 		"joint_tear": st = _to_stream(_gen_tear())
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
-		"boot": st = _to_stream(_gen_boot())
+		"boot", "boot_r": st = _to_stream(_gen_boot(kind == "boot_r"))
 		"frame_shock": st = _to_stream(_gen_shock())
 		"regulator_loop": st = _to_stream(_gen_regulator(), true)
 		"pdc_single": st = _to_stream(_gen_pdc_single())
@@ -649,34 +649,38 @@ static func _gen_explosion_large() -> PackedFloat32Array:
 	return b
 
 
+## An impact excites several modes of the frame, followed by loose
+## fittings settling against it. Distinct delays prevent a single bell tone.
 static func _gen_hull_hit() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 49021
 	var b := _buf(1.8)
-	var nlp := 0.0
-	var hlp := 0.0
-	var a_n := _lp_coef(250.0)
-	var a_h := _lp_coef(2000.0)
-	var ph := 0.0
-	var inv_r := 1.0 / RATE
-	const W0 := TAU * 173.0
-	const W1 := TAU * 412.0
-	const W2 := TAU * 797.0
-	const W3 := TAU * 1231.0
-	const W4 := TAU * 1789.0
+	var low := 0.0
+	var body := 0.0
+	var high := 0.0
+	var phase := 0.0
 	for i in b.size():
-		var t := float(i) * inv_r
-		var w := randf_range(-1.0, 1.0)
-		nlp += a_n * (w - nlp)
-		hlp += a_h * (w - hlp)
-		ph += TAU * (48.0 + 40.0 * exp(-t * 20.0)) * inv_r
-		var v := sin(ph) * exp(-t * 5.5) * 0.9
-		v += nlp * exp(-t * 9.0) * 2.2
-		v += (w - hlp) * exp(-t * 120.0) * 0.5
-		v += sin(W0 * t) * exp(-t * 3.5) * 0.30
-		v += sin(W1 * t) * exp(-t * 5.0) * 0.22
-		v += sin(W2 * t) * exp(-t * 7.0) * 0.16
-		v += sin(W3 * t) * exp(-t * 9.0) * 0.10
-		v += sin(W4 * t) * exp(-t * 12.0) * 0.07
-		b[i] = v
+		var t := float(i) / RATE
+		var w := rng.randf_range(-1.0, 1.0)
+		low += 0.034 * (w - low)
+		body += 0.147 * (w - body)
+		high += 0.61 * (w - high)
+		phase += TAU * (43.1 + 72.0 * exp(-t * 26.0)) / RATE
+		var thump := sin(phase) * 0.72 + 2.1 * low + 0.36 * (body - low)
+		b[i] = thump * exp(-t * 6.6) + 0.99 * (high - body) * exp(-t * 83.0)
+	# The local panel rings first. The next two frames respond later and
+	# lower. Short hard ticks ride the slower secondary impacts.
+	for event in 18:
+		var delay := 0.001 + event * 0.0054 if event < 3 else rng.randf_range(0.016, 0.45)
+		var f := 247.0 / (1.0 + 0.79 * event) if event < 3 else rng.randf_range(379.0, 2300.0)
+		var level := 0.17 if event < 3 else rng.randf_range(0.026, 0.16) * exp(-delay * 6.8)
+		var decay := 7.2 + 1.4 * event if event < 3 else rng.randf_range(34.0, 108.0)
+		var start := roundi(RATE * delay)
+		for i in int(6.5 * RATE / decay):
+			var t := float(i) / RATE
+			var angle := TAU * f * (t + 0.00027 * (1.0 - exp(-t * 65.0)))
+			var ring := sin(angle) + 0.63 * sin(angle * 1.581) + 0.29 * sin(angle * 2.83)
+			b[start+i] += level * (ring * exp(-decay*t) + rng.randf_range(-0.9,0.9) * exp(-205.0*t))
 	return b
 
 
@@ -1070,7 +1074,8 @@ static func _gen_regulator() -> PackedFloat32Array:
 		var exhale := smoothstep(1.35, 1.64, u) * (1.0 - smoothstep(1.77, 2.98, u))
 		# Two broad moving resonances. The higher one opens and closes
 		# with the jaw. The lower one is the volume inside the facepiece.
-		var a1 := 1.86 * cos(TAU / RATE * (670.0 + inhale * 391.0 - exhale * 214.0))
+		var flutter := 0.54 * sin(u * 16.1) + 0.33 * sin(u * 27.3) + 0.13 * sin(u * 8.5)
+		var a1 := 1.86 * cos(TAU / RATE * (670.0 + inhale * 391.0 - exhale * 214.0 + flutter * 38.0))
 		var next := (mid - lo) * 0.035 + a1 * throat - 0.8649 * throat_prev
 		throat_prev = throat
 		throat = next
@@ -1079,9 +1084,13 @@ static func _gen_regulator() -> PackedFloat32Array:
 		cavity = next
 		var sound := (0.31 * (hi - mid) + throat * 0.85 + cavity * 0.68) * inhale
 		sound += (0.086 * (mid - lo) + throat + cavity * 1.21) * exhale * (0.67 if second else 0.84)
+		# Throat vibration begins part way into the release of air.
+		var voice := (117.0 if second else 108.0) * u - 2.7 * u * u + 0.058 * flutter
+		sound += exhale * exhale * (sin(TAU * voice) + 0.42 * sin(TAU * 2.0 * voice)) * 0.013
+		sound *= 1.0 + 0.18 * flutter
 		if u > 0.036 and u < 0.145:
 			var tick := u - 0.036
-			sound += (sin(tick * 4361.0) + 0.46 * band) * 0.23 * exp(-tick * 93.0)
+			sound += (sin(tick * 4361.0) + 0.46 * band) * 0.14 * exp(-tick * 93.0)
 		b[i] = sound
 	return b
 
@@ -1120,9 +1129,9 @@ static func _gen_shock() -> PackedFloat32Array:
 
 
 ## Heel strike, sole contact and the short ring of a hollow floor cassette.
-static func _gen_boot() -> PackedFloat32Array:
+static func _gen_boot(right: bool) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 1170
+	rng.seed = 3497 if right else 1170
 	var b := _buf(0.46)
 	var deck := 0.0
 	var sole := 0.0
@@ -1132,10 +1141,16 @@ static func _gen_boot() -> PackedFloat32Array:
 		deck += 0.043 * (w - deck)
 		sole += 0.42 * (w - sole)
 		var strike := exp(-41.0 * t)
-		var settle := exp(-66.0 * absf(t - 0.068))
+		var settle := exp(-66.0 * absf(t - (0.079 if right else 0.057)))
 		var scuff := (sole - deck) * (strike + settle * 0.7)
 		var ring := 0.46 * sin(t * TAU * 97.0) + 0.17 * sin(t * TAU * 163.0)
-		b[i] = (deck * 2.2 + ring) * exp(-12.4 * t) + scuff * 0.73
+		# A restrained strap slides and its buckle taps back against the
+		# pack. The two feet tension different sides of the harness.
+		var drag := t - (0.19 if right else 0.145)
+		var strap := (w - sole) * exp(-225.0 * drag * drag) * 0.096
+		var click := absf(drag - 0.034)
+		var catch := (sin(TAU * 738.0 * click) * 0.089 + sole * 0.29) * exp(-86.0 * click)
+		b[i] = (deck * 2.2 + ring) * exp(-12.4 * t) + scuff * 0.73 + strap + catch
 	return b
 
 

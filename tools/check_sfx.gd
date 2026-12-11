@@ -24,7 +24,7 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "regulator_loop", "boot", "drive_loop", "joint_tear", "cabin_loop"]:
+		for kind in ["frame_shock", "regulator_loop", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			var bytes := stream.data
 			var peak := 0
@@ -34,6 +34,7 @@ func _process(_dt: float) -> bool:
 			if kind.ends_with("_loop"):
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+		_check(mix.stream("boot").data != mix.stream("boot_r").data, "Repeated identical footfalls")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
