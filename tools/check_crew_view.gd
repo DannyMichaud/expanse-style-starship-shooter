@@ -35,6 +35,8 @@ func _process(_dt: float) -> bool:
 		# exercises the camera handoff independently of hull damage rolls.
 		var ship = current_scene.player
 		var member = view._focus
+		if ship.class_id == "corvette" and not _check_decks(view._deck, ship):
+			return _fail("command instruments, plant or lift did not follow the crew member")
 		var start: Vector3 = ship.global_transform * member.pos
 		var out: Vector3 = ship.global_basis.x
 		ship.crew_sys.leave_ship(member, {
@@ -75,3 +77,28 @@ func _process(_dt: float) -> bool:
 		if rig.get_layer_mask_value(layer) or rig._helmet.get_layer_mask_value(layer):
 			return _fail("spill layer retained on the suit or helmet")
 	return false
+
+
+## Exercise all three bay types in the same view without moving a real
+## crew member or starting a leak before the handoff.
+func _check_decks(deck, ship) -> bool:
+	var observer := CrewMember.new("Tester", "Pilot", Vector3.ZERO)
+	var bays: Array = []
+	for id in ["quarters", "drive", "cic"]:
+		observer.section_idx = ship.structure.layout.module_section[id]
+		deck.station(observer.pos, false, 1.0, false)
+		deck.atmosphere(ship.crew_sys, observer, null, 0.0, Transform3D.IDENTITY)
+		if deck._equipment.mesh == null or deck._equipment.mesh in bays or not deck._ports.visible:
+			return false
+		bays.append(deck._equipment.mesh)
+	var local: Basis = ship.sim_basis.transposed()
+	var v: Vector3 = local * ship.velocity
+	var up := local * Vector3.UP
+	var motion: Vector4 = deck._finish.get_shader_parameter(&"motion")
+	var attitude: Vector4 = deck._finish.get_shader_parameter(&"attitude")
+	if not motion.is_equal_approx(Vector4(v.x, v.y, v.z, ship.ang_vel.length())):
+		return false
+	if not attitude.is_equal_approx(Vector4(up.x, up.y, up.z, ship.g_load)):
+		return false
+	deck.station(observer.pos, false, 1.0, true)
+	return not deck._ports.visible and not deck._equipment.visible

@@ -4,6 +4,8 @@ uniform sampler2D coating : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D scuff : filter_linear_mipmap, repeat_enable;
 uniform vec4 trim : source_color = vec4(0.87, 0.32, 0.12, 1.0);
 uniform float pressure = 1.0;
+uniform vec4 attitude = vec4(0.0, 1.0, 0.0, 0.0);
+uniform vec4 motion = vec4(0.0);
 uniform vec2 reserves = vec2(1.0);
 uniform float detail_scale = 1.0;
 uniform bool reading = false;
@@ -40,6 +42,45 @@ vec3 instrument(vec2 uv, float id) {
 	vec3 blue = vec3(0.21, 0.69, 1.0);
 	vec3 amber = vec3(1.0, 0.38, 0.048);
 	return blue * (0.042 + grid * 0.055 + reticle + bars * 0.9) + amber * (rule + scan * 1.9);
+}
+
+// Local horizon with a fixed boresight, ten-degree pitch marks and
+// a load strip. At the poles the sky or ground fills the whole display.
+vec3 horizon(vec2 uv) {
+	vec2 q = (uv - 0.5) * vec2(1.67, -1.0);
+	vec2 up = attitude.xy / max(0.0001, length(attitude.xy));
+	float altitude = dot(q, up) - asin(clamp(attitude.z, -1.0, 1.0)) * 0.57;
+	float across = abs(dot(q, vec2(up.y, -up.x)));
+	vec3 field = mix(vec3(0.084, 0.033, 0.021), vec3(0.009, 0.071, 0.13), step(0.0, altitude));
+	float ticks = line(fract(altitude * 10.0 + 0.5) - 0.5, 0.016) * (1.0 - step(0.17, across));
+	float marker = line(q.y, 0.007) * step(0.06, abs(q.x)) * (1.0 - step(0.26, abs(q.x)));
+	marker += line(length(q) - 0.025, 0.005);
+	float rail = line(abs(q.x) - 0.663, 0.002) + line(abs(q.x) - 0.71, 0.002);
+	float load = line(q.x - 0.686, 0.017) * step(q.y, -0.401 + 0.8 * clamp(attitude.w / 12.0, 0.0, 1.0));
+	float scale = line(fract(q.y * 15.0) - 0.5, 0.02) * line(q.x + 0.683, 0.018);
+	vec3 white = vec3(0.53, 0.83, 1.0) * (line(altitude, 0.003) + ticks + rail + scale);
+	return field + white + vec3(1.5, 0.53, 0.093) * (marker + load);
+}
+
+// The three signed velocity components share a scale. The bottom pair
+// of strips shows angular speed and acceleration regardless of speed.
+vec3 motion_bars(vec2 uv) {
+	vec2 q = (uv - 0.5) * vec2(1.67, 1.0);
+	float grid = line(fract(q.x * 12.0 + 0.5) - 0.5, 0.012) + line(fract(q.y * 8.0) - 0.5, 0.012);
+	vec3 bars = motion.xyz / max(150.0, length(motion.xyz));
+	float tracks = 0.0;
+	float signal = 0.0;
+	for (int i = 0; i < 3; i++) {
+		float y = q.y + 0.293 - float(i) * 0.163;
+		float value = 0.62 * bars[i];
+		tracks += line(y, 0.049) * (1.0 - step(0.64, abs(q.x)));
+		signal += line(y, 0.03) * step(min(0.0,value),q.x) * step(q.x,max(0.0,value));
+		signal += line(y, 0.054) * line(q.x - value, 0.007);
+	}
+	float turn = line(q.y - 0.218, 0.017) * step(q.x, -0.62 + 1.24 * clamp(motion.w, 0.0, 1.0));
+	float thrust = line(q.y - 0.302, 0.017) * step(q.x, -0.62 + 1.24 * clamp(attitude.w / 12.0, 0.0, 1.0));
+	return vec3(0.19,0.68,1.0) * (0.033 + 0.13 * grid + 0.18 * tracks + signal)
+		+ vec3(1.0,0.41,0.07) * (turn + thrust) * step(-0.62, q.x);
 }
 
 // The upper bar is oxygen, the lower bar is suit integrity. Their
@@ -91,7 +132,8 @@ void fragment() {
 		vec3 lamp = mix(vec3(1.0, 0.065, 0.012), COLOR.rgb, smoothstep(0.03, 0.54, pressure));
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
 	} else if (id < 0.45) {
-		EMISSION = instrument(UV, floor(part.x * 1.7)) * (1.0 - smoothstep(0.45, 0.48, border));
+		vec3 screen = id > 0.429 ? motion_bars(UV) : (id > 0.41 ? horizon(UV) : instrument(UV, floor(part.x * 1.7)));
+		EMISSION = screen * (1.0 - smoothstep(0.45, 0.48, border));
 		ROUGHNESS = 0.19;
 	} else if (id < 0.55) {
 		vec2 cell = fract(uv * vec2(26.0, 46.0)) - 0.5;

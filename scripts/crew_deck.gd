@@ -11,17 +11,23 @@ const EDGE := Color("88939e")
 const SKIN := Color("a3a9a8")
 const COOL := Color("ceeaff")
 const WARM := Color("ffa250")
+# Subtypes in the display range of equipment.gdshader.
+const ATTITUDE := 0.418
+const MOTION := 0.438
 const WALL_BAYS := 6
 const BAY_WIDTH := 1.6
 static var _room: ArrayMesh
+static var _glazing: ArrayMesh
 static var _life_support: ArrayMesh
 static var _engineering: ArrayMesh
+static var _operations: ArrayMesh
 static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
 var _origin_x := INF
 var _finish: ShaderMaterial
 var _mount := MeshInstance3D.new()
 var _equipment := MeshInstance3D.new()
+var _ports := MeshInstance3D.new()
 var _breach: Breach
 var _section := -1
 var _pressure := 1.0
@@ -33,11 +39,19 @@ func _init(trim: Color) -> void:
 	if _room == null:
 		var room := Parts.new()
 		var air := Parts.new()
+		var glass := Parts.new()
 		for i in range(-WALL_BAYS, WALL_BAYS + 1):
-			_bay(room, air, i)
+			_bay(room, air, glass, i)
 		for side: float in [-1.0,1.0]:
 			_end_wall(room, side)
 		_room = room.build()
+		_glazing = glass.build()
+		var laminate := StandardMaterial3D.new()
+		laminate.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		laminate.albedo_color = Color(0.13, 0.25, 0.31, 0.24)
+		laminate.roughness = 0.10
+		laminate.metallic_specular = 0.78
+		_glazing.surface_set_material(0, laminate)
 		_life_support = air.build()
 		var lift := Parts.new()
 		for i in range(-4, 5):
@@ -52,6 +66,9 @@ func _init(trim: Color) -> void:
 	_equipment.material_override = _finish
 	_equipment.mesh = _life_support
 	add_child(_equipment)
+	_ports.mesh = _glazing
+	_ports.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_ports)
 	_mount.mesh = _stand
 	_mount.material_override = _finish
 	add_child(_mount)
@@ -75,6 +92,7 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	# Rebase on a whole repeat so the crew can pass down a long corridor.
 	mesh = _shaft if climbing else _room
 	_equipment.visible = not climbing
+	_ports.visible = not climbing
 	# Allow for short crossings of a cell boundary without shifting the
 	# rear wall halfway through a stride.
 	if absf(_origin_x - p.x) > 2.46 or seated or climbing:
@@ -100,11 +118,26 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 		# disabled drive still occupies its bay after the power fails.
 		var sections: Dictionary = cs.ship.structure.layout.module_section
 		var plant := false
+		var ops := false
 		for module: Dictionary in cs.ship.def.modules:
+			if module.type == "cic" and sections[module.id] == si:
+				ops = true
 			if module.type in ["drive", "reactor"] and sections[module.id] == si:
 				plant = true
-				break
-		_equipment.mesh = _plant() if plant else _life_support
+		if plant:
+			_equipment.mesh = _plant()
+		elif ops:
+			_equipment.mesh = _ops()
+		else:
+			_equipment.mesh = _life_support
+	if _equipment.mesh == _operations and _equipment.visible:
+		# Use the same local axes as the pilot. Orbital up points away
+		# from the centre of the planet, even in a zero-g coast.
+		var local := cs.ship.sim_basis.transposed()
+		var up := local * Vector3.UP
+		var speed := local * cs.ship.velocity
+		_finish.set_shader_parameter(&"attitude",Vector4(up.x,up.y,up.z,cs.ship.g_load))
+		_finish.set_shader_parameter(&"motion",Vector4(speed.x,speed.y,speed.z,cs.ship.ang_vel.length()))
 	var loss := 0.0 if changed else maxf(0.0, _pressure - p)
 	if launch != null or leaks > 0:
 		# A second hull hit or a separation can overwrite the compartment's
@@ -358,15 +391,57 @@ static func _regulator(m: Parts, at: Vector3) -> void:
 
 ## Sealed transfer hatch. The blade sits behind the coaming and the
 ## handrails, with clearance for the central release wheel.
-static func _hatch(m: Parts, at: Vector3) -> void:
-	m.box(at + Vector3(0,1.237,0.218), Vector3(1.48,2.42,0.23), EDGE, Parts.STEEL, 0.244)
-	m.box(at + Vector3(0,1.237,0.335), Vector3(1.352,2.34,0.079), INK, Parts.RUBBER, 0.204)
-	m.box(at + Vector3(0,1.237,0.375), Vector3(1.246,2.225,0.042), FACE, Parts.PAINT, 0.179)
-	# Recessed sight port, double gasket and small viewing slit.
+# Carry the opening through the door and both skins of the bulkhead. The
+# octagons run clockwise from the top left, from outside to inside.
+static func _rim(at: Vector3, w: float, h: float, r: float) -> PackedVector3Array:
+	var loop := PackedVector3Array([Vector3(-w+r,h,0),Vector3(w-r,h,0),Vector3(w,h-r,0),Vector3(w,-h+r,0),
+		Vector3(w-r,-h,0),Vector3(-w+r,-h,0),Vector3(-w,-h+r,0),Vector3(-w,h-r,0)])
+	for i in loop.size():
+		loop[i] += at
+	return loop
+
+
+static func _hatch(m: Parts, glass: Parts, at: Vector3) -> void:
 	var port := at + Vector3(0,1.748,0.401)
-	m.box(port, Vector3(0.767,0.451,0.048), INK, Parts.RUBBER, 0.107)
-	m.box(port + Vector3.BACK*0.025, Vector3(0.691,0.375,0.029), EDGE, Parts.STEEL, 0.093)
-	m.box(port + Vector3.BACK*0.04, Vector3(0.615,0.295,0.013), Color("0c1b28"), Parts.GLASS, 0.083)
+	var rim := _rim(at+Vector3(0,1.5,-0.09),0.8,1.5,0.002)
+	# Centre Y, depth, half-width, half-height, clipped corner, finish.
+	for step: Array in [
+			[1.50,0.005,0.8,1.5,0.002,INK,Parts.RUBBER],
+			[1.237,0.18,0.74,1.21,0.244,FACE,Parts.PAINT],
+			[1.237,0.29,0.726,1.203,0.229,INK,Parts.RUBBER],
+			[1.237,0.333,0.705,1.191,0.216,EDGE,Parts.STEEL],
+			[1.237,0.344,0.678,1.17,0.204,INK,Parts.RUBBER],
+			[1.237,0.375,0.654,1.138,0.189,INK,Parts.RUBBER],
+			[1.237,0.396,0.609,1.101,0.173,FACE,Parts.PAINT],
+			[1.748,0.396,0.387,0.229,0.107,FACE,Parts.PAINT],
+			[1.748,0.430,0.361,0.205,0.101,INK,Parts.RUBBER],
+			[1.748,0.441,0.336,0.177,0.092,EDGE,Parts.STEEL],
+			[1.748,0.416,0.306,0.146,0.075,INK,Parts.RUBBER],
+			[1.748,0.32,0.301,0.140,0.074,FACE,Parts.STEEL],
+			[1.748,0.301,0.312,0.152,0.081,INK,Parts.RUBBER]]:
+		var inner := _rim(at+Vector3(0,step[0],step[1]),step[2],step[3],step[4])
+		for i in 8:
+			var toward := Vector3.BACK if step[1] >= 0.396 or step[0] < 1.748 else port - inner[i]
+			m.quad(rim[i-1],rim[i],inner[i],inner[i-1],Color(step[5],step[6]),toward)
+		rim = inner
+	glass.box(port-Vector3.BACK*0.012,Vector3(0.65,0.329,0.008),COOL,Parts.GLASS,0.077)
+	# A recessed service passage provides real parallax in the window.
+	var rear := at + Vector3(0,1.748,-1.31)
+	m.box(rear,Vector3(3.2,1.94,0.16),INK,Parts.PAINT)
+	for side: float in [-1.0,1.0]:
+		m.box(rear+Vector3(side*0.83,0,0.86),Vector3(0.15,1.9,1.62),FACE,Parts.PAINT)
+		m.box(rear+Vector3(side*0.72,0.12,0.86),Vector3(0.046,0.049,1.2),COOL,Parts.LIGHT)
+		for i in 3:
+			var jamb := rear + Vector3(side*0.638,0,0.18+0.46*i)
+			m.box(jamb,Vector3(0.137,1.7,0.095),EDGE,Parts.STEEL,0.023)
+			m.box(jamb+Vector3(0,-0.08,0.052),Vector3(0.137,0.139,0.022),WARM,Parts.TRIM)
+	m.box(rear+Vector3(0,0,0.126),Vector3(1.08,1.30,0.094),FACE,Parts.PAINT,0.082)
+	m.box(rear+Vector3(0,0,0.187),Vector3(0.96,1.19,0.047),INK,Parts.RUBBER,0.069)
+	m.box(rear+Vector3(0,0.04,0.226),Vector3(0.51,0.32,0.041),COOL,Parts.DISPLAY,0.033)
+	m.box(rear+Vector3(0,0.27,0.231),Vector3(0.83,0.047,0.036),COOL,Parts.LIGHT,0.014)
+	for i in 3:
+		var base := rear+Vector3(-0.32+i*0.106,-0.31,0.23)
+		m.pipe(base,base+Vector3.UP*0.16,0.029,WARM,Parts.TRIM)
 	m.box(port + Vector3(0,0.172,0.061), Vector3(0.388,0.009,0.016), COOL, Parts.LIGHT, 0)
 	for side: float in [-1.0,1.0]:
 		var rail := at + Vector3(0.544*side,1.345,0.48)
@@ -494,8 +569,47 @@ static func _tray(m: Parts, x: float) -> void:
 			m.box(foot+Vector3(0,0.012,z),Vector3(0.055,0.111,0.029),FACE,Parts.PAINT,0)
 
 
-## Keep the shell, pressure hatches and deck continuous. Only the equipment
-## between the stanchions changes when entering a machinery compartment.
+# Operations has pivoting displays and a rack of removable data
+# cartridges. Cache just one mesh for all ships with a command section.
+static func _ops() -> ArrayMesh:
+	if _operations != null:
+		return _operations
+	var m := Parts.new()
+	for i in range(-WALL_BAYS, WALL_BAYS + 1):
+		var slot := posmod(i, WALL_BAYS)
+		if slot != 1 and slot != 4:
+			continue
+		var rack := Vector3(i * BAY_WIDTH, 1.40, -3.18)
+		m.box(rack, Vector3(1.09,2.09,0.25), INK, Parts.RUBBER, 0.076)
+		m.box(rack+Vector3.BACK*0.127, Vector3(1.02,1.96,0.075), FACE, Parts.PAINT, 0.046)
+		var title := rack+Vector3(0,0.878,0.18)
+		m.box(title,Vector3(0.86,0.128,0.044),INK,Parts.PAINT,0.011)
+		_legend(m,title+Vector3.BACK*0.024,"NAV" if slot == 1 else "DATA",0.065,SKIN)
+		m.box(rack+Vector3(0,-0.789,0.171),Vector3(0.87,0.22,0.028),INK,Parts.GRILLE)
+		if slot == 1:
+			for j in 2:
+				var screen := rack+Vector3(0,0.43-j*0.69,0.245)
+				var pivot := Basis(Vector3.RIGHT, -0.055 if j == 0 else -0.25)
+				m.pipe(screen-Vector3.RIGHT*0.52,screen+Vector3.RIGHT*0.52,0.047,EDGE)
+				m.box(screen,Vector3(0.947,0.597,0.145),INK,Parts.RUBBER,0.042,pivot)
+				m.box(screen+pivot.z*0.072,Vector3(0.908,0.553,0.036),EDGE,Parts.STEEL,0.024,pivot)
+				m.box(screen+pivot.z*0.088,Vector3(0.885,0.535,0.01),SEAL,ATTITUDE if j == 0 else MOTION,0.019,pivot)
+		else:
+			for j in 6:
+				var tray := rack+Vector3(0,0.628-j*0.221,0.183)
+				m.box(tray,Vector3(0.931,0.2,0.051),SEAL,Parts.RUBBER,0.013)
+				m.box(tray+Vector3.BACK*0.042,Vector3(0.886,0.16,0.075),FACE,Parts.STEEL,0.009)
+				var pull := tray+Vector3(-0.215,0,0.117)
+				m.pipe(pull-Vector3.RIGHT*0.134,pull+Vector3.RIGHT*0.134,0.015,EDGE)
+				for side: float in [-1.0,1.0]:
+					var end := pull+Vector3.RIGHT*0.134*side
+					m.pipe(end-Vector3.BACK*0.05,end,0.016,EDGE)
+				m.box(tray+Vector3(0.145,0,0.081),Vector3(0.24,0.097,0.014),INK,Parts.GRILLE)
+				m.box(tray+Vector3(0.367,0,0.082),Vector3(0.05,0.024,0.021),COOL if j % 3 else WARM,Parts.LIGHT)
+	_operations = m.build()
+	return _operations
+
+
 static func _plant() -> ArrayMesh:
 	if _engineering != null:
 		return _engineering
@@ -568,13 +682,13 @@ static func _exchanger(m: Parts, at: Vector3) -> void:
 			m.box(path[j]-Vector3.BACK*0.069,Vector3(0.11,0.069,0.24),FACE,Parts.STEEL,0.014)
 
 
-static func _bay(m: Parts, air: Parts, index: int) -> void:
+static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 	var x := index * BAY_WIDTH
 	var back := -3.43
 	var mode := posmod(index, WALL_BAYS)
-	m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
-	m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
 	if mode != 2:
+		m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
+		m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
 		for side: float in [-1.0,1.0]:
 			m.box(Vector3(x+side*0.614,1.43,back+0.205), Vector3(0.096,2.05,0.172), EDGE, Parts.PAINT, 0.034)
 			m.box(Vector3(x+side*0.614,1.47,back+0.291), Vector3(0.064,1.19,0.008), INK, Parts.GRILLE, 0)
@@ -585,7 +699,7 @@ static func _bay(m: Parts, air: Parts, index: int) -> void:
 		_scrubbers(air,Vector3(x,0,back))
 		_regulator(air,Vector3(x,0,back))
 	elif mode == 2:
-		_hatch(m,Vector3(x,0,back))
+		_hatch(m,glass,Vector3(x,0,back))
 	elif mode == 4:
 		_manifold(air,Vector3(x,0,back))
 	else:
