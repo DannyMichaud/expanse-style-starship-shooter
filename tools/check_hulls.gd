@@ -260,6 +260,12 @@ func _check_crew(battle: Node) -> bool:
 	# couch disappears as its occupant leaves the station.
 	var rig = load("res://scripts/crew_rig.gd").new("engineer", 2, "MCRN")
 	var seated: int = rig.multimesh.visible_instance_count
+	var distant = rig.multimesh.mesh
+	rig.set_closeup(true)
+	_check(rig.multimesh.mesh.radial_segments > distant.radial_segments, "Portrait did not refine suit geometry")
+	_check(rig.multimesh.mesh.material == distant.material, "Portrait lost suit finish")
+	rig.set_closeup(false)
+	_check(rig.multimesh.mesh == distant and seated <= rig.multimesh.instance_count, "Invalid suit LOD or capacity")
 	rig.aboard(Vector3.ZERO, Vector3.UP, "transit", false, 0.8, 1.0, 0.1, false)
 	var first: float = rig._phase
 	var initial := PackedVector3Array()

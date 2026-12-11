@@ -63,6 +63,34 @@ func _role(g: Dictionary, i: int, j: int, k: int) -> int:
 	return R_CORR if y == 0 and m < 0 else R_ROOM
 
 
+## Fine fittings on the exposed aisle only. The structure and deck layout
+## come from the same cells as a fracture, including open lift shafts.
+func _corridor(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: int, p: Vector3, z0: float, z1: float) -> void:
+	super(g, thin, glow, i, j, k, p, z0, z1)
+	if int(g.i0) + i != -1 or not g.hab:
+		return
+	var half := float(g.cs) * 0.5
+	var rail := Vector3(p.x + half * 0.81, p.y, z0 + 0.18)
+	_box(thin, rail, Vector3(0.11, half, 0.095), C_CABLE, 51)
+	_box(glow, rail + Vector3(0.092, 0, 0.085), Vector3(0.022, half * 0.71, 0.024), L_WORK)
+	# Twin supply lines and the metal yokes supporting the run.
+	for n in 2:
+		var pipe := rail + Vector3(-0.18 - n * 0.125, 0, 0.086)
+		_cyl(thin, pipe - Vector3.UP * half, pipe + Vector3.UP * half, 0.049, 8, C_PIPES[n], false)
+	for side: float in [-1.0, 1.0]:
+		var yoke := rail + Vector3(-0.129, side * half * 0.84, 0)
+		_box(thin, yoke, Vector3(0.264, 0.042, 0.155), C_STEEL)
+	# Deck-edge channels with recessed work lamps and grip tape.
+	var floor_z := z1 - float(g.ts)
+	var fascia := Vector3(p.x + half, p.y, floor_z + 0.084)
+	_box(thin, fascia, Vector3(0.052, half, 0.08), C_CABLE)
+	_box(thin, fascia + Vector3(0.035, 0, -0.046), Vector3(0.026, half * 0.94, 0.013), C_FRAME)
+	for side: float in [-1.0, 1.0]:
+		var marker := fascia + Vector3(0.054, side * half * 0.82, 0.018)
+		_box(glow, marker, Vector3(0.007, 0.072, 0.014), L_SCREEN, 2)
+		_box(thin, marker + Vector3(-0.089, 0, -0.11), Vector3(0.083, 0.129, 0.01), C_HAZARD)
+
+
 # Keep the machinery intact in section. Expose its front face instead of
 # cutting through the middle of a reactor, console or crash couch.
 func _emit_later(si: int, tris: Array, key: String, _edge := 0.0, _inner := true, _emax := 0.0) -> void:

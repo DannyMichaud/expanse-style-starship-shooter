@@ -21,6 +21,10 @@ var _focus: CrewMember
 var _span := 4.6
 var _angle := 0.28
 var _light: OmniLight3D
+var _rim: OmniLight3D
+var _cabin: Sky
+var _space: Sky
+var _lens: CameraAttributesPractical
 var _frame: Rect2
 
 
@@ -53,7 +57,7 @@ func _open() -> void:
 	_focus = people[0]
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
-	_viewport.msaa_3d = Viewport.MSAA_2X
+	_viewport.msaa_3d = Viewport.MSAA_2X if OS.has_feature("web") else Viewport.MSAA_4X
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_viewport.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(_viewport)
@@ -64,27 +68,48 @@ func _open() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("040911")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("b4c9eb")
-	env.ambient_light_energy = 0.46
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.ambient_light_color = Color("9fb4cc")
+	env.ambient_light_energy = 0.25
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_exposure = 1.14
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.glow_enabled = true
+	env.glow_intensity = 0.42
+	env.glow_hdr_threshold = 1.45
 	env.ssao_enabled = RenderingServer.get_current_rendering_method() == "forward_plus"
-	env.ssao_radius = 0.4
+	env.ssao_radius = 0.49
+	env.ssao_intensity = 3.3
+	env.ssao_light_affect = 0.64
+	_lens = CameraAttributesPractical.new()
+	_lens.dof_blur_amount = 0.0
+	_cam.attributes = _lens
 	var key := DirectionalLight3D.new()
-	key.basis = Basis.looking_at(Vector3(-1.0, 0.6, 0.5), Vector3.FORWARD)
-	key.light_energy = 1.5
+	key.basis = Basis.looking_at(Vector3(-0.56, 0.47, 0.89), Vector3.FORWARD)
+	key.light_energy = 1.48
+	key.light_color = Color("ffedd8")
 	key.shadow_enabled = true
 	key.directional_shadow_max_distance = 35
 	key.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	_viewport.add_child(key)
 	_light = OmniLight3D.new()
 	_light.omni_range = 5.0
-	_light.light_energy = 3.2
+	_light.light_energy = 1.6
 	_viewport.add_child(_light)
+	_rim = OmniLight3D.new()
+	_rim.omni_range = 3.6
+	_rim.light_energy = 3.2
+	_rim.light_color = Color("a6d5ff")
+	_viewport.add_child(_rim)
 	_mesh = MeshInstance3D.new()
 	_viewport.add_child(_mesh)
 	_exterior = MeshInstance3D.new()
 	_viewport.add_child(_exterior)
-	_cam.environment.sky = _battle.get_viewport().find_world_3d().environment.sky
+	_space = _battle.get_viewport().find_world_3d().environment.sky
+	_cabin = Sky.new()
+	_cabin.radiance_size = Sky.RADIANCE_SIZE_256
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://shaders/cabin_radiance.gdshader")
+	_cabin.sky_material = material
 	for c in people:
 		var rig := CrewRig.new(c.base_role, c.slot, _subject.faction)
 		_viewport.add_child(rig)
@@ -104,6 +129,9 @@ func _close() -> void:
 	_focus = null
 	_subject = null
 	_viewport.queue_free()
+	_cabin = null
+	_space = null
+	_lens = null
 
 
 func _input(ev: InputEvent) -> void:
@@ -124,7 +152,7 @@ func _input(ev: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if ev.is_action_pressed("cam_in") or ev.is_action_pressed("cam_out"):
-		_span = clampf(_span * (0.8 if ev.is_action_pressed("cam_in") else 1.25), 2.1, _subject.length * 1.35)
+		_span = clampf(_span * (0.8 if ev.is_action_pressed("cam_in") else 1.25), 0.74, _subject.length * 1.35)
 	elif ev is InputEventKey and ev.pressed and ev.keycode in [KEY_LEFT, KEY_RIGHT]:
 		var roster := _roster()
 		if not roster.is_empty():
@@ -171,6 +199,7 @@ func _process(dt: float) -> void:
 		rig.visible = roster.has(c)
 		if not rig.visible:
 			continue
+		rig.set_closeup(c == _focus and _span < 3.8)
 		var body: CrewDrift = _battle.effects.adrift.get(c)
 		if body != null:
 			rig.transform = _subject.global_transform.affine_inverse() * body.global_transform
@@ -178,27 +207,46 @@ func _process(dt: float) -> void:
 		else:
 			rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 				_subject.g_load, _battle.time, dt, true)
-	var focus: Vector3 = _suits[_focus].position
+	var person: CrewRig = _suits[_focus]
+	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
+	var focus := person.position + person.basis.y * (0.63 * portrait)
 	var outside: bool = _battle.effects.adrift.has(_focus)
 	_mesh.visible = not outside and _build == null
 	_exterior.visible = outside
+	var env := _cam.environment
+	var dist := 0.0
 	if outside:
 		_exterior.mesh = _subject.hull_mesh.mesh
-		_cam.environment.background_mode = Environment.BG_SKY
-		_cam.environment.sky_rotation = _subject.global_basis.inverse().get_euler()
+		env.background_mode = Environment.BG_SKY
+		env.sky = _space
+		env.sky_rotation = _subject.global_basis.inverse().get_euler()
 		var flight: CrewDrift = _battle.effects.adrift[_focus]
 		var normal := _subject.global_basis.inverse() * flight.outward()
 		var axis := Vector3.UP if absf(normal.y) < 0.9 else Vector3.BACK
 		var dir := normal.rotated(axis, clampf(1.12 + _angle, 0.3, 1.51))
+		dist = _span * 1.18
 		_cam.set_perspective(48.0, 0.04, _subject.length * 6.0 + 300.0)
-		_cam.look_at_from_position(focus + dir * _span * 1.18, focus, axis)
+		_cam.look_at_from_position(focus + dir * dist, focus, axis)
 	else:
-		_cam.environment.background_mode = Environment.BG_COLOR
-		var dir := Vector3(cos(_angle), 0.04, sin(_angle))
-		_cam.set_orthogonal(_span, 0.04, _subject.length * 2.0 + 40.0)
-		_cam.look_at_from_position(focus + dir * (10.0 + _span), focus, Vector3.FORWARD)
-	_light.position = focus + Vector3(1.4, 0.7, -0.5)
-	_light.light_color = Color("94d9ff") if not _focus.in_vacuum else Color("ff683a")
+		env.background_mode = Environment.BG_COLOR
+		env.sky = _cabin
+		env.sky_rotation = Vector3.ZERO
+		var dir := Vector3(cos(_angle), 0.06, sin(_angle)).normalized()
+		# A long lens at deck scale gives depth without bending the room
+		# layout. Pull back toward an elevation for a whole-ship view.
+		var fov := lerpf(34.0, 12.0, smoothstep(5.0, 22.0, _span))
+		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
+		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
+		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
+	_lens.dof_blur_far_enabled = env.ssao_enabled and _span < 4.5
+	if _lens.dof_blur_far_enabled:
+		_lens.dof_blur_far_distance = dist + 0.51
+		_lens.dof_blur_far_transition = 2.1
+		_lens.dof_blur_amount = 0.10 * (1.0 - smoothstep(1.4, 4.5, _span))
+	_light.position = focus + Vector3(1.25, 0.95, -0.37)
+	_light.light_color = Color("87caff") if outside or not _focus.in_vacuum else Color("ff6d46")
+	_rim.visible = not outside
+	_rim.position = focus + Vector3(-0.64, -0.93, -0.74)
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
