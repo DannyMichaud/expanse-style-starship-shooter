@@ -133,48 +133,91 @@ func update_flow(now: float, pressure: float, leaks: int, member: Vector3, deck:
 	_shreds.visible_instance_count = count
 
 
-## Two separated skins, peeled lips and the sheared ends of harnesses.
+## Each control marks a corner in the cut. The height of each pulled sheet
+## is continuous up to the next split. The folds straighten near the rails.
 static func _torn_wall() -> ArrayMesh:
 	var m := Parts.new()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2714
-	const SEGMENTS := 97
-	var tips := PackedVector3Array()
-	for i in SEGMENTS:
-		var theta := TAU * i / SEGMENTS
-		var r := 1.0 + 0.048 * sin(theta*8.0) + rng.randf_range(-0.065,0.065)
-		tips.append(Vector3(0.84*cos(theta)*r,1.17*sin(theta)*r,rng.randf_range(-0.11,0.095)))
-	for i in SEGMENTS:
-		var a := tips[i-1]
-		var b := tips[i]
-		var mid := (a+b)*0.5
-		var root_a := Vector3(a.x,a.y,0)
-		var root_b := Vector3(b.x,b.y,0)
-		var lip := Vector3.BACK * rng.randf_range(0.035,0.118)
-		var edge_a := a + lip
-		var edge_b := b + lip
-		var outer_a := root_a*1.28
-		var outer_b := root_b*1.28
-		m.quad(root_a*3.5,root_b*3.5,outer_b,outer_a,Color(Color("293039"),Parts.PAINT),Vector3.BACK)
-		m.quad(outer_a,outer_b,b,a,Color(Color("34302b"),Parts.PAINT),Vector3.BACK)
-		# Exposed sandwich. Folded webbing bridges a gap between the
-		# scorched inner liner and a thin bright cut in the outer skin.
-		var inner_a := root_a * 1.045 - Vector3.BACK * 0.19
-		var inner_b := root_b * 1.045 - Vector3.BACK * 0.19
-		m.quad(a,b,inner_b,inner_a,Color(Color("121114"),Parts.RUBBER),-mid)
-		m.quad(a,b,edge_b,edge_a,Color(Color("656365"),Parts.PAINT),-mid)
-		var fold := rng.randf_range(0.462,0.494)
-		var ridge := (edge_a + edge_b)*fold
-		var ridge_end := (inner_a + inner_b)*fold
-		for end: Vector3 in [a,b]:
-			m.quad(end,ridge,ridge_end,end-Vector3.BACK*0.19,Color(Color("594b3e"), Parts.PAINT),-mid)
-		var bright := -mid.normalized()*0.008
-		m.quad(edge_a,edge_b,edge_b+bright,edge_a+bright,Color(Color("afa99c"),Parts.STEEL),Vector3.BACK)
-		if i % 5 == 2:
-			var tip := edge_a - root_a * rng.randf_range(0.04,0.164) + Vector3.BACK*0.09
-			m.quad(edge_a,edge_b,tip+(b-a)*0.39,tip,Color(Color("82796a"),Parts.PAINT),Vector3.BACK)
-		if i in [8,37,50,87]:
-			_harness(m, mid)
+	var cut := PackedVector3Array([
+		Vector3(0.91,-0.36,0.027),Vector3(0.83,-0.23,0.08),Vector3(0.811,0.086,0.176),
+		Vector3(0.944,0.181,0.029),Vector3(0.874,0.205,0.042),Vector3(0.84,0.542,0.088),
+		Vector3(0.756,0.62,0.15),Vector3(0.693,0.83,0.117),Vector3(0.586,0.887,0.064),
+		Vector3(0.33,1.157,0.023),Vector3(0.26,1.134,0.115),Vector3(-0.125,1.106,0.165),
+		Vector3(-0.20,1.229,0.013),Vector3(-0.375,1.104,0.018),Vector3(-0.58,0.999,0.074),
+		Vector3(-0.713,0.733,0.173),Vector3(-0.871,0.67,0.009),Vector3(-0.815,0.424,0.024),
+		Vector3(-0.788,0.287,0.093),Vector3(-0.863,0.243,0.012),Vector3(-0.838,-0.05,0.052),
+		Vector3(-0.78,-0.109,0.127),Vector3(-0.784,-0.434,0.161),Vector3(-0.927,-0.543,0.01),
+		Vector3(-0.703,-0.7,0.029),Vector3(-0.538,-0.92,0.09),Vector3(-0.383,-1.046,0.116),
+		Vector3(-0.334,-1.172,0.04),Vector3(0.021,-1.157,0.025),Vector3(0.265,-1.077,0.128),
+		Vector3(0.533,-1.014,0.177),Vector3(0.602,-0.981,0.055),Vector3(0.742,-0.729,0.019)
+	])
+	# From intact paint to the scuffed fold, bright shear, rolled underside,
+	# charred core, gasket and the separate cabin liner.
+	var layers: Array[Color] = [
+		Color(Color("293039"),Parts.PAINT), Color(Color("393735"),Parts.PAINT),
+		Color(Color("2b2826"),Parts.PAINT), Color(Color("423e37"),Parts.RUBBER),
+		Color(Color("847a69"),Parts.PAINT), Color(Color("101010"),Parts.STEEL),
+		Color(Color("030305"),Parts.STEEL), Color(Color("241f18"),Parts.STEEL), Color(Color("625447"),Parts.RUBBER),
+		Color(Color("090608"),Parts.STEEL), Color(Color("272527"),Parts.STEEL),
+		Color(Color("867c69"),Parts.PAINT)
+	]
+	var prev := PackedVector3Array()
+	var first := PackedVector3Array()
+	for i in cut.size():
+		var a := cut[i-1]
+		var b := cut[i]
+		var count := ceili(a.distance_to(b)/0.082)
+		for j in count:
+			var t := (j + rng.randf_range(0.0,0.5)) / count if j > 0 else 0.0
+			var p := a.lerp(b,t)
+			var axis := Vector3(p.x,p.y,0)
+			var out := axis.normalized()
+			var root := axis/maxf(absf(axis.x)/1.105,absf(axis.y)/1.385)
+			var edge := p + out * rng.randf_range(-0.013,0.019)
+			if j > 0 and rng.randf() < 0.15:
+				edge += out * rng.randf_range(0.026,0.066)
+			edge.z += rng.randf_range(-0.007,0.007)
+			var fold := root.lerp(p,0.41)
+			fold.z *= 0.33
+			var turn := root.lerp(p,0.78)
+			turn.z *= 0.82
+			# Keep the far lining independent from local nicks in the outer plate.
+			var inner := axis + out * rng.randf_range(-0.043,0.001)
+			var core := axis + out * rng.randf_range(0.074,0.114)
+			var gasket := axis + out*rng.randf_range(-0.035,0.047) - Vector3.BACK*0.13
+			var strip := PackedVector3Array([
+				root*3.5, root, fold, turn, edge, edge - Vector3.BACK*0.007,
+				core + Vector3.BACK*p.z*0.44, core - Vector3.BACK*0.059,
+				gasket, gasket - Vector3.BACK*0.008,
+				axis - Vector3.BACK*0.16, inner - Vector3.BACK*0.184, inner - Vector3.BACK*0.19
+			])
+			if prev.is_empty():
+				first = strip
+			else:
+				_join(m,prev,strip,layers)
+				if i in [2,5,7,16,17,20,23,27,31]:
+					_peel(m,prev,strip,0.063 if i in [5,16,23] else 0.035)
+			prev = strip
+	_join(m,prev,first,layers)
+	# Broken ends of the spaced shear webs remain inside the exposed core.
+	for rib in [Vector3(0.91,0.49,0),Vector3(0.93,0.156,0),Vector3(-0.899,0.478,0),Vector3(-0.91,-0.27,0)]:
+		var axis := Vector3.LEFT*signf(rib.x)
+		var foot: Vector3 = rib - axis*0.12
+		var tip: Vector3 = rib + axis*rng.randf_range(0.072,0.11) + Vector3.UP*rng.randf_range(-0.025,0.052)
+		var back := Vector3.FORWARD*0.129
+		var edge := tip + back + axis*rng.randf_range(-0.044,0.041)
+		for lift in [Vector3.ZERO, Vector3.DOWN*0.006]:
+			m.quad(foot+lift,foot+back+lift,edge+lift,tip+lift,Color(Color("343230"),Parts.PAINT),Vector3.UP if lift.is_zero_approx() else Vector3.DOWN)
+		m.quad(tip,edge,edge-Vector3.UP*0.006,tip-Vector3.UP*0.006,Color(Color("796f65"),Parts.PAINT),axis)
+	# A pulled feed with torn conductors on one side. The opposite
+	# conduit remains anchored at both ends, bowed out of its channel.
+	_harness(m,rng,Vector3(-0.89,0.847,-0.082),Vector3(-0.513,0.766,-0.079),
+		Vector3(-0.644,0.694,0.185),Vector3(-0.587,0.594,0.148),0.015,true)
+	_harness(m,rng,Vector3(0.953,0.645,-0.086),Vector3(0.676,0.437,0.129),
+		Vector3(0.693,0.298,0.122),Vector3(0.972,0.032,-0.052),0.009,false)
+	_harness(m,rng,Vector3(0.394,-1.152,-0.073),Vector3(0.31,-0.92,0.038),
+		Vector3(0.511,-0.901,0.163),Vector3(0.425,-0.895,0.202),0.012,true)
 	# Intact edge channels stop the torn skin from reading as a free ring.
 	for side: float in [-1.0,1.0]:
 		var rail := Vector3(side*1.19,0.0,0.014)
@@ -188,19 +231,55 @@ static func _torn_wall() -> ArrayMesh:
 	return m.build()
 
 
-static func _harness(m: Parts, p: Vector3) -> void:
-	var start := p*1.12 - Vector3.BACK*0.12
-	var elbow := p*0.923 + Vector3.BACK*0.14
-	var end := elbow + Vector3(-signf(p.x)*0.038,-0.12,0.06)
-	var sheath := Color("231f1a")
-	m.pipe(start,elbow,0.015,sheath,Parts.RUBBER)
-	m.pipe(elbow,end,0.015,sheath,Parts.RUBBER)
-	for u: float in [0.0,0.81,0.92]:
-		m.pipe(elbow.lerp(end,u),elbow.lerp(end,u+0.044),0.016,Color("81776b"))
-	# The cable jacket ends short of the insulation and exposed strands.
-	for k in 4:
-		var step := Vector3(0.008*(k-1.5),0.0,0.005*(k%2))
-		var wire := end + (end-elbow)*0.36 + step*2.2
-		var tip := wire + Vector3(0.012*sin(k*2.8),-0.024-0.008*k,0.006)
-		m.pipe(end+step,wire,0.004,Color("84341e") if k%2 else Color("696f6b"),Parts.RUBBER,6)
-		m.pipe(wire,tip,0.002,Color("cd7f50"),Parts.STEEL,6)
+# A few tears leave the bonded backing attached to the folded metal.
+# Each flap follows the same bend as its parent, with a frayed free edge.
+static func _peel(m: Parts, a: PackedVector3Array, b: PackedVector3Array, width: float) -> void:
+	var axis := -a[1].normalized()
+	var start := a[5]
+	var end := b[5]
+	var p := start + axis*(width + (start.z-a[3].z)*0.32) - Vector3.BACK*0.036
+	var q := end - b[1].normalized()*(width + (end.z-b[3].z)*0.32) - Vector3.BACK*0.036
+	var foil := Color(Color("40372d"),Parts.RUBBER)
+	m.quad(start,end,q,p,foil,Vector3.BACK)
+	m.quad(start,end,q,p,foil,Vector3.FORWARD)
+	m.quad(p,q,q-Vector3.BACK*0.003,p-Vector3.BACK*0.003,Color(Color("776858"),Parts.PAINT),axis)
+
+
+static func _join(m: Parts, a: PackedVector3Array, b: PackedVector3Array, layers: Array[Color]) -> void:
+	var inward := -a[1].normalized()
+	for i in layers.size():
+		m.quad(a[i],b[i],b[i+1],a[i+1],layers[i],Vector3.BACK if i < 4 else inward)
+
+
+static func _harness(m: Parts, rng: RandomNumberGenerator, a: Vector3, b: Vector3,
+		c: Vector3, d: Vector3, radius: float, torn: bool) -> void:
+	var sheath := Color(Color("241e1b" if torn else "403227"),Parts.RUBBER)
+	var normal := Vector3.BACK
+	var tangent := Vector3.ZERO
+	const STEPS := 13
+	for i in STEPS+1:
+		var t := float(i)/STEPS
+		var center := a.bezier_interpolate(b,c,d,t)
+		tangent = a.bezier_derivative(b,c,d,t).normalized()
+		normal = normal.slide(tangent).normalized()
+		var across := tangent.cross(normal)
+		var points := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in 9:
+			var n := normal*cos(TAU*j/8) + across*sin(TAU*j/8)
+			points.append(center + n*radius)
+			normals.append(n)
+		m.row(points,normals,sheath,t,i==0)
+	if not torn:
+		return
+	m.pipe(d-tangent*0.025,d-tangent*0.016,radius*1.075,Color("8b7764"),Parts.PAINT)
+	var insulation := [Color("7f361c"),Color("856d47"),Color("282935"),Color("666a69")]
+	for k in insulation.size():
+		var splay := normal*cos(TAU*k/4) + tangent.cross(normal)*sin(TAU*k/4)
+		var start := d + splay*radius*0.52 - tangent*0.004
+		var kink := start + tangent*rng.randf_range(0.02,0.047) + splay*rng.randf_range(0.004,0.013)
+		var wire := kink + (tangent+splay*rng.randf_range(-0.22,0.59))*rng.randf_range(0.012,0.075)
+		var tip := wire + (kink.direction_to(wire) + normal*rng.randf_range(-0.35,0.35))*rng.randf_range(0.006,0.031)
+		m.pipe(start,kink,radius*0.26,insulation[k],Parts.RUBBER,6)
+		m.pipe(kink,wire,radius*0.26,insulation[k],Parts.RUBBER,6)
+		m.pipe(wire,tip,radius*0.127,Color("aa6a47"),Parts.STEEL,5)
