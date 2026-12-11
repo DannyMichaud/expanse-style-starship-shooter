@@ -5,6 +5,7 @@ const Parts := preload("res://scripts/close_mesh.gd")
 const FLAKES := 44
 const MIST := 42
 const CRYSTALS := 112
+const LIFETIME := 2.36
 
 var opening := Vector3.INF
 var _frame: Transform3D
@@ -22,29 +23,44 @@ var _axes := PackedVector3Array()
 var _rates := PackedFloat32Array()
 var _starts := PackedInt32Array()
 var _foreground := false
-var _seeds := PackedVector3Array()
-var _turn := PackedVector3Array()
+# The sample and topology are immutable and shared across both cameras.
+static var _seeds := PackedVector3Array()
+static var _turn := PackedVector3Array()
+static var _spray: MultiMesh
+static var _flake: Mesh
 
 
-func _init(finish: Material) -> void:
+class Ejecta extends Node3D:
+	var mist := ShaderMaterial.new()
+	var shreds := MultiMesh.new()
+	var scatter := OmniLight3D.new()
+
+	func _process(_dt: float) -> void:
+		var suit := get_parent() as CrewDrift
+		if not suit._tracked or suit.seconds_clear() >= LIFETIME:
+			hide()
+			queue_free()
+
+
+static func _samples() -> void:
+	if _spray != null:
+		return
 	# Never draw on the battle RNG. All trajectories use this fixed sample.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 67927
 	var sheet := QuadMesh.new()
 	sheet.size = Vector2(2,2)
-	var spray := MultiMesh.new()
-	spray.transform_format = MultiMesh.TRANSFORM_3D
-	spray.use_custom_data = true
-	spray.mesh = sheet
-	spray.instance_count = MIST + CRYSTALS
-	for i in spray.instance_count:
+	_spray = MultiMesh.new()
+	_spray.transform_format = MultiMesh.TRANSFORM_3D
+	_spray.use_custom_data = true
+	_spray.mesh = sheet
+	_spray.instance_count = MIST + CRYSTALS
+	for i in _spray.instance_count:
 		var theta := rng.randf_range(0.0, TAU)
 		var r := sqrt(rng.randf_range(0.06, 1.0))
 		var source := Vector3(1.84*cos(theta)*r, 1.12*sin(theta)*r, -rng.randf_range(1.6,4.3))
-		spray.set_instance_transform(i, Transform3D(Basis.IDENTITY, source))
-		spray.set_instance_custom_data(i, Color(rng.randf(),rng.randf(),rng.randf(),float(i >= MIST)))
-	_mist.shader = preload("res://shaders/cabin_mist.gdshader")
-	_batch(spray, _mist)
+		_spray.set_instance_transform(i, Transform3D(Basis.IDENTITY, source))
+		_spray.set_instance_custom_data(i, Color(rng.randf(),rng.randf(),rng.randf(),float(i >= MIST)))
 	# Fractured hard shell with a second, folded foil face.
 	var m := Parts.new()
 	var a := Vector3(-0.52,-0.21,0)
@@ -54,13 +70,32 @@ func _init(finish: Material) -> void:
 	for sign_z: float in [-1.0,1.0]:
 		m.quad(a,b,c,d,Color(Color("abb3b9"), Parts.PAINT), Vector3.BACK*sign_z)
 		m.quad(d,c,Vector3(0.53,0.15,-0.14),Vector3(0.41,-0.13,-0.11),Color(Color("d3b291"),Parts.STEEL),Vector3.BACK*sign_z)
-	_shreds.transform_format = MultiMesh.TRANSFORM_3D
-	_shreds.mesh = m.build()
-	_shreds.instance_count = FLAKES
-	_batch(_shreds,finish)
+		# Bent backing foil and torn, partially delaminated corners,
+		# enough thickness to catch a highlight even at grazing angles.
+		m.quad(a,d,d+Vector3(-0.03,0.01,-0.049),a+Vector3(0.01,0.00,-0.033),
+			Color(Color("666c6e"),Parts.STEEL), Vector3.DOWN*sign_z)
+		m.quad(a,b,Vector3(-0.29,0.32,0.35),Vector3(-0.37,-0.12,0.13),
+			Color(Color("838991"),Parts.STEEL),Vector3.LEFT*sign_z)
+		m.quad(a,Vector3(-0.37,-0.12,0.13),Vector3(-0.37,-0.13,-0.04),a+Vector3(0.01,0.00,-0.033),
+			Color(Color("a47032"),Parts.PAINT),Vector3.DOWN*sign_z)
+	_flake = m.build()
 	for i in FLAKES:
 		_seeds.append(Vector3(rng.randf_range(-1.72,1.72),rng.randf_range(-0.82,1.31),rng.randf_range(0.0,1.0)))
 		_turn.append(Vector3(rng.randf_range(-1,1),rng.randf_range(-1,1),rng.randf_range(-1,1)).normalized())
+
+
+static func _cloud(parent: Node3D, material: ShaderMaterial, chips: MultiMesh, finish: Material) -> void:
+	_samples()
+	material.shader = preload("res://shaders/cabin_mist.gdshader")
+	_batch(parent, _spray, material)
+	chips.transform_format = MultiMesh.TRANSFORM_3D
+	chips.mesh = _flake
+	chips.instance_count = FLAKES
+	_batch(parent, chips, finish)
+
+
+func _init(finish: Material) -> void:
+	_cloud(self, _mist, _shreds, finish)
 	_spill.omni_range = 3.9
 	_spill.light_color = Color("abdfff")
 	_spill.position = Vector3(0.57,0.63,-0.22)
@@ -69,13 +104,16 @@ func _init(finish: Material) -> void:
 	add_child(_lining)
 
 
-func _batch(mm: MultiMesh, finish: Material) -> void:
+static func _batch(parent: Node3D, mm: MultiMesh, finish: Material) -> void:
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = mm
 	node.material_override = finish
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.custom_aabb = AABB(Vector3(-4,-4,-6),Vector3(8,8,9))
-	add_child(node)
+	if parent is Ejecta:
+		node.custom_aabb = AABB(Vector3(-7,-7,-2),Vector3(14,14,48))
+	else:
+		node.custom_aabb = AABB(Vector3(-4,-4,-6),Vector3(8,8,9))
+	parent.add_child(node)
 
 
 func start(source: Vector3, mouth: Vector3, launch: bool, now: float, strength: float) -> void:
@@ -121,24 +159,82 @@ func update_flow(now: float, pressure: float, leaks: int, member: Vector3, deck:
 	_mist.set_shader_parameter(&"density", surge + 0.24 * flow)
 	_mist.set_shader_parameter(&"aperture", 0.045 + 0.46 * surge)
 	_spill.light_energy = 0.75 * flow + 7.0 * surge
-	# Heavy material leaves once. It accelerates toward the hole and tumbles
-	# independently of the condensate while converging onto the same exit.
+	_fragments(_shreds, age, _impulse)
+
+
+# Keep both cameras on the same ballistic paths and spin phase. Accelerate
+# through the narrowing opening, then preserve the exit tangent in vacuum.
+static func _fragments(chips: MultiMesh, age: float, impulse: float, clear := -1.0) -> void:
 	var count := 0
-	if age < 0.91:
-		for i in int(FLAKES * _impulse):
+	var outside := clear >= 0.0
+	if outside or age < 1.0:
+		for i in int(FLAKES * impulse):
 			var p := _seeds[i]
 			var spin := _turn[i]
-			var u := age * (1.5 + 2.1 * p.z) - 0.24 * absf(spin.y)
-			if u <= 0 or u >= 1.0:
+			var rate := 1.5 + 2.1*p.z
+			var u := age*rate - 0.24*absf(spin.y)
+			if u <= 0.0 or (not outside and u > 1.2):
 				continue
-			var progress := u * u
-			var at := Vector3(p.x,p.y,-1.3 - absf(spin.z)*1.85)
-			at = at.lerp(Vector3(p.x*0.22,p.y*0.36,0.56), progress)
-			var size := (0.012 + 0.085 * pow(p.z, 2.0)) * smoothstep(0.0,0.09,u)
-			var rot := Basis(spin, i + age * (6.0 + 20.0 * p.z))
-			_shreds.set_instance_transform(count,Transform3D(rot.scaled(Vector3(1.0,0.29 + absf(spin.x),1.0)*size),at))
+			var h := 1.32 + 0.94*absf(spin.z)
+			var v := Vector3(1.32*spin.y,1.47*spin.x,2.0*rate*h)
+			var lip := Vector3(p.x*0.22,p.y*0.36,0.12)
+			var at := lip + v*((u-1.0)/rate)
+			if u < 1.0:
+				var q := u*u
+				var start := Vector3(p.x,p.y,lip.z-h)
+				at = start.lerp(lip,q*(2.0-q)) + v*(q*(q-1.0)/(2.0*rate))
+			# The denser panels pick up less speed than paper and film.
+			var size := (0.182 - 0.145*p.z)*(0.58+0.56*absf(spin.z))*smoothstep(0.0,0.09,u)
+			if outside:
+				size *= smoothstep(-0.10,0.08,at.z) * (1.0-smoothstep(1.61+0.42*p.z,LIFETIME,clear))
+			else:
+				size *= 1.0-smoothstep(1.03,1.2,u)
+			if size < 0.001:
+				continue
+			var rot := Basis(spin, i + age * (6.0 + 20.0*p.z))
+			# Long strips, flatter foil and crushed folded panels can share
+			# the same topology. Keep each scale in its own rotating frame.
+			var shape := Vector3(1.0,0.21+spin.x*spin.x,0.22+1.4*absf(spin.y))
+			chips.set_instance_transform(count,Transform3D(rot.scaled_local(shape*size),at))
 			count += 1
-	_shreds.visible_instance_count = count
+	chips.visible_instance_count = count
+
+
+## In the battle viewport the opening coasts in the launch frame. Work
+## relative to the interpolated body so neither ship acceleration nor the
+## tumbling suit can drag the plume along after the air has escaped.
+static func coast(body: CrewDrift, pose: Transform3D) -> void:
+	var clear := body.seconds_clear()
+	if clear < 0.0 or clear >= LIFETIME:
+		return
+	var cloud := body.get_node_or_null(^"CabinEjecta") as Ejecta
+	if cloud == null:
+		cloud = Ejecta.new()
+		cloud.name = "CabinEjecta"
+		cloud.top_level = true
+		cloud.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_cloud(cloud, cloud.mist, cloud.shreds, Parts.finish(Color.WHITE,3.0))
+		cloud.scatter.omni_range = 3.4
+		cloud.scatter.light_color = Color("a2ceff")
+		cloud.add_child(cloud.scatter)
+		body.add_child(cloud)
+	var relative := body.velocity - body._coast
+	var up := body.deck_up()
+	var normal := body._start.direction_to(body._exit)
+	if normal.is_zero_approx():
+		normal = body.outward()
+	if absf(up.dot(normal)) > 0.9:
+		up = body._rotation.x
+	var mouth := pose.origin - relative*clear
+	cloud.global_transform = Transform3D(Basis.looking_at(-normal,up),mouth)
+	cloud.mist.set_shader_parameter(&"mouth",mouth)
+	cloud.mist.set_shader_parameter(&"clearance",clear)
+	cloud.mist.set_shader_parameter(&"speed",relative.length())
+	_fragments(cloud.shreds,body.age,1.0,clear)
+	# Brief cool scatter from sunlit condensate as the warm rim drops out.
+	cloud.scatter.position = Vector3(-0.68,1.38,0.88 + 0.94*clear*relative.length())
+	cloud.scatter.light_energy = 5.8*smoothstep(0.0,0.49,clear)*(1.0-smoothstep(0.71,1.9,clear))
+	cloud.scatter.visible = cloud.scatter.light_energy > 0.005
 
 
 ## Each control marks a corner in the cut. The height of each pulled sheet

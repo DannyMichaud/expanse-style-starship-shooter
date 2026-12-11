@@ -10,6 +10,7 @@ var lit_frames := 0
 var closed := 0
 var spill: OmniLight3D
 var bounce: OmniLight3D
+var ejecta: Node3D
 
 
 func _fail(reason: String) -> bool:
@@ -50,7 +51,7 @@ func _process(_dt: float) -> bool:
 		# The renderer previously crashed while flushing dirty instances
 		# after the lights were freed. Do not quit on the close frame.
 		if frames - closed >= 5:
-			if is_instance_valid(spill) or is_instance_valid(bounce) or body._rig._close:
+			if is_instance_valid(ejecta) or is_instance_valid(spill) or is_instance_valid(bounce) or body._rig._close:
 				return _fail("exterior lights or close-up rig survived closure")
 			print("F6 handoff, active light release and deferred cleanup passed.")
 			quit()
@@ -65,6 +66,9 @@ func _process(_dt: float) -> bool:
 		return _fail("suit or helmet missing from spill layer")
 	lit_frames += 1
 	if lit_frames == 2:
+		ejecta = body.get_node_or_null(^"CabinEjecta")
+		if ejecta == null or not ejecta.is_visible_in_tree():
+			return _fail("missing exterior debris at handoff")
 		spill = view._spill
 		bounce = view._bounce
 		var mask := 1 << (layer - 1)

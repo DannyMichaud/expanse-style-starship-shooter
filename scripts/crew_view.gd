@@ -313,6 +313,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
 	var pose := body.get_global_transform_interpolated()
 	_light_opening(body, pose)
+	preload("res://scripts/cabin_breach.gd").coast(body, pose)
 	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
 	# Carry the last shoulder angle and lens across a near-side breach.
 	# For other exit faces this would put the camera inside solid armor.
