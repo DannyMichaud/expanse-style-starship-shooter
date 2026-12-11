@@ -11,12 +11,16 @@ extends Node
 
 const RATE := 22050
 const POOL_SIZE := 20
-const FAR_BUS := "SfxFar"
+const MIX_BUS := &"SfxMix"
+const HULL_BUS := &"SfxHull"
+const SPACE_BUS := &"SfxSpace"
+const FAR_BUS := &"SfxFar"
 const FAR_DIST := 6000.0
 const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
+	"frame_shock": -3.5, "boot": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
 	"ui_lock": -12.0, "ui_warn": -10.5, "pdc_single": -10.0,
@@ -25,24 +29,28 @@ const KIND_DB := {
 }
 ## Max plays per kind per second, to keep dense fights from turning to mud.
 const RATE_LIMIT := {
+	"frame_shock": 3, "boot": 5,
 	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
 	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "ui_toggle": 16,
 	"ui_lock": 12, "ui_warn": 8, "pdc_single": 30,
 	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
-const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop"]
+const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "regulator_loop"]
 const LOOP_DB := {
+	"regulator_loop": -19.5,
 	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -9.5,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
 const LOOP_FADE := {
+	"regulator_loop": 3.8,
 	"pdc_loop": 25.0, "alarm_loop": 10.0, "drive_loop": 3.0,
 	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := [
+	"frame_shock", "regulator_loop", "boot",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
@@ -53,6 +61,15 @@ static var _streams: Dictionary = {}
 static var _warm_idx := 0
 static var synth_msec := 0
 
+var _hull_bus := -1
+var _space_bus := -1
+var _filter: AudioEffectLowPassFilter
+var _hull_gain := -1.0
+var _space_gain := -1.0
+var _cutoff := 0.0
+var _inside := false
+var _detached := false
+var _pressure := 1.0
 var _pool: Array[AudioStreamPlayer] = []
 var _rr := 0
 var _recent: Dictionary = {}          # kind -> [window_start_ms, count]
@@ -69,7 +86,7 @@ func _ready() -> void:
 		set_process(false)
 		return
 	_ensure_ui_streams()
-	_ensure_far_bus()
+	_setup_buses()
 	for i in POOL_SIZE:
 		var p := AudioStreamPlayer.new()
 		p.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -80,12 +97,17 @@ func _ready() -> void:
 		lp.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		if _streams.has(n):
 			lp.stream = _streams[n]
+		lp.bus = MIX_BUS if n in ["heartbeat_loop", "regulator_loop"] else HULL_BUS
 		lp.volume_db = -80.0
 		add_child(lp)
 		_loops[n] = lp
 		_loop_gain[n] = 0.0
 		_loop_target[n] = 0.0
 		_loop_pitch[n] = 1.0
+
+
+func _exit_tree() -> void:
+	stop_all()
 
 
 func _notification(what: int) -> void:
@@ -98,10 +120,13 @@ func _notification(what: int) -> void:
 
 
 func _process(dt: float) -> void:
+	_perspective(dt)
 	for n in _loops:
 		var p: AudioStreamPlayer = _loops[n]
 		var g: float = _loop_gain[n]
 		var tg: float = _loop_target[n]
+		if n == "vent_loop" and _inside:
+			tg *= sqrt(_pressure)
 		g = move_toward(g, tg, LOOP_FADE[n] * dt)
 		_loop_gain[n] = g
 		if g <= 0.001:
@@ -111,6 +136,8 @@ func _process(dt: float) -> void:
 		if p.stream == null:
 			p.stream = _ensure_stream(n)
 		var target_db: float = linear_to_db(g) + float(LOOP_DB[n])
+		if _inside and n == "rail_charge_loop":
+			target_db -= 11.0
 		if not p.playing:
 			p.volume_db = target_db
 			p.pitch_scale = float(_loop_pitch[n])
@@ -125,10 +152,11 @@ func _process(dt: float) -> void:
 # --- Public API --------------------------------------------------------------
 
 func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
-	_play(kind, volume_db, pitch, &"Master")
+	var private := kind in UI_KINDS or kind in ["hit_confirm", "frame_shock"]
+	_play(kind, volume_db, pitch, MIX_BUS if private else HULL_BUS)
 
 
-func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist := 30000.0) -> void:
+func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist := 30000.0, right := Vector3.ZERO) -> void:
 	var d := world_pos.distance_to(listener_pos)
 	if d >= max_dist:
 		return
@@ -137,7 +165,11 @@ func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist :
 	if gain < 0.003:
 		return
 	var pitch := lerpf(1.0, 0.8, d / max_dist) * randf_range(0.96, 1.04)
-	_play(kind, linear_to_db(gain), pitch, StringName(FAR_BUS) if d > FAR_DIST else &"Master")
+	var bus := FAR_BUS if d > FAR_DIST else SPACE_BUS
+	var bearing := listener_pos.direction_to(world_pos).dot(right)
+	if absf(bearing) > 0.24:
+		bus = StringName(str(bus) + ("L" if bearing < 0.0 else "R"))
+	_play(kind, linear_to_db(gain), pitch, bus)
 
 
 func set_pdc_firing(active: bool, intensity := 1.0) -> void:
@@ -227,18 +259,72 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName) -> voi
 	p.play()
 
 
-static func _ensure_far_bus() -> void:
-	if AudioServer.get_bus_index(FAR_BUS) != -1:
+## A listener rides with the selected crew member. Hull-borne vibration
+## survives loss of air. Losing physical contact cuts it completely, while
+## the suit regulator and the player's interface remain in the mix.
+func set_crew_listener(active: bool, adrift := false, pressure := 1.0, effort := 0.0, breathing := true) -> void:
+	if _loops.is_empty():
 		return
-	# Pass explicit positive index: Godot's Web Sample audio driver has a bug in
-	# GodotAudio.Bus.addAt(-1) that splices the new bus before Master and breaks routing.
-	var idx := AudioServer.bus_count
-	AudioServer.add_bus(idx)
-	AudioServer.set_bus_name(idx, FAR_BUS)
-	AudioServer.set_bus_send(idx, &"Master")
-	var lp := AudioEffectLowPassFilter.new()
-	lp.cutoff_hz = 900.0
-	AudioServer.add_bus_effect(idx, lp)
+	_inside = active
+	_detached = active and adrift
+	_pressure = clampf(pressure, 0.0, 1.0) if active else 1.0
+	_loop_target["regulator_loop"] = (0.51 + 0.49 * effort) if active and breathing else 0.0
+	_loop_pitch["regulator_loop"] = 0.88 + 0.51 * effort
+
+
+func _perspective(dt: float) -> void:
+	# Slew gains and bandwidth. Cutting a playing low-frequency voice at
+	# once would click, especially during decompression.
+	var hull_gain := 0.0 if _detached else (0.76 if _inside else 1.0)
+	var space_gain := 0.032 if _inside else 1.0
+	var cutoff := 19000.0 if not _inside else lerpf(410.0, 2650.0, _pressure)
+	if _hull_gain == hull_gain and _space_gain == space_gain and _cutoff == cutoff:
+		return
+	_hull_gain = move_toward(_hull_gain, hull_gain, dt * 9.0)
+	_space_gain = move_toward(_space_gain, space_gain, dt * 6.0)
+	_cutoff = move_toward(_cutoff, cutoff, dt * 145000.0)
+	AudioServer.set_bus_volume_db(_hull_bus, linear_to_db(maxf(_hull_gain, 0.00001)))
+	AudioServer.set_bus_volume_db(_space_bus, linear_to_db(maxf(_space_gain, 0.00001)))
+	_filter.cutoff_hz = _cutoff
+
+
+static func _bus(name: StringName, send: StringName) -> int:
+	var index := AudioServer.get_bus_index(name)
+	if index == -1:
+		# An explicit positive index also preserves Master on Web.
+		index = AudioServer.bus_count
+		AudioServer.add_bus(index)
+		AudioServer.set_bus_name(index, name)
+		AudioServer.set_bus_send(index, send)
+	return index
+
+
+func _setup_buses() -> void:
+	var mix := _bus(MIX_BUS, &"Master")
+	if AudioServer.get_bus_effect_count(mix) == 0:
+		var limiter := AudioEffectHardLimiter.new()
+		limiter.ceiling_db = -1.5
+		limiter.release = 0.14
+		AudioServer.add_bus_effect(mix, limiter)
+	_hull_bus = _bus(HULL_BUS, MIX_BUS)
+	_space_bus = _bus(SPACE_BUS, HULL_BUS)
+	if AudioServer.get_bus_effect_count(_hull_bus) == 0:
+		AudioServer.add_bus_effect(_hull_bus, AudioEffectLowPassFilter.new())
+	_filter = AudioServer.get_bus_effect(_hull_bus, 0)
+	var far := _bus(FAR_BUS, SPACE_BUS)
+	if AudioServer.get_bus_effect_count(far) == 0:
+		var lp := AudioEffectLowPassFilter.new()
+		lp.cutoff_hz = 900.0
+		AudioServer.add_bus_effect(far, lp)
+	for parent: StringName in [SPACE_BUS, FAR_BUS]:
+		for side in ["L", "R"]:
+			var channel := _bus(str(parent) + side, parent)
+			if AudioServer.get_bus_effect_count(channel) == 0:
+				var pan := AudioEffectPanner.new()
+				pan.pan = -0.63 if side == "L" else 0.63
+				AudioServer.add_bus_effect(channel, pan)
+	# A new battle can reuse the buses left by a previous overboard view.
+	_perspective(1.0)
 
 
 static func has_kind(kind: String) -> bool:
@@ -257,6 +343,9 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 	var t0 := Time.get_ticks_usec()
 	var st: AudioStreamWAV = null
 	match kind:
+		"boot": st = _to_stream(_gen_boot())
+		"frame_shock": st = _to_stream(_gen_shock())
+		"regulator_loop": st = _to_stream(_gen_regulator(), true)
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
 		"railgun": st = _to_stream(_gen_railgun())
@@ -333,10 +422,6 @@ static func _lp_coef(fc: float) -> float:
 ## Normalizes, fades edges (one-shots), and packs to 16-bit PCM.
 static func _to_stream(buf: PackedFloat32Array, loop := false) -> AudioStreamWAV:
 	var n := buf.size()
-	var peak := 0.0001
-	for v in buf:
-		peak = maxf(peak, absf(v))
-	var k := PEAK / peak
 	if not loop:
 		var fin := mini(22, n)          # 1 ms fade-in
 		for i in fin:
@@ -344,6 +429,10 @@ static func _to_stream(buf: PackedFloat32Array, loop := false) -> AudioStreamWAV
 		var fout := mini(int(RATE * 0.01), n)  # 10 ms fade-out
 		for i in fout:
 			buf[n - 1 - i] *= float(i) / fout
+	var peak := 0.0001
+	for v in buf:
+		peak = maxf(peak, absf(v))
+	var k := PEAK / peak
 	var bytes := PackedByteArray()
 	bytes.resize(n * 2)
 	for i in n:
@@ -663,11 +752,19 @@ static func _gen_drive() -> PackedFloat32Array:
 	var y := 0.0
 	var y2 := 0.0
 	var a := _lp_coef(90.0)
+	var bearing := 0.0
+	var duct := 0.0
+	var dc := 0.0
 	for i in n + x:
 		brown = brown * 0.99 + randf_range(-1.0, 1.0) * 0.1
 		y += a * (brown - y)
 		y2 += a * (y - y2)
-		noise[i] = y2
+		# Structure-borne flow, a second, broader coolant band, and
+		# remove subsonic drift before normalising the loop.
+		bearing += 0.093 * (brown - bearing)
+		duct += 0.31 * (brown - duct)
+		dc += 0.0064 * (y2 - dc)
+		noise[i] = y2 - dc + (duct - bearing) * 0.82
 	var b := PackedFloat32Array()
 	b.resize(n)
 	for i in n:
@@ -677,7 +774,8 @@ static func _gen_drive() -> PackedFloat32Array:
 			v = noise[i] * sqrt(u) + noise[n + i] * sqrt(1.0 - u)
 		var t := float(i) / RATE
 		# Steady deep fusion-drive rumble (no rhythmic wobble).
-		b[i] = v * 6.0 + sin(TAU * 38.0 * t) * 0.28 + sin(TAU * 57.0 * t) * 0.10
+		b[i] = v * 3.4 + sin(TAU * 38.0 * t) * 0.39 + sin(TAU * 57.0 * t) * 0.15
+		b[i] += sin(TAU * 114.5 * t + 0.27 * v) * 0.074 + sin(TAU * 286.0 * t) * 0.026
 	return b
 
 
@@ -905,4 +1003,100 @@ static func _gen_pdc_hull_hit() -> PackedFloat32Array:
 		var v := sin(ph) * exp(-t * 36.0) * 0.85 + nlp * exp(-t * 60.0) * 1.1
 		v += (sin(TAU * 680.0 * t) * 0.25 + sin(TAU * 1340.0 * t) * 0.14) * exp(-t * 65.0)
 		b[i] = v
+	return b
+
+## Two unequal breaths through a demand valve. Separate noise bands give
+## inspiration a sharper edge, with a damped valve click on each opening.
+static func _gen_regulator() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 44397
+	var b := _buf(6.65)
+	var lo := 0.0
+	var mid := 0.0
+	var hi := 0.0
+	var a := _lp_coef(195.0)
+	var c := _lp_coef(1180.0)
+	var d := _lp_coef(2960.0)
+	var throat := 0.0
+	var throat_prev := 0.0
+	var cavity := 0.0
+	var cavity_prev := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var second := t >= 3.21
+		var u := (t - 3.21) / 1.08 if second else t
+		var band := rng.randf_range(-1.0, 1.0)
+		lo += a * (band - lo)
+		mid += c * (band - mid)
+		hi += d * (band - hi)
+		var inhale := smoothstep(0.04, 0.34, u) * (1.0 - smoothstep(0.49, 1.23, u))
+		var exhale := smoothstep(1.35, 1.64, u) * (1.0 - smoothstep(1.77, 2.98, u))
+		# Two broad moving resonances. The higher one opens and closes
+		# with the jaw. The lower one is the volume inside the facepiece.
+		var a1 := 1.86 * cos(TAU / RATE * (670.0 + inhale * 391.0 - exhale * 214.0))
+		var next := (mid - lo) * 0.035 + a1 * throat - 0.8649 * throat_prev
+		throat_prev = throat
+		throat = next
+		next = (mid - lo) * 0.0067 + 1.935 * cavity - 0.9409 * cavity_prev
+		cavity_prev = cavity
+		cavity = next
+		var sound := (0.31 * (hi - mid) + throat * 0.85 + cavity * 0.68) * inhale
+		sound += (0.086 * (mid - lo) + throat + cavity * 1.21) * exhale * (0.67 if second else 0.84)
+		if u > 0.036 and u < 0.145:
+			var tick := u - 0.036
+			sound += (sin(tick * 4361.0) + 0.46 * band) * 0.23 * exp(-tick * 93.0)
+		b[i] = sound
+	return b
+
+
+## Damped modes of a stressed frame, followed by loose fittings landing
+## against the webbing. Use local noise so prewarming cannot alter battle RNG.
+static func _gen_shock() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 184
+	var b := _buf(1.68)
+	var band := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		band += 0.094 * (noise - band)
+		b[i] = sin(TAU * (46.0 * t - 1.9 * exp(-31.0 * t))) * exp(-t * 6.8)
+		b[i] += band * 2.7 * exp(-t * 4.7) + noise * 0.73 * exp(-t * 44.0)
+	for event in 11:
+		var delay := 0.0 if event == 0 else rng.randf_range(0.025, 0.72)
+		var start := int(delay * RATE)
+		var level := 0.43 if event == 0 else rng.randf_range(0.13,0.51) * exp(-delay * 3.5)
+		var freq := rng.randf_range(510.0,1700.0) if event else 137.0
+		var decay := 3.5 if event == 0 else rng.randf_range(19.0,54.0)
+		for i in mini(int(6.0 * RATE / decay), b.size() - start):
+			var t := float(i) / RATE
+			var angle := t * TAU * freq
+			b[start+i] += level * exp(-decay*t) * (sin(angle) + 0.51 * sin(angle*1.643) + 0.19 * sin(angle*3.715))
+	# Short, progressively darker returns through the suspension and shell.
+	for bounce in [0.013, 0.037, 0.063]:
+		var lag := roundi(RATE * bounce)
+		var reflected := 0.0
+		for i in range(lag, b.size()):
+			reflected += 0.17 * (b[i-lag] - reflected)
+			b[i] += reflected * 0.24
+	return b
+
+
+## Heel strike, sole contact and the short ring of a hollow floor cassette.
+static func _gen_boot() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1170
+	var b := _buf(0.46)
+	var deck := 0.0
+	var sole := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var w := rng.randf_range(-1.0,1.0)
+		deck += 0.043 * (w - deck)
+		sole += 0.42 * (w - sole)
+		var strike := exp(-41.0 * t)
+		var settle := exp(-66.0 * absf(t - 0.068))
+		var scuff := (sole - deck) * (strike + settle * 0.7)
+		var ring := 0.46 * sin(t * TAU * 97.0) + 0.17 * sin(t * TAU * 163.0)
+		b[i] = (deck * 2.2 + ring) * exp(-12.4 * t) + scuff * 0.73
 	return b

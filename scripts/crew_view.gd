@@ -18,6 +18,10 @@ var _build: HullFracture
 var _mask := 0
 var _suits := {}
 var _focus: CrewMember
+var _listener: CrewMember
+var _aboard := true
+var _last_pressure := 1.0
+var _last_step := -1
 var _span := 2.65
 var _angle := 0.28
 const Deck := preload("res://scripts/crew_deck.gd")
@@ -131,6 +135,9 @@ func _open() -> void:
 func _close() -> void:
 	hide()
 	set_process(false)
+	_battle.sfx.set_crew_listener(false)
+	_listener = null
+	_last_step = -1
 	_suits.clear()
 	_build = null
 	_focus = null
@@ -202,6 +209,13 @@ func _process(dt: float) -> void:
 		_mesh.visible = true
 		_build = null
 	var outside: bool = _battle.effects.adrift.has(_focus)
+	var pressure: float = 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
+	var effort := clampf(0.17 * _subject.g_load + (1.0 - pressure) * 0.53 + (1.0 - _focus.oxygen), 0.0, 1.0)
+	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead())
+	if _listener == _focus and _aboard and (outside or _last_pressure - pressure > 0.21):
+		_battle.sfx.play("frame_shock", -1.0 if outside else -4.0)
+	_aboard = not outside
+	_last_pressure = pressure
 	var close := not outside and _span < 4.0
 	var delta := _focus.waypoint() - _focus.pos
 	var climbing := _focus.task in ["transit","brace"] and not _focus.buckled and absf(delta.z) > 0.02 and Vector2(delta.x,delta.y).length() < 0.02
@@ -214,9 +228,12 @@ func _process(dt: float) -> void:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
 			rig.visible = rig.visible and not climbing and not c.buckled and not _battle.effects.adrift.has(c) and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
+		rig.set_closeup(rig.visible and c == _focus and _span < 3.8)
 		if not rig.visible:
+			# Next time this sailor enters the bay, start at their live
+			# position without blending from a different deck.
+			rig._last_pos = Vector3.INF
 			continue
-		rig.set_closeup(c == _focus and _span < 3.8)
 		var body: CrewDrift = _battle.effects.adrift.get(c)
 		if body != null:
 			rig.transform = _subject.global_transform.affine_inverse() * body.global_transform
@@ -225,6 +242,12 @@ func _process(dt: float) -> void:
 			rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 				_subject.g_load, _battle.time, dt, not close)
 	var person: CrewRig = _suits[_focus]
+	var step := floori(person._phase / PI)
+	if _listener == _focus and step != _last_step and not climbing and not outside \
+			and _focus.task in ["transit", "brace"] and not _focus.buckled and _subject.g_load > 0.35:
+		_battle.sfx.play("boot", -1.2 if step % 2 else 0.0, 0.91 if step % 2 else 1.03)
+	_last_step = step
+	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	_mesh.visible = not outside and not close and _build == null

@@ -1,0 +1,77 @@
+extends SceneTree
+## Exercise actual mix routing even on the Dummy audio driver. A Movie
+## Maker run can also capture these signals as PCM for a listening test.
+var frames := 0
+var mix
+var failed := false
+
+
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		push_error(message)
+		failed = true
+
+
+func _process(_dt: float) -> bool:
+	if current_scene == null or current_scene.name != "Battle":
+		return false
+	frames += 1
+	if frames == 1:
+		mix = current_scene.sfx
+		current_scene.set_physics_process(false)
+		current_scene.set_process(false)
+		if mix._pool.is_empty():
+			mix._setup_buses()
+		mix.stop_all()
+		for kind in ["frame_shock", "regulator_loop", "boot", "drive_loop"]:
+			var stream: AudioStreamWAV = mix.stream(kind)
+			var bytes := stream.data
+			var peak := 0
+			for i in range(0, bytes.size(), 2):
+				peak = maxi(peak, absi(bytes.decode_s16(i)))
+			_check(peak >= 25000 and peak < 28000, kind + " is silent or clipped")
+			if kind.ends_with("_loop"):
+				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
+				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
+		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
+		if mix._pool.is_empty():
+			# Test perspective automation without needing a sound device.
+			mix._loops["regulator_loop"] = AudioStreamPlayer.new()
+			mix.add_child(mix._loops.regulator_loop)
+			mix.set_crew_listener(true, true, 0.0, 0.9)
+			mix._perspective(1.0)
+			_check(mix._hull_gain == 0 and mix._loop_target.regulator_loop > 0, "Lost suit isolation")
+			_finish()
+			return false
+		mix.set_drive(0.83)
+		mix.play_at("hull_hit", Vector3.LEFT * 450, Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		_check(mix._pool[mix._rr - 1].bus == &"SfxSpaceL", "Left impact routed incorrectly")
+	if frames == 24:
+		mix.play_at("hull_hit", Vector3.RIGHT * 6300, Vector3.ZERO, 30000.0, Vector3.RIGHT)
+		_check(mix._pool[mix._rr - 1].bus == &"SfxFarR", "Distant right impact routed incorrectly")
+	if frames == 48:
+		mix.set_crew_listener(true)
+		mix.play("boot")
+	if frames == 68:
+		mix.set_vent(1.0)
+		mix.play("frame_shock")
+		mix.set_crew_listener(true, false, 0.18, 0.7)
+	if frames == 92:
+		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
+		mix.set_crew_listener(true, true, 0.0, 0.9)
+	if frames == 131:
+		_check(mix._hull_gain == 0 and mix._loop_target.regulator_loop > 0, "Lost suit isolation")
+		mix.set_crew_listener(false)
+	if frames == 152:
+		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
+		mix.stop_all()
+	if frames == 168:
+		_finish()
+	return false
+
+
+func _finish() -> void:
+	if not failed:
+		print("SFX waveform and listener checks passed at frame ", frames)
+	quit(1 if failed else 0)

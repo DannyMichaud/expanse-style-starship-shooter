@@ -864,9 +864,9 @@ func play_sound(kind: String, pos: Vector3, own := false) -> void:
 	if own:
 		sfx.play(kind)
 	elif Game.observer_wide and director != null:
-		sfx.play_at(kind, pos, director.wide_focus, 45000.0)
+		sfx.play_at(kind, pos, director.wide_focus, 45000.0, camera.global_basis.x)
 	elif camera != null:
-		sfx.play_at(kind, pos, camera.global_position)
+		sfx.play_at(kind, pos, camera.global_position, 30000.0, camera.global_basis.x)
 
 
 func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> void:
