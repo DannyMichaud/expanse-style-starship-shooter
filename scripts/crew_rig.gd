@@ -17,11 +17,16 @@ const LAMP := Color(0.36, 0.86, 1.0)
 const STRIPE := {"captain": Color(1.0, 0.72, 0.18), "engineer": Color(1.0, 0.29, 0.055),
 	"crew": Color(0.21, 0.84, 0.58), "pilot": Color(0.19, 0.61, 1.0), "gunner": Color(0.91, 0.14, 0.105)}
 const FINISH := preload("res://scripts/hull_finish.gd")
+const Tester := preload("res://scripts/repair_kit.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
 static var _shape: SphereMesh
 static var _close_shape: SphereMesh
 var _helmet: MeshInstance3D
 var _controls: MeshInstance3D
+var _tester: MeshInstance3D
+var _pump: MeshInstance3D
+var _held_tool := Transform3D.IDENTITY
+var _tool_release := Transform3D.IDENTITY
 var _close := false
 var _branch: int
 var _plate: Color
@@ -37,6 +42,7 @@ var _phase := 0.0
 var _gait := 0.0
 var _effort := 0.0
 var _work := 0.0
+var _testing_time := 0.0
 var _heading := 0.0
 var _shift := Vector3.ZERO
 var _last_pos := Vector3.INF
@@ -87,6 +93,8 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 	if _helmet != null:
 		_helmet.visible = enabled
 		_controls.visible = enabled
+	if _tester != null:
+		_tester.hide()
 	if enabled and _close_shape == null:
 		_close_shape = SphereMesh.new()
 		_close_shape.radius = 1.0
@@ -214,10 +222,42 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var active := walk and travel > dt * 0.04
 	_gait = move_toward(_gait, 1.0 if active else 0.0, dt * (8.0 if active else 4.6)) if planted and not first else 0.0
 	var work := 1.0 if task in ["repair", "seal", "brace_joint", "patch_suit", "triage"] else 0.0
-	_work = move_toward(_work, work, dt * 3.6) if planted and not first else work
+	_work = move_toward(_work, work, dt * 1.85) if planted and not first else work
+	if _work == 0.0:
+		_testing_time = 0.0
+	elif _work >= 1.0 and g <= CrewMember.PIN_G:
+		_testing_time += dt
 	var strain := smoothstep(0.55, 3.0, g) if planted else 0.0
 	_effort = lerpf(_effort, strain, 1.0 - exp(-7.0 * dt)) if planted and not first else strain
 	pose(t, task, buckled, walk)
+
+
+## Keep the tester clipped to the belt until both hands have reached the
+## grips. The moving jaw and its corresponding palm use the same stroke.
+func _tool_pose(lift: float, pull: float, breath: float) -> Transform3D:
+	if _tester == null:
+		_tester = MeshInstance3D.new()
+		_tester.mesh = Tester.new().housing()
+		_tester.material_override = _controls.material_override
+		add_child(_tester)
+		_pump = MeshInstance3D.new()
+		_pump.mesh = Tester.new().pump()
+		_pump.material_override = _tester.material_override
+		_tester.add_child(_pump)
+	var twist := sin(_testing_time * 1.57 + _offset)
+	var frame := Basis(Vector3.BACK, lift * (0.045 + 0.092 * pull)) \
+		* Basis(Vector3.UP, lift * (0.14 * twist - 0.18 * pull)) \
+		* Basis(Vector3.RIGHT, lerpf(0.02, 0.19 + 0.07 * twist, lift))
+	var center := Vector3(0,0.019,0.222).lerp(
+		Vector3(-0.022 - 0.031 * pull,0.304 + 0.023 * twist + breath,0.524 + 0.025 * pull), lift)
+	# Arc clear of the chest controls and their hoses.
+	center.z += 0.076 * sin(PI * lift)
+	_held_tool = Transform3D(frame, center)
+	_tester.transform = _held_tool.translated(_shift)
+	_tool_release = transform * _tester.transform
+	_tester.show()
+	_pump.position.x = Tester.STROKE * pull
+	return _held_tool
 
 
 func pose(t: float, task: String, buckled: bool, walking := false) -> void:
@@ -235,17 +275,43 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var gait := _gait * load_factor
 	var strain := _effort * load_factor
 	var work := smoothstep(0.0, 1.0, _work) * load_factor
+	var handling := _close and grounded
+	var dropping := loose and _tester != null and _tester.visible and _work > 0.37
+	var hold := smoothstep(0.0, 0.37, _work) * load_factor if handling or dropping else 0.0
+	var lift_tool := smoothstep(0.37, 1.0, _work) * load_factor if handling or dropping else 0.0
+	# Draw slowly against resistance, compress, then pause to check the gauge.
+	var pull := 0.0
+	if lift_tool > 0.0:
+		var beat := fposmod(_testing_time * (0.95 + 0.06 * sin(_offset)), 2.56)
+		pull = smoothstep(0.09,0.7,beat) - smoothstep(0.79,1.15,beat) \
+			+ 0.73 * (smoothstep(1.34,1.73,beat) - smoothstep(1.81,2.15,beat))
+		pull *= lift_tool
 	var swing := sin(_phase if moving and not walking else time * 1.35)
 	var lean := 0.42 if limp else (-0.12 if buckled else 0.25 * work + 0.105 * gait + 0.081 * strain)
+	lean += 0.105 * (hold - lift_tool) - 0.048 * pull
 	# The pelvis drops during double support and shifts over the stance
 	# foot. The opposite arm leads at heel strike, half a step before the
 	# maximum lateral shift. Lower the centre of mass during a hard burn.
 	var shift := sin(_phase - 0.13) * gait
 	var compression := 0.5 + 0.5 * cos(2.0 * _phase - 0.53)
 	_shift = Vector3(-0.043 * shift, -0.042 * strain - 0.028 * work - 0.035 * compression * gait, 0.0)
+	var tool := Transform3D.IDENTITY
+	if handling:
+		tool = _tool_pose(lift_tool, pull, breath)
+	elif dropping:
+		# In the cabin crossing, let the released case tumble independently
+		# in the launch frame. The exterior suit has no tool attached.
+		var dropped := _tool_release
+		dropped.origin += dropped.basis * Vector3(-1.6 * t,-3.1 * t * t,1.1 * t)
+		dropped.basis *= Basis(Vector3.RIGHT, t * 3.1) * Basis(Vector3.UP, t * 2.6)
+		_tester.transform = transform.affine_inverse() * dropped
+		tool = _held_tool
+	elif _tester != null:
+		_tester.hide()
 	var roll := 0.036 * shift + (0.015 * work * swing)
 	var stride_swing := -cos(_phase - 0.18)
 	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), 0.116 * stride_swing, gait)
+	yaw += 0.109 * pull
 	var torso := Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, yaw)
 	var chest := torso * Vector3(0, 0.36 + breath, 0)
 	_part(Vector3.ZERO, Vector3(0.177, 0.147, 0.124), _cloth)
@@ -288,6 +354,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	gaze = lerpf(gaze, swing * 0.13 + 0.11 * sin(time * 3.1 - 0.4), work)
 	gaze = lerpf(gaze, -0.84 * yaw + sin(time * 1.15) * 0.11, gait)
 	var pitch := 0.49 if limp else lerpf(-0.11, 0.09 + 0.064 * sin(time * 1.9), 1.0 if buckled else work)
+	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull, hold)
+	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull, hold)
 	var head := Basis(Vector3.BACK, -roll * 0.81) * torso * Basis(Vector3.UP, 0.0 if limp else gaze) * Basis(Vector3.RIGHT, pitch)
 	var helmet := neck + head.y * 0.174
 	if _close:
@@ -343,6 +411,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		_link(elbow_joint, chest + torso * Vector3(side * 0.135, 0.163, -0.18), 0.021, SEAL)
 		# Upper arm, elbow bearing, gauntlet and glove.
 		var shoulder := chest + torso * Vector3(0.218 * side, 0.077, 0)
+		shoulder += torso.z * (0.021 * lift_tool - side * 0.013 * pull)
 		var raise := 0.14
 		var bend := 0.36
 		var spread := 0.088 if buckled else 0.12
@@ -368,13 +437,24 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var fore := upper * Basis(Vector3.RIGHT, -bend) * Basis(Vector3.UP, -side * 0.23)
 		var elbow := shoulder - upper.y * 0.302
 		var wrist := elbow - fore.y * 0.262
-		# The couch controls are fixed to the gantry. Solve both arm
-		# links against a constant wrist target as the chest breathes.
-		if _close and buckled and not limp:
-			wrist = Vector3(0.262 * side, 0.173, 0.409)
-			var reach := wrist - shoulder
+		# Solve both links against the gantry or the current pump position.
+		# Interpolate the endpoint during approach, keeping limb lengths fixed.
+		var grasp := Basis.IDENTITY
+		if (_close and buckled and not limp) or hold > 0.0:
+			var target := Vector3(0.262 * side, 0.173, 0.409)
+			var outward := 0.22
+			if hold > 0.0:
+				grasp = tool.basis * Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.UP, -side * PI * 0.5)
+				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * Tester.STROKE * pull,0,0)
+				target = wrist.lerp(handle - grasp * Vector3(0,-0.088,0.049), hold)
+				outward = 0.65 - 0.24 * lift_tool
+			var reach := (target - shoulder).limit_length(0.563)
+			wrist = shoulder + reach
 			var direction := reach.normalized()
-			var pole := Vector3(side * 0.22, -1.0, 0.0).slide(direction).normalized()
+			var pole := Vector3(side * outward, -1.0, 0.0).slide(direction).normalized()
+			if hold > 0.0 and hold < 1.0:
+				var free := (elbow - shoulder).slide(direction).normalized()
+				pole = free.lerp(pole, hold).normalized()
 			var span := (reach.length_squared() + 0.302 * 0.302 - 0.262 * 0.262) / (2.0 * reach.length())
 			elbow = shoulder + direction * span + pole * sqrt(maxf(0.0, 0.302 * 0.302 - span * span))
 			upper = Basis(Quaternion(-upper.y, (elbow - shoulder).normalized())) * upper
@@ -394,9 +474,13 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
 		if _close and buckled and not limp:
 			hand = Basis(Vector3.RIGHT, -1.48) * Basis(Vector3.UP, -side * 1.47)
+		elif hold > 0.0:
+			hand = hand.slerp(grasp, hold)
+			grip = lerpf(grip, 1.02 + 0.065 * pull, hold)
 		_part(wrist - hand.y * 0.053, Vector3(0.054, 0.069, 0.036), _cloth, hand)
-		_part(wrist + hand * Vector3(-side * 0.043, -0.062, 0.027), Vector3(0.019, 0.046, 0.02),
-			SEAL, hand * Basis(Vector3.RIGHT, -0.69))
+		var thumb := Vector3(side * 0.043, -0.062 + 0.012 * hold, 0.027 + 0.014 * hold)
+		_part(wrist + hand * thumb, Vector3(0.019, 0.046, 0.02),
+			SEAL, hand * Basis(Vector3.RIGHT, -0.69 - 0.42 * hold))
 		for finger in 4:
 			var pad := Vector3((finger - 1.5) * 0.025, -0.102 + absf(finger - 1.5) * 0.006, 0.008)
 			var phalanx := hand * Basis(Vector3.RIGHT, -grip - 0.12 * finger)

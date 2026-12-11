@@ -2,6 +2,7 @@ extends MeshInstance3D
 ## The near side of one open flight-deck bay in F6. Coordinates below
 ## are metres from deck level, with the removable bulkhead facing +Z.
 const Parts := preload("res://scripts/close_mesh.gd")
+const Breach := preload("res://scripts/cabin_breach.gd")
 const DECK := Basis(Vector3.DOWN, Vector3.FORWARD, Vector3.RIGHT)
 const INK := Color("111820")
 const SEAL := Color("080c12")
@@ -18,6 +19,11 @@ static var _stand: ArrayMesh
 var _origin_x := INF
 var _finish: ShaderMaterial
 var _mount := MeshInstance3D.new()
+var _breach: Breach
+var _section := -1
+var _pressure := 1.0
+var _leaks := 0
+var _previous := -INF
 
 
 func _init(trim: Color) -> void:
@@ -71,6 +77,38 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	_mount.visible = seated
 	_mount.position = DECK.inverse() * (p - position) - Vector3.UP * 0.94
 	_finish.set_shader_parameter(&"pressure", pressure)
+
+
+## Sample the viewed compartment only. Changing seats or opening the camera
+## in an already venting room must not replay the initial pressure impulse.
+func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: float, view: Transform3D) -> void:
+	var si := member.section_idx
+	var p := cs.section_pressure[si]
+	var leaks := cs.section_breaches[si]
+	var changed := si != _section or now - _previous > 0.4
+	var loss := 0.0 if changed else maxf(0.0, _pressure - p)
+	if launch != null or leaks > 0:
+		# A second hull hit or a separation can overwrite the compartment's
+		# last leak on the very same tick. Follow the suit's actual path.
+		var opening := cs._breach_pos[si]
+		if launch != null:
+			opening = member.pos + launch._rotation.transposed() * (launch._exit - launch._start)
+		if _breach == null:
+			_breach = Breach.new(_finish)
+			add_child(_breach)
+		if changed or _breach.opening != opening or (launch == null and leaks > _leaks):
+			if launch == null:
+				_breach.start(member.pos, opening, false, now, minf(1.0, loss * 3.3))
+			else:
+				_breach.start(member.pos, opening, true, now - launch.age, 1.0)
+		_breach.update_flow(now, p, leaks, member.pos, transform, view)
+	elif _breach != null:
+		_breach.visible = false
+		_breach.opening = Vector3.INF
+	_section = si
+	_pressure = p
+	_leaks = leaks
+	_previous = now
 
 
 static func _lift(m: Parts, index: int) -> void:

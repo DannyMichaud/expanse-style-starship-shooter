@@ -309,6 +309,12 @@ func _process(dt: float) -> void:
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)
+	if close:
+		# Keep the hands and instrument in frame as the operator leans in.
+		var effort_focus := smoothstep(0.0, 1.0, person._work)
+		if crossing:
+			effort_focus *= 1.0 - smoothstep(0.0, 0.24, body.age)
+		focus -= person.basis.y * (0.29 * portrait * effort_focus)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_follow(body if outside else null, portrait)
@@ -336,6 +342,8 @@ func _process(dt: float) -> void:
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
+		if close:
+			_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var exposure := 1.59 if outside else (1.25 if crossing else 1.0)
 	_lens.exposure_multiplier = lerpf(_lens.exposure_multiplier, exposure, 1.0 - exp(-7.0 * dt))
 	_lens.dof_blur_far_enabled = env.ssao_enabled and _span < 4.5
