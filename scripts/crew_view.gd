@@ -388,6 +388,22 @@ func _process(dt: float) -> void:
 		_battle.sfx.set_compartment(_subject.structure.layout.sec_boxes[_focus.section_idx], _focus.pos, climbing)
 	_deck.visible = close
 	_key.visible = not close
+	var person: CrewRig = _suits[_focus]
+	var partner: CrewMember
+	var offset_to_partner := Vector3.ZERO
+	if close and body == null and _focus.task in ["triage", "patch_suit"]:
+		var patient: Variant = _subject.crew_sys._job_target.get(_focus)
+		# Emergency self-sealing in vacuum pre-empts the assigned job.
+		person.assisting = patient is CrewMember and patient != _focus and not (_focus.in_vacuum and _focus.suit_integrity < 0.99)
+		person.linked_oxygen = patient.oxygen if patient is CrewMember else _focus.oxygen
+		# Share a close-up only with a real, visible suit in reach on this
+		# deck. A distant or restrained patient stays on the telemetry link.
+		if person.assisting and roster.has(patient) and not patient.buckled and not _battle.effects.adrift.has(patient):
+			var gap: Vector3 = patient.pos - _focus.pos
+			if absf(gap.z) < 0.28 and gap.x <= 0.55 and absf(gap.y) > 0.74 and gap.length() < 1.22:
+				partner = patient
+				offset_to_partner = gap
+	person.partner_offset = person.partner_offset.lerp(offset_to_partner,1.0-exp(-8.0*dt))
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
 		rig.visible = (crossing and c == _focus) or (not outside and roster.has(c) and not _battle.effects.adrift.has(c))
@@ -395,24 +411,18 @@ func _process(dt: float) -> void:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
 			rig.visible = rig.visible and not climbing and not c.buckled and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
-		rig.set_closeup(rig.visible and c == _focus and close, c)
+		rig.set_closeup(rig.visible and (c == _focus or c == partner) and close, c)
 		if not rig.visible:
 			# Next time this sailor enters the bay, start at their live
 			# position without blending from a different deck.
 			rig._last_pos = Vector3.INF
 			continue
-		if close and c == _focus and c.task in ["triage", "patch_suit"]:
-			var patient: Variant = _subject.crew_sys._job_target.get(c)
-			# Emergency self-sealing in vacuum pre-empts the assigned job.
-			rig.assisting = patient is CrewMember and patient != c and not (c.in_vacuum and c.suit_integrity < 0.99)
-			rig.linked_oxygen = patient.oxygen if patient is CrewMember else c.oxygen
 		if crossing and c == _focus:
 			rig.transform = body.deck_pose()
 			rig.pose(body.age, "adrift" if c.capable() else "down", false)
 			continue
 		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 			_subject.g_load, _battle.time, dt, not close)
-	var person: CrewRig = _suits[_focus]
 	var step := floori(person._phase / PI)
 	if _listener == _focus and step != _last_step and not climbing and not outside \
 			and _focus.task in ["transit", "brace"] and not _focus.buckled and _subject.g_load > 0.35:
@@ -440,6 +450,7 @@ func _process(dt: float) -> void:
 		if crossing:
 			effort_focus *= 1.0 - smoothstep(0.0, 0.24, body.age)
 		focus -= person.basis.y * (0.29 * portrait * effort_focus)
+		focus += person.partner_offset * (0.42 * effort_focus)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_follow(body, portrait, crossing)

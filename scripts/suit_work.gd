@@ -27,6 +27,7 @@ var right := Transform3D.IDENTITY
 var attitude := Vector3.ZERO
 var look := Vector2.ZERO
 var contact := ""
+var pointing := 1.0
 
 
 func _init(finish: Material) -> void:
@@ -63,7 +64,7 @@ func _grip(frame: Transform3D, at: Vector3, side: float, roll := 0.0) -> Transfo
 	return Transform3D(palm,frame*at - palm*Glove.GRIP - _shift)
 
 
-func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float) -> void:
+func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float, partner: Vector3) -> Vector3:
 	if task != _kind:
 		_equip(task)
 	show()
@@ -72,6 +73,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 	var age := elapsed*(1.0+0.073*sin(id))
 	var drift := sin(age*1.73 + id)
 	var check := sin(age*2.23 + id*0.8)
+	var near := partner.length_squared() > 0.01
+	var turn := clampf(atan2(partner.x,partner.z),-1.1,1.1) if near else 0.0
 	match task:
 		"brace_joint":
 			# Two ratchet throws, then a pause to check the jack collar.
@@ -81,9 +84,11 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			var load := full + short*(0.69 + 0.12*drift)
 			if (t >= 0.82 and t < 1.23) or (t >= 1.84 and t < 2.23):
 				contact = "brace_ratchet"
+			# Transfer weight to the loaded side while the jack stays fixed.
+			_shift += Vector3(-0.028,-0.012,0.014)*load*lift
 			transform = Transform3D.IDENTITY
 			_moving.transform = Transform3D(Basis(Vector3.BACK,-0.44+0.91*load),PIVOT)
-			left = _grip(_moving.transform,LEVER,-1.0,-0.36)
+			left = _grip(_moving.transform,LEVER,-1.0,-0.82)
 			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.25)
 			attitude = Vector3(0.132*load-0.03,0.141-0.114*load,0.103*load)
 			look = Vector2(0.38*smoothstep(2.19,2.69,t)*(1.0-smoothstep(2.73,3.21,t)),0.08+0.139*load)
@@ -95,6 +100,7 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			var track := -0.041*cos(PI*(floorf(age/1.98)+smoothstep(1.26,1.79,t)))
 			if t >= 0.09 and t < 1.05:
 				contact = "seal_roller"
+			_shift += Vector3(x*0.134,h*0.09,0.012-0.18*h)*lift
 			transform = Transform3D(Basis(Vector3.RIGHT,0.18),Vector3(-0.003,0.112,0.536))
 			_moving.transform = Transform3D(Basis.IDENTITY,Vector3(x,h+RADIUS,track))
 			_detail.basis = Basis(Vector3.BACK,(0.193-x)/RADIUS)
@@ -107,11 +113,16 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			var t := fposmod(age,3.36)
 			var press := _stroke(t,0.37,0.64,0.76,1.06) + _stroke(t,1.21,1.43,1.54,1.82)
 			var scan := _stroke(t,1.88,2.46,2.89,3.36)
+			pointing = 1.0 - 0.72 * scan
 			if press > 0.975:
 				contact = "slate_click"
 			var at := Vector3(-0.057,0.049,0.239).lerp(Vector3(-0.065+0.012*drift,0.258+0.018*check,0.507),lift)
 			at.z += 0.071*sin(PI*lift)
-			var rot := Basis(Vector3.UP,0.14*check*lift)*Basis(Vector3.RIGHT,0.23*lift-0.13*scan)
+			# Lower the slate and turn to the actual suit during the
+			# reading interval. The selector is still linked at both taps.
+			if near:
+				at += Vector3(turn*0.049,-0.076,-0.024)*scan
+			var rot := Basis(Vector3.UP,0.14*check*lift+turn*0.19*scan)*Basis(Vector3.RIGHT,0.23*lift-0.13*scan)
 			transform = Transform3D(rot,at + shift)
 			_moving.transform = Transform3D(Basis.IDENTITY,KEY-Vector3.UP*0.004*press)
 			# The exposed strip repeats the linked crew member's air reserve.
@@ -124,6 +135,9 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			right = Transform3D(palm,pad - palm*Glove.PROBE - shift)
 			attitude = Vector3(-0.116-0.054*scan,0.057*check,0.027*press)
 			look = Vector2(-0.14+scan*(0.46+0.07*drift),0.31-0.374*scan)
+			if near:
+				attitude.y += turn*0.22*scan
+				look = look.lerp(Vector2(turn*0.84,0.055-partner.y*0.48),scan)
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
 			_throw = _stroke(t,0.24,0.95,2.12,2.73)
@@ -134,12 +148,18 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			look = Vector2(-0.14+0.052*drift,0.28-0.046*_throw)
 			if task == "transfer":
 				# Prepare a separate collar for a crewmate in the free hand.
-				var turn := Basis(Vector3.BACK,PI*0.5+twist)
+				var collar := Basis(Vector3.BACK,PI*0.5+twist)
 				var at := Vector3(-0.046,0.043,0.256).lerp(Vector3(-0.032,0.274+0.027*check,0.418),lift)
 				at.z += 0.072*sin(PI*lift)
-				transform = Transform3D(turn,at+shift)
+				if near:
+					var offer := _stroke(t,1.04,1.61,1.95,2.35)
+					look = look.lerp(Vector2(turn*0.8,0.02),offer)
+					attitude.y += 0.12*turn*offer
+					at += Vector3(0.057*turn,0.018,0.037)*offer
+				transform = Transform3D(collar,at+shift)
 				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.22)
 				_latch()
+	return _shift
 
 
 # Bind the wrap to the solved sleeve. The second wrist then follows the

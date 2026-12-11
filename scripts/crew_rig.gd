@@ -34,6 +34,7 @@ var _job := ""
 var work_contact := ""
 var assisting := false
 var linked_oxygen := 1.0
+var partner_offset := Vector3.ZERO
 var _tester: MeshInstance3D
 var _pump: MeshInstance3D
 var _held_tool := Transform3D.IDENTITY
@@ -108,9 +109,7 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		_helmet.material_override = builder.finish(_trim, 3.6)
 		add_child(_helmet)
 		for side: float in [-1.0, 1.0]:
-			var glove := MeshInstance3D.new()
-			glove.mesh = Glove.new().model(side)
-			glove.material_override = _controls.material_override
+			var glove := Glove.new().fitted(side, _controls.material_override)
 			add_child(glove)
 			_gloves.append(glove)
 	if _helmet != null:
@@ -202,54 +201,10 @@ func _link(a: Vector3, b: Vector3, r: float, color: Color, curve := 0.67) -> voi
 	_part((a + b) * 0.5, Vector3(r, a.distance_to(b) * 0.5 + r * 0.22, r), color, rot, curve)
 
 
-## Each digit follows its own knuckle arc. With a full grasp, the middle
-## phalanx lies along the far side of the 32 mm grip. Extra effort closes
-## just the distal pad, keeping the loaded joints clear of the handle.
 func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: float, seated: bool, point := 0.0) -> void:
-	_gloves[0 if side < 0.0 else 1].transform = Transform3D(hand, wrist + _shift)
-	var angles := Glove.REST if seated else Glove.ANGLES
-	if seated:
-		hold = 1.0
-		grip = 1.0
-	for finger in 4:
-		var joint := wrist + hand * Glove.knuckle(side, finger)
-		var curl := lerpf(grip + (finger - 1.5) * 0.078, 1.0, hold)
-		var spread := side * (1.5 - finger) * 0.064 * (1.0 - curl)
-		if finger == 0:
-			curl *= 1.0 - point
-			spread *= 1.0 - point
-		var axis := hand * Basis(Vector3.BACK, spread)
-		var width := 0.012 - 0.001 * maxf(finger - 1, 0.0)
-		for segment in 3:
-			var angle := angles[segment] * curl
-			var length := Glove.LENGTHS[segment]
-			if segment == 0:
-				length += 0.0012 * (finger - 1) ** 2
-				angle -= 0.041 * (finger - 1) ** 2 * curl
-			if segment == 2:
-				length -= 0.003 * absf(finger - 1)
-				angle += maxf(0.0, grip - 1.0) * 1.2 * (1.0 - point if finger == 0 else 1.0)
-			var bone := axis * Basis(Vector3.RIGHT, -angle)
-			var center := joint - bone.y * (length * 0.5)
-			_part(center, Vector3(width, length * 0.5 + 0.005, 0.012),
-				SEAL if segment == 2 else WEAVE, bone, 0.73)
-			_part(center - bone.z * 0.011, Vector3(width * 0.83, length * 0.404, 0.0036),
-				_plate, bone, 0.65, 0.42, 0.24)
-			joint -= bone.y * length
-			if segment == 0:
-				_part(joint, Vector3(width, 0.011, 0.013), SEAL, bone, 0.88)
-	# Oppose the thumb across the inside of the bar as the four fingers
-	# close around its outside. Let the web open again in free flight.
-	var padding := Vector3(0.0, 0.009, 0.009) if seated else Vector3.ZERO
-	var root := wrist + hand * Vector3(0.034 * side,-0.022,0.012)
-	var hinge := wrist + hand * (padding + Vector3((0.059 - 0.014 * hold) * side,-0.048,0.034 + 0.013 * grip))
-	var tip := wrist + hand * (padding + Vector3((0.062 - 0.038 * hold) * side,-0.081 + 0.016 * hold,0.037 + 0.034 * grip))
-	_link(root, hinge, 0.021, WEAVE)
-	_link(hinge, tip, 0.016, SEAL)
-	var distal := (tip - hinge).normalized()
-	var outside := (hand.x * side).slide(distal).normalized()
-	var nail := Basis(distal.cross(outside), distal, outside)
-	_part(hinge.lerp(tip, 0.54) + outside * 0.014, Vector3(0.012,0.016,0.004), _plate, nail, 0.54)
+	var glove := _gloves[0 if side < 0.0 else 1]
+	glove.transform = Transform3D(hand,wrist + _shift)
+	Glove.pose(glove,side,grip,hold,seated,point)
 
 
 ## Couch backs face aft. Under thrust feet point toward the drive. In free
@@ -387,7 +342,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		if _duty == null:
 			_duty = Work.new(_controls.material_override)
 			add_child(_duty)
-		_duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen)
+		_shift = _duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen,
+			basis.inverse() * partner_offset)
 		lean += engagement * _duty.attitude.x
 		if _work >= 1.0:
 			work_contact = _duty.contact
@@ -560,30 +516,32 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			# puts the wrist 9 mm farther outboard than the pump handle.
 			grasp = Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.UP, -side * PI * 0.5)
 			var target := Vector3(0.262 * side, 0.186, 0.517) - grasp * Glove.GANTRY
-			var outward := 0.22
+			var guide := Vector3(side * 0.22, -1.0, 0.0)
 			if hold > 0.0:
-				grasp = tool.basis * grasp
+				# Roll about the bar as the moving jaw extends. With no
+				# roll, the right wrist folds back against the cuff.
+				var roll_grip := (-0.64 + side * 0.32 * pull) * lift_tool
+				grasp = tool.basis * grasp * Basis(Vector3.RIGHT, roll_grip)
 				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * Tester.STROKE * pull,0,0)
 				target = wrist.lerp(handle - grasp * Glove.GRIP, hold)
-				outward = 0.65 - 0.24 * lift_tool
+				guide = Vector3(1.4*side,-0.55,-0.28)
 			elif working:
 				var goal := _duty.left if side < 0.0 else _duty.right
 				grasp = goal.basis
 				target = wrist.lerp(goal.origin,touch)
-				outward = 0.57 if _job != "patch_suit" else 0.88
-			var reach := (target - shoulder).limit_length(0.563)
-			wrist = shoulder + reach
-			var direction := reach.normalized()
-			var pole := Vector3(side * outward, -1.0, 0.0).slide(direction).normalized()
-			if working:
 				# Choose one side of the handle throughout the throw. Projecting
 				# a rotating grip alone would flip the elbow near full extension.
-				var guide := Vector3(1.56*side,-0.85,-0.3)
-				if _job == "triage" and side > 0.0:
+				guide = Vector3(1.56*side,-0.85,-0.3)
+				if _job == "brace_joint" and side < 0.0:
+					guide = Vector3(-1.5,-0.28,-0.31)
+				elif _job == "triage" and side > 0.0:
 					guide = Vector3(1.0,0.15,-0.15)
 				elif _job == "patch_suit":
 					guide = Vector3(-1.0,-0.76,0.91) if side < 0.0 else Vector3(1.0,-0.76,-0.7)
-				pole = guide.slide(direction).normalized()
+			var reach := (target - shoulder).limit_length(0.563)
+			wrist = shoulder + reach
+			var direction := reach.normalized()
+			var pole := guide.slide(direction).normalized()
 			if touch > 0.0 and touch < 1.0:
 				var free := (elbow - shoulder).slide(direction).normalized()
 				pole = free.lerp(pole, touch).normalized()
@@ -610,6 +568,11 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			_part(wrist + fore.y * 0.038, Vector3(0.089, 0.028, 0.089), SEAL, fore, 0.45)
 		# Turn both wrists inward and curl the fingertips around a grip.
 		var grip := 0.26 if loose or limp else lerpf(0.65, 0.58 + 0.24 * cycle, work)
+		if loose and _close:
+			# A short reflexive extension as the grip lets go, followed by
+			# a relaxed resting curl. The two hands unload out of phase.
+			var free_time := t - 0.023 * side
+			grip += 0.13 - 0.26 * (smoothstep(0.01,0.16,free_time)-smoothstep(0.29,0.98,free_time))
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
 		if seated:
 			hand = grasp
@@ -617,7 +580,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			hand = hand.slerp(grasp, touch)
 			grip = lerpf(grip, 1.02 + 0.065 * pull, touch)
 		if _close:
-			var point := touch if _job == "triage" and side > 0.0 else 0.0
+			var point := touch * _duty.pointing if working and _job == "triage" and side > 0.0 else 0.0
 			if _job == "patch_suit" and side < 0.0:
 				grip = lerpf(grip,0.47+0.09*swing,touch)
 				hand = Basis(Quaternion(-hand.y,-fore.y).slerp(Quaternion.IDENTITY,1.0-touch))*hand
