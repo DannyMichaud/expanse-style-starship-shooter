@@ -24,7 +24,8 @@ func _process(_dt: float) -> bool:
 		if mix._pool.is_empty():
 			mix._setup_buses()
 		mix.stop_all()
-		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop"]:
+		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "joint_tear", "cabin_loop",
+				"tester_clip", "tester_draw", "tester_seat"]:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			var bytes := stream.data
 			var peak := 0
@@ -93,6 +94,13 @@ func _process(_dt: float) -> bool:
 		_check(mix._loop_target.cabin_loop > 0.99, "Pressure and power should run the blower")
 		_check(mix._loop_target.heartbeat_loop == 0.0, "Unexpected pulse in calm crew member")
 		mix.play("boot")
+	if frames == 53:
+		mix.play("tester_clip")
+		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Tester bypassed compartment acoustics")
+	if frames == 56:
+		mix.play("tester_draw")
+	if frames == 66:
+		mix.play("tester_seat")
 	if frames == 68:
 		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
 		_check(mix._breath.bus == mix.MIX_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")

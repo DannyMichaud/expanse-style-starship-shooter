@@ -46,6 +46,9 @@ var _gait := 0.0
 var _effort := 0.0
 var _work := 0.0
 var _testing_time := 0.0
+## Negative until both gloves touch the tester. The listener follows the
+## rendered grip so pinning, a lost task or a release also stops the cues.
+var tester_stroke := -1.0
 var _heading := 0.0
 var _shift := Vector3.ZERO
 var _last_pos := Vector3.INF
@@ -293,6 +296,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		pull = smoothstep(0.09,0.7,beat) - smoothstep(0.79,1.15,beat) \
 			+ 0.73 * (smoothstep(1.34,1.73,beat) - smoothstep(1.81,2.15,beat))
 		pull *= lift_tool
+	tester_stroke = pull if handling and _work >= 0.37 else -1.0
 	var swing := sin(_phase if moving and not walking else time * 1.35)
 	var lean := 0.42 if limp else (-0.12 if buckled else 0.25 * work + 0.105 * gait + 0.081 * strain)
 	lean += 0.105 * (hold - lift_tool) - 0.048 * pull

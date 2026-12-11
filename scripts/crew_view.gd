@@ -25,6 +25,7 @@ var _listener: CrewMember
 var _aboard := true
 var _last_pressure := 1.0
 var _last_step := -1
+var _last_stroke := NAN
 var _span := 2.65
 var _zoom_goal := 0.0
 var _angle := 0.28
@@ -140,6 +141,7 @@ func _close() -> void:
 	_battle.sfx.set_crew_listener(false)
 	_listener = null
 	_last_step = -1
+	_last_stroke = NAN
 	_suits.clear()
 	_build = null
 	_focus = null
@@ -306,6 +308,15 @@ func _process(dt: float) -> void:
 			and _focus.task in ["transit", "brace"] and not _focus.buckled and _subject.g_load > 0.35:
 		_battle.sfx.play("boot_r" if step % 2 else "boot", -1.2 if step % 2 else 0.0, 0.96 if step % 2 else 1.03)
 	_last_step = step
+	var stroke := person.tester_stroke if close and body == null else NAN
+	if _listener == _focus and not is_nan(_last_stroke) and stroke >= 0.0:
+		if _last_stroke < 0.0:
+			_battle.sfx.play("tester_clip")
+		elif _last_stroke < 0.06 and stroke >= 0.06:
+			_battle.sfx.play("tester_draw")
+		elif _last_stroke > 0.025 and stroke <= 0.025 and person._work >= 1.0:
+			_battle.sfx.play("tester_seat")
+	_last_stroke = stroke
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)

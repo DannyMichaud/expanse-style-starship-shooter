@@ -19,6 +19,7 @@ const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
+	"tester_clip": -10.0, "tester_draw": -16.0, "tester_seat": -10.5,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
@@ -49,6 +50,7 @@ const LOOP_FADE := {
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := [
+	"tester_clip", "tester_draw", "tester_seat",
 	"frame_shock", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
@@ -440,6 +442,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"joint_tear": st = _to_stream(_gen_tear())
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
 		"boot", "boot_r": st = _to_stream(_gen_boot(kind == "boot_r"))
+		"tester_clip", "tester_draw", "tester_seat": st = _to_stream(_gen_tester(kind))
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
@@ -1134,6 +1137,34 @@ static func _gen_shock() -> PackedFloat32Array:
 		for i in range(lag, b.size()):
 			reflected += 0.17 * (b[i-lag] - reflected)
 			b[i] += reflected * 0.24
+	return b
+
+
+## The belt latch has a second spring contact. The plunger returns against
+## a damped stop, with a little air escaping past its seal.
+static func _gen_tester(kind: String) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = kind.hash()
+	var draw := kind == "tester_draw"
+	var clip := kind == "tester_clip"
+	var b := _buf(0.4 if draw else 0.23)
+	var low := 0.0
+	var high := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var w := rng.randf_range(-1.0, 1.0)
+		low += 0.094 * (w - low)
+		high += 0.53 * (w - high)
+		if draw:
+			var drag := smoothstep(0.0, 0.057, t) * (1.0 - smoothstep(0.19, 0.39, t))
+			b[i] = (high - low) * drag * (0.52 + 0.21 * sin(TAU * (14.0 - 19.0 * t) * t)) \
+				+ low * 0.82 * sin(PI * t / 0.4)
+		else:
+			var x := t - (0.042 if clip else 0.017)
+			var tick := exp(-192.0 * t) + (0.63 * exp(-236.0 * x) if x > 0.0 else 0.0)
+			var thud := sin(TAU * (612.0 if clip else 213.0) * t) * exp(-68.0 * t)
+			var air := (high - low) * exp(-23.0 * t)
+			b[i] = (w + 1.5 * high) * tick + 0.59 * thud + air * (0.26 if clip else 0.74)
 	return b
 
 
