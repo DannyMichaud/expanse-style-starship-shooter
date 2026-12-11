@@ -2,7 +2,6 @@ extends SceneTree
 ## Run with "godot -s tools/bake_cabin.gd" on a graphics device. The
 ## compact atlas captures the inside of the deck without a per-frame probe.
 const SIZE := 512
-const DECK := preload("res://scripts/crew_deck.gd")
 const DIRS := [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.BACK, Vector3.FORWARD]
 var stage: SubViewport
 var camera: Camera3D
@@ -11,17 +10,20 @@ var atlas := Image.create(3*SIZE, 2*SIZE, false, Image.FORMAT_RGB8)
 
 
 func _initialize() -> void:
+	# The crew types depend on Game and Net. Wait until the project
+	# autoloads are available before resolving those scripts in -s mode.
+	var deck := load("res://scripts/crew_deck.gd") as GDScript
 	stage = SubViewport.new()
 	stage.own_world_3d = true
 	stage.size = Vector2i(SIZE, SIZE)
 	stage.msaa_3d = Viewport.MSAA_4X
 	stage.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	root.add_child(stage)
-	var chamber := DECK.new(Color("c45426"))
+	var chamber: MeshInstance3D = deck.new(Color("c45426"))
 	stage.add_child(chamber)
 	chamber.station(Vector3.ZERO, false, 1.0, false)
 	var wall := MeshInstance3D.new()
-	wall.mesh = DECK.reflected_wall()
+	wall.mesh = deck.reflected_wall()
 	wall.material_override = chamber.material_override
 	wall.rotation.y = PI
 	chamber.add_child(wall)
