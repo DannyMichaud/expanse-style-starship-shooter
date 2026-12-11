@@ -59,6 +59,7 @@ var _snap := true             # next update jumps straight to the framing
 var _fov := FOV
 var _tele_push := 0.0
 var _float_t := 0.0
+var _establishing := false
 var _flip_bias := 0.0
 var _shock := 0.0
 var _attached_mask: Dictionary = {}   # Ship -> last seen ShipStructure.attached bitmask
@@ -91,6 +92,8 @@ func reset(s: Ship) -> void:
 	_fov = FOV
 	_tele_push = 0.0
 	_flip_bias = 0.0
+	_float_t = 0.0
+	_establishing = false
 	_shock = 0.0
 	_linger_until = -1.0
 	_linger_subject = null
@@ -104,6 +107,7 @@ func orbit(rel: Vector2) -> void:
 
 
 func zoom(factor: float) -> void:
+	_idle = 0.0
 	_zoom = clampf(_zoom * factor, 0.2, 12.0)
 
 
@@ -391,6 +395,15 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var opp := _opponent(subject)
 	var lingering: bool = float(battle.time) < _linger_until and _idle > 1.5
 
+	# On a fleet-scale engagement a heat-weighted centre can lie several
+	# kilometres from every hull in the shot. Use the chosen ship as the
+	# foreground subject, with short establishing cuts for bearings.
+	# Keep manual follow and the dedicated wide camera independent.
+	var wide := not manual and not lingering and _idle > IDLE_DRIFT and fmod(_float_t, 23.0) >= 18.0
+	if wide != _establishing:
+		_establishing = wide
+		_snap = true
+
 	# Detect high-rate flip-and-burn passes for dramatic three-quarter framing.
 	var flipping := subject.alive and not subject.derelict and (
 		subject.ang_vel.length_squared() > 0.0625 or
@@ -419,7 +432,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		var sw0 := 0.0
 		var sw1 := 0.0
 		var cnt := 0
-		if not manual and not _scene.is_empty():
+		if wide and not _scene.is_empty():
 			if _scene_pos.size() < _scene.size():
 				_scene_pos.resize(_scene.size())
 				_scene_w.resize(_scene.size())
@@ -454,6 +467,17 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			want_off = c - sp
 			want_dist = clampf(sqrt(spread / maxf(w, 1e-3)) * 2.6 + near, maxf(near, SCENE_MIN_DIST), SCENE_MAX_DIST)
 			base_yaw = SCENE_YAW
+		elif not manual:
+			# Frame relative to real hull size, even for a small escort.
+			# The optical push tightens the shot when combat picks up.
+			var extent := maxf(subject.length, 1.8 * subject.radius)
+			want_dist = extent * 1.09
+			if opp != null:
+				var aim := sp.direction_to(_pos(opp))
+				if aim != Vector3.ZERO:
+					want_dir = aim
+					want_off = aim * (0.11 * extent)
+			base_yaw = 0.98
 		elif opp != null:
 			var op := _pos(opp)
 			var sep := sp.distance_to(op)
