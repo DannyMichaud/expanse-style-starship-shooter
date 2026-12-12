@@ -44,7 +44,7 @@ static func build() -> Dictionary:
 		var g2 := rad * 28.6 + Vector3(0, 0, 45.0)
 		_strip(d, g0, g1, rad, 0.2, 0.6, "glow")
 		_strip(d, g1, g2, rad, 0.2, 0.6, "glow")
-		_fin(d, rad * 32.0 + Vector3(0, 0, -24.0), rad + Vector3(0, 0, -0.35), 16.0, 26.0, 1.4, "accent")
+		var tip := _fin(d, rad * 32.0 + Vector3(0, 0, -24.0), rad + Vector3(0, 0, -0.35), 16.0, 26.0, 1.4, "accent")
 		# 2 forward launch tubes per petal (6 total!)
 		for off_r: float in [23.0, 29.0]:
 			var tp: Vector3 = rad * float(off_r) + Vector3(0, 0, -45.0)
@@ -54,7 +54,7 @@ static func build() -> Dictionary:
 		_pdc(d, rad * 34.0 + Vector3(0, 0, -16.0), rad + Vector3(0, 0, -0.2))
 		_pdc(d, rad * 34.0 + Vector3(0, 0, 22.0), rad + Vector3(0, 0, 0.25))
 		_pdc(d, rad * 24.0 + Vector3(0, 0, 46.0), rad + Vector3(0, 0, 0.8))
-		_light(d, rad * 44.0 + Vector3(0, 0, -34.0), "green" if k == 0 else ("red" if k == 1 else "white"), 0.9)
+		_light(d, tip, "green" if k == 0 else ("red" if k == 1 else "white"), 0.9)
 		# Outboard drive thruster on each petal
 		var dp := rad * 22.0
 		_bell(d, dp, [[44.0, 4.2], [50.0, 5.2], [56.0, 6.0]], "engine", Basis.IDENTITY, 16)

@@ -104,10 +104,10 @@ static func build() -> Dictionary:
 			_pod_cowling(d, sx, sy)
 			# Swept blade fins off the pod's outer corner and flanks
 			var corner := Vector3(sx * 91.0, sy * 91.0, 196.0)
-			_fin(d, corner, Vector3(sx, sy, 0.7), 49.0, 26.0, 3.2, "hull2")
+			var tip := _fin(d, corner, Vector3(sx, sy, 0.7), 49.0, 26.0, 3.2, "hull2")
 			_fin(d, Vector3(sx * 97.0, sy * 60.0, 200.0), Vector3(sx, 0.1 * sy, 0.6), 30.0, 20.0, 2.6, "hull2")
 			_fin(d, Vector3(sx * 60.0, sy * 97.0, 200.0), Vector3(0.1 * sx, sy, 0.6), 30.0, 20.0, 2.6, "hull2")
-			_light(d, corner + Vector3(sx, sy, 0.7).normalized() * 49.0, "red" if sx < 0 else "green", 2.0)
+			_light(d, tip, "red" if sx < 0 else "green", 2.0)
 			_in_section(d, "")
 	_stern(d)
 	_neck(d)

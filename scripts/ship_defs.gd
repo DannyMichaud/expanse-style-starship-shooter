@@ -358,10 +358,13 @@ static func _ring(d: Dictionary, center: Vector3, rings: Array, mat: String, bas
 
 ## Swept blade fin rooted at `base`, reaching `span` meters along `dir`: `chord`
 ## long at the root (in the plane of `dir` and the ship axis), tapering to a point.
-static func _fin(d: Dictionary, base: Vector3, dir: Vector3, span: float, chord: float, thick: float, mat: String) -> void:
-	var fb := axes(Vector3.BACK, dir)
+## Return the centre of the swept tip cap for mounting a navigation light.
+static func _fin(d: Dictionary, base: Vector3, dir: Vector3, span: float, chord: float, thick: float, mat: String) -> Vector3:
+	var xf := Transform3D(axes(Vector3.BACK, dir), base)
+	var sweep := chord * 0.3
 	_loft(d, [_sec(0.0, chord, thick), _sec(span * 0.7, chord * 0.35, thick * 0.7, 0, chord * 0.2),
-		_sec(span, 0.6, thick * 0.4, 0, chord * 0.3)], mat, Transform3D(fb, base), {"chamfer": 0.0, "collide": false})
+		_sec(span, 0.6, thick * 0.4, 0, sweep)], mat, xf, {"chamfer": 0.0, "collide": false})
+	return xf * Vector3(sweep, 0, span)
 
 
 ## Paint band hugging a hull loft between z0 and z1.

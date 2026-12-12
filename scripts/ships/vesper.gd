@@ -30,7 +30,7 @@ static func build() -> Dictionary:
 	for k in 3:
 		var a := PI * 0.5 + k * TAU / 3.0
 		var rad := Vector3(cos(a), sin(a), 0.0)
-		_fin(d, rad * 4.4 + Vector3(0, 0, -2.0), rad + Vector3(0, 0, 0.42), 14.5, 24.0, 1.1, "hull")
+		var tip := _fin(d, rad * 4.4 + Vector3(0, 0, -2.0), rad + Vector3(0, 0, 0.42), 14.5, 24.0, 1.1, "hull")
 		_fin(d, rad * 4.8 + Vector3(0, 0, 1.0), rad + Vector3(0, 0, 0.5), 11.5, 16.0, 0.55, "hull3")
 		for span in [[-17.0, -4.0], [-4.0, 14.0], [14.0, 20.0]]:
 			_seam(d, needle, span[0], span[1], a + PI / 3.0, 0.22, "glow")
@@ -40,7 +40,7 @@ static func build() -> Dictionary:
 		_ring(d, tp, [[-3.3, 1.38], [-2.9, 1.4]], "glow", Basis.IDENTITY, 10)
 		_tube(d, tp + Vector3(0, 0, -4.5))
 		_pdc(d, rad * 5.2 + Vector3(0, 0, 12.0), rad + Vector3(0, 0, 0.25))
-		_light(d, rad * 18.0 + Vector3(0, 0, 8.0), "green" if k == 0 else ("red" if k == 1 else "white"), 0.35)
+		_light(d, tip, "green" if k == 0 else ("red" if k == 1 else "white"), 0.35)
 	_pdc(d, Vector3(0, 0, -12.0) + Vector3(0, 4.4, 0), Vector3.UP)
 	# High-output Epstein bell
 	_bell(d, Vector3.ZERO, [[23.0, 3.2], [26.0, 4.0], [29.0, 4.8]], "engine", Basis.IDENTITY, 18)
