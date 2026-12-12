@@ -1,12 +1,10 @@
 # Realism review
 
-Game build `2f1ac0e` · Original `26be944` · 12 December 2026
+Game build `6826ddb` · Original `26be944` · 12 December 2026
 
-**7.19/10 in my live-action review.** Local damage and joint response is the only one of 17 aspects I rate at least 8.5. None reaches 9.5. The independent reviewers put the exterior stills at **4.6/10** and the crew footage at **6.0/10**. They saw different subsets and did not assess the underlying damage simulation.
+**7.38/10 in my live-action review, up from 7.19 in the previous pass.** Local damage and joint response is the only one of 17 aspects I rate at least 8.5. None reaches 9.5. Two independent AI reviews averaged **7.1/10 for exterior stills** and **6.9/10 for the crew clips and sound**. Each reviewer assessed a different subset. The ratings are subjective and do not establish a match to the show.
 
-My previous 8.36 average was too generous. I gave too much credit to isolated favorable views and to measurements such as hand alignment. This time I gave equal attention to ordinary, unflattering shots. The Truman in direct sunlight, the Magnetar in profile and the repeated crew gestures make the gap clear. The new scores reflect a change in judgment. Subtracting them from the earlier scores would misrepresent how the build changed.
-
-Compare the drive openings on the Magnetar, the galleries along the Pulsar and the light reflected from the corvette’s fittings. Watch the walk and lever pull with the feet in frame. In the observer recordings, listen around 30 seconds for how much of the low impact sound survives the reduction in background hiss.
+Start with the two views of the Truman. Look for the crew landings in full sun, then check whether the details still convey the size of the ship in shadow. For motion, watch the jack retract about 15.5 seconds into the six-task sequence and follow the release through the breach at eight seconds in the F6 clip. The equipment audio comparison alternates the previous and current mixes.
 
 ## How to read the scores
 
@@ -14,82 +12,65 @@ These are subjective developer ratings from stills, motion and stereo recordings
 
 | Aspect | /10 | Current result and remaining limits |
 | --- | ---: | --- |
-| Fleet silhouettes | 6.7 | The long neck of the Donnager and split bow of the Truman read from a distance. Oversized brackets and repeated vents make capital ships look like miniatures. |
-| Magnetar | 6.6 | Ribs now curve into six clear drive openings. Some ribbons still have blunt ends in profile. Similar bells and a regular window strip interrupt the organic surface. |
-| Armor depth and surface finish | 6.7 | Gallery recesses, access tubes and railings cast real shadows. Rolled edges catch the sun on fittings. Large pale panels and some angled surfaces look uniform or stretched. |
-| Earth and orbital light | 7.8 | Earth’s limb and the shift from day to night hold up during a roll. Water and high clouds look too uniform in overhead shots. |
-| Hull lighting and exposure | 7.0 | The sun and the bright side of Earth now shape the lighting independently of the camera. Dark recesses lose detail and the pale Truman can look flat in direct light. |
-| Main drive and maneuvering jets | 6.3 | White centers and reflected blue light work at a distance. Neighboring plumes resemble parallel smoke trails. At close range the central glow has a circular boundary. |
-| Impacts and venting | 7.3 | At a glancing angle the first impact exposes a deep lip. It can disappear at a distance. A large breach still produces a cloud that resembles rolling smoke. |
-| Local damage and joint response | 8.5 | Compartment failure damages nearby equipment and weakens connected joints. Surviving joints hold at zero health. Simplified volumes and fixed connection points still limit the model. |
-| Fracture, debris and wreckage | 6.9 | Folded plates, twisted ribs and exposed tanks give the interior depth. The corvette break has thin slivers and clean cut ends. Both halves remain rigid. |
-| Interiors and deck layout | 7.5 | Engineering and the bridge have different equipment and layouts. The sloped desk has live attitude and velocity. The physical controls are scenery. Bays and open floor space still repeat. |
-| Suits, equipment and helmets | 7.6 | Role-specific filters, lights and shoulder seals distinguish the crew. Thick fittings and opaque visors still make some close-ups look like models. |
-| Crew movement and contact | 6.6 | The operator shifts weight onto each planted foot and crouches into the lever pull. The patient stays bent over and the helper sizes a loose collar at the shoulder. Some tool changes remain abrupt. |
-| Decompression and free drift | 7.7 | The arm release, torn opening and first rotation connect well. The sweep over Earth and sudden change in light around 10.5 seconds distract from the drift. |
-| Camera and focus | 6.9 | The camera follows the task without the old scripted pullback. Several jobs still return to a similar centered composition. The jack can obscure the operator at extreme manual angles. |
-| Visual style consistency | 6.8 | The deck equipment and suited crew fit the industrial setting. The repeated fittings and soft mottling on the Magnetar are less convincing in profile. |
-| SFX perspective and dynamics | 8.1 | In observer mode the stern moves through the stereo field and distant leaks recede. Pulse and breathing stay centered outside. Interior sounds still convey limited depth. |
-| SFX timbre and dramatic style | 7.2 | Three short blast variants and irregular metal contacts give hits different attacks. The tool clicks and thumps repeat during long stretches. The exterior mix is cinematic. |
-
-Two independent AI reviewers assessed selected captures without seeing previous ratings. Neither saw an entire play session or compared the recordings with production footage.
+| Fleet silhouettes | 6.9 | The split bow and stepped stern of the Truman read well at a distance. Oversized brackets, similar vent sizes and repeated modules weaken the sense of a capital ship’s scale. |
+| Magnetar | 7.0 | The flank plates taper into the jaw. The recessed galleries and swept fins hold up better in profile. Smooth highlights, hard shoulder seams and small gray fittings still stand out. |
+| Armor depth and surface finish | 7.0 | Doors, landings, shades and stepped linings cast real shadows. Dark seams and cooler weathered stock break up the pale hull. Wide panels still show stretched grain and regular spacing. |
+| Earth and orbital light | 7.8 | The limb and twilight transition hold up during a roll. The overhead view has soft cloud detail and even ocean color. |
+| Hull lighting and exposure | 7.1 | Blue reflected light separates some dark panels. Direct sunlight still flattens the Truman and the Donnager loses detail on its unlit side. |
+| Main drive and maneuvering jets | 6.9 | The bell linings catch light through narrower, distinct exhaust streams. The large arrays still show similar waves and regular circular highlights. |
+| Impacts and venting | 7.3 | Punctures leave a rim and local venting. Distant marks are hard to follow. Some spark bursts repeat and gas still rolls like smoke. |
+| Local damage and joint response | 8.5 | Damage reaches nearby equipment and connected joints. Intact joints hold at zero health. Fixed attachment points and simplified compartment volumes limit the model. |
+| Fracture, debris and wreckage | 7.3 | Curled layers, torn supports, trays and small flakes give a break more depth. Some edges end in thin triangles. The largest separated pieces stay rigid. |
+| Interiors and deck layout | 7.6 | Equipment, open floor gratings and recessed fittings distinguish engineering from the bridge. Repeated wall bays, even lighting and nonfunctional controls limit close inspections. |
+| Suits, equipment and helmets | 7.6 | Role filters, seams, buckles and the deploying cuff read well at working distance. Repeated folds and rigid finger joints show in close-ups. |
+| Crew movement and contact | 6.9 | The patient bends at the hips under contact. The jack retracts in stages and the handle folds clear of the glove. The transition is fast, and operators return to a familiar idle pose. |
+| Decompression and free drift | 7.8 | Debris and pressure loss connect the room and the drift. The view changes quickly at the opening. The body settles into a fairly rigid tumble and the shadow transition is abrupt. |
+| Camera and focus | 7.2 | The camera keeps the patient nearby between tasks and slows the turn over Earth. Centering and heavy blur still make some angles look staged. |
+| Visual style consistency | 7.0 | The work bays, layered fittings and crew gear suit a grounded industrial setting. Similar proportions across ship sizes and the even satin finish on the Magnetar are less convincing. |
+| SFX perspective and dynamics | 8.1 | Suit isolation and the change to breathing and heartbeat carry the breach. Two early reflections follow the cabin view and pressure. The fixed delays give a limited sense of room size. |
+| SFX timbre and dramatic style | 7.4 | The loaded ratchet, adhesive peel and pressure tester sound more distinct. Repeated breath samples and a lack of soft fabric movement remain audible. Exterior battle sound is cinematic. |
 
 ## Evidence
 
-The eight original menu and battle frames in the local review package were saved before the first graphics changes. Matched views also use a clean rebuild of `26be944650b8d4aa0ddc8c64fa6947875d3cc4aa`, the parent of the first graphics commit. The new captures use a clean export. All 365 tracked files in the test project matched `2f1ac0e` after integration. The separate role and stern inspections used the respective component builds. Exterior frames and the breach movie preceded the final changes to the repair sheet and nearby patient. The six-task movie includes both fixes. The package contains 24 paired views and eight untouched first-session frames. The SHA-256 checksums of those originals and the earlier audio clip were checked after the refresh. No still has been retouched.
+The eight first-session menu and battle frames were saved before any graphics changes. The 28 paired views use that original menu or a clean rebuild of `26be944650b8d4aa0ddc8c64fa6947875d3cc4aa`, the parent of the first graphics commit. Four additional angles come from the same original orbit captures. Their first frames and the camera script matched the archived ones byte for byte. The first-session frames, existing baseline pairs and original stereo clip passed their SHA-256 checks. The captures are unretouched.
 
-- The ship views use Godot 4.7.2 Forward+, 1600 × 900, 60 fixed frames per second, seed 3, hidden HUD and the same ship-relative camera on both builds. The orbit uses a 35° field of view. The damage views use 34° and a scripted hit at frame 48. The contact point moves with the revised hull. The separation sequence forces one joint to fail at frame 100. The diagnostic core view hides the detached piece. Two additional 1280 × 720 inspection views on the corvette force one joint at frame 44 to expose the torn rooms.
-- The menu uses the game’s 1920 × 1080 preview. The 50v50 comparison shows frame 97 from each automatic observer. Both versions start with the same seed and fleets. The observer selects its own angle. The 46-second movie records the automated camera and game mix with the HUD hidden.
-- F6 did not exist in the original build. Its 30 fps movie stages the viewpoint, a crew task and a breach eight seconds in. The tester moves a 25 mm piston and the dial follows that stroke. The dial is a visual cue, independent of simulated pressure. The simulation drives the release and drift. Seven inspection stills use a separate camera to show the fittings. The 30-second task recording stages six jobs on the same deck. It sets the camera once and lets the F6 camera frame each job. The separate full-body test moves the camera around the jack. The helper holds a loose collar at the second suit’s sleeve for sizing. The recording does not show the collar attached.
-- The stereo comparison follows the same timing for thrust, two hits, a leak and a break. At 2.6 seconds the revised clip switches to the inside of the suit. The separate mixer recording exercises three impact locations, a footfall, the tester, pressure loss, suit isolation, separation, both ratchet strokes, the roller and a slate tap. In the sustained effect, correlation at a 20 ms lag dropped from 0.786 to 0.018 in an isolated test. This measures the old periodic buzz, independent of perceived sound quality.
+All 365 tracked project files in the final test export matched `6826ddb`. Local work in progress on the HUD, controls and communications stayed outside this build. The original F6 role comparison and the observer audio pair in the gallery are labeled with their earlier versions. The six-task and full-body recordings include the final brace fix. The fleet film and timing tests use the final game build. Some exterior and cabin stills were taken during integration before the last changes to ribbon placement and the jack.
+
+- Godot 4.7.2 Forward+ rendered ship views at 1600 × 900, 60 fixed frames per second and seed 3. The HUD was hidden. Both builds used the same ship-relative orbit with a 35° field of view. The damage sequence used 34° and a scripted impact at frame 48. The contact position follows the hull. One joint was forced to fail at frame 100. The core inspection hides the separated piece. The 1280 × 720 corvette close-ups force one joint at frame 44.
+- The menu uses the game’s 1920 × 1080 preview. The 50v50 comparison shows frame 97 with identical starting fleets and seed. The automatic observer chooses its own view. The 46-second movie records the game camera and stereo mix with the HUD hidden.
+- The original build had no F6. The 30 fps breach clip stages a task and the initial viewpoint, then triggers a breach eight seconds in. The game simulates release and drift. The six-task movie stages one operator and one patient in the same bay, with a pause between jobs and a zoom into and out of the work. The cuff fitting shows sizing against a sleeve. The separate full-body inspection circles the lever.
+- Each pair in the equipment recording plays the previous mix first. The slate starts at 0 seconds, the ratchet at 3.9, the roller at 8.7 and the pressure tester at 12.1. The original-build stereo comparison follows the same drive, two hits, leak and break. The updated version moves inside the suit at 2.6 seconds.
 
 The sound combines synthesis with [recorded hull contacts, tools and machinery](../assets/hull/README.md) and [mask breathing](../assets/suit/README.md). [Orbital imagery credits](../README.md) cover the desktop and Web maps. Contains modified EUMETSAT data.
 
 ### Independent viewing notes
 
-The exterior reviewer examined full-size views and scored them as stills. Their strongest view was the lit cavity on the Donnager at 6.3. The weakest was the sunlit Truman at 3.4. The crew reviewer examined the motion, listened to mono downmixes and measured the stereo channels. These observations came before the two fixes below.
+The exterior reviewer looked at full-resolution still sequences, including direct sun and deep shadow. The crew reviewer sampled frames and listened to both clips. Neither saw the previous scores or compared the game to production footage. Their numbers below precede two follow-up fixes. They observed a streak ahead of the corvette and a jack sliding through the deck. The streak now follows the displayed hull translation. The jack retracts in stages.
 
 | Exterior stills | /10 | Crew and sound | /10 |
 | --- | ---: | --- | ---: |
-| Hull shape | 5.8 | Crew tasks | 4.0 |
-| Scale | 3.8 | Interiors | 6.5 |
-| Magnetar | 4.1 | Suits | 7.0 |
-| Materials and depth | 4.2 | Movement | 5.0 |
-| Lighting | 5.2 | Ejection | 7.0 |
-| Drive effects | 4.0 | Camera | 5.5 |
-| Earth | 6.2 | SFX perspective | 7.5 |
-| Impact and fracture | 5.5 | SFX timbre | 6.0 |
-| Debris | 4.0 | | |
-
-The task script moved the patient to another deck between frames 156 and 157. The new script keeps the patient in place throughout. F6 now keeps a nearby incapacitated crew member in the detailed suit between jobs. I checked the transition in the new recording. The other defect was visible in frames 543–551. Moving the backing 4 mm below the sheet eliminated the flicker in all nine frames. A contact test failed on the old geometry and passed on the new one. These frame numbers refer to the raw 30 fps recording. The distributed clip skips the first 0.18 seconds. There is no post-fix independent score.
+| Hull shape | 7.4 | Crew tasks | 6.3 |
+| Scale | 6.3 | Interiors | 6.6 |
+| Magnetar | 7.3 | Suits | 6.8 |
+| Materials and depth | 6.5 | Movement | 5.9 |
+| Lighting | 7.0 | Ejection | 7.6 |
+| Drive effects | 7.1 | Camera | 6.9 |
+| Earth | 8.0 | SFX perspective | 7.9 |
+| Impact and fracture | 7.9 | SFX timbre | 7.0 |
+| Debris | 6.8 | | |
 
 ## Checks
 
 The hull suite covers 20 classes. It checks local damage to modules and joints, transmission across connected sections, ejection and the survival of intact joints at zero health. A queued failure that separates with a compartment can produce one visual flash on that piece. It cannot damage the remaining ship or trigger another break.
 
-- In a 70-second headless 50v50 run, the simulation recorded 507 hits on wreckage. This count varies between battles. A local host and client agreed on the surviving sections, one separated group, 11 remaining crew and one person overboard. Both reported section mask 119 and fragment velocity (9.25946, 4.406401, 705.9227) m/s to the precision logged. The earlier mixed-version and late-join tests passed.
-- The 17 conventional hulls total 498,537 triangles, up from 493,661. The Donnager grew from 67,477 to 72,353 and the Pulsar from 27,560 to 29,310. The Magnetar grew from 179,380 to 197,080 visual triangles with eight surfaces and the same 10,192 collision triangles. A geometry sweep checked 176,380 triangles in its curved shell for invalid or reversed faces. The 20 classes retained their structural layouts, armor and collision geometry.
-- The drive test exercises four bells at high and low thrust, idle and return from distance. Each bell’s share of light follows its opening area. The renderer selects complete groups within a ten-light budget. The shader samples five depths through a jet. An eight-frame side view of the escaping gas showed less alignment of image gradients along one axis, with the median falling from 0.486 to 0.309.
-
-- All 21,600 sampled sightlines into the six drives were clear after moving the solid caps out of the openings. The Magnetar flank test sampled both light channels at 316 one-meter intervals from four directions per side. Occluded samples fell from 1,138 of 2,528 to zero. The test ignores intersections within 24 cm of the centerline. It cannot rule out broken highlights from other angles.
-- The Pulsar shadow test sampled 500 columns of the same upper plate at 1600 × 900. With both variants using the revised lighting and high filter quality, the standard deviation from a fitted line fell from 0.77 to 0.31 pixels after switching from contact hardening to fixed filtering. A green-channel threshold of 32 out of 255 was used. Thresholds of 28 and 36 gave the same direction of improvement.
-- A development sweep checked 1,943,594 triangles across 152 joint sides. It found no nonfinite vertices or reversed faces and flagged 1,571 very small or degenerate triangles. The temperature and tear geometry changes leave simulated break points unchanged.
-- During the lever pull, peak wrist deflection fell from 67.2° to 25.2°. At 2.8 g, vertical chest travel increased from 101 to 170 mm. The boot and collar tests cover 30, 60 and 120 Hz at two loads for walking and both sides for patient contact. Maximum support-foot drift was 0.005 mm. The largest collar contact error was 0.642 mm. A separate mirrored check of the glove against a switch reduced maximum penetration from about 6 to 0.13 mm.
-- At 33 ms after the staged release, the largest wrist-to-handle error fell from 72.5 to 4.6 mm. At 67 ms the fingers were extended and the nearest grip center was 63.3 mm away. Both ends of the tester stroke were sampled. A separate check moves the operator sideways while the jack and cassette retract and checks that the mounts stay within 1 mm of their deck positions.
-- The mixer checks boot takes, pulse after pressure loss, glove contact and tool timing. The four pulse pairs measured 221, 195, 239 and 202 ms between peaks, replacing a fixed 218 ms. The three glove drags reached half their energy after 74, 115 and 153 ms. A held contact triggers one drag.
-- In the preceding build, at frame 279 of the staged breach sequence the isolated suit covered 28,440 pixels, up from 18,174. Median brightness in those pixels rose from 16 to 104 on an 8-bit scale. This comparison uses pixels with alpha above 240 and includes the change in camera angle. It measures visibility at one instant.
-
-- Each intact hull uses a visibility map computed from six views of its geometry. The maps total about 9.7 MiB. They darken recesses without adding geometry. After separation the renderer drops this shading so missing sections cannot continue to shade the ship. Desktop rendering now uses 4× MSAA. Web and mobile retain 2×. Rebuild maps after changing the hulls with `godot -s tools/bake_hull_visibility.gd` on a machine with a Vulkan rendering device. For one class, append `-- corvette`.
-- The hull suite verifies each map and the shading of exposed edges. It checks that both sides of a convex edge receive highlights and the diagonal splitting a flat panel does not. Director checks cover close holds, switching between two ships, reset and manual follow during a nearby loss. A separate 46-second camera test caught and eliminated a seven-frame cut between groups. A fresh destruction event can still interrupt a hold.
-- The breach test checks the four most recent supported openings, replacement of old marks, immediate transfer to a fragment and cleanup. The visual openings do not change the collision mesh. An isolated 200-mark stress test averaged 23 microseconds per mark after warmup.
-- Before the new grip release, a development sweep sampled 26,442 frames at 24, 30, 60 and 144 Hz. The glove grips and connections to the tester stayed within 0.001 mm. A separate sweep covered 42,000 poses across eight spin vectors and 7,224 transition samples. The initial 410 ms of the pose matched the prior release. These measurements check alignment. They do not measure perceived effort.
-- The torn cabin wall grew from 4,066 to 8,090 triangles. It uses one surface shared between openings. The median CPU cost to build it the first time rose from 3.63 to 6.84 ms. The F6 regression checks that the deck camera stays live with a matched field of view and a detailed suit during the transition, then closes the view while its lights are active.
-- The vent test filled the pool with 48 openings and 1,344 packets. It checked pressure loss, continued drift after sealing, transfer to the separated section, eventual decay and reset. The equipment test switched from a flight deck to a reactor section and back.
-- In an earlier test, sending the release pose and time reduced the host/client fragment position difference from 78.16 m to 2.1 mm at 3.9 seconds in a free drift test. A run with 130 ms delay, 41 ms jitter and 4% packet loss measured 1.2 mm. These are individual samples. Visible flashes can still differ by a physics tick and later collision impulses are not replicated.
-- Projection tests cover 2,880 combinations of class, roll and viewing geometry. In two earlier 50v50 camera runs the projected hull bounds exceeded the frame in 854 of 2,031 samples before the camera change and 0 of 2,013 after it. Median occupancy after the change was 78.5% of the limiting screen dimension. These measurements exclude wide shots and destruction holds. The subjects differed between runs.
-- Forward+ and OpenGL both rendered the crew and separation sequences. A camera stress test closed F6 17 times per renderer and cycled through five crew members without orphan nodes. A separate regression test closes the view during the lit handoff and waits five frames for cleanup on each renderer. It caught a renderer crash in development. The view now hides both lights before removing their mask from the departing suit. The 225-frame stereo mixer test checked sample format, peaks, routing, distinct takes, compartment reflections, chest expansion on intake, relaxation on exhale and isolation after ejection.
-
-The clean editor import and both renderer checks passed. The tests used a separate export so local work in progress on the HUD and controls did not enter the captures.
+- Two 70-second headless 50v50 runs recorded 534 and 593 hits on wreckage. Counts vary between battles. All 20 structural signatures matched the previous build. A fracture sweep covered 152 joint sides and 2,040,679 faces. It found no inverted or nonfinite faces. The 1,571 near-zero-area slivers present in the previous test remain.
+- One dedicated server crashed in a worker thread after connection. The dump showed the main thread waiting on a parallel physics group. It did not identify the failing script. Five successive local host and client reruns passed. A separate check after the ribbon and mesh job changes passed too. Within each successful pair, both peers agreed on one drifting person, eleven aboard, section mask 119, one separated piece and its initial velocity. The crash remains unresolved. Preallocating the mesh job dictionary addresses a separate risk of resizing while a worker writes.
+- The 17 conventional hulls total 536,783 triangles, up from 498,537. The Truman has 66,468, the Donnager 75,073 and the Magnetar 213,776. The Magnetar uses eight material surfaces. Its isolated geometry checks sampled 2,528 channels and 2,970 sightlines into the windows. Fixtures, hatches, liners and the added floor detail are visual geometry. The hull tests check open drive throats, face orientation and 20 baked visibility maps.
+- The corvette’s electrical ribbons previously rendered a physics tick ahead of the hull. A repeat orbit confirmed that the floating streak disappeared from the side and overhead views. The display correction accounts for translation. At high angular speeds a small offset can remain.
+- The joint and breach checks covered mark replacement, release, transfer to a fragment and cleanup. Both Forward+ and OpenGL passed the visual breach and F6 checks. The cabin floor check found a maximum rise of 3.5 mm in the walking area. The floor mesh adds about 10,000 triangles in operations or 13,600 in engineering.
+- Left and right approaches at 30, 60 and 120 Hz kept the patient contact gap under 0.36 mm. The operator’s helmet and both wrists stayed in frame for 576 sampled work poses. A separate 1,001-step brace test measured less than 0.001 mm of socket and grip drift. These measurements check contact, independent of how natural the performance looks.
+- With identical 1280 × 720 camera input, the peak rotation during ejection fell from 104.25°/s to 38.99°/s. The updated recording leaves the rotation to F6 after release and measured 37.07°/s in the same test. The quick change in brightness is sunlight crossing the suit at the edge of the ship’s shadow.
+- Both the headless sound checks and the 225-frame stereo test passed. In the staged task recording, the overlap with a launch sound at 22.74–23.12 seconds fell by 11.7 dB RMS. The roller’s share of energy below 230 Hz fell from 73% to 47%, while the 800–2400 Hz band rose from 4% to 13%. All three tester strokes reached half energy between 248 and 272 ms.
 
 ### Frame timing
 
@@ -109,19 +90,18 @@ The timing runs used a GeForce RTX 4080 under Xvfb, Forward+ at 1600 × 900, two
 | `4acd470` repeat | 29.4 ms | 34.1 ms | 42.1 ms |
 | `41c90b5` | 31.4 ms | 36.8 ms | 44.6 ms |
 | `2f1ac0e` | 30.2 ms | 36.5 ms | 51.5 ms |
+| `6826ddb` | 32.3 ms | 39.0 ms | 48.1 ms |
 
-The latest full-window median corresponds to about 33 frames per second. The total includes simulation, draw submission, presentation, scheduling and readbacks. The longer tail is visible in real time. Fixed-step recordings hide stalls. The runs share a workstation with other activity, so single runs cannot isolate the cost of each change.
+The current full-window median corresponds to about 31 frames per second. The total includes simulation, draw submission, presentation, scheduling and readbacks. Fixed-step movies hide real-time stalls. These single runs share a workstation and cannot isolate the cost of an individual effect.
 
-Both runs below use `2f1ac0e`, render the same 1600 × 900 viewport and save 12 full-size screenshots. The smaller window tests virtual display overhead. Frames 97, 186 and 280 matched byte for byte between runs. The small window result does not predict native full-screen performance.
+Both runs below used `6826ddb`, rendered the same 1600 × 900 viewport and saved 12 full-size screenshots. Frames 97, 186 and 280 matched byte for byte. The small-window result tests virtual display overhead and cannot predict native full-screen speed.
 
 | Window on Xvfb | Median frame | 95th percentile | 99th percentile | Median viewport GPU time |
 | --- | ---: | ---: | ---: | ---: |
-| 1600 × 900 | 30.19 ms | 36.47 ms | 51.48 ms | 3.86 ms |
-| 400 × 225 | 8.55 ms | 17.57 ms | 26.12 ms | 1.73 ms |
+| 1600 × 900 | 32.32 ms | 39.02 ms | 48.08 ms | 3.33 ms |
+| 400 × 225 | 9.58 ms | 14.72 ms | 21.80 ms | 1.90 ms |
 
-The extra blast takes use 104,912 bytes of cached mono PCM. Preparing the two blast families took a median 75.3 ms, up from 40.3 ms in seven trials. In two renders of the same 674 events, observer audio above 2 kHz averaged −40.2 and −58.4 dBFS during seconds 30–39. The band below 150 Hz stayed at −30.2 dBFS. Both mixes peaked at −3.4 dBFS. This comparison controls the events and camera positions. Individual takes can vary.
-
-Across five alternating trials, median CPU time to generate both sides of a break rose by about 7.5% on the corvette and 3.4% on the Donnager. Generation runs on worker threads. Uploading a new mesh can still stall a frame.
+In five alternating samples the median CPU time to build both torn surfaces rose 3.8% for the corvette and 4.0% for the Donnager under parallel load. Mesh generation runs on worker threads. Uploading the result can still stall a frame.
 
 Run these checks from the project root after importing the project. Movie capture, the visual tests and the benchmark need a display.
 
