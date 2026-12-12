@@ -164,6 +164,19 @@ vec3 through_air(vec3 behind, float path, float sun_height, float phase) {
 	return behind * transmittance + source * (1.0 - transmittance);
 }
 
+// Resolve broken banks within the satellite footprint. Wind the
+// small cells around the larger ones in Earth space so that lighting,
+// ground shadow and the sky bake all see the same cloud edges.
+float cell_height(vec3 n) {
+	vec3 q = n * 590.0;
+	float roll = vnoise(q * 0.23);
+	q += vec3(3.2, -5.4, 2.3) * roll;
+	float billow = vnoise(q);
+	float small = vnoise(q * 2.74 + 1.74 * billow);
+	float ridge = abs(2.0 * vnoise(q * 4.35 + small) - 1.0);
+	return (0.64 * billow + 0.36 * small - 0.50) + 0.19 * (0.29 - ridge);
+}
+
 vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	vec2 uv = atlas_uv(n);
 	float nl = dot(n, sd);
@@ -187,28 +200,41 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	float level = clamp(-log2(max(0.01, nv) * 2.0), 0.0, 3.0);
 	float low = cover(lower, level);
 	float high = cover(upper, level);
-	float shadow = cover(cloud_point(n, sd, LOW), level + 0.55);
+	vec3 shade_foot = cloud_point(n, sd, LOW);
+	float detail = smoothstep(0.14, 0.50, nv);
+	float micro = cell_height(lower);
+	float shadow = cover(shade_foot, level + 0.55);
+	shadow = clamp(shadow + 1.99 * detail * cell_height(shade_foot) * shadow * (1.0 - shadow), 0.0, 1.0);
 	float anvil = cover(cloud_point(n, sd, HIGH), level + 0.55);
-	float sunlit = exp(-1.55 * (shadow * shadow + smoothstep(0.38, 0.92, anvil)));
+	float sunlit = exp(-2.08 * (shadow * shadow + smoothstep(0.38, 0.92, anvil)));
 	vec3 white = vec3(1.0, 0.975, 0.94);
 	vec3 sun = mix(vec3(1.0, 0.39, 0.19), white, smoothstep(-0.025, 0.28, nl));
 	vec3 direct = sun * max(nl, 0.0) * 1.42;
 	vec3 skylight = vec3(0.032, 0.058, 0.105) * day;
+	// Wind streaks modulate the breadth of the specular lobe. Preserve
+	// integrated energy as the lobe narrows in calm water.
+	float swell = fbm(n * 38.0 + 1.9 * vnoise(n * 9.0), 3);
+	float rough = clamp(1.95 * swell - 0.23, 0.0, 1.0);
+	float exponent = mix(210.0, 61.0, rough);
+	float shoal = smoothstep(0.29, 0.86, swell + 0.13 * vnoise(n * 313.0));
+	albedo += ocean * shoal * vec3(0.001, 0.017, 0.023);
 	vec3 color = albedo * (direct * sunlit + skylight);
 	float glint = max(dot(reflect(-sd, n), view), 0.0);
 	float fresnel = 0.023 + 0.94 * pow(1.0 - nv, 5.0);
-	color += sun * (pow(glint, 130.0) * 18.0 + pow(glint, 14.0) * 0.42) * fresnel * ocean * day * sunlit;
+	color += sun * (pow(glint, exponent) * (exponent + 2.0) * 0.136 + pow(glint, 14.0) * 0.42) * fresnel * ocean * day * sunlit;
 	float nocturnal = 1.0 - smoothstep(-0.14, 0.038, nl);
 	if (nocturnal > 0.0) {
 		vec3 night = textureLod(night_map, uv, 0.0).rgb;
 		float lights = max(0.0, night.r - night.b * 0.48 - 0.049);
 		color += nocturnal * (vec3(1.0, 0.54, 0.19) * lights * lights * 1.76 + albedo * 0.013);
 	}
-	vec3 flow = upper * 390.0;
-	float micro = fbm(flow + vnoise(flow * 0.32) * 2.7, 4) - 0.5;
+	float crest_height = cell_height(upper);
+	float windward = cell_height(cloud_point(lower, sd, 0.00031));
+	float fine_shadow = (micro - windward) * detail;
+	micro *= mix(0.36, 1.0, detail);
 	float thick = 1.0 / (nv * 0.72 + 0.28);
-	float base = clamp(low + micro * 2.8 * low * (1.0 - low), 0.0, 1.0);
-	float top = smoothstep(0.48, 0.99, high + micro * 0.20);
+	float base = clamp(low + micro * 2.66 * low * (1.0 - low), 0.0, 1.0);
+	float top = smoothstep(0.48, 0.99, high + (0.08 + 0.19 * detail) * crest_height);
 	float veil = 1.0 - exp(-base * base * 2.35 * thick);
 	float canopy = 1.0 - exp(-top * 2.65 * thick);
 	vec3 high_sun = sun * max(dot(upper, sd) + 0.025, 0.0);
@@ -219,8 +245,8 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	float rim = cover(normalize(upper + sd * 0.0012), level);
 	float relief = clamp(3.2 * (high - rim), -0.38, 0.45);
 	float shade = 1.0 - 0.56 * smoothstep(0.42, 0.92, over);
-	vec3 deck = high_sun * (0.64 + 0.42 * low + 0.67 * micro) * shade + diffuse;
-	vec3 crest = high_sun * (0.78 + 0.48 * high + 0.75 * micro + relief) + diffuse;
+	vec3 deck = high_sun * (max(0.08, 0.58 + 0.52 * low + 0.47 * micro + 0.74 * fine_shadow)) * shade + diffuse;
+	vec3 crest = high_sun * (0.78 + 0.52 * high + 0.84 * crest_height + relief) + diffuse;
 	color = mix(mix(color, deck, veil), crest, canopy);
 	float path = inversesqrt(nv * nv + 1.0 / (HORIZON_PATH * HORIZON_PATH));
 	return through_air(color, path, nl, dot(view, sd));

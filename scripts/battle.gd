@@ -284,6 +284,9 @@ func _build_environment() -> void:
 	SpaceSky.apply_lighting(env)
 	var we := WorldEnvironment.new()
 	we.environment = env
+	if RenderingServer.get_current_rendering_method() == "forward_plus" and RenderingServer.get_rendering_device() != null:
+		we.compositor = Compositor.new()
+		we.compositor.compositor_effects = [preload("res://scripts/orbital_lens.gd").new()]
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.light_energy = 5.68

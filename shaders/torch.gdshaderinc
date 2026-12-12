@@ -143,7 +143,7 @@ void fragment() {
 	// in the bell's frame and advect down the column. Keep a narrow, smooth
 	// core separate so it can be resolved even between integration samples.
 	float d = a * length_in_radii;
-	float mixing = smoothstep(0.025, 0.48, a);
+	float mixing = smoothstep(0.07, 0.65, a);
 	float age = d / (0.84 + 0.38 * throttle);
 	float x = radial.x;
 	float feather = 1.0 - smoothstep(0.65, 0.97, abs(offset));
@@ -158,13 +158,19 @@ void fragment() {
 	vec2 sway = vec2(texture(flow, stream * 0.73 + vec2(0.01, 0.08)).r,
 			texture(flow, stream * 0.67 + vec2(0.24, 0.35)).r) - 0.5;
 	float pulse = smoothstep(0.16, 0.86, feed + 0.2 * pressure);
-	vec2 centre = sway * (0.027 + mixing * (0.16 + 0.14 * spread));
+	// Most of the momentum remains axial even after the outer flow
+	// starts to shear. Keep the hot stream straight inside that layer.
+	vec2 centre = sway * (0.017 + mixing * (0.068 + 0.104 * spread));
 	float pinch = exp(-age * age * 0.20);
 	float half_width = (0.054 + 0.066 * pinch + 0.044 * pulse + 0.041 * mixing) * profile.x;
 	float core_x = x - dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
-	float decay = exp(-(4.0 + 1.7 * profile.x - 1.65 * pressure) * a);
+	// A train of bright knots travels with the fast column. The
+	// broad spacing opens downstream as the gas expands.
+	float knots = cos(log(1.0 + 0.072 * age) * (22.0 + 2.7 * profile.y) - flow_time * 11.0);
+	float decay = exp(-(3.15 + 1.44 * profile.x - 1.55 * pressure) * a);
+	decay *= 1.0 + 0.25 * knots * smoothstep(0.2, 0.78, pulse);
 	float frost = smoothstep(0.013, 0.22, a - 0.04 * pulse);
 	vec3 filament = mix(vec3(0.72, 0.93, 1.0), vec3(0.074, 0.36, 1.0), frost)
 			* hot * decay * (2.1 + 5.7 * pulse) * (0.13 + 0.95 * throttle) * tip_kill;
@@ -183,7 +189,7 @@ void fragment() {
 		// A streak carries its cross section downstream as the jet opens.
 		// Let shear roll the edges without breaking the interior into
 		// isolated round puffs. All spatial frequencies are in bell radii.
-		float phase = s * 0.026 - flow_time * 0.50;
+		float phase = s * (0.012 + 0.007 * mixing) - flow_time * 0.47;
 		vec2 path = vec2(phase, seed) + p * vec2(0.058, 0.14);
 		float fold = texture(flow, path).r - 0.5;
 		vec2 q = p + vec2(fold * (0.11 + 0.35 * mixing), -fold * 0.28);
@@ -196,12 +202,12 @@ void fragment() {
 		float layer = smoothstep(0.33, 0.81, 0.46 * band + 0.54 * streak + 0.63 * fold);
 		float gas = exp(-r2p * 2.48);
 		float mantle = exp(-6.4 * abs(r2p - 0.58 + fold * 0.15));
-		fog += (0.64 * gas + 0.20 * mantle) * (0.058 + 1.54 * layer * layer);
+		fog += (0.48 * gas + 0.13 * mantle) * (0.069 + 1.38 * layer * layer);
 		light += gas * gas * (0.19 + 0.48 * layer + 0.41 * streak);
 	}
 	vec3 throat_glow = mix(edge_color, core_color, 0.10 + 0.17 * pinch) * light
 			* exp(-age * 0.34) * (0.17 + 0.58 * throttle) * tip_kill;
-	vec3 sheath = mix(vec3(0.093, 0.32, 1.0), vec3(0.55, 0.84, 1.0), 0.18 * pulse)
+	vec3 sheath = mix(vec3(0.072, 0.28, 1.0), vec3(0.55, 0.84, 1.0), 0.18 * pulse)
 			* fog * (0.28 + 0.90 * throttle) * (0.35 + 0.86 * pulse) * profile.y;
 #else
 	float th = a * 23.0;

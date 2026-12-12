@@ -14,10 +14,17 @@ void sky() {
 	vec3 col;
 	float pixel = max(length(dFdx(d)), length(dFdy(d)));
 	if (earth_hit(d)) {
-		if (earth_baked && (earth_force_baked || pixel > earth_map_texel(earth_map_size) * 0.75)) {
-			col = rgbm_decode(textureLod(earth_map, earth_map_uv(d), 0.0));
-		} else {
+		// Cross the bake resolution gradually. An abrupt switch leaves
+		// a visible ring of softened cloud detail during a zoom.
+		float blend = earth_baked ? (earth_force_baked ? 1.0 :
+				smoothstep(0.61, 0.92, pixel / earth_map_texel(earth_map_size))) : 0.0;
+		col = vec3(0.0);
+		if (blend < 1.0) {
 			col = earth_color(d);
+		}
+		if (blend > 0.0) {
+			vec3 baked = rgbm_decode(textureLod(earth_map, earth_map_uv(d), 0.0));
+			col = mix(col, baked, blend);
 		}
 	} else if (AT_CUBEMAP_PASS) {
 		// The direct light already represents the solar disc. The wide
