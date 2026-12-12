@@ -10,7 +10,6 @@ const CELL := 2000.0
 const INV_CELL := 1.0 / CELL
 const CELL_BIAS := 524288        # supports +/- 1,000,000 km with 20 bits per axis
 const HASH_SIZE := 1024          # lock-free flat spatial hash slots (power of 2)
-const HASH_MASK := HASH_SIZE - 1
 const _EMPTY: Array = []
 
 var live: Array = [[], []]       # per faction: ships still in the fight (not is_out)
@@ -26,6 +25,11 @@ var rail_ships: Array = [[], []] # per faction: seen ships with >=1 operational 
 var rail_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 
+# Preserve the original order within each side of the motion snapshot.
+# The AI uses the original packed buffers and only needs these indices.
+var motion_dir := PackedVector3Array()
+var motion_ids: Array[PackedInt32Array] = [PackedInt32Array(), PackedInt32Array()]
+
 var max_radius := 0.0            # largest hull radius, including wrecks
 var max_speed := 0.0             # fastest hull (m/s)
 var _cells: Dictionary = {}      # int packed cell key -> Array of hulls in that cell (main-thread queries)
@@ -34,10 +38,9 @@ var _cell_used := 0
 # Lock-free flat Packed*Array mirror of alive ships, wreckage & cells for zero-contention parallel avoidance_push().
 var _all_cnt := 0
 var _avoid_rad := 0.0            # largest radius in the mirror (ships and wreckage)
+var _hash_mask := HASH_SIZE - 1
 var _h_key := PackedInt64Array()
 var _h_head := PackedInt32Array()
-var _h_used := PackedInt32Array()
-var _h_idx := PackedInt32Array()
 var _h_next := PackedInt32Array()
 var _all_pos := PackedVector3Array()
 var _all_vel := PackedVector3Array()
@@ -50,8 +53,8 @@ func _init() -> void:
 	_h_head.resize(HASH_SIZE); _h_head.fill(-1)
 
 
-static func _cell_hash(cx: int, cy: int, cz: int) -> int:
-	return ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & HASH_MASK
+func _cell_hash(cx: int, cy: int, cz: int) -> int:
+	return ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & _hash_mask
 
 
 static func cell_of(p: Vector3, size: float) -> Vector3i:
@@ -80,14 +83,18 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 	for i in _cell_used:
 		_cell_pool[i].clear()
 	_cell_used = 0
-	for slot in _h_used:
-		_h_key[slot] = -1
-		_h_head[slot] = -1
-	_h_used.resize(0)
-	_h_idx.resize(0)
-	_h_next.resize(0)
 	var total_n := ships.size() + wreck.size()
+	# Reserve a spare slot even if every piece lands in a distinct cell.
+	# Clear both packed arrays in bulk instead of maintaining a touched list.
+	if total_n * 2 > _h_key.size():
+		var capacity := nearest_po2(total_n * 2)
+		_h_key.resize(capacity)
+		_h_head.resize(capacity)
+		_hash_mask = capacity - 1
+	_h_key.fill(-1)
+	_h_head.fill(-1)
 	if _all_pos.size() < total_n:
+		_h_next.resize(total_n)
 		_all_pos.resize(total_n)
 		_all_vel.resize(total_n)
 		_all_rad.resize(total_n)
@@ -107,29 +114,11 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 			alive[f].append(o)
 			if not o.derelict:
 				live[f].append(o)
-		if o.radius > max_radius:
-			max_radius = o.radius
-		var v2 := o.velocity.length_squared()
-		if v2 > max_speed2:
-			max_speed2 = v2
-		var cx := floori(p.x * INV_CELL)
-		var cy := floori(p.y * INV_CELL)
-		var cz := floori(p.z * INV_CELL)
-		var key := _cell_key(cx, cy, cz)
-		var list: Variant = _cells.get(key)
-		if list != null:
-			(list as Array).append(o)
-		else:
-			var bucket: Array
-			if _cell_used < _cell_pool.size():
-				bucket = _cell_pool[_cell_used]
-			else:
-				bucket = []
-				_cell_pool.append(bucket)
-			_cell_used += 1
-			bucket.append(o)
-			_cells[key] = bucket
-		_mirror(p, o.velocity, o.radius, o.get_instance_id())
+		var radius := o.radius
+		var velocity := o.velocity
+		max_radius = maxf(max_radius, radius)
+		max_speed2 = maxf(max_speed2, velocity.length_squared())
+		_mirror(p, velocity, radius, o.get_instance_id(), o)
 	max_speed = sqrt(max_speed2)
 	_avoid_rad = max_radius
 	for fr in wreck:
@@ -178,7 +167,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		var rn := 0
 		for i in ln:
 			var o: Ship = lf[i]
-			var op := live_pos[f][i]
+			var op := o.sim_pos
 			o.hidden = o.stealth_range > 0.0 and now >= o.revealed_until and not _enemy_near_pos(op, o.stealth_range, enemy_lp)
 			if not o.hidden:
 				sf.append(o)
@@ -187,14 +176,17 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 				sr[sn] = o.radius
 				sn += 1
 				if not o.railguns.is_empty():
-					var has_op := false
-					var mz := 9500.0
-					for r in o.railguns:
-						if r.operational():
-							has_op = true
-							if r.muzzle_speed > mz:
-								mz = r.muzzle_speed
-					if has_op:
+					# The maximum is known at construction unless that
+					# particular component has been disabled since then.
+					var top := o.ai.fastest_mount if o.ai != null else null
+					var mz := 0.0
+					if top != null and top.module.functional():
+						mz = maxf(top.muzzle_speed, 9500.0)
+					else:
+						for r in o.railguns:
+							if r.module.functional():
+								mz = maxf(mz, maxf(r.muzzle_speed, 9500.0))
+					if mz > 0.0:
 						rf.append(o)
 						rp[rn] = op
 						rm[rn] = mz
@@ -204,6 +196,31 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		sr.resize(sn)
 		rp.resize(rn)
 		rm.resize(rn)
+
+	# Rebuild before the parallel pass. A stand-alone index without a
+	# battle still supports all ordinary spatial queries.
+	var first: Ship = ships[0] if not ships.is_empty() else null
+	if first != null and first.battle != null and first.battle.projectiles != null:
+		_pack_motions(first.battle.projectiles)
+	else:
+		motion_dir.clear()
+
+
+func _pack_motions(pm: ProjectileManager) -> void:
+	var vel := pm.rail_vel
+	var fac := pm.rail_fac
+	motion_dir.resize(vel.size())
+	var team_0 := motion_ids[0]
+	var team_1 := motion_ids[1]
+	team_0.clear()
+	team_1.clear()
+	for k in vel.size():
+		var v := vel[k]
+		motion_dir[k] = v / maxf(v.length(), 1.0)
+		if fac[k] != 0:
+			team_0.append(k)
+		if fac[k] != 1:
+			team_1.append(k)
 
 
 ## Whether an enemy still in the fight is within `stealth_range` of `pos`.
@@ -287,7 +304,7 @@ func query_near(p: Vector3, r: float, out: Array) -> bool:
 
 
 ## Adds a body (ship or wreckage) to the flat hash avoidance_push() reads.
-func _mirror(p: Vector3, v: Vector3, r: float, id: int) -> void:
+func _mirror(p: Vector3, v: Vector3, r: float, id: int, hull: Ship = null) -> void:
 	var cx := floori(p.x * INV_CELL)
 	var cy := floori(p.y * INV_CELL)
 	var cz := floori(p.z * INV_CELL)
@@ -300,14 +317,26 @@ func _mirror(p: Vector3, v: Vector3, r: float, id: int) -> void:
 	_all_id[ai] = id
 	var h := _cell_hash(cx, cy, cz)
 	while _h_key[h] != -1 and _h_key[h] != key:
-		h = (h + 1) & HASH_MASK
+		h = (h + 1) & _hash_mask
 	if _h_key[h] == -1:
 		_h_key[h] = key
-		_h_used.append(h)
-	var ei := _h_idx.size()
-	_h_idx.append(ai)
-	_h_next.append(_h_head[h])
-	_h_head[h] = ei
+	_h_next[ai] = _h_head[h]
+	_h_head[h] = ai
+	# Public queries return only hulls, in insertion order. Wreckage
+	# shares the same coordinate calculation and the avoidance grid.
+	if hull != null:
+		var bucket: Array
+		if _h_next[ai] < 0:
+			if _cell_used < _cell_pool.size():
+				bucket = _cell_pool[_cell_used]
+			else:
+				bucket = []
+				_cell_pool.append(bucket)
+			_cell_used += 1
+			_cells[key] = bucket
+		else:
+			bucket = _cells[key]
+		bucket.append(hull)
 
 
 ## Zero-allocation, lock-free collision-avoidance velocity nudge for `ship` (100% Packed*Array).
@@ -326,7 +355,6 @@ func avoidance_push(ship: Ship) -> Vector3:
 	var push := Vector3.ZERO
 	var h_key := _h_key
 	var h_head := _h_head
-	var h_idx := _h_idx
 	var h_next := _h_next
 	var all_pos := _all_pos
 	var all_vel := _all_vel
@@ -340,14 +368,13 @@ func avoidance_push(ship: Ship) -> Vector3:
 			var hxy := hx_c ^ (y * 19349663)
 			for z in range(lz, hz + 1):
 				var ckey := kxy | (z + CELL_BIAS)
-				var h := (hxy ^ (z * 83492791)) & HASH_MASK
+				var h := (hxy ^ (z * 83492791)) & _hash_mask
 				while h_key[h] != -1 and h_key[h] != ckey:
-					h = (h + 1) & HASH_MASK
+					h = (h + 1) & _hash_mask
 				if h_key[h] != ckey:
 					continue
-				var e := h_head[h]
-				while e >= 0:
-					var ai := h_idx[e]
+				var ai := h_head[h]
+				while ai >= 0:
 					if all_id[ai] != sid:
 						var rel := pos - all_pos[ai]
 						var min_d := sr + all_rad[ai] + 420.0
@@ -357,5 +384,5 @@ func avoidance_push(ship: Ship) -> Vector3:
 							var n := rel / d
 							var closing := -(vel - all_vel[ai]).dot(n)
 							push += n * ((min_d - d) * 0.14 + maxf(closing, 0.0) * 1.15)
-					e = h_next[e]
+					ai = h_next[ai]
 	return push

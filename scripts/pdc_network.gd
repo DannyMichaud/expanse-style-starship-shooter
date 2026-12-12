@@ -161,7 +161,7 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 	_cmd_ships.clear()
 	for s in own:
 		var sh: Ship = s
-		if can_command(sh) and (sh.role == "capital" or sh == flagship):
+		if (sh.role == "capital" or sh == flagship) and can_command(sh):
 			_cmd_ships.append(sh)
 	if _cmd_ships.is_empty():
 		# No capital/flagship CIC online: largest operational ship acts as local lead.

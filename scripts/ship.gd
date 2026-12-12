@@ -179,6 +179,13 @@ var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float r
 var _plume_mat: ShaderMaterial
 var _rcs_fx: RcsFx
 var _throttle_vis := 0.0
+# Cached per-ship render transitions. Start with the high-detail setup state.
+var _lod_far := false
+var _lod_pdc := true
+var _lod_rail := true
+var _lod_rcs := true
+var _lod_shadow := true
+var _lod_plume_lo := false
 var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
 var _vis_drive_dmg := -1.0        # drive damage last shown on the plume shader
 var _vis_lit := true              # plumes, glows and drive light shown
@@ -199,6 +206,7 @@ var lod_near := true              # visual LOD flag (managed by RenderLod): skip
 var lod_drive_light := true       # visual LOD flag (managed by RenderLod): keeps OmniLight3D dark when false
 
 static var _flare_mesh: QuadMesh
+static var _drive_tint := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
 
 
 func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -> void:
@@ -367,7 +375,7 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
 			ShipBuilder.set_effect_parameter(gm, &"source_phase", _plume_seed + d.pos.x * 0.091 + d.pos.y * 0.137)
 			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
+			var glin := _drive_tint
 			ShipBuilder.set_effect_parameter(gm, &"tint", Vector3(glin.r, glin.g, glin.b))
 			glow = gm
 		else:
@@ -385,6 +393,7 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 		flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		flare.position = glow.position
 		flare.visible = false
+		RenderLod.track_parent(flare, false)
 		if _instanced_plumes:
 			flare.mesh = inst_quad
 			flare.material_override = inst_flare_mat
@@ -404,6 +413,7 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 		spill.position = d.pos + Vector3.BACK * (0.72 * r)
 		spill.light_energy = 0.0
 		spill.visible = false
+		RenderLod.track_parent(spill, false)
 		spill.shadow_enabled = false
 		add_child(spill)
 		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat, spill])
@@ -877,7 +887,11 @@ func step_body_serial(dt: float) -> void:
 		if crew_sys._any_breach:
 			crew_sys._update_atmosphere(dt)
 		return
-	crew_sys.step(dt)
+	if crew_sys.advance(dt, g_load, is_player):
+		crew_sys.update_stations(0.0)
+	_repair_timer -= dt
+	if _repair_timer <= 0.0:
+		crew_sys.update_repairs(0.0)
 	if breach_timer >= 0.0:
 		_update_breach(dt)
 
@@ -968,18 +982,23 @@ func commit_weapons_and_visuals(dt: float, from_parallel := true) -> void:
 			_pending_pdc_shots.clear()
 		if lod_near:
 			for r in railguns:
-				r.commit_visuals()
+				if r._pose_dirty_vis:
+					r.commit_visuals()
 			for p in pdcs:
-				p.commit_visuals()
+				if p._pose_dirty_vis or p.firing:
+					p.commit_visuals()
 	# Request 6-face rake caches on main thread for targets our PDCs are engaging/approaching.
 	if pdc_offensive and not pdcs.is_empty():
-		var last_t: Ship = null
-		for p in pdcs:
-			var ts := p.target_ship
-			if ts != null and ts != last_t and ts.alive:
-				last_t = ts
-				var lf := ts.sim_inv_basis * (sim_pos - ts.sim_pos)
-				ts._rake_want_mask |= (1 << _rake_face_index(lf))
+		# Idle means every mount is parked. The ship-level list below
+		# still requests caches before any mount has acquired a target.
+		if not _pdcs_idle:
+			var last_t: Ship = null
+			for p in pdcs:
+				var ts := p.target_ship
+				if ts != null and ts != last_t and ts.alive:
+					last_t = ts
+					var lf := ts.sim_inv_basis * (sim_pos - ts.sim_pos)
+					ts._rake_want_mask |= (1 << _rake_face_index(lf))
 		if not close_enemies.is_empty():
 			var ce_n := mini(close_enemies.size(), 3)
 			for ci in ce_n:
@@ -994,16 +1013,20 @@ func commit_weapons_and_visuals(dt: float, from_parallel := true) -> void:
 	if not torp_queue.is_empty():
 		var t: float = battle.time
 		var i := 0
+		# Availability is shared by the queue and can change on launch.
+		var available := can_launch_torpedo()
 		while i < torp_queue.size():
 			var q: Dictionary = torp_queue[i]
 			var tgt: Ship = q.target
 			# Drop birds that can't go (target gone, magazines out, nobody on the
 			# weapons) rather than holding them until conditions change.
-			if tgt == null or tgt.is_out() or not can_launch_torpedo():
+			if tgt == null or tgt.is_out() or not available:
 				torp_queue.remove_at(i)
 				continue
 			if t >= q.at and launch_torpedo(tgt):
 				torp_queue.remove_at(i)
+				if i < torp_queue.size():
+					available = can_launch_torpedo()
 				continue
 			i += 1
 	_update_visuals(dt)
@@ -1126,15 +1149,15 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 		pdc_assign.clear()
 	incoming = 0
 	var fid := faction_id
-	var use_net := _net_active_cached
-	var self_bi := battle_idx
-	var protect_bi := -1
-	if ai != null and ai._ord_protect != null:
-		protect_bi = ai._ord_protect.battle_idx
-	var ally_scale := _ally_pri_scale
 	var tp_pos: PackedVector3Array = battle.tp_pos
 	var tn := tp_pos.size()
 	if tn > 0:
+		var use_net := _net_active_cached
+		var self_bi := battle_idx
+		var protect_bi := -1
+		if ai != null and ai._ord_protect != null:
+			protect_bi = ai._ord_protect.battle_idx
+		var ally_scale := _ally_pri_scale
 		var tp_vel: PackedVector3Array = battle.tp_vel
 		var tp_fac: PackedInt32Array = battle.tp_fac
 		var tp_tgt: PackedInt32Array = battle.tp_tgt_idx
@@ -1603,7 +1626,7 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 		if gi < 0:
 			kept_rails.append(r)
 		elif r.rig() != null:
-			riders[gi].append(r.rig().yaw)
+			riders[gi].append(r.rig().release_pose(r.aim_local))
 	railguns = kept_rails
 	var kept_pdcs: Array[PDC] = []
 	for p in pdcs:
@@ -1838,7 +1861,9 @@ func _sync_drive_lights() -> void:
 	var power := _vis_throttle * 21.0 * (1.0 - _vis_drive_dmg * 0.35)
 	for p in _plumes:
 		var light: OmniLight3D = p[7]
-		light.visible = burning
+		if light.visible != burning:
+			RenderLod.track_parent(light, burning)
+			light.visible = burning
 		if burning:
 			# Scale flux by aperture area to compensate inverse-square falloff.
 			var radius: float = p[2]
@@ -1860,19 +1885,29 @@ func _update_visuals(dt: float) -> void:
 					_rcs_fx.step(dt * 3.0, _ang_accel_local, ctl_rcs)
 	var t := _throttle_vis if alive else 0.0
 	var lit := t > 0.01
+	# A cold engine has no visible damage response. On the next burn
+	# the visibility transition also refreshes the full damage state.
+	if not lit and not _vis_lit:
+		return
 	var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
 	var t_eps := 0.008 if lod_near else 0.04
 	if lit == _vis_lit and absf(t - _vis_throttle) < t_eps and absf(drive_dmg - _vis_drive_dmg) < 0.02:
 		return
+	# The aperture glow is already saturated during the upper third of a
+	# burn. Skip the identical instance uniform when only the jet changes.
+	var tint_changed := minf(_vis_throttle, t) < (1.0 - 0.45) / 0.85
 	_vis_throttle = t
 	_vis_drive_dmg = drive_dmg
 	if lit != _vis_lit:
 		_vis_lit = lit
 		for p in _plumes:
+			RenderLod.track_parent(p[0], lit)
+			RenderLod.track_parent(p[1], lit)
 			p[0].visible = lit
 			p[1].visible = lit
 			if not lit:
 				p[5].visible = false
+				RenderLod.track_parent(p[5], false)
 		if not lit:
 			_vis_flare = false
 	if lod_drive_light:
@@ -1888,7 +1923,7 @@ func _update_visuals(dt: float) -> void:
 	var intensity := clampf(0.32 + t * 0.68, 0.0, 1.05)
 	if _instanced_plumes:
 		var p_vec := Vector4(intensity, t, drive_dmg, _plume_seed)
-		var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear() * glow_alpha
+		var glin := _drive_tint * glow_alpha
 		var g_tint := Vector3(glin.r, glin.g, glin.b)
 		var f_tint := Vector3.ZERO
 		if show_flare:
@@ -1905,8 +1940,10 @@ func _update_visuals(dt: float) -> void:
 			# Stable, distinct flow on each bell, including after a section tears off.
 			p_vec.w = _plume_seed + dp.x * 0.091 + dp.y * 0.137
 			ShipBuilder.set_effect_parameter(plume, &"params", p_vec)
-			ShipBuilder.set_effect_parameter(glow_m, &"tint", g_tint)
+			if tint_changed:
+				ShipBuilder.set_effect_parameter(glow_m, &"tint", g_tint)
 			if flare_vis_changed:
+				RenderLod.track_parent(flare, show_flare)
 				flare.visible = show_flare
 			if show_flare:
 				flare.scale = Vector3(r * (5.0 + 9.0 * flare_t), r * (0.09 + 0.085 * flare_t), 1.0)
@@ -1924,6 +1961,7 @@ func _update_visuals(dt: float) -> void:
 			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), glow.position + Vector3.BACK * (plen * 0.5))
 			glow.modulate = glow_col
 			if flare_vis_changed:
+				RenderLod.track_parent(flare, show_flare)
 				flare.visible = show_flare
 			if show_flare:
 				flare.scale = Vector3(r * (5.0 + 9.0 * flare_t), r * (0.09 + 0.085 * flare_t), 1.0)

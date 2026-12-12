@@ -281,8 +281,8 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 	var own_guns: Array = []
 	var own_gun_dps := 0.0
 
-	# Single fused pass over own ships: computes condition, PDC count, combat_value,
-	# has_weapons, drive_capability, gun_reach, and rescue status with zero duplicate loops!
+	# efficiency() already checks functional() and returns zero only for a
+	# disabled module. Reuse that result for both fleets below.
 	for i in own_n_i:
 		var sh: Ship = own[i]
 		_own_idx[sh] = i
@@ -293,7 +293,7 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 		for r in sh.railguns:
 			var eff := r.module.efficiency()
 			w_sum += 2.0 * eff
-			if r.module.functional():
+			if eff > 0.0:
 				has_w = true
 				var dps := r.dmg / r.reload
 				own_guns.append([r.max_range, dps])
@@ -302,7 +302,7 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 		for p in sh.pdcs:
 			var eff := p.module.efficiency()
 			w_sum += 0.3 * eff
-			if p.module.functional() and p.ammo > 0:
+			if eff > 0.0 and p.ammo > 0:
 				pdc_c += 1
 				has_w = true
 		w_sum += minf(float(sh.torpedoes_left), 12.0) * 0.25
@@ -350,7 +350,7 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 		for r in es.railguns:
 			var eff := r.module.efficiency()
 			w_sum += 2.0 * eff
-			if r.module.functional():
+			if eff > 0.0:
 				var dps := r.dmg / r.reload
 				en_guns.append([r.max_range, dps])
 				en_gun_dps += dps
@@ -358,7 +358,7 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 		for p in es.pdcs:
 			var eff := p.module.efficiency()
 			w_sum += 0.3 * eff
-			if p.module.functional() and p.ammo > 0:
+			if eff > 0.0 and p.ammo > 0:
 				ep += 1
 		w_sum += minf(float(es.torpedoes_left), 12.0) * 0.25
 		var ev := (ec * 0.5 + 0.5) * w_sum * (es.length * 0.01 + 0.5)
@@ -438,9 +438,28 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 static func _median_gun_reach(guns: Array, total: float) -> float:
 	if guns.is_empty():
 		return 0.0
-	guns.sort_custom(func(a, b): return a[0] > b[0])
 	var half := total * 0.5
 	var acc := 0.0
+	# Hundreds of entries share a handful of distinct ranges. Sort only
+	# those levels instead of calling a script comparator for every pair.
+	if guns.size() >= 16:
+		var weights: Dictionary[float, float] = {}
+		for g: Array in guns:
+			var level: float = g[0]
+			weights[level] = weights.get(level, 0.0) + g[1]
+		var levels := weights.keys()
+		levels.sort()
+		for i in range(levels.size() - 1, -1, -1):
+			var level: float = levels[i]
+			acc += weights[level]
+			# At a tie preserve the original order of floating point
+			# additions, including the order of equal keys.
+			if is_equal_approx(acc, half):
+				break
+			if acc > half:
+				return level
+		acc = 0.0
+	guns.sort_custom(func(a, b): return a[0] > b[0])
 	for g in guns:
 		acc += g[1]
 		if acc >= half:

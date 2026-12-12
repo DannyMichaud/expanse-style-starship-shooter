@@ -312,6 +312,12 @@ func _step_length(step: int, load: float) -> float:
 	return clampf(STRIDE * 0.5 * (1.0 + reach + bias) - 0.055*load, 0.412, 0.694)
 
 
+# A checking step lands wide. A long step lands closer to the centre
+# line. Choose the lateral position with the length, before heel strike.
+func _heel_inset(length: float, weight: float) -> float:
+	return maxf(0.0, 0.021 - 0.012*weight + 0.128*(length-0.55))
+
+
 func _heel_pitch(strike: int, strain: float) -> float:
 	return 0.324 + 0.04*sin(strike*1.77+_offset) - 0.048*strain
 
@@ -380,6 +386,9 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 	# continues to bear weight across the next heel strike.
 	var strike := step - (1 if phase >= 0.5 else 0)
 	var weight := _step_load.x if phase >= 0.5 else _step_load.y
+	var support_length := previous if phase >= 0.5 else length
+	var inset := _heel_inset(support_length,weight) * narrow
+	var next_inset := 0.0
 	# Delay toe-off under load. The pack transfers between two
 	# planted boots for longer before the back knee drives through.
 	var stance := 0.578 + 0.034*weight + 0.011*sin(strike*1.87+_offset)
@@ -390,7 +399,7 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 	var push := 0.61 + 0.057*sin(strike*1.27+_offset) - 0.047*weight
 	# Carry a long stride farther over the ball of the foot. On the
 	# short checking step lift early enough to let the knee through.
-	var stride := clampf((_step_length(strike,weight)-0.55)/0.135,-1.0,1.0)*(1.0-turning)
+	var stride := clampf((support_length-0.55)/0.135,-1.0,1.0)*(1.0-turning)
 	stance += 0.022*stride
 	push += 0.051*stride
 	var pitch := push * smoothstep(0.36, stance, phase)
@@ -412,14 +421,15 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		# time to seek the deck while the far heel starts to rise.
 		u += (0.24+0.11*side+0.40*sin(1.17*step+_offset))*u*(1.0-u)*(1.0-turning)
 		swing = u
-		weight = lerpf(weight, _step_load.z, u)
 		# Interpolate between fixed footprints. Shorten the last
 		# step before it reaches the work site.
 		var landing := minf(LEAD + length - advance, _remaining)
 		if start:
 			depth = from + _launch[1 - step % 2] - advance
 		depth = lerpf(depth, landing, u)
-		narrow = lerpf(narrow, smoothstep(0.0, 0.21, _remaining - landing), u)
+		next_inset = _heel_inset(_step_length(step+1,_step_load.z),_step_load.z)
+		next_inset *= smoothstep(0.0,0.21,_remaining-landing)
+		inset = lerpf(inset,next_inset,u)
 		var arc := 4.0 * u * (1.0 - u)
 		at.y += (0.035 + 0.005 * variation + 0.004 * side - 0.005*strain) * arc * (1.58 - u) * gait
 		# Keep the heel clear until the heading is locked at contact.
@@ -441,7 +451,7 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		# Recover the trailing foot when the waypoint drops out.
 		at.y += 0.037 * sin(PI * settle) * smoothstep(0.0, 0.18, -depth)
 	if not support:
-		at.x -= side * (0.047 - 0.031 * weight) * narrow * settle
+		at.x -= side * inset * settle
 		at.z += depth * settle
 		# Store both heel strikes before the boot rolls off the toe.
 		# A change of heading can steer the swinging foot, never the
@@ -454,8 +464,7 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 				landing.z = depth
 			else:
 				landing.z = minf(LEAD+length-advance,_remaining)
-				landing.x = side * (STANDING_WIDTH - (0.047-0.031*_step_load.z)
-					* smoothstep(0.0,0.21,_remaining-landing.z))
+				landing.x = side * (STANDING_WIDTH - next_inset)
 			if pivoting > 0.001:
 				# During a reversal the route can run almost straight back
 				# under the wearer. Plant for that line of travel while
@@ -941,11 +950,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	lean += 0.27 * unwind
 	lean += (0.17 if from_knee or roller else 0.102) * exchange + 0.09*ready_hand
 	# The belt leads the stepping leg. The pack and shoulders counterturn.
-	var hip_roll := -0.088*shift - 0.044*follow + 0.15*catch_weight
+	var hip_roll := -0.068*shift - 0.032*follow + 0.15*catch_weight
 	var belt_twist := (0.188 + 0.032*drive_step - 0.048*strain) * cos(_phase + 0.19) * stride
 	belt_twist += 0.18*brace_side - 0.13*corner
 	var pelvis := Basis(Vector3.BACK, hip_roll) * Basis(Vector3.UP, belt_twist)
-	_shift = Vector3(-(0.087 + 0.009 * variation + 0.003 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
+	_shift = Vector3(-(0.084 + 0.005 * variation + 0.003 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
 	_shift.y += (0.010 + 0.031 * strain) * gait - (0.039 + 0.013 * drive_step) * compression - 0.047 * brake
 	_shift.z += (0.019 * sin(2.0*transfer) - 0.024 * _approach) * gait + 0.024 * brake
 	_shift.x += 0.106*catch_weight + 0.028*corner
@@ -1110,7 +1119,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var counterturn := clampf(_pack.z / 0.46,-1.0,1.0) * (1.0-pivoting)
 	var rebound := clampf((_support_pose.y-_pack.y) / 0.024,-1.0,1.0) * crossing
 	lean += (0.034*crossing + 0.071*carry + 0.047*rebound) * (1.0-0.78*strain)
-	var roll := 0.031 * follow - 0.079 * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
+	var roll := 0.016 * follow - 0.094 * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
 	roll += (0.014*pack_lag - 0.034*carry*tucked_side) * (1.0-0.55*strain)
 	roll += 0.103 * _load + 0.11 * unwind
 	roll -= 0.149*corner + 0.23*brace_side
@@ -1181,7 +1190,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		roll += 0.113*forward_foot*slouch - 0.084*_settling
 		yaw -= 0.179*forward_foot*slouch + 0.093*_settling
 	elif gait > 0.0:
-		roll += (-0.083*shift - 0.023*variation*gait) * (1.0-0.31*strain)
+		# The belt receives the load. Keep the shoulders closer to level
+		# as the free leg comes through under the pack.
+		roll += (0.016*shift - 0.027*pack_lag - 0.011*variation*gait) * (1.0-0.31*strain)
 		lean += 0.022*gait + 0.034*sin(2.0*_phase - 1.1)*stride
 		yaw += (0.074*stride_swing + 0.072*sin(0.63*_phase+_offset) - 0.066*_approach)*gait
 		yaw += 0.022*pack_lag + 0.084*carry*tucked_side

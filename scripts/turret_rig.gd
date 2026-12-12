@@ -94,6 +94,14 @@ func sync_pose(aim_local: Vector3) -> void:
 		_pose_dirty = true
 
 
+## A hidden mount may have moved since its last rendered pose. Freeze
+## the current simulation pose as its section leaves the ship.
+func release_pose(aim_local: Vector3) -> Node3D:
+	set_lod_visible(true)
+	sync_pose(aim_local)
+	return yaw
+
+
 func barrel_length() -> float:
 	return _barrel
 

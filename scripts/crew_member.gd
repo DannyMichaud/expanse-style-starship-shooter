@@ -248,6 +248,43 @@ func wound(amount: float, p_kind := "", bleed_rate := 0.0) -> String:
 	return "wounded"
 
 
+## Process this crew member in manifest order. Only changes to fitness,
+## morale, capability or assignment require rebuilding the ship's crew totals.
+func step_aboard(system, dt: float, g: float, juiced: bool,
+		morale_rec: float, vacuum: int) -> bool:
+	if hp <= 0.0:
+		return false
+	var prev_fatigue := fatigue
+	var gev := update_g(g, juiced, dt)
+	if g_stress > 0.0:
+		system._peak_stress = maxf(system._peak_stress, g_stress)
+	if toxicity > 0.72 and toxicity > system._max_tox:
+		system._max_tox = toxicity
+		system._toxic_crew = self
+	if gev != "":
+		system._g_event(self, gev, g)
+		if hp <= 0.0:
+			return true
+	var changed := gev != "" or prev_fatigue != fatigue or toxicity > 0.7
+	var vac := vacuum != 0 and section_idx >= 0 and section_idx < 64 and (vacuum & (1 << section_idx)) != 0
+	if vac != in_vacuum or (vac and suit_integrity < 0.99) or oxygen < 1.0 or bleeding > 0.0 or injury_kind == "hypoxia":
+		var mev := update_medical(dt, vac)
+		changed = true
+		if mev != "":
+			system._medical_event(self, mev)
+			if hp <= 0.0:
+				return true
+	if morale < 1.0:
+		morale = minf(1.0, morale + morale_rec)
+		changed = true
+	if not buckled or pos != dest_pos or task == "brace":
+		system._step_movement(self, dt, g)
+		if task == "brace" or task == "transit" or task == "station":
+			system._seated = false
+			changed = true
+	return changed
+
+
 ## g-load and juice pharmacology update. Returns an event string or "".
 func update_g(g: float, juiced: bool, dt: float) -> String:
 	if hp <= 0.0:

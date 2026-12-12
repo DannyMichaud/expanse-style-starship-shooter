@@ -111,6 +111,7 @@ func set_lod_enabled(enabled: bool) -> void:
 	if lod_enabled == enabled:
 		return
 	lod_enabled = enabled
+	RenderLod.track_parent(_mmi, enabled)
 	if not enabled and _vis:
 		_vis = false
 		_mmi.visible = false
@@ -129,18 +130,18 @@ func step(dt: float, local_alpha: Vector3, rcs_cmd: Vector3) -> void:
 			_intensity.fill(0.0)
 		return
 
-	var has_power := ship.power() > 0.0 and ship.station_factor("pilot") > 0.0
-	var trans := rcs_cmd.limit_length(1.0) if has_power else Vector3.ZERO
+	var trans := Vector3.ZERO
+	if rcs_cmd != Vector3.ZERO and ship.power() > 0.0 and ship.station_factor("pilot") > 0.0:
+		trans = rcs_cmd.limit_length(1.0)
 	var inv_a := 1.0 / maxf(ship.ang_accel, 0.015)
 	var ang := local_alpha * inv_a
-	var fore_eff := ship.module_eff("rcs_fore")
-	var aft_eff := ship.module_eff("rcs_aft")
-	var attached := ship.structure.attached
-
 	var any_cmd := ang.length_squared() > 1e-4 or trans.length_squared() > 1e-4
 	if not any_cmd and not _vis:
 		return
 
+	var fore_eff := ship.module_eff("rcs_fore") if any_cmd else 0.0
+	var aft_eff := ship.module_eff("rcs_aft") if any_cmd else 0.0
+	var attached := ship.structure.attached
 	# Ship.set_lod can hide the bank and zero the CPU intensities without
 	# touching the MultiMesh. Replace stale ports on the first burn back.
 	var refresh := not _vis and _has_active_data

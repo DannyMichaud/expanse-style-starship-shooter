@@ -42,6 +42,10 @@ var order: Dictionary = {"type": "formation"}
 var dbg: Dictionary = {}
 
 # Pre-cached immutable ship topology (computed once in _init)
+var _index: ShipIndex
+var _projectiles: ProjectileManager
+var _def_max_g: float
+var fastest_mount: Railgun = null
 var _keel: Railgun = null
 var _has_railguns := false
 var _has_turrets := false
@@ -157,6 +161,11 @@ var _pending_fires: Array = []       # [[Railgun, Vector3 lead], ...] deferred d
 
 func _init(p_ship: Ship) -> void:
 	ship = p_ship
+	# These objects live for the entire battle. Avoid dynamic Node
+	# property lookups from every worker on every simulation tick.
+	_index = ship.battle.index
+	_projectiles = ship.battle.projectiles
+	_def_max_g = ship.def.max_g
 	if _shared_evasion_net == null:
 		_shared_evasion_net = AIWeights.build_evasion_net()
 	if _shared_tactical_net == null:
@@ -184,6 +193,8 @@ func _init(p_ship: Ship) -> void:
 	_turret_lead_t.resize(rn)
 	for i in rn:
 		var r: Railgun = ship.railguns[i]
+		if fastest_mount == null or r.muzzle_speed > fastest_mount.muzzle_speed:
+			fastest_mount = r
 		if r.kind == "keel" and _keel == null:
 			_keel = r
 		elif r.kind == "turret":
@@ -301,7 +312,7 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 	var basis := ship.sim_basis
 	var fwd := -basis.z
 	var cur_up := basis.y
-	var index: ShipIndex = ship.battle.index
+	var index := _index
 	var fac := ship.faction_id
 
 	# Target selection (fast-path O(1) when assigned target is alive and visible).
@@ -392,7 +403,7 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 	var tox := _max_tox
 	var urgent_torp := ship.incoming > 0 and _min_torp_eta < 6.0
 	ship.juice = _enemy_near and (urgent_torp or tox < 0.84) and not _emcon_active
-	var def_max_g: float = ship.def.max_g
+	var def_max_g := _def_max_g
 	var max_allowed := minf(def_max_g, 9.0 if ship.juice else 3.2)
 	var g_limit := lerpf(2.4, max_allowed, _g_limit_scale)
 	if not ship.juice and g_limit > 3.2:
@@ -537,7 +548,7 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 ##    the nose off-axis while firing full perpendicular RCS.
 func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3, fac: int,
 		amax: float, g_limit: float, def_max_g: float, urgent_torp: bool) -> void:
-	var pm: ProjectileManager = ship.battle.projectiles
+	var pm := _projectiles
 	var rpos := pm.rail_pos
 	var rn := rpos.size()
 	if rn == 0:
@@ -546,10 +557,21 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 	var rfac := pm.rail_fac
 	var rage := pm.rail_age
 	var ruid := pm.rail_uid
+	# Controller input and the serial fallback can append after rebuild().
+	# In that case traverse the live source just as the first tick would.
+	var ids := _index.motion_ids[fac]
+	var dirs := _index.motion_dir
+	var packed := rn == dirs.size()
+	if packed:
+		rn = ids.size()
+		if rn == 0:
+			return
 	var sq := ship.sensor_quality()
 	# Reaction delay after muzzle flash (~0.22s corvette .. ~0.45s battleship).
 	var react_t := lerpf(0.22, 0.45, clampf(ship.length / 420.0, 0.0, 1.0)) / maxf(sq, 0.35)
 	var half_beam := maxf(ship.hull_bounds.size.x, ship.hull_bounds.size.y) * 0.55
+	# Include both margins below and one unit of rounding headroom.
+	var bound := maxf(half_beam, ship.radius) * 1.35 + (32.0 + 30.0 + 1.0)
 	var surge_g := minf(def_max_g, maxf(g_limit, 7.0 if ship.juice else 3.2))
 	var max_a_avail := minf(surge_g * G, amax) + ship.rcs_accel
 	# Planned acceleration if we don't evade this tick.
@@ -570,8 +592,9 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 	var worst_esc := Vector3.ZERO
 	var worst_rv_dir := Vector3.FORWARD
 
-	for k in rn:
-		if rfac[k] == fac or rage[k] < react_t:
+	for entry in rn:
+		var k := ids[entry] if packed else entry
+		if rage[k] < react_t or (not packed and rfac[k] == fac):
 			continue
 		var rp := rpos[k]
 		var rv := rvel[k]
@@ -583,17 +606,22 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 		var tca := -d0.dot(dv) / dv2
 		if tca < 0.08 or tca > 6.0:
 			continue
-		var rv_len := rv.length()
-		var rv_dir := rv / maxf(rv_len, 1.0)
-		var fd := fwd.dot(rv_dir)
-		var sin_a := sqrt(maxf(0.0, 1.0 - fd * fd))
-		var proj_r := lerpf(half_beam, ship.radius, sin_a) * 1.35 + 32.0
+		var rv_dir := dirs[k] if packed else rv / maxf(rv.length(), 1.0)
 		var half_t2 := 0.5 * tca * tca
 		# Quick envelope check around zero-accel point: skip slugs completely unreachable by any burn.
 		var base_miss := (pos + vel * tca) - (rp + rv * tca)
 		var base_perp := base_miss - rv_dir * base_miss.dot(rv_dir)
+		# Both endpoints of the projected radius fit inside this bound.
+		# Reject distant pairs before evaluating the exact projection.
+		var d2 := base_perp.length_squared()
+		var reach := bound + max_a_avail * half_t2
+		if d2 > reach * reach:
+			continue
+		var fd := fwd.dot(rv_dir)
+		var sin_a := sqrt(maxf(0.0, 1.0 - fd * fd))
+		var proj_r := lerpf(half_beam, ship.radius, sin_a) * 1.35 + 32.0
 		var max_reach := proj_r + max_a_avail * half_t2 + 30.0
-		if base_perp.length_squared() > max_reach * max_reach:
+		if d2 > max_reach * max_reach:
 			continue
 		# Check planned trajectory clearance against this slug.
 		var p_miss := base_miss + a_plan * half_t2
@@ -1252,12 +1280,18 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 		keel_face: Vector3, keel_mp: Vector3, keel_dist: float, keel_lead_fresh: bool, keel_off_bow: bool, parallel := false) -> void:
 	var inv_basis := ship.sim_inv_basis
 	var railguns := ship.railguns
+	# Owner liveness was checked at update entry. All active mounts
+	# share the same station factor until the main-thread commit.
+	var station_factor := -1.0
 	for ri in railguns.size():
 		var r: Railgun = railguns[ri]
-		if not r.operational():
+		if not r.module.functional():
 			r.cmd_dir = Vector3.ZERO
 			continue
 
+		if station_factor < 0.0 and r.charge >= 1.0 and not _emcon_active:
+			station_factor = ship.weapons_station_factor()
+		var ready := r.charge >= 1.0 and station_factor > 0.0
 		if r.kind == "keel":
 			# Keel guns never traverse (r.cmd_dir is unused); skip all lead math unless ready to fire!
 			var t := ship.target
@@ -1266,7 +1300,7 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			if _emcon_active:
 				_dbg("emcon")
 				continue
-			if not r.ready_to_fire():
+			if not ready:
 				_dbg("not_ready")
 				continue
 			if r == _keel and keel_off_bow:
@@ -1326,7 +1360,6 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 
 			# While out of range, charging (<78%), under EMCON, or slewing >3.4 deg off target:
 			# update turret lead at 7-12 Hz instead of 60 Hz (0.4 rad/s traverse is completely smooth!).
-			var ready := not out_of_range and not _emcon_active and r.ready_to_fire()
 			var defer_lead := out_of_range or _emcon_active or (not ready and r.charge < 0.78)
 			if not defer_lead and r.cmd_dir != Vector3.ZERO:
 				defer_lead = (basis * r.aim_local).dot(r.cmd_dir) < 0.9982   # > 3.4 deg
@@ -1346,7 +1379,7 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 						r.cmd_dir = (ap_c - mp_c) / sqrt(d2_c)
 				if _emcon_active:
 					_dbg("emcon")
-				elif not r.ready_to_fire():
+				elif not ready:
 					_dbg("not_ready")
 				elif out_of_range:
 					_dbg("range")

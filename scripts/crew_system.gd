@@ -50,6 +50,16 @@ var _any_breach := false
 var _any_low_pressure := false
 var _last_cond_dmg_t := -999.0
 var _last_cond_cap := -1
+var _toxic_crew: CrewMember
+var _max_tox := 0.0
+var _peak_stress := 0.0
+var _standing := false
+var _seated := false             # all stations manned, no pending handoffs
+var _repair_sites: Dictionary[Vector3, Vector3] = {}
+var _deck_min := PackedVector3Array()
+var _deck_max := PackedVector3Array()
+var _deck_centres := PackedVector3Array()
+var _deck_sections := PackedInt32Array()
 
 
 func _init(p_ship: Ship) -> void:
@@ -60,6 +70,13 @@ func _init(p_ship: Ship) -> void:
 	_ship_scale = clampf(ship.length / 75.0, 1.0, 3.5)
 	_stand_in = float(ship.def.tech.stand_in)
 	var lay := ship.structure.layout
+	# Routes use the immutable tagged layout even after a separation.
+	for tag in lay.tagged:
+		var box: AABB = tag[0]
+		_deck_min.append(box.position)
+		_deck_max.append(box.end)
+		_deck_centres.append(box.get_center())
+		_deck_sections.append(tag[1])
 	var n_sec: int = lay.sections.size()
 	section_pressure.resize(n_sec)
 	section_pressure.fill(1.0)
@@ -221,7 +238,10 @@ func _compute_station_factor(station: String, cmd: float) -> float:
 	return clampf(qual * eff * c_mult, 0.2, 1.25)
 
 
-func _refresh_cache() -> void:
+func _refresh_cache(assignments_changed := true) -> void:
+	if assignments_changed:
+		_seated = false
+	_standing = false
 	var cap_cnt := 0
 	var unb_cnt := 0
 	var mor_sum := 0.0
@@ -235,7 +255,10 @@ func _refresh_cache() -> void:
 		mor_sum += c.morale
 		if not c.buckled:
 			unb_cnt += 1
-		if c.hp > CrewMember.INCAP_HP and not c.unconscious:
+		if c.hp <= CrewMember.INCAP_HP:
+			continue
+		_standing = true
+		if not c.unconscious:
 			cap_cnt += 1
 			if c.base_role == "engineer":
 				var ef := c.effectiveness()
@@ -251,12 +274,15 @@ func _refresh_cache() -> void:
 
 func _refresh_station_factors() -> void:
 	var cap: CrewMember = ship.stations["captain"]
-	if cap == null or not cap.capable() or cap.task == "transit":
-		_cmd_factor = 1.0
-	else:
+	_cmd_factor = 1.0
+	_captain_factor = 0.0
+	if cap != null and cap.capable():
 		var qual := 1.0 if cap.base_role == "captain" else _stand_in
-		_cmd_factor = 1.0 + 0.07 * qual * clampf(cap.effectiveness(), 0.4, 1.2)
-	_captain_factor = _compute_station_factor("captain", _cmd_factor)
+		var eff := cap.effectiveness()
+		if cap.task != "transit":
+			_cmd_factor = 1.0 + 0.07 * qual * clampf(eff, 0.4, 1.2)
+		if cap.task != "transit" or cap.pos.distance_squared_to(cap.dest_pos) <= _arrive_dist_sq:
+			_captain_factor = clampf(qual * eff, 0.2, 1.25)
 	_pilot_factor = _compute_station_factor("pilot", _cmd_factor)
 	_gunner_factor = _compute_station_factor("gunner", _cmd_factor)
 
@@ -440,6 +466,7 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 	var crew_lost := PackedInt32Array()
 	crew_lost.resize(group_count)
 	var kept_crew: Array[CrewMember] = []
+	_repair_sites.clear()
 	for c in ship.crew:
 		var si := ship.structure.section_at(c.pos)
 		var gi := piece[si]
@@ -495,142 +522,98 @@ func on_destroy() -> void:
 
 # --- Per-Tick Updates ---------------------------------------------------------
 
-## Combined per-tick driver called from Ship.step() (avoids 3 separate per-tick
-## dispatch calls on ticks when AI ships are between staggered crew steps).
-func step(dt: float) -> void:
-	update_crew(dt)
-	if _did_step:
-		update_stations(0.0)
-	ship._repair_timer -= dt
-	if ship._repair_timer <= 0.0:
-		update_repairs(0.0)
-
-
 func update_crew(dt: float) -> void:
-	var step_dt: float
-	var eff_g: float
-	if ship.is_player:
-		step_dt = dt + _accum_dt
-		eff_g = (ship.g_load * dt + _accum_g_dt) / maxf(step_dt, 1e-6)
-		_accum_dt = 0.0
-		_accum_g_dt = 0.0
-		_stat_accum_dt += dt
-		_did_step = true
-	else:
-		_accum_dt += dt
-		_accum_g_dt += ship.g_load * dt
-		_stat_accum_dt += dt
+	advance(dt, ship.g_load, ship.is_player)
+
+
+## Accumulate every thrust sample. Ship keeps the independent repair timer
+## and only dispatches the station check on a physiology tick.
+func advance(dt: float, g_load: float, player: bool) -> bool:
+	_stat_accum_dt += dt
+	_accum_dt += dt
+	_accum_g_dt += g_load * dt
+	if not player:
 		_tick_cd -= 1
 		if _tick_cd > 0:
 			_did_step = false
-			return
+			return false
 		_tick_cd = CREW_STEP_TICKS
-		step_dt = _accum_dt
-		eff_g = _accum_g_dt / maxf(step_dt, 1e-6)
-		_accum_dt = 0.0
-		_accum_g_dt = 0.0
-		_did_step = true
+	var step_dt := _accum_dt
+	var eff_g := _accum_g_dt / maxf(step_dt, 1e-6)
+	_accum_dt = 0.0
+	_accum_g_dt = 0.0
+	_did_step = true
 
 	_update_auto_brace(step_dt)
+	var vacuum := 0
 	if _any_breach or _any_low_pressure:
-		_update_atmosphere(step_dt)
+		vacuum = _update_atmosphere(step_dt)
 
-	var any_capable := false
-	ship.max_g_stress = 0.0
+	_peak_stress = 0.0
+	_max_tox = 0.0
+	_toxic_crew = null
 	var morale_rec := (0.004 + (_cmd_factor - 1.0) * 0.14) * step_dt
-	var max_tox := 0.0
-	var toxic_crew: CrewMember = null
-	var n_sec := section_pressure.size()
 	var juiced := ship.juice
-	var check_vac := _any_low_pressure
-
-	# Fused cache accumulators (eliminates a second loop over ship.crew!).
-	var cap_cnt := 0
-	var unb_cnt := 0
-	var mor_sum := 0.0
-	var liv_cnt := 0
-	var best_eng := 0.0
-	var eng_helpers := 0
-
+	# Tutorial recovery may also write player health directly.
+	var changed := player
 	for c in ship.crew:
-		if c.hp <= 0.0:
-			continue
-		var in_vac := check_vac and c.section_idx >= 0 and c.section_idx < n_sec and section_pressure[c.section_idx] < 0.4
-		var gev := c.update_g(eff_g, juiced, step_dt)
-		if c.g_stress > ship.max_g_stress:
-			ship.max_g_stress = c.g_stress
-		if c.toxicity > max_tox:
-			max_tox = c.toxicity
-			toxic_crew = c
-		if gev != "":
-			match gev:
-				"blackout":
-					if ship.is_player or c.role == "pilot":
-						ship._log("%s: %s blacked out (%.1f g)" % [ship.ship_name, c.title(), eff_g], 1)
-					_emit_cd("blackout_%s" % c.name, 15.0, "blackout", c, c.section_idx, "%.1f g" % eff_g)
-				"g_killed":
-					_clear_crew_job(c)
-					ship._log("%s: %s killed by g-force trauma" % [ship.ship_name, c.title()], 2)
-					_emit("g_trauma", c, c.section_idx, "killed")
-				"g_incapacitated":
-					_clear_crew_job(c)
-					ship._log("%s: %s suffered a g-induced stroke" % [ship.ship_name, c.title()], 2)
-					_emit("g_trauma", c, c.section_idx, "stroke")
-				"juice_stroke":
-					_emit_cd("juice_stroke_%s" % c.name, 20.0, "juice_toxic", c, c.section_idx, "stroke")
-				"impact_trauma":
-					_emit_cd("impact_%s" % c.name, 10.0, "g_trauma", c, c.section_idx, "unbuckled")
-
-		if c.hp > 0.0:
-			var mev := c.update_medical(step_dt, in_vac)
-			if mev != "":
-				match mev:
-					"hypoxia":
-						_emit_cd("hypoxia_%s" % c.name, 15.0, "hypoxia", c, c.section_idx, c.title())
-					"hypoxia_killed":
-						_clear_crew_job(c)
-						if ship.is_player:
-							ship._log("%s: %s lost to hypoxia" % [ship.ship_name, c.title()], 2)
-						_emit("hypoxia", c, c.section_idx, "killed")
-					"bled_out":
-						_clear_crew_job(c)
-						if ship.is_player:
-							ship._log("%s: %s bled out" % [ship.ship_name, c.title()], 2)
-						_emit("bleeding", c, c.section_idx, "killed")
-					"bleed_incap":
-						_clear_crew_job(c)
-						if ship.is_player:
-							ship._log("%s: %s collapsed from blood loss" % [ship.ship_name, c.title()], 2)
-
-		if c.hp > 0.0:
-			if c.morale < 1.0:
-				c.morale = minf(1.0, c.morale + morale_rec)
-			_step_movement(c, step_dt, eff_g)
-			liv_cnt += 1
-			mor_sum += c.morale
-			if not c.buckled:
-				unb_cnt += 1
-			if c.hp > CrewMember.INCAP_HP:
-				any_capable = true
-				if not c.unconscious:
-					cap_cnt += 1
-					if c.base_role == "engineer":
-						var ef := c.effectiveness()
-						if ef > best_eng:
-							best_eng = ef
-						eng_helpers += 1
-
-	_capable_count = cap_cnt
-	_unbuckled_count = unb_cnt
-	_avg_morale_val = mor_sum / float(liv_cnt) if liv_cnt > 0 else 0.0
-	_eng_factor = clampf(best_eng + minf(eng_helpers - 1, 2) * 0.05, 0.0, 1.2) if eng_helpers > 0 else 0.0
-	_refresh_station_factors()
-	if max_tox > 0.72 and toxic_crew != null:
-		_emit_cd("juice_toxic", 25.0, "juice_toxic", toxic_crew, toxic_crew.section_idx, "%d%%" % int(max_tox * 100.0))
-	if _avg_morale_val < 0.55 and any_capable:
+		if c.step_aboard(self, step_dt, eff_g, juiced, morale_rec, vacuum):
+			changed = true
+	ship.max_g_stress = _peak_stress
+	if changed:
+		# Recovering morale and fatigue affect station performance,
+		# but a seated officer still has no travel or handoff to resolve.
+		_refresh_cache(player)
+	if _toxic_crew != null:
+		_emit_cd("juice_toxic", 25.0, "juice_toxic", _toxic_crew, _toxic_crew.section_idx, "%d%%" % int(_max_tox * 100.0))
+		_toxic_crew = null
+	if _avg_morale_val < 0.55 and _standing:
 		_emit_cd("morale_low", 30.0, "morale_low", _speaker_for("captain"), -1, "%d%%" % int(_avg_morale_val * 100.0))
-	if not any_capable and not ship.derelict:
+	if not _standing and not ship.derelict:
 		ship._put_out_of_action("crew", "%s is dead in space — no crew left standing" % ship.ship_name)
+	return true
+
+
+func _g_event(c: CrewMember, gev: String, eff_g: float) -> void:
+	_seated = false
+	match gev:
+		"blackout":
+			if ship.is_player or c.role == "pilot":
+				ship._log("%s: %s blacked out (%.1f g)" % [ship.ship_name, c.title(), eff_g], 1)
+			_emit_cd("blackout_%s" % c.name, 15.0, "blackout", c, c.section_idx, "%.1f g" % eff_g)
+		"g_killed":
+			_clear_crew_job(c)
+			ship._log("%s: %s killed by g-force trauma" % [ship.ship_name, c.title()], 2)
+			_emit("g_trauma", c, c.section_idx, "killed")
+		"g_incapacitated":
+			_clear_crew_job(c)
+			ship._log("%s: %s suffered a g-induced stroke" % [ship.ship_name, c.title()], 2)
+			_emit("g_trauma", c, c.section_idx, "stroke")
+		"juice_stroke":
+			_emit_cd("juice_stroke_%s" % c.name, 20.0, "juice_toxic", c, c.section_idx, "stroke")
+		"impact_trauma":
+			_emit_cd("impact_%s" % c.name, 10.0, "g_trauma", c, c.section_idx, "unbuckled")
+
+
+func _medical_event(c: CrewMember, mev: String) -> void:
+	_seated = false
+	match mev:
+		"hypoxia":
+			_emit_cd("hypoxia_%s" % c.name, 15.0, "hypoxia", c, c.section_idx, c.title())
+		"hypoxia_killed":
+			_clear_crew_job(c)
+			if ship.is_player:
+				ship._log("%s: %s lost to hypoxia" % [ship.ship_name, c.title()], 2)
+			_emit("hypoxia", c, c.section_idx, "killed")
+		"bled_out":
+			_clear_crew_job(c)
+			if ship.is_player:
+				ship._log("%s: %s bled out" % [ship.ship_name, c.title()], 2)
+			_emit("bleeding", c, c.section_idx, "killed")
+		"bleed_incap":
+			_clear_crew_job(c)
+			if ship.is_player:
+				ship._log("%s: %s collapsed from blood loss" % [ship.ship_name, c.title()], 2)
 
 
 func update_stations(dt: float) -> void:
@@ -639,6 +622,9 @@ func update_stations(dt: float) -> void:
 		return
 	var step_dt := _stat_accum_dt
 	_stat_accum_dt = 0.0
+	if _seated and dt == 0.0:
+		return
+	_seated = true
 	var cmd := _cmd_factor
 	var ad_sq := _arrive_dist_sq
 	var changed := false
@@ -660,12 +646,14 @@ func update_stations(dt: float) -> void:
 					c.pinned = false
 					changed = true
 			else:
+				_seated = false
 				if c.task != "transit" or c.buckled:
 					c.task = "transit"
 					c.task_label = "To %s" % CrewMember.station_label_for(st)
 					c.buckled = false
 					changed = true
 			continue
+		_seated = false
 		var orig: CrewMember = null
 		for m in ship.crew:
 			if m.base_role == st and m.capable() and (m.role == st or not ship.stations.has(m.role)):
@@ -749,12 +737,12 @@ func update_repairs(dt: float) -> void:
 	for m in ship.modules:
 		if m.hp < m.repair_limit() - 0.01:
 			var pri: float = Ship.REPAIR_PRIORITY.get(m.type, 8)
-			jobs.append([pri, "repair", m, _clamp_to_hull(m.aabb.get_center()), "Fixing %s" % _short_mod_name(m)])
+			jobs.append([pri, "repair", m, _repair_site(m.aabb.get_center()), "Fixing %s" % _short_mod_name(m)])
 	# 5. Weakened structural joints
 	for j in ship.structure.joints:
 		if j.needs_repair():
 			var pri: float = Ship.BRACE_PRIORITY[0 if j.frac() < 0.25 else 1]
-			jobs.append([pri, "brace_joint", j, _clamp_to_hull(j.region.get_center()), "Bracing Hull"])
+			jobs.append([pri, "brace_joint", j, _repair_site(j.region.get_center()), "Bracing Hull"])
 
 	if jobs.is_empty():
 		# No urgent work: return to home couch and strap in!
@@ -783,7 +771,8 @@ func update_repairs(dt: float) -> void:
 
 	if jobs.size() > 1:
 		jobs.sort_custom(_cmp_job)
-	var assigned_jobs: Dictionary = {}   # job index -> count
+	var assigned_jobs := PackedInt32Array()
+	assigned_jobs.resize(jobs.size())
 	var ad_sq := _arrive_dist_sq * 1.96
 	var cmd := _cmd_factor
 	var tech_rep := float(ship.def.tech.repair)
@@ -799,7 +788,7 @@ func update_repairs(dt: float) -> void:
 				_do_patch_suit(c, c, step_t * 0.8)
 			continue
 		var best_ji := _pick_job_for(c, jobs, assigned_jobs)
-		assigned_jobs[best_ji] = assigned_jobs.get(best_ji, 0) + 1
+		assigned_jobs[best_ji] += 1
 		var jb: Array = jobs[best_ji]
 		var kind: String = jb[1]
 		var tgt: Variant = jb[2]
@@ -841,28 +830,35 @@ static func _is_deck_task(t: String) -> bool:
 
 # --- Internal Task Execution --------------------------------------------------
 
-func _pick_job_for(c: CrewMember, jobs: Array, counts: Dictionary) -> int:
+func _pick_job_for(c: CrewMember, jobs: Array, counts: PackedInt32Array) -> int:
+	if jobs.size() == 1:
+		return 0
+	var previous: String = _job_kind.get(c, "")
+	var target: Variant = _job_target.get(c)
+	var role := c.base_role
+	var pos := c.pos
+	var length := maxf(ship.length, 40.0)
 	var best_i := 0
 	var best_score := INF
 	for i in jobs.size():
 		var jb: Array = jobs[i]
 		var pri: float = jb[0]
 		var kind: String = jb[1]
-		var score := pri + float(counts.get(i, 0)) * 3.5
+		var score := pri + float(counts[i]) * 3.5
 		# Engineers excel at reactor/drive/module repairs; corpsman/DC at triage & sealing.
-		if c.base_role == "engineer":
+		if role == "engineer":
 			if kind == "repair":
 				score -= 1.2
-			elif kind in ["triage", "patch_suit"]:
+			elif kind == "triage" or kind == "patch_suit":
 				score += 0.8
-		elif c.base_role == "crew":
-			if kind in ["triage", "patch_suit", "seal"]:
+		elif role == "crew":
+			if kind == "triage" or kind == "patch_suit" or kind == "seal":
 				score -= 0.8
 		# Slight preference for closer jobs (avoids ping-ponging across a 475m Donnager).
 		var dpos: Vector3 = jb[3]
-		score += c.pos.distance_to(dpos) / maxf(ship.length, 40.0) * 1.4
+		score += pos.distance_to(dpos) / length * 1.4
 		# Stickiness for current job so crew finish what they started.
-		if _job_kind.get(c, "") == kind and _job_target.get(c) == jb[2]:
+		if previous == kind and target == jb[2]:
 			score -= 1.0
 		if score < best_score:
 			best_score = score
@@ -937,14 +933,33 @@ func _do_repair_module(helper: CrewMember, m: ShipModule, dt: float, tech_rep: f
 
 # --- Movement, Atmosphere & Station Helpers -----------------------------------
 
+## Match ShipBuilder.nearest_section, including its overlap and tie
+## rules. Travelling crew query every step, so use packed bounds and
+## only measure centre distance for candidates still in contention.
+func _deck_section(p: Vector3) -> int:
+	var best := INF
+	var best_c := INF
+	var section := 0
+	for i in _deck_min.size():
+		var d := p.clamp(_deck_min[i], _deck_max[i]).distance_to(p)
+		if d >= best + 1e-4:
+			continue
+		var c := _deck_centres[i].distance_squared_to(p)
+		if d < best - 1e-4 or c < best_c:
+			best = d
+			best_c = c
+			section = _deck_sections[i]
+	return section
+
+
 ## Deck changes go by the local lift shaft. To enter another section,
 ## route through the intervening intact joint centres in order. Rebuild
 ## only when assigned a different destination or after a separation.
 func _route(c: CrewMember) -> void:
 	c.route.clear()
 	c.route_goal = c.dest_pos
-	var from := ship.structure.section_at(c.pos)
-	var to := ship.structure.section_at(c.dest_pos)
+	var from := _deck_section(c.pos)
+	var to := _deck_section(c.dest_pos)
 	var path: Array[Vector3] = []
 	if from != to:
 		var pending := [from]
@@ -967,7 +982,7 @@ func _route(c: CrewMember) -> void:
 	var pitch := HullFracture.deck_pitch(ship.length)
 	for end in path:
 		if absf(start.z - end.z) > pitch:
-			var section := ship.structure.section_at(start.lerp(end, 0.5))
+			var section := _deck_section(start.lerp(end, 0.5))
 			var bounds: AABB = ship.structure.layout.sec_boxes[section]
 			var shaft := Vector3.ZERO.clamp(bounds.position, bounds.end)
 			# Offset nacelles have their own local shaft.
@@ -989,7 +1004,7 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 	if dist_sq <= 0.0025:
 		if dist_sq > 0.0:
 			c.pos = c.dest_pos
-			c.section_idx = ship.structure.section_at(c.pos)
+			c.section_idx = _deck_section(c.pos)
 		if c.task == "brace":
 			c.buckled = true
 			c.pinned = false
@@ -1025,38 +1040,44 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 		if leg <= distance:
 			c.route.pop_front()
 		distance -= leg
-	c.section_idx = ship.structure.section_at(c.pos)
+	c.section_idx = _deck_section(c.pos)
 	if c.task == "brace" and c.pos.distance_squared_to(c.dest_pos) <= _arrive_dist_sq:
 		c.buckled = true
 		c.pinned = false
 		c.task_label = "Braced"
 
 
-func _update_atmosphere(dt: float) -> void:
+## Assemble the vacuum mask while visiting each compartment. Crew sample
+## the pressure in their current section before traversing the next leg.
+func _update_atmosphere(dt: float) -> int:
 	var vols: PackedFloat32Array = ship.structure.layout.volume
 	var has_pwr := ship.power() > 0.0
+	var attached := ship.structure.attached
+	var vacuum := 0
 	var any_b := false
 	var any_low := false
 	for si in section_pressure.size():
-		if not ship.structure.has_section(si):
+		if not (attached & (1 << si)):
 			section_pressure[si] = 0.0
 			section_breaches[si] = 0
+			vacuum |= 1 << si
 			continue
 		var b := section_breaches[si]
 		if b > 0:
 			any_b = true
-			var vol := maxf(vols[si], 250.0)
-			var vent := (0.042 * float(b)) / pow(vol / 1000.0, 0.30)
-			section_pressure[si] = maxf(0.0, section_pressure[si] - vent * dt)
-			if section_pressure[si] < 1.0:
-				any_low = true
-		elif section_pressure[si] < 1.0:
-			if has_pwr:
-				section_pressure[si] = minf(1.0, section_pressure[si] + REPRESS_RATE * dt)
-			if section_pressure[si] < 1.0:
-				any_low = true
+			if section_pressure[si] > 0.0:
+				var vol := maxf(vols[si], 250.0)
+				var vent := (0.042 * float(b)) / pow(vol / 1000.0, 0.30)
+				section_pressure[si] = maxf(0.0, section_pressure[si] - vent * dt)
+		elif has_pwr and section_pressure[si] < 1.0:
+			section_pressure[si] = minf(1.0, section_pressure[si] + REPRESS_RATE * dt)
+		if section_pressure[si] < 1.0:
+			any_low = true
+			if section_pressure[si] < 0.4:
+				vacuum |= 1 << si
 	_any_breach = any_b
 	_any_low_pressure = any_low
+	return vacuum if any_low else 0
 
 
 func _update_auto_brace(dt: float) -> void:
@@ -1202,6 +1223,14 @@ func _section_center(si: int) -> Vector3:
 	return sum / v if v > 0.0 else Vector3.ZERO
 
 
+## A module or joint only moves relative to the habitable hull on separation.
+## Keep this cache bounded to fixed repair sites, excluding individual hits.
+func _repair_site(p: Vector3) -> Vector3:
+	if not _repair_sites.has(p):
+		_repair_sites[p] = _clamp_to_hull(p)
+	return _repair_sites[p]
+
+
 func _clamp_to_hull(p: Vector3) -> Vector3:
 	if ship.hull_boxes.is_empty():
 		return p
@@ -1210,6 +1239,8 @@ func _clamp_to_hull(p: Vector3) -> Vector3:
 	for b in ship.hull_boxes:
 		var q := p.clamp(b.position, b.end)
 		var d := q.distance_squared_to(p)
+		if d == 0.0:
+			return q
 		if d < best_d:
 			best_d = d
 			best_q = q.move_toward(b.get_center(), 0.4) if d > 0.01 else q

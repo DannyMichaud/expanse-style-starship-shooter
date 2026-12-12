@@ -89,27 +89,28 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Bas
 	var dg := sh.drive_g
 	var all_keel_charged := true
 	for r in guns:
-		if not r._is_turret:
-			if r.charge >= 1.0:
-				continue
-			all_keel_charged = false
-		else:
-			all_keel_charged = false
-		var m := r.module
-		if not m.functional():
+		var charging := r.charge < 1.0
+		if not r._is_turret and not charging:
 			continue
-		if r.charge < 1.0:
+		all_keel_charged = false
+		var moving := r._is_turret and not (r.coast_only and dg > COAST_G) and (r.cmd_dir != Vector3.ZERO or r.aim_local != r._stow)
+		if not charging and not moving:
+			continue
+		var eff := r.module.efficiency()
+		if eff <= 0.0:
+			continue
+		if charging:
 			if p < 0.0:
 				p = sh.power()
 				gf = sh.weapons_station_factor() if p > 0.0 else 0.0
 			if p > 0.0 and gf > 0.0:
-				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * m.efficiency() * (0.5 + 0.5 * gf))
+				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * eff * (0.5 + 0.5 * gf))
 				if r.charge >= Effects.RAIL_ARC_CHARGE:
 					if parallel:
 						sh._pending_rail_arcs.append(r)
 					else:
 						sh.battle.effects.rail_charging(r)
-		if r._is_turret and not (r.coast_only and dg > COAST_G):
+		if moving:
 			var desired := r._stow
 			if r.cmd_dir != Vector3.ZERO:
 				if not have_inv:
@@ -120,7 +121,7 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Bas
 				if r.aim_local.dot(desired) > 0.9999999:
 					r.aim_local = desired
 				else:
-					r.aim_local = Ballistics.rotate_toward(r.aim_local, desired, TURRET_TRAVERSE * m.efficiency() * dt)
+					r.aim_local = Ballistics.rotate_toward(r.aim_local, desired, TURRET_TRAVERSE * eff * dt)
 				if pose_vis and (is_pl or r.aim_local == r._stow or r.aim_local.dot(r._last_posed) < 0.999975):
 					if parallel:
 						r._pose_dirty_vis = true

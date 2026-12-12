@@ -83,7 +83,7 @@ func detach() -> Node3D:
 	target_torp = null
 	target_ship = null
 	firing = false
-	return _rig.yaw
+	return _rig.release_pose(aim_local)
 
 
 func release_network_claim() -> void:
@@ -155,7 +155,6 @@ func commit_visuals() -> void:
 				var sc := 0.6 + float(_flash_rng & 1023) * (0.65 / 1023.0)
 				var wp := ship.sim_pos + ship.sim_basis * (_rig.muzzle_local(aim_local) + aim_local * (_scale * 0.6))
 				ship.battle.effects.pdc_flash(wp, ship.velocity, _scale * 2.5 * sc)
-	_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and not ship.pdc_manual_override and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func set_lod_near(near: bool) -> void:
@@ -173,53 +172,45 @@ static func update_all(mounts: Array[PDC], dt: float, gb := Basis.IDENTITY, pos 
 		return
 	var sh := mounts[0].ship
 	var out := sh.is_out()
-	var manual := (sh.pdc_mode == Ship.PdcMode.MANUAL or sh.pdc_manual_override) and not out
-	if manual:
+	var manual := sh.pdc_mode == Ship.PdcMode.MANUAL or sh.pdc_manual_override
+	if manual and not out:
 		sh.pdc_manual_arcs = 0
 	var no_targets := not manual and sh.threats.is_empty() and (not sh.pdc_offensive or sh.close_enemies.is_empty())
-	var xf := Transform3D.IDENTITY
-	var inv := Basis.IDENTITY
-	var have_xf := false
+	var xf := Transform3D(gb, pos) if have_xform else Transform3D(sh.sim_basis, sh.sim_pos)
+	var inv := sh.sim_inv_basis
 	var all_idle := not manual
 	for p in mounts:
-		if not manual and p._parked and not out and p.module.functional():
-			var r := p._retarget - dt
-			if r > 0.0:
-				p._retarget = r
+		if p._parked and not manual and not out and p.module.functional():
+			var remaining := p._retarget - dt
+			if remaining > 0.0 or no_targets:
+				p._retarget = remaining if remaining > 0.0 else p._next_retarget()
 				p._cd = maxf(p._cd - dt, 0.0)
 				if p._cd > 0.0:
 					all_idle = false
 				continue
-			if no_targets:
-				p._retarget = p._next_retarget()
-				p._cd = maxf(p._cd - dt, 0.0)
-				if p._cd > 0.0:
-					all_idle = false
-				continue
-		if not have_xf:   # the ship doesn't move while its guns update
-			if have_xform:
-				xf = Transform3D(gb, pos)
-				inv = sh.sim_inv_basis
-			else:
-				xf = Transform3D(sh.sim_basis, sh.sim_pos)
-				inv = sh.sim_inv_basis
-			have_xf = true
-		p.update(dt, xf, inv, parallel)
+		if manual:
+			p._update_manual(dt, xf, inv, parallel)
+			p._parked = false
+		else:
+			p._update_gun(dt, xf, inv, parallel, out)
+			p._parked = p.target_torp == null and p.target_ship == null and p.aim_local == p._stow
+		if not parallel and (p._pose_dirty_vis or p.firing):
+			p.commit_visuals()
 		if not p._parked or p._cd > 0.0:
 			all_idle = false
 	sh._pdcs_idle = all_idle
 
 
-## `xf` is the ship's global transform and `inv` its basis' inverse.
+## Standalone update uses the same state transition as the batched step.
 func update(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
 	if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override:
 		_update_manual(dt, xf, inv, parallel)
+		_parked = false
 	else:
-		_update_gun(dt, xf, inv, parallel)
+		_update_gun(dt, xf, inv, parallel, ship.is_out())
+		_parked = target_torp == null and target_ship == null and aim_local == _stow
 	if not parallel:
 		commit_visuals()
-	else:
-		_parked = ship.pdc_mode != Ship.PdcMode.MANUAL and not ship.pdc_manual_override and target_torp == null and target_ship == null and aim_local == _stow
 
 
 func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
@@ -284,7 +275,7 @@ func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -
 	ship.reveal(Ship.REVEAL_PDC)
 	if _cd <= 0.0:
 		var spread := SPREAD * _tech_spread * (2.0 - eff) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
-		var projs: ProjectileManager = ship.battle.projectiles
+		var projs: ProjectileManager = null if parallel else ship.battle.projectiles
 		while _cd <= 0.0 and ammo > 0:
 			_cd += INTERVAL
 			ammo -= 1
@@ -296,9 +287,10 @@ func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -
 				projs.spawn_pdc(mp + d * 2.0, sh_vel + d * MUZZLE, ship, aim_torp)
 
 
-func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> void:
+func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel: bool, out: bool) -> void:
 	firing = false
-	if not module.functional() or ship.is_out():
+	var eff := module.efficiency()
+	if eff <= 0.0 or out:
 		if _claimed_uid >= 0:
 			if parallel:
 				ship._pending_pdc_claims.append([self, -1, null])
@@ -319,14 +311,16 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	var want := Vector3.ZERO
 	var dist := 0.0
 	var in_range := false
-	var sh_vel := ship.velocity
+	var sh_vel := Vector3.ZERO
 	_cd -= dt
 	_lead_cd -= dt
 	if has_torp or has_ship:
+		sh_vel = ship.velocity
 		var tgt_id := target_torp.uid if has_torp else (target_ship.battle_idx + 1000000)
-		var aligned_fire := _cd <= 0.0 and _cached_in_range and ammo > 0 and _cached_want != Vector3.ZERO and (xf.basis * aim_local).dot(_cached_want) >= (ALIGN_COS_HULL if has_ship else ALIGN_COS)
-		var need_lead := _lead_cd <= 0.0 or tgt_id != _cached_tgt_id or aligned_fire
-		if need_lead:
+		# Only check alignment against the previous sample when it is reusable.
+		if _lead_cd <= 0.0 or tgt_id != _cached_tgt_id or (_cd <= 0.0 and _cached_in_range
+				and ammo > 0 and _cached_want != Vector3.ZERO
+				and (xf.basis * aim_local).dot(_cached_want) >= (ALIGN_COS_HULL if has_ship else ALIGN_COS)):
 			_lead_cd = INTERVAL
 			_cached_tgt_id = tgt_id
 			mp = xf * _rig.muzzle_local(aim_local)
@@ -356,7 +350,6 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 	var desired := _stow
 	if want != Vector3.ZERO:
 		desired = Ballistics.clamp_to_cone(inv * want, normal, ARC_COS)
-	var eff := module.efficiency()
 	if aim_local != desired:   # idle mounts rest at their stow direction
 		aim_local = Ballistics.rotate_toward(aim_local, desired, TRAVERSE * eff * dt)
 		if ship.lod_near and (ship.is_player or aim_local == _stow or aim_local.dot(_last_posed) < 0.999975):
@@ -395,7 +388,7 @@ func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel := false) -> v
 		if mp == Vector3.ZERO:
 			mp = xf * _rig.muzzle_local(aim_local)
 		var spread := SPREAD * _tech_spread * (2.0 - eff) * (1.0 + (1.0 - ship.sensor_quality()) * 2.0)
-		var projs: ProjectileManager = ship.battle.projectiles
+		var projs: ProjectileManager = null if parallel else ship.battle.projectiles
 		while _cd <= 0.0 and ammo > 0:
 			_cd += INTERVAL
 			ammo -= 1
@@ -430,9 +423,8 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 	if not has_threats and not has_close:
 		_set_torp_target(null, false, parallel)
 		return
-	var use_net := ship.pdc_network_active()
 	var mp := xf * mount_pos
-	var skip0 := _masked_id if ship.battle.time < _masked_until else 0
+	var skip0 := _masked_id if _masked_id != 0 and ship.battle.time < _masked_until else 0
 	var skip1 := 0
 	# The most urgent torpedo (discounted by the mounts already on it — across
 	# the local command cluster when networked, or per-ship in Full Auto) this
@@ -440,6 +432,7 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 	# toward the lead point the burst goes to, must clear our own hull. If
 	# the best one's lead line is masked, the runner-up gets one chance.
 	if has_threats:
+		var use_net := ship._net_active_cached if parallel else ship.pdc_network_active()
 		var chosen: Torpedo = null
 		for attempt in 2:
 			var t := _best_torp(mp, inv, skip0, skip1, use_net)
@@ -491,14 +484,14 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 	var c1: Ship = null; var c1_d := RANGE_SHIP; var c1_raw := 0.0; var c1_ld := Vector3.ZERO
 	for s in ship.close_enemies:
 		var o: Ship = s
-		if o.is_out():
+		# Test the shrinking bound before asking each scene object for state.
+		var rel := o.sim_pos - mp
+		var half_radius := o.radius * 0.5
+		var max_r := c1_d + half_radius
+		var d2 := rel.length_squared()
+		if d2 >= max_r * max_r or o.is_out():
 			continue
 		if skip0 != 0 and o.get_instance_id() == skip0:
-			continue
-		var rel := o.sim_pos - mp
-		var max_r := c1_d + o.radius * 0.5
-		var d2 := rel.length_squared()
-		if d2 >= max_r * max_r:
 			continue
 		var raw_d := sqrt(d2)
 		if raw_d < 1e-4:
@@ -506,7 +499,7 @@ func _choose_target(xf: Transform3D, inv: Basis, parallel := false) -> void:
 		var ld := inv * (rel / raw_d)
 		if ld.dot(normal) < ARC_COS:
 			continue
-		var eff_d := raw_d - o.radius * 0.5
+		var eff_d := raw_d - half_radius
 		if eff_d < c0_d:
 			c1 = c0; c1_d = c0_d; c1_raw = c0_raw; c1_ld = c0_ld
 			c0 = o; c0_d = eff_d; c0_raw = raw_d; c0_ld = ld

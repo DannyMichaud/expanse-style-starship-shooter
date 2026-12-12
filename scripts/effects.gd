@@ -1007,6 +1007,7 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 	for n in riders:
 		# Turrets may have been LOD-hidden while on the ship; restore visibility
 		# on the fragment (TurretRig's visibility_range_end still culls at range).
+		RenderLod.track_parent(n, true)
 		n.visible = true
 		n.reparent(f.body, false)
 	for v in _vents:
