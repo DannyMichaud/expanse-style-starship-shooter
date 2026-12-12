@@ -311,7 +311,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_orbit_sign = 1.0 if axis.cross(out).dot(_battle.SUN_DIR) >= 0 else -1.0
 		# Sides facing the deck camera can share its shoulder angle.
 		# Looking back through the hull would lose the suit in the armor.
-		var shoulder := body._rotation * _deck_direction(false, portrait)
+		var shoulder := body._rotation * _through_opening(body, _deck_direction(false, portrait))
 		_matched = _span < 4.0 and axis == -body._rotation.z and shoulder.dot(out) > 0.04
 	_drifter = body
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
@@ -334,6 +334,15 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_flight_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		_flight_cam.attributes = _lens
 		_eva.add_child(_flight_cam)
+		# Resolve contact shadows between the pack, sleeves and webbing.
+		# The shared battle environment samples several metres of hull.
+		var orbit := _eva.world_3d.environment
+		if orbit != null and orbit.ssao_enabled:
+			var suit_light := orbit.duplicate() as Environment
+			suit_light.ssao_radius = 0.22
+			suit_light.ssao_intensity = 3.8
+			suit_light.ssil_radius = 0.52
+			_flight_cam.environment = suit_light
 		_spill = _spill_light()
 		_spill.shadow_caster_mask = _spill.light_cull_mask
 		_spill.shadow_enabled = true
@@ -388,8 +397,10 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var travel := minf(_span * 0.43, 1.48) * (1.0 - portrait)
 	focus += up.cross(dir).normalized() * (_orbit_sign * pass_by * travel)
 	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.31 * pass_by))
-	# Carry the lens across a breach, then ease into the wider orbit.
-	var fov := 48.0
+	# After the debris has passed, tighten a full-length view on the
+	# wearer. Leave manual close-ups and fleet-scale views unchanged.
+	var follow := smoothstep(0.92, 3.4, clear) * smoothstep(2.15, 3.3, _span)
+	var fov := 48.0 - 6.0 * follow * (1.0 - smoothstep(3.6, 5.8, _span))
 	var dist := _span * 1.18
 	if _span < 4.0 and clear < 0.52:
 		var match_weight := 1.0 - smoothstep(0.0, 0.52, clear)
@@ -403,6 +414,21 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_departure(body, pose, focus, dist)
 	_spray.visible = _bridge_active
 	_matte.render_target_update_mode = SubViewport.UPDATE_ALWAYS if _bridge_active and _matched else SubViewport.UPDATE_DISABLED
+
+
+# On a tight portrait the shoulder lens can start outside the cutaway
+# and look through solid plating. Steer into the actual exit while the
+# subject is still inboard. Keep the same bearing through the lens match.
+func _through_opening(body: CrewDrift, dir: Vector3) -> Vector3:
+	var launch := body._rotation.transposed() * (body._exit - body._start).normalized()
+	if launch.x < 0.77 or _span >= 2.65:
+		return dir
+	var pass_by := smoothstep(0.0, 0.70, body.age / body._duration)
+	# Short transits and grazing views leave little room for a pan.
+	pass_by *= smoothstep(0.08, 0.25, body._duration) * smoothstep(0.28, 0.65, launch.dot(dir))
+	pass_by *= 1.0 - smoothstep(1.18, 2.65, _span)
+	pass_by *= 1.0 - smoothstep(0.0, 0.72, body.seconds_clear())
+	return dir.slerp(launch, pass_by * 0.83)
 
 
 func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector3:
@@ -423,13 +449,13 @@ func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector
 	var arc := smoothstep(1.33, 5.93, clear) * smoothstep(1.25, 2.1, separation / _span)
 	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
 	var dir := normal.rotated(up, _orbit_sign * turn)
-	# Let the chase camera settle toward the illuminated side after
-	# the first swing. Keep the deck axis as the horizon during the roll.
-	var rise := up.dot(sun) * 0.42 * smoothstep(0.44, 4.8, clear)
-	rise += 0.21 * smoothstep(4.32, 10.8, clear)
+	# Let sunlight rake across the suit. Keep the deck axis as the
+	# horizon during the roll.
+	var rise := up.dot(sun) * 0.30 * smoothstep(0.44, 3.2, clear)
+	rise += 0.46 * smoothstep(2.62, 7.85, clear)
 	dir = (dir + up * rise).normalized()
 	if _matched and clear < 4.0:
-		var shoulder := body._rotation * _deck_direction(false, portrait)
+		var shoulder := body._rotation * _through_opening(body, _deck_direction(false, portrait))
 		# A breach near the edge of the deck view may need to swing
 		# across the wearer. Give a larger change of side more time.
 		var initial := normal.rotated(up, _orbit_sign * (0.065 + _angle))
@@ -579,15 +605,17 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		var offset := 0.0
 		match person._job:
 			"brace_joint":
-				orbit = Vector2(0.66 - 0.24*read, 0.12 - 0.36*read)
+				# Come up over the lever on the return stroke so the
+				# raised glove leaves the visor visible.
+				orbit = Vector2(0.66 - 0.35*read, 0.06 + 0.12*read)
 				offset = -0.29
 			"seal":
 				orbit = Vector2(-0.45 + 0.37*read, 0.68 + 0.34*read)
 				offset = 0.19
 			"patch_suit":
 				orbit = Vector2(-0.49 - 0.22*read, 0.38 - 0.29*read)
-				offset = 0.29
-				push = 0.08 + 0.12*read
+				offset = 0.22
+				push = 0.08 + 0.06*read
 			"triage":
 				orbit = Vector2((0.58 - 0.27*read) * side, 0.27 - 0.20*read)
 			"transfer":
@@ -595,11 +623,23 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 			"repair":
 				orbit = Vector2(0.14 + 0.32*read, 0.14 + 0.16*read)
 				offset = -0.25
-				push = 0.1*read
+				push = 0.046*read
 		push *= smoothstep(0.21, 0.95, person._work)
 		# A technician approaching along the passage may still be facing
 		# down the aisle. Favour that shoulder without crossing the wall.
-		orbit.x = clampf(orbit.x + person.basis.z.y * 0.55, -0.72, 0.72)
+		orbit.x += person.basis.z.y * 0.55
+		if person._job == "brace_joint":
+			# A side approach can put the jack directly in front of
+			# the visor. Pick the open shoulder using the fixed socket,
+			# so pumping the lever cannot reverse the choice mid-stroke.
+			var post := person.basis * CrewRig.Work.FOOT
+			var bearing := atan2(post.y, post.x)
+			if bearing > 0.18:
+				# Allow for the initial positive mouse orbit.
+				orbit.x = minf(orbit.x, bearing - 0.85)
+			else:
+				orbit.x = maxf(orbit.x, bearing + 0.58)
+		orbit.x = clampf(orbit.x, -0.72, 0.72)
 		orbit *= smoothstep(0.03, 0.91, person._work)
 		var grip := (person._gloves[0].position + person._gloves[1].position) * 0.5
 		var target := person._helmet.position.lerp(grip, 0.47)
@@ -609,6 +649,8 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 			target = target.lerp(gauge, 0.35 * smoothstep(0.73, 0.95, person._work))
 		target.x *= 0.65
 		target.y = clampf(target.y - 0.052, 0.33, 0.48)
+		# Keep headroom when pushing in on the sleeve or the gauge.
+		target.y += 0.38 * push
 		aim = person.basis * (target - Vector3.UP * 0.685)
 		aim += person.partner_offset * 0.46
 		aim.y += offset * lerpf(0.54, 1.0, smoothstep(0.84, 1.18, _span))
@@ -805,6 +847,8 @@ func _process(dt: float) -> void:
 		if close:
 			_deck.station(_focus.pos if crossing else person.position, _focus.buckled, pressure, climbing)
 			dir = _deck_direction(_focus.buckled, portrait)
+			if crossing:
+				dir = _through_opening(body, dir)
 			if _focus.buckled:
 				# Leave room in front of the suit for the instrument bank.
 				focus += Vector3.FORWARD.cross(dir).normalized() * (0.19 * _span)
@@ -830,6 +874,11 @@ func _process(dt: float) -> void:
 		if close:
 			_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var exposure := 1.59 if outside else (1.25 if crossing else 1.0)
+	if outside:
+		# Close the iris progressively as the sun comes over the
+		# camera shoulder. The Earth and the suit share one exposure.
+		var sun_angle := _flight_cam.basis.z.dot(_battle.SUN_DIR)
+		exposure -= 0.45 * smoothstep(-0.05, 0.72, sun_angle)
 	_lens.exposure_multiplier = lerpf(_lens.exposure_multiplier, exposure, 1.0 - exp(-7.0 * dt))
 	_focus_lens(person, body if outside else null, env.ssao_enabled, dt, _suits.get(partner))
 	_light.position = focus + Vector3(1.25, 0.95, -0.37)

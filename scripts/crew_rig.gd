@@ -276,6 +276,10 @@ func _step_length(step: int) -> float:
 	return STRIDE * 0.5 * (1.0 + reach + bias)
 
 
+func _heel_pitch(strike: int, strain: float) -> float:
+	return 0.324 + 0.04*sin(strike*1.77+_offset) - 0.048*strain
+
+
 func _advance_walk(travel: float) -> void:
 	var step := floori(_phase / PI)
 	var length := _step_length(step)
@@ -331,21 +335,20 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 	# Index the heel strike, not the current frame. The same shoe
 	# continues to bear weight across the next heel strike.
 	var strike := step - (1 if phase >= 0.5 else 0)
-	var push := 0.677 + 0.059*sin(strike*1.27+_offset) - 0.078*strain
-	var heel := 0.32 + 0.041*sin(strike*1.77+_offset) - 0.048*strain
-	var pitch := push * smoothstep(0.345, 0.615, phase)
+	var push := 0.69 + 0.078*sin(strike*1.27+_offset) - 0.077*strain
+	var pitch := push * smoothstep(0.36, 0.614, phase)
 	var fulcrum := 0.193
 	if phase < STANCE:
 		# Roll from heel to sole. Push off on the leading tread.
-		if phase < 0.105:
-			pitch = -heel * (1.0 - smoothstep(0.0, 0.105, phase))
+		if phase < 0.128:
+			pitch = -_heel_pitch(strike,strain) * (1.0 - smoothstep(0.0, 0.128, phase))
 			fulcrum = -0.085
 	else:
 		var start := step == _first_step
 		var from := LEAD - _launch[step % 2] if start else 0.0
 		var launch := 0.5 + 0.5 * from / length if start else STANCE
 		var u := smoothstep(launch, 1.0, phase)
-		u += (0.27+0.13*side)*u*(1.0-u)
+		u += (0.12+0.08*side)*u*(1.0-u)
 		# Interpolate between fixed footprints. Shorten the last
 		# step before it reaches the work site.
 		var landing := minf(LEAD + length - advance, _remaining)
@@ -354,15 +357,18 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		depth = lerpf(depth, landing, u)
 		narrow = lerpf(narrow, smoothstep(0.0, 0.21, _remaining - landing), u)
 		var arc := 4.0 * u * (1.0 - u)
-		at.y += (0.058 + 0.009 * variation + 0.006 * side - 0.009*strain) * arc * (1.53 - u) * gait
-		at.x += side * (0.032 - 0.009 * variation) * arc * gait
-		boot *= Basis(Vector3.UP, side*arc*(0.148+0.062*variation)*gait)
+		at.y += (0.045 + 0.007 * variation + 0.004 * side - 0.006*strain) * arc * (1.58 - u) * gait
+		# Clear the opposite ankle on the inside edge of the tread.
+		# The ankle straightens before the heel takes the next load.
+		var pass_by := arc * gait * (1.0 - u)
+		at.x += side * (0.037 - 0.009 * variation) * pass_by
+		boot *= Basis(Vector3.UP, side*pass_by*(0.13+0.032*variation))
+		boot *= Basis(Vector3.BACK, side*pass_by*(0.215-0.06*strain))
 		# The ankle trails the flexing knee before the toes rise.
 		# Transfer the pivot while the entire sole clears the deck.
-		pitch *= 0.0 if start else 1.0 - smoothstep(0.615, 0.822, phase)
-		var next_heel := 0.32 + 0.041*sin((strike+2)*1.77+_offset) - 0.048*strain
-		pitch -= next_heel * (u if start else smoothstep(0.793, 0.948, phase))
-		fulcrum = -0.085 if start else lerpf(0.193, -0.085, smoothstep(0.75, 0.846, phase))
+		pitch *= 0.0 if start else 1.0 - smoothstep(0.615, 0.842, phase)
+		pitch -= _heel_pitch(strike+2,strain) * (u if start else smoothstep(0.771, 0.949, phase))
+		fulcrum = -0.085 if start else lerpf(0.193, -0.085, smoothstep(0.758, 0.838, phase))
 	var settle := smoothstep(0.0, 1.0, gait) if _stopping else 1.0
 	if _stopping and phase >= 0.5 and depth < 0.0:
 		# Recover the trailing foot when the waypoint drops out.
@@ -651,14 +657,14 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var impact := cos(2.0 * _phase - 1.42) * gait
 	var push := maxf(0.0,_surge) * gait if grounded else 0.0
 	var check := maxf(0.0,-_surge) * (1.0-work) if grounded else 0.0
-	lean += 0.078 * impact + (0.027 + 0.052 * _approach - 0.034 * variation + 0.019 * strain) * gait
+	lean += 0.054 * impact + (0.023 + 0.052 * _approach - 0.042 * variation + 0.019 * strain) * gait
 	lean += 0.19*push + 0.18*check
 	lean += 0.078 * momentum + 0.091 * brake
 	lean += 0.27 * unwind
 	# The belt leads the stepping leg. The pack and shoulders counterturn.
-	var pelvis := Basis(Vector3.BACK, -0.125 * shift) * Basis(Vector3.UP, 0.201 * cos(_phase + 0.24) * gait)
-	_shift = Vector3(-(0.081 + 0.011 * variation + 0.004 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
-	_shift.y += (0.019 + 0.034 * strain) * gait - (0.056 + 0.006 * variation) * compression - 0.057 * brake
+	var pelvis := Basis(Vector3.BACK, -0.084 * shift) * Basis(Vector3.UP, 0.174 * cos(_phase + 0.24) * gait)
+	_shift = Vector3(-(0.071 + 0.005 * variation + 0.004 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
+	_shift.y += (0.011 + 0.034 * strain) * gait - (0.034 + 0.004 * variation) * compression - 0.057 * brake
 	_shift.z += (0.017 * sin(2.0 * _phase - 0.40) - 0.012 * _approach) * gait + 0.024 * brake
 	_shift.y -= 0.039*push + 0.074*check
 	_shift.z -= 0.046*check
@@ -769,14 +775,16 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		tool = _held_tool.interpolate_with(_tester.transform.translated(-_shift),follow_handle)
 	elif _tester != null:
 		_tester.hide()
-	var roll := (0.098 + 0.016*variation) * follow + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
+	# Move the belt over the loaded boot but bend back at the waist.
+	# The pack trails the pelvis through each change of support.
+	var roll := 0.025 * follow - 0.048 * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
 	roll += 0.103 * _load + 0.11 * unwind
 	if slumped:
 		# Yield into the near socket before rolling away from the glove.
 		roll += (-0.065+0.024*heave+0.051*sag+0.119*slip)*forward_foot
 		roll += -0.077*_load + 0.125*_lag - 0.109*_settling
 	var stride_swing := -cos(_phase - 0.09)
-	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.228 + 0.034 * variation) * stride_swing, gait)
+	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.146 + 0.035 * variation) * stride_swing, gait)
 	yaw += 0.165 * pull - 0.058 * seat
 	yaw += 0.108 * _load - 0.27 * unwind
 	if slumped:
@@ -833,9 +841,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	# Articulate above the lumbar seal. The load over one boot bends
 	# the rib cage before the opposite arm finishes coming through.
 	if gait > 0.0:
-		roll += (0.053*follow - 0.023*variation*gait) * (1.0-0.31*strain)
-		lean += (0.022 + 0.047*sin(2.0*_phase - 1.1))*gait
-		yaw += (0.087*stride_swing + 0.05*sin(0.63*_phase+_offset))*gait
+		roll += (-0.038*shift - 0.015*variation*gait) * (1.0-0.31*strain)
+		lean += (0.022 + 0.034*sin(2.0*_phase - 1.1))*gait
+		yaw += (0.052*stride_swing + 0.041*sin(0.63*_phase+_offset))*gait
 		torso = Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, yaw)
 		chest = waist.y*0.205 + torso.y*(0.155 + breath)
 	_part(Vector3.ZERO, Vector3(0.177, 0.147, 0.124), _cloth, pelvis)
@@ -876,18 +884,18 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	_part(neck - torso.y * 0.008, Vector3(0.158, 0.008, 0.151), _trim, torso, 0.7)
 	var gaze := sin(time * 1.3) * 0.28
 	gaze = lerpf(gaze, swing * 0.13 + 0.11 * sin(time * 3.1 - 0.4), work)
-	gaze = lerpf(gaze, -0.67 * yaw + sin(time * 1.15) * 0.18 - 0.11 * _approach, gait)
 	var pitch := 0.49 if limp else lerpf(-0.11, 0.09 + 0.064 * sin(time * 1.9), 1.0 if buckled else work)
-	# The neck damps the pack's bounce with a short delay. Look down to
-	# place the last step, then pick up the instrument at the belt.
-	pitch += (-0.025*cos(2.0*_phase-1.89) + 0.036*variation + 0.141*_approach) * gait
 	pitch -= 0.067*momentum + 0.136*brake
+	# Keep the sightline in the aisle while the collar twists underneath.
+	# Settle on one side for a few steps, then look down to place the
+	# last boot. The head still yields a little when the pack lands.
+	var aisle_glance := 0.0
 	if gait > 0.0:
-		# Pick up the next foothold with the eyes before the body turns.
-		# Let the gaze linger for a few steps between glances.
-		var scan := smoothstep(0.26,0.88,sin(_phase*0.38 + _offset))
-		gaze += gait * (0.28 * scan - 0.19 * _approach)
-		pitch += gait * (0.143 * scan - 0.072 * impact) - 0.13*push
+		aisle_glance = smoothstep(0.12,0.79,sin(_phase*0.28 + _offset)) * (1.0-_approach)
+		var ahead := 0.055*sin(time*1.42) + 0.32*aisle_glance - 0.23*_approach
+		var down := 0.072 + 0.068*strain + 0.095*aisle_glance + 0.22*_approach
+		gaze = lerpf(gaze, ahead - 0.91*yaw, gait)
+		pitch = lerpf(pitch, down - lean + 0.023*cos(2.0*_phase - 2.04), gait)
 	pitch += 0.54 * unwind
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull - 0.31 * inspect, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull + 0.16 * inspect, hold)
@@ -901,7 +909,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			var glance := Work.stroke(_work,0.0,0.28,0.34,0.83)
 			gaze = lerpf(gaze, -0.61 * _duty.probe_side, glance)
 			pitch = lerpf(pitch, 0.44, glance)
-	var tilt := -roll * 0.81 + 0.018 * follow + cant
+	var tilt := -roll * 0.81 + cant
+	if gait > 0.0:
+		# Looking sideways out of a tilted collar would bank the horizon.
+		tilt -= gait * sin(yaw + gaze) * sin(lean)
 	if limp:
 		gaze = 0.0
 	if slumped:
@@ -1055,21 +1066,18 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			bend += (0.59 - 0.26 * side) * unwind
 			spread += 0.31 * unwind
 			if gait > 0.0:
-				# The elbow clears the belt before the forearm swings past.
-				# Raise the returning hand to balance a heavy pack.
-				# Upper arm reverses first. The cuff keeps moving as the
-				# elbow folds, then swings out to miss the hip on return.
-				var drive := side * cos(_phase - 0.29 + 0.13*side)
-				var lag := side * cos(_phase - 1.04 - 0.18*side)
-				var recoil := sin(2.0 * _phase - 0.34)
-				var effort := 0.084 * sin(0.59*_phase + 0.74*side + _offset)
-				# Carry one gauntlet nearer the chest as the work site
-				# comes into view. The free arm counterbalances the pack.
-				var close_hand := 0.5+0.5*side*cos(_offset)
-				var ready := close_hand*(0.32+0.68*_approach)
-				raise = lerpf(raise, 0.061 + drive * (0.43 + effort - 0.167*ready) - 0.061 * recoil, gait)
-				bend = lerpf(bend, 0.79 + 0.11 * strain + 0.36 * lag + 0.098 * recoil - effort + 0.64*ready, gait)
-				spread += gait * (0.078 + 0.073 * (1.0 - drive * drive) + 0.058 * lag - 0.069 * drive)
+				# Keep one hand near the harness while checking the aisle.
+				# Let the other elbow swing freely. Start bringing the
+				# working hand forward before braking for the fixture.
+				var close_hand := smoothstep(-0.33,0.33,side*cos(_offset))
+				var ready := maxf((1.0-close_hand)*aisle_glance, close_hand*_approach)
+				var drive := side*cos(_phase - 0.22 + 0.19*side - 0.33*ready)
+				var lag := side*cos(_phase - 0.98 - 0.23*side - 0.27*variation)
+				var amplitude := 0.315 + 0.056*variation - 0.057*strain
+				var sweep_arm := amplitude * drive * (1.0-0.81*ready)
+				raise = lerpf(raise, 0.092 + sweep_arm + 0.045*push, gait)
+				bend = lerpf(bend, 0.55 + 0.13*strain + 0.19*lag + 0.13*close_hand + 0.85*ready, gait)
+				spread += gait * (0.046 + 0.055 * (1.0 - drive * drive) + 0.034 * lag - 0.041 * drive)
 				spread += 0.25*check + 0.091*push
 		elif moving:
 			raise = 1.3 - cycle * 1.13

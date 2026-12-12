@@ -297,7 +297,13 @@ func _walk(hz: int, g: float) -> bool:
 	var heel_strikes := Vector2i.ZERO
 	var push_offs := Vector2i.ZERO
 	var previous_toe := Vector2.ZERO
+	var head_min := INF
+	var head_max := -INF
+	var bank := 0.0
+	var wrist_min := Vector2(INF,INF)
+	var wrist_max := Vector2(-INF,-INF)
 	var arm_lead := INF
+	var ankle_roll := Vector2.ZERO
 	var shortest := INF
 	var longest := 0.0
 	var last_contact := INF
@@ -317,6 +323,9 @@ func _walk(hz: int, g: float) -> bool:
 			# stays level. Measure pitch independently of side-to-side roll.
 			var tilt := asin(rig._controls.basis.y.z)
 			torso_pitch += tilt
+			head_min = minf(head_min,rig._helmet.position.x)
+			head_max = maxf(head_max,rig._helmet.position.x)
+			bank = maxf(bank, absf(asin(rig._helmet.basis.x.y)))
 			lean_min = minf(lean_min,tilt)
 			lean_max = maxf(lean_max,tilt)
 			samples += 1
@@ -342,10 +351,15 @@ func _walk(hz: int, g: float) -> bool:
 			flexion = maxf(flexion, bend)
 			var up := Vector3(p[i+1].x, p[i+1].y, p[i+1].z)
 			var forward := Vector3(p[i+2].x, p[i+2].y, p[i+2].z)
+			var edge := absf(p[i].y)
+			if t > 0.6 and t < 3.6:
+				ankle_roll[side] = maxf(ankle_roll[side], asin(edge))
 			# Track the same tread until it lifts, including startup.
 			for end in 2:
 				var lug := ankle - up * 0.123 + forward * (-0.085 if end == 0 else 0.193)
-				lowest = minf(lowest, lug.y)
+				# Include both edges of the tread in the clearance test.
+				# The boot rolls onto its inside edge as the ankles pass.
+				lowest = minf(lowest, lug.y - 0.065*edge)
 				var slot := 2 * side + end
 				# Test the braking step as well as the walk. The loaded
 				# foot must wait for the other boot to carry the pack.
@@ -364,6 +378,11 @@ func _walk(hz: int, g: float) -> bool:
 						heel_strikes[side] += 1
 						var hand := rig._gloves[1-side].position
 						arm_lead = minf(arm_lead, hand.z - rig._controls.position.z)
+						# On the same beat of successive strides the free glove
+						# sometimes stays forward while the other swings through.
+						var free_depth := rig._gloves[side].position.z - rig._controls.position.z
+						wrist_min[side] = minf(wrist_min[side], free_depth)
+						wrist_max[side] = maxf(wrist_max[side], free_depth)
 						var strike: float = planted[slot].x
 						if is_finite(last_contact):
 							shortest = minf(shortest,strike-last_contact)
@@ -373,12 +392,19 @@ func _walk(hz: int, g: float) -> bool:
 		floor_error = maxf(floor_error, absf(lowest + 0.94))
 	rig.free()
 	var lean := rad_to_deg(torso_pitch / samples)
+	var sway := head_max - head_min
+	var spread := wrist_max - wrist_min
+	var change := maxf(spread.x,spread.y)
 	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm, lean %.1f deg" %
 		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
 		clearance * 1000.0, support * 1000.0, lean])
 	print("  Heel strikes %s, toe offs %s, step %.3f–%.3f m, arm lead %.3f m, pitch range %.1f deg" %
 		[heel_strikes,push_offs,shortest,longest,arm_lead,rad_to_deg(lean_max-lean_min)])
+	var roll := rad_to_deg(minf(ankle_roll.x, ankle_roll.y))
+	print("  Head travel %.1f mm, peak bank %.1f deg, free wrist variation %.1f mm, ankle roll %.1f deg" %
+		[sway * 1000.0, rad_to_deg(bank), change * 1000.0, roll])
 	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
+		and sway > 0.03 and sway < 0.13 and bank < 0.05 and change > 0.16 and roll > 3.0 \
 		and longest - shortest > 0.05 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
 		and drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
 		and clearance > 0.055 and support > 0.058 and is_finite(support) and lean > 9.0 and lean < 22.0
