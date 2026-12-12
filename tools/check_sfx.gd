@@ -188,6 +188,32 @@ func _check_overlap() -> void:
 		_check(mix._impact_direction.is_zero_approx(), "Directional masking survived observer exit")
 
 
+# Force one material to recur at the same bearing and distance. The
+# flexible contact should carry less treble than the stiffer one.
+func _check_contact_response() -> void:
+	var ship := Transform3D(Basis.IDENTITY, Vector3.FORWARD * 600.0)
+	mix.set_observer_focus(Transform3D.IDENTITY, ship, 118.0)
+	var heard := {}
+	var repeated := false
+	for i in mix.DISCHARGES.size() + 1:
+		mix._play("railgun", -9.0, 1.0, mix.SPACE_BUS, 0.08, 600.0)
+		var slot: int = mix._rr - 1
+		var voice: AudioStreamPlayer = mix._pool[slot]
+		var response := Vector2(voice.pitch_scale, mix._distance_filters[slot].cutoff_hz)
+		if heard.has(voice.stream):
+			var change: Vector2 = response - heard[voice.stream]
+			_check(absf(change.x) > 0.06 and absf(change.y) > 1200.0 and change.x * change.y > 0.0,
+				"Repeated strike lost material response")
+			repeated = true
+		heard[voice.stream] = response
+	_check(repeated, "No repeated material in contact check")
+	var state: int = mix._contact_rng.state
+	mix._play("railgun", -12.0, 1.0, mix.SPACE_BUS, 0.08, 4800.0)
+	_check(mix._contact_rng.state == state, "Distant hit consumed close material variation")
+	mix.stop_all()
+	mix.set_observer_focus()
+
+
 func _check_busy_pool() -> void:
 	mix.stop_all()
 	mix._rr = 0
@@ -656,6 +682,7 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		_check_tracking()
 		_check_overlap()
+		_check_contact_response()
 		_check_clatter_motion()
 		_check_busy_pool()
 	if frames == 225:
