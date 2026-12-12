@@ -14,7 +14,11 @@ func _initialize() -> void:
 func _run() -> void:
 	var pool = load("res://scripts/projectile_manager.gd").new()
 	pool.setup(null)
+	var native: bool = pool._native_scan
 	var ok := _check(pool) and _check_targets(pool) and _check_grid(pool)
+	if native != pool._native_scan or ("--require-native" in OS.get_cmdline_user_args() and not native):
+		printerr("FAIL native scan unavailable or fell back during the test")
+		ok = false
 	pool.free()
 	if ok:
 		print("PASS fleet scan preserves order, flags and hits across worker-count changes, grid wraps and table growth")

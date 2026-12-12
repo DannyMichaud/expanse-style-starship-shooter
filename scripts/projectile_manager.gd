@@ -111,6 +111,7 @@ var _torp_prev := PackedVector3Array()
 var _torp_live := PackedByteArray()        # cleared when a round kills it this step
 var _tracers: Array[GpuPool] = []          # indexed by kind
 var _scans: Array[Scan] = []
+var _native_scan := false
 var _scan_dt := 0.0
 var _scan_now := 0.0
 var _last_dt := 1.0 / 60.0
@@ -130,6 +131,7 @@ var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills":
 
 func setup(p_battle: Node) -> void:
 	battle = p_battle
+	_native_scan = _load_native_scan()
 	_grid_head.resize(GRID_VOLUME * 2)
 	_grid_head.fill(-1)
 	_th_uid.resize(TORP_HASH_SIZE); _th_uid.fill(-1)
@@ -492,11 +494,53 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 	return wp
 
 
-## Scans every round on worker threads with zero full-array copies: pos/vel/t0/expire
-## stay immutable, and workers only populate the tiny flagged `todo` lists.
+# Optional local build (tools/build_broadphase.sh). No extension class reference
+# at parse time, so a stock editor or unaccelerated export runs the same script.
+func _load_native_scan() -> bool:
+	if OS.get_environment("FLIP_NO_NATIVE") == "1" or not OS.has_feature("linux"):
+		return false
+	if not OS.has_feature("x86_64") or not OS.has_feature("single"):
+		return false
+	var base := "res://.godot" if OS.has_feature("editor") else OS.get_executable_path().get_base_dir()
+	var path := base.path_join("broadphase/scan.gdextension")
+	if ClassDB.class_exists(&"FleetBroadphase"):
+		return ClassDB.class_has_method(&"FleetBroadphase", &"scan")
+	if not GDExtensionManager.is_extension_loaded(path):
+		if not FileAccess.file_exists(path) or not FileAccess.file_exists(base.path_join("broadphase/scan.so")):
+			return false
+		if GDExtensionManager.load_extension(path) != GDExtensionManager.LOAD_STATUS_OK:
+			return false
+	return ClassDB.class_exists(&"FleetBroadphase") and ClassDB.class_has_method(&"FleetBroadphase", &"scan")
+
+
+func _scan_native(dt: float, now: float, n: int) -> bool:
+	var result: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"scan",
+		dt, now, n, GRID_BITS, INV_CELL, GRID_STEP, TORP_HIT_R,
+		pos, vel, v_step, t0, expire, fac, aim, trail,
+		_grid_head, _grid_next, _grid_ship, _alive0, _alive1,
+		_ship_pos, _ship_prev, _ship_rad, _ship_move, _ship_ix, _ship_iy, _ship_iz,
+		_ship_bmin, _ship_bmax, _ship_box_off, _ship_box_cnt, _box_min, _box_max,
+		_torp_pos, _torp_prev, _th_uid, _th_idx)
+	if not result is PackedInt32Array or result.size() % 3 != 0:
+		_native_scan = false
+		return false
+	var packed: PackedInt32Array = result
+	# The native result stores three parallel columns in one packed array.
+	@warning_ignore("integer_division")
+	var count := packed.size() / 3
+	_todo_buf = packed.slice(0, count)
+	_todo_flags_buf = packed.slice(count, count * 2)
+	_todo_ship_buf = packed.slice(count * 2)
+	return true
+
+
+## The optional native and threaded GDScript paths scan the same immutable
+## data. Only flagged entries are passed to the serial step, in index order.
 func _scan_all(dt: float, now: float, n: int) -> void:
 	_scan_dt = dt
 	_scan_now = now
+	if _native_scan and _scan_native(dt, now, n):
+		return
 	var chunk := maxi(1, n) if OS.has_feature("web") else maxi(SCAN_CHUNK, ceili(float(n) / float(MAX_SCAN_TASKS)))
 	var tasks := maxi(1, ceili(float(n) / float(chunk)))
 	while _scans.size() < tasks:

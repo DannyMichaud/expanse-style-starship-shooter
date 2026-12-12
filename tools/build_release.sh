@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release exports (Linux, Windows, Web).
-# Usage: ./tools/build_release.sh [linux] [windows] [web]   (linux + windows by default)
+# Usage: ./tools/build_release.sh [linux] [linux-native] [windows] [web]   (linux + windows by default)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -15,11 +15,14 @@ godot --headless --import --path "$ROOT"
 
 for t in "${targets[@]}"; do
 	case "$t" in
-		linux)
-			mkdir -p dist/linux
-			echo "[linux] Exporting Linux x86_64 self-contained binary..."
-			godot --headless --path "$ROOT" --export-release "Linux/X11" "$ROOT/dist/linux/FlipAndBurn.x86_64"
-			chmod +x "$ROOT/dist/linux/FlipAndBurn.x86_64"
+		linux|linux-native)
+			mkdir -p "dist/$t"
+			if [[ "$t" == linux-native ]]; then
+				./tools/build_broadphase.sh "dist/$t/broadphase"
+			fi
+			echo "[$t] Exporting Linux x86_64..."
+			godot --headless --path "$ROOT" --export-release "Linux/X11" "$ROOT/dist/$t/FlipAndBurn.x86_64"
+			chmod +x "$ROOT/dist/$t/FlipAndBurn.x86_64"
 			;;
 		windows)
 			mkdir -p dist/windows
@@ -40,7 +43,7 @@ for t in "${targets[@]}"; do
 	esac
 done
 
-if [[ -d dist/linux || -d dist/windows ]]; then
+if [[ -d dist/linux || -d dist/linux-native || -d dist/windows ]]; then
 	cat > "$ROOT/dist/README_PLAY.txt" <<'EOF'
 FLIP & BURN — Expanse-Style Newtonian Fleet Combat
 ==================================================
@@ -75,6 +78,9 @@ HOSTING & JOINING MULTIPLAYER (UDP)
    ./FlipAndBurn.x86_64 --headless -- --server --port=24565 --mp-mode=fleet
    (Windows: FlipAndBurn.exe --headless -- --server --port=24565 --mp-mode=fleet)
 EOF
-	[[ -d dist/linux ]] && cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/linux/README_PLAY.txt"
-	[[ -d dist/windows ]] && cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/windows/README_PLAY.txt"
+	for target in linux linux-native windows; do
+		if [[ -d "dist/$target" ]]; then
+			cp "$ROOT/dist/README_PLAY.txt" "$ROOT/dist/$target/README_PLAY.txt"
+		fi
+	done
 fi

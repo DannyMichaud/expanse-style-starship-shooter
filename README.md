@@ -12,6 +12,18 @@ The [realism review](docs/realism.md) tracks the current visual and sound target
 
 `run.sh` imports the project on a fresh checkout or when an existing checkout is missing the Earth textures in Godot's cache. Set `GODOT=/path/to/godot` if the binary is not on `PATH`.
 
+### Optional fleet acceleration
+
+The default build runs all collision checks in GDScript. On x86-64 Linux with single-precision Godot 4.7 and a C++17 compiler, run the following from the project root for a faster first pass over the incoming rounds.
+
+```sh
+./tools/build_broadphase.sh
+godot --headless -s tools/check_fleet_scan.gd -- --require-native
+FLIP_NO_NATIVE=1 godot --headless -s tools/check_fleet_scan.gd
+```
+
+The editor and `./run.sh` use the local build in `.godot/broadphase/` automatically. Rebuild it after changes to the extension or Godot. Set `FLIP_NO_NATIVE=1` for the script path. To build the accelerated game with export templates installed, run `./tools/build_release.sh linux-native`. Keep the `broadphase/` folder beside the executable in `dist/linux-native/`. The standalone `linux`, `windows` and `web` exports retain the script path.
+
 ## What's simulated
 
 - **Newtonian flight.** There is no drag or speed limit. Ships rotate with a limited angular rate and brake by flipping and burning. The Epstein drive plume scales with throttle.
