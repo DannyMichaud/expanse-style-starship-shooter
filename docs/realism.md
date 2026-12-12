@@ -1,45 +1,46 @@
 # Realism review
 
-Game build `47d6085` · Original `26be944` · 12 December 2026 · Pass 22
+Game build `13c7647` · Original `26be944` · 12 December 2026 · Pass 23
 
-**8.39/10 overall, up from 8.35.** Six of 17 categories reached the 8.5 working target in my review. The biggest gains were in surface relief, the variety of debris and the way the suits react to a grip. None reached 9.5. The scale of the fleet, the way people turn and repeating sounds still give the game away.
+**8.45/10 overall, up from 8.39.** Eleven of 17 categories reached the working target of 8.5 in my review. No category reached 9.5. The strongest shot follows a suited crew member through the breach. The regular walking gait, scale of lone ships and sustained mechanical clatter still make the simulation apparent.
 
-Compare Leonidas in orbit with the close view of Munroe’s windows. In the battle film, look behind the ship at 41 seconds and watch the sections separate from 42.6 seconds. In the crew film, follow the hands and loose tool through the opening at 7.8–8.5 seconds. On headphones, compare the first and fifth strikes in each take of the close sound test.
+In the original comparisons, start with the Helios ring and the stern views of the Corvette, Munroe and Donnager. In the battle movie, watch Okonkwo’s open prow at 41.8 seconds. The slowed comparison shows what changed when another joint failed. In the crew film, watch the glove and loose tool pass the opening at 8.3 seconds. Listen for the shorter return after each loaded pull in the ratchet recording.
 
 ## How to read the scores
 
-These are subjective developer ratings from stills, motion and audio evidence. For pass 22 I listened to excerpts of the stereo comparisons and examined the measured loudness and repetition. At 6, the simulation is visible or audible at normal viewing distances. At 8, a favorable shot can pass for live action. At 8.5, that impression should survive ordinary changes in angle, speed and lighting. At 9.5 it should also hold up in an unedited close-up. Sound needs to work in isolation and in a busy battle. The style scores judge how well the original designs and sounds fit a grounded space drama. Exact correspondence to a particular production remains unverified.
+These are subjective developer ratings from stills, motion and audio evidence. I reviewed stills and frame sequences, listened to mono excerpts and checked the stereo mix measurements. A second review covers all five stereo recordings. At 6, the simulation is visible or audible at normal viewing distances. At 8, a favorable shot can pass for live action. At 8.5, that impression should survive ordinary changes in angle, speed and lighting. At 9.5 it should also hold up in an unedited close-up. Sound needs to work in isolation and in a busy battle. The style scores judge how well the original designs and sounds fit a grounded space drama. Exact correspondence to a particular production remains unverified.
 
 | Aspect | /10 | Current result and remaining limits |
 | --- | ---: | --- |
-| Fleet silhouettes | 8.3 | Leonidas and Munroe have distinct service decks and Amun-Ra has shallow housings down the flank. Repeated bevels still make large ships look small. |
-| Magnetar | 8.4 | The ribs overlap at the jaw and the wake now clears its lip. The shell carries a fine grain, though the glossy bands still repeat. |
-| Armor depth and surface finish | 8.5 | Window frames, thermal panels and catwalks cast real shadows. Under hard light the seams and paint still vary less than on a working vessel. |
-| Earth and orbital light | 8.3 | Clouds vary along weather fronts and the pale upper layer is softer. The limb at 13.8 s looks convincing. Some patterns recur in the zoom. |
-| Hull lighting and exposure | 8.4 | The observer spends more time on the sunlit broadside. The brightest empty engine bells still draw attention away from the plating. |
-| Main drive and maneuvering jets | 8.3 | The bright core fades before the plume. Adjacent outlets cool at different rates. Straight approach shots still show a very regular pattern. |
-| Impacts and venting | 8.5 | Paint strips away around the contact. The vent starts at the hole and catches the light on its way out. Dense showers can obscure the opening. |
-| Local damage and joint response | 8.5 | Nearby components and connected joints take damage. Zero health alone leaves intact sections together. The structural model still uses fixed joints. |
-| Fracture, debris and wreckage | 8.5 | Torn steel and decks remain visible as sections separate. The smaller pieces now vary in thickness and fade at different rates. Distant tracks sometimes line up. |
-| Interiors and deck layout | 8.4 | Engineering has layered access bays and service panels. The equipment still sits on very regular tile spacing and the same layout recurs. |
-| Suits, equipment and helmets | 8.5 | The visor lets more of the eyes through, the cuff creases on a grip and the shoulder bears fabric folds. Masks still fit different faces very similarly. |
-| Crew movement and contact | 8.3 | The releasing elbow follows through and the knees stay apart. An abrupt reversal still produces one deeply banked step and a quick turn. |
-| Decompression and free drift | 8.5 | Venting and loss of support coincide. The camera follows the drifting body with less swing. The subsequent tumble is unusually regular. |
-| Camera and focus | 8.4 | More shots keep a second ship in view and the breach stays readable. Fewer opening shots show escorts, and the frontal approach to tasks repeats. |
-| Visual style consistency | 8.2 | Layered hulls, practical cabin lights and quieter exhaust fit the setting. Faces and identical fittings remain stylized, especially in close-ups. |
-| SFX perspective and dynamics | 8.4 | Crossing impacts have clearer stereo placement. The mix narrows to mask and pulse after ejection. Near and far levels are 1.5 dB closer together. |
-| SFX timbre and dramatic style | 8.3 | Short strikes sound less alike. Sliding contact fills gaps between knocks. Longer ratchet passages and the paired heartbeat are still recognizable loops. |
+| Fleet silhouettes | 8.4 | Helios has distinct pressure windows, rails and stacked fins around its ring. Several ships still lose their sense of size when seen alone. |
+| Magnetar | 8.5 | The three fins have different curves. The matte shell catches light along overlapping folds. Its repeated ridges can still read as carved stone. |
+| Armor depth and surface finish | 8.5 | Recesses, railings and engine liners keep their depth as the viewpoint changes. Some broad faces still look uniformly clean. |
+| Earth and orbital light | 8.3 | The horizon, cloud cover and reflected light give the fleet altitude. The opening trades most of Earth for a clearer view of the escort. |
+| Hull lighting and exposure | 8.5 | More direct light and stronger Earth fill separate the shaded plates. A few glints on the Corvette still go white. |
+| Main drive and maneuvering jets | 8.5 | With the engines dark, the eye can follow the vanes into each bell. At full power the white cores obscure that depth. |
+| Impacts and venting | 8.5 | Small flashes and escaping gas follow the struck surface. The brightest bursts can obscure the first moments of a failure. |
+| Local damage and joint response | 8.5 | Damage spreads to nearby equipment and connected joints. Health reaching zero leaves intact connections in place. The structural model still divides the hull into predefined sections. |
+| Fracture, debris and wreckage | 8.4 | Okonkwo’s broken prow stays open through a second failure. The hottest debris is easy to track, though some sheets seem light for their size. |
+| Interiors and deck layout | 8.5 | Secured packs, folding seats, hoist cables and a moving hatch make the cabin feel used. Repeated wall panels and shared room layouts remain obvious. |
+| Suits, equipment and helmets | 8.5 | Hands stay in contact with equipment and the face reacts to effort through the visor. Brows and eyelids look stiff in tight shots. |
+| Crew movement and contact | 8.3 | The recovering foot plants sooner and the knees clear one another more often. The regular side-to-side lean and five overlaps in 45 forced turns remain visible limits. |
+| Decompression and free drift | 8.6 | Loose gear separates as the crew member clears the opening. Changing limb positions redirect the tumble, which becomes regular again late in the shot. |
+| Camera and focus | 8.5 | The escort crosses behind the lead ship and the breach stays readable through the pullback. The camera still holds centered subjects very steadily. |
+| Visual style consistency | 8.3 | The industrial fittings and color treatments hold together across ships. The lighting is more convincing at orbital scale than in the closest facial views. |
+| SFX perspective and dynamics | 8.5 | Machinery recedes more clearly with distance. Breathing and pulse take over on release. Exterior sound is a cinematic interpretation. |
+| SFX timbre and dramatic style | 8.3 | The jack’s loaded stroke and damped return sound distinct. Sustained contact still sounds like loose stones after several seconds. |
 
 ## Evidence
 
-The eight first-session menu and battle frames were saved before any graphics changes. The 48 paired views use that original menu or a clean rebuild of `26be944650b8d4aa0ddc8c64fa6947875d3cc4aa`, the parent of the first graphics commit. Six new pairs show Leonidas, Munroe and Amun-Ra in orbit and at close range. I checked all 219 tracked files of the rebuild against the original commit. The first-session frames, earlier baseline pairs and original stereo clip passed their SHA-256 checks. The screenshots are unretouched. After saving the new images the original game reported six leaked ObjectDB instances on exit for Munroe and four for Amun-Ra.
+The eight first-session menu and battle frames were saved before any graphics changes. The 53 paired views use that original menu or a clean rebuild of `26be944650b8d4aa0ddc8c64fa6947875d3cc4aa`, the parent of the first graphics commit. Five new pairs show Helios in orbit and at its ring, plus stern views of Munroe, Donnager and the Corvette. I checked all 219 tracked files of the rebuild against the original commit. The first-session frames, earlier baseline pairs and original stereo clip passed their SHA-256 checks. The screenshots are unretouched. After saving the new images the original game reported six leaked ObjectDB instances on exit for Munroe and four each for Helios, Donnager and the Corvette.
 
-All 381 tracked files in the test copy matched `47d6085` before the scorecard update. Eight unrelated local edits to controls, communications, the HUD and the menu stayed outside the build. Only the original-build pairs and the eight first-session screenshots represent the game before this project began. Crew views have no original counterpart. The individual comparisons are labeled by pass.
+All 383 tracked files in the test copy matched `13c7647` before the scorecard update. Eight unrelated local edits to controls, communications, the HUD and the menu stayed outside the build. Only the original-build pairs and the eight first-session screenshots represent the game before this project began. Crew views have no original counterpart. The individual comparisons are labeled by pass.
 
 - Godot 4.7.2 Forward+ rendered ship views at 1600 × 900, 60 fixed frames per second and seed 3. The HUD was hidden. Both builds used the same ship-relative orbit with a 35° field of view. The stern inspection holds the Truman at full indicated thrust. The damage sequence used 34° and a scripted impact at frame 48. The contact position follows the hull. One joint was forced to fail at frame 100. The core inspection hides the separated piece. The 1280 × 720 corvette close-ups force one joint at frame 44.
 - The menu uses the game’s 1920 × 1080 preview. The 50v50 comparison shows frame 97 with identical starting fleets and seed. The automatic observer chooses its own view. The 45.9-second movie records the game camera and stereo mix with the HUD hidden.
-- The 50v50 movie logs Zenobia’s fore hull separating at 29.3 s and Truman’s drive pods at 38.4 and 38.8 s. Okonkwo loses the prow at 40.7 s and containment at 41.8 s. At 42.6 s Thermopylae loses the troop module and one other section. Five drive nacelles follow at 43.8–43.9 s. The camera catches part of that breakup. The half-speed clip starts at 41.9 s. Several losses are off camera or hidden by the hull.
+- The 50v50 movie logs Zenobia’s fore hull separating at 29.3 s and Truman’s drive pods at 38.4 and 38.8 s. Okonkwo loses the prow at 40.7 s and containment at 41.8 s. At 42.6 s Thermopylae loses the troop module and one other section. Five drive nacelles follow at 43.8–43.9 s. The camera catches part of that breakup. The one-third-speed comparison spans 40.9–42.9 s and isolates the last correction within pass 23. Several losses are off camera or hidden by the hull.
 - The original game had no F6 view. The crew films stage the tasks and viewpoint. They omit the first six setup frames at 30 fps. In the release film the camera switches from the captain to a member of the repair crew and a breach at about 7.8 seconds sends that person overboard. Release, debris and drift are simulated. The six-task film holds a patient in the bay to compare hand placement during different jobs. The movement clip uses a scripted approach. The two cabin-edge images show the same diagnostic view during pass 21, before and after extending the floor and pressure wall.
+- The pass 23 split views place pass 22 on the left and the revised scene on the right. The breakup comparison uses two recordings from pass 23. The separate motion studies isolate the shell, suit and drift changes. The five stereo recordings play pass 22 first with 280 ms of silence before pass 23. The new takes begin at 12.98 s for the jack, 21.83 s for the pulse, 8.08 s for the flyby, 13.98 s for sustained clatter and 6.03 s and 19.11 s for the fleet.
 - Five pass 22 stereo files play pass 21 first. The second takes begin at 9.88 s for close strikes, 13.98 s for sustained clatter, 8.08 s for crossing impacts and 21.83 s for the suit. In the 674-request fleet replay the two new excerpts start at 6.03 s and 19.11 s. Each pair has matched loudness and a 280 ms gap. The full movies carry their own game audio.
 - The four pass 21 WAVs play pass 20 first. The new takes start at 8.08 s for crossing impacts, 9.88 s for eight discharges, 21.83 s for suit breathing, and 6.03 and 19.11 s for two fleet excerpts. Both fleet replays used the same 674 sound requests. The movie uses a live mix. The archive also retains earlier stereo comparisons and their listening notes.
 - The pass 17 stereo comparisons use the same 674 event requests for the fleet and a separate set of six events per sound family at 360 m. Both mixes are matched to −22 LUFS for each pair. The newer fleet takes start at 6.03 and 19.11 seconds. For metal impacts, pressure bursts and discharges, listen at 7.36, 22.35 and 37.34 seconds. The archive includes the mixing notes.
@@ -52,35 +53,35 @@ The sound combines synthesis with [recorded hull contacts, tools and machinery](
 
 ### Independent viewing notes
 
-Independent AI reviews of `849ee5a` averaged **7.52 for nine exterior categories**, **7.93 for six crew and camera categories** and **8.25 for stereo sound**. The reviewers used different category groups. Their scores are separate judgments and reflect the footage before the corrections below.
+Independent AI reviewers scored the first integrated pass 23 fleet recording, the crew footage and five stereo pairs. The means were **7.79 for nine exterior categories**, **7.78 for six crew and camera categories** and **7.60 for sound**. These are separate judgments with different groupings from the developer review. The exterior reviewer saw the ship before the last Helios and breakup corrections.
 
-The exterior reviewer singled out the horizon and light on the hull at 13.8 s, then the exposed structure after 42.2 s. The empty engine bells between 28.2 and 33.4 s made the ship look miniature. The second reviewer found the suit isolation after the breach convincing but noted that the patient stayed almost still across jobs. Two specific problems stood out in motion. A bright round disk appeared at 40.8–41.7 s in the fleet movie and an entire hatch appeared in one frame at 4.1 s in the movement clip.
+The exterior review favored the sunlit pass over Earth at 8–15 seconds and flagged the loss of scale at 32–36 seconds. It also caught the temporary plating across the severed prow at 41.8 seconds. The crew review favored the view through the breach at 8.26 seconds and flagged the gait at 1.6–3.2 seconds, the reset between jobs and the repeating clatter in the sustained recording.
 
 | Exterior | /10 | Crew and sound | /10 |
 | --- | ---: | --- | ---: |
-| Hull shape | 7.8 | Crew tasks | 7.9 |
-| Scale | 6.8 | Interiors | 7.8 |
-| Magnetar | 7.4 | Suits | 8.2 |
-| Materials and depth | 7.3 | Movement | 7.4 |
-| Lighting | 7.2 | Ejection | 8.3 |
-| Drive effects | 7.7 | Camera | 8.0 |
-| Earth | 8.3 | SFX perspective | 8.6 |
-| Impact and fracture | 7.8 | SFX timbre | 7.9 |
+| Hull shape | 8.3 | Crew tasks | 7.7 |
+| Scale | 7.5 | Interiors | 8.0 |
+| Magnetar | 7.9 | Suits | 7.8 |
+| Materials and depth | 7.8 | Movement | 7.0 |
+| Lighting | 8.0 | Ejection | 8.3 |
+| Drive effects | 8.2 | Camera | 7.9 |
+| Earth | 8.3 | SFX perspective | 8.2 |
+| Impact and fracture | 6.7 | SFX timbre | 7.0 |
 | Debris | 7.4 | | |
 
 ## Checks
 
 The hull suite covers 20 classes. It checks local damage to modules and joints, transmission across connected sections, ejection and the survival of intact joints at zero health. A queued failure that separates with a compartment can produce one visual flash on that piece. It cannot damage the remaining ship or trigger another break.
 
-- The reactor close-up shows up to three blue-white leaks on the surviving hull. A test removes the hull, restores it, tears off the forward section and checks for stale light sources. It passes in Forward+ and OpenGL. The final flash comes through the two closest openings when both traces meet the hull. In the earlier build a single pulse extended well beyond the silhouette. Both renderers also passed the crew and scar transfer checks. In the fragment test, 283 simulation samples agreed. The 144 fragment slots filled under load, 94 remained active at 12 s and all were free by 20 s.
-- The structural layout, collision shapes, armor, equipment and crew stations matched pass 21 for all 20 classes. The 60 thruster transforms on the three revised ships matched. Four visibility maps matched independent bakes. Triangle counts went from 20,373 to 22,812 on Munroe, 45,064 to 49,551 on Leonidas and 17,264 to 14,750 on Amun-Ra. Magnetar retained 320,374 triangles. Its shell shader adds two texture samples in the lit region.
-- In an instrumented 100-ship recording I sampled the view every third frame at 30 fps. A second ship counted if its center was in frame, its projected hull bounds did not overlap the primary and it filled at least 3% of the width or 5.5% of the height. I excluded inactive ships and those with too little apparent length. These geometric tests measure separation. A viewer may still miss a ship. With the previous geometry the original camera scored 245/462, two trials scored 197 and 237, and the selected angle rule scored 289. In the first eight seconds it dropped from 34/80 to 20/80. Between 32 and 40 seconds it rose from 45/80 to 80/80. The camera faced into the light on 32 earlier samples and none of the selected trial.
-- At 1280 × 720, a 72° lens and equivalent range by class, the distant meshes reduced the total from 1,178,528 triangles to 737,348 across 20 intact ships. An 8° lens restored every full mesh. Torn sections retain full detail.
-- Six 70-second headless 50v50 runs at 60 Hz with seed 3 agreed on 328 events, seven periodic reports and the final statistics after removing frame rate. They included 525 contacts with wreckage. I checked both cameras in the first and final builds, one run after the reactor leak and hatch corrections and a pass 21 build with only the hull and visibility changes. Pass 21 had 310 events and 1,306 contacts. Its first difference was Donnager’s drive loss at 37.9 s, now at 37.6 s. The hull changes alone reproduce the new sequence. Which individual contact caused the difference is still unknown. Neither run had a winner at 70 s.
-- In two local multiplayer runs, the server and client agreed on the 12 crew profiles before the breach, the 11 aboard and the one overboard afterward. A joint held at 99.9% damage. After it failed, both peers agreed on one detached piece and its initial velocity, a disabled drive and intact remote sensors. Late joiners were outside the test.
-- The instrumented camera tests agree with one another on 112 events. The ordinary movie capture logs 106. Their first difference occurs at 4.9 s versus 6.2 s. Comparisons use the same recording method on both sides. The 106 events and final statistics agreed across the initial movie, the surface leak correction and the revised flash.
-- Contact tests covered 30, 60 and 120 Hz. At 120 Hz the peak elbow speed during a forced release fell from 27.35 to 4.47 m/s. Minimum knee spacing rose from 177 to 234 mm. In the hard turn, boot clearance measured 42.6–46.8 mm. In the four seconds starting four seconds after ejection, peak camera speed fell from 23.65 to 17°/s. Both wrists stayed in view for all 1,164 samples, although the closest approach to the frame edge shrank from 12.1% to 9.3%. The gaze comparison covered 60 matching poses across two renderers. The new aperture test failed on all three fixtures in the previous deck build. The corrected opening grows from a seam. All three tests passed and the base remained fixed. The well is a visual effect over an intact deck tile. A quiet rack slide now plays only as the brace deploys for the nearby listener.
-- The audio suite passed headless and at movie frame 225. The median correlation of repeated strike attacks fell from 0.76 to 0.58 across four takes. For 15 crossing impacts the median left/right difference increased from 4.34 to 4.89 dB RMS. The moving observer’s near-to-far difference fell from 21.36 to 19.86 dB. All 17 breath transitions and eight close strikes kept their timing. The voice pool remained at 20 with 5,440,494 bytes of PCM. The 674-request replay changed from −24.6 to −24.7 LUFS before matching, with the true peak unchanged at −3.4 dBTP. The six matched pairs peak at or below −2.0 dBTP. They predate the brace sound. That separate comparison plays the revised clip at 3.70 s with the same gain on both halves. Other breaths and tool sounds can differ.
+- The final regression recreates the Munroe’s two successive breaks while the second mesh is pending. In the initial movie the ship retained four of five sections after the prow loss, then three after the side section broke away. Plain end plates briefly covered the first tear from 41.80 to about 42.37 s. The renderer now carries forward the earlier cut and exposed interior when all the old cut faces remain aboard. If a section containing a previous cut leaves, the shared interior cannot safely be reused. That case still waits for the new mesh. The corrected movie shows open space throughout the second break.
+- Structural layout, collision boxes, armor, equipment, crew stations and maneuvering jet transforms matched pass 22 for all 20 classes. Independent bakes of all 20 visibility maps matched byte for byte. Helios grew from 34,254 to 48,224 triangles and six to seven surfaces. A pair of overlapping heat shields was removed before the last bake. Magnetar went from 320,374 to 319,048 triangles. Across the fleet, full detail rose from 1,178,528 to 1,179,784 triangles. Distant detail fell from 737,348 to 659,023.
+- In a camera trial on pass 22 geometry, I sampled every third frame at 30 fps. During the opening eight seconds, a distinct escort was in frame on 80 of 80 samples, up from 20. The new angle sacrifices the early view of Earth. The independent 225-frame camera check measured travel of 14.4% of the frame and a peak turn of 0.05° per frame. The camera tests and ordinary recording use different capture methods.
+- The main light increased from 5.68 to 8.95 and Earth fill from 0.78 to 1.17 in engine units. Stronger highlights in a trial obscured detail. The new deck props add 6,006 triangles to shared cabins and another 2,946 to engineering without extra draws. The lowest overhead rigging clears the deck by 2.12 m. The cabin uses faction-specific trim over a common layout.
+- Two headless 70-second 50v50 runs on the corrected Helios build, one per camera at 60 Hz with seed 3, agreed on 351 events, seven periodic reports and final statistics after removing frame rate. There were 877 contacts with wreckage. Pass 22 had 328 events and 525 contacts. The first periodic difference was one fewer round in the 20-second report. I did not isolate the individual cause. Neither current run had a winner at 70 seconds.
+- In local multiplayer checks, the server and client agreed on the 12 crew profiles before the breach, the 11 aboard and the one overboard afterward. A joint held at 99.9% damage. After it failed, both peers agreed on one detached piece and its initial velocity, a disabled drive and intact remote sensors. Late joiners were outside the test.
+- All three 30 fps fleet recordings agreed on 106 events, four periodic reports and the final statistics including 28 wreck contacts. They span the Helios correction and the fix for the second fracture. The hull suite passed again on the final build. The 30 fps movie and 60 Hz headless runs produce different encounters.
+- Foot contact tests ran at 30, 60 and 120 Hz. In 45 synthetic turns, overlapping steps fell from 27 to five, with no overextended steps in the revised set. At 120 Hz peak knee speed on reversal fell from 6.81 to 4.15 m/s. The gaze test covered 32,400 checks across 32 poses. The crew view passed on Forward+ and OpenGL. Across 273 ejection samples the initial pose, velocity, spin and health matched. The suit approximates a changing distribution of mass. Peak normalized angular momentum error over 18 seconds was 0.000081.
+- The sound checks passed headless and at movie frame 225. All 12 ratchet cues and 17 breathing transitions kept their original timing, take and pitch. The median level difference between pull and return grew from 0.78 to 1.77 dB. The moving listener’s near-to-far change grew from 19.87 to 26.53 dB. The voice pool remained at 20 with 5,440,494 bytes of PCM. The replay covered 673 requests while the listener was active and one after its last frame. Loudness went from −24.7 to −24.8 LUFS and the true peak held at −3.4 dBTP. The matched excerpts peak at or below −2.0 dBTP.
 
 ### Frame timing
 
@@ -113,6 +114,11 @@ The timing runs used a GeForce RTX 4080 under Xvfb, Forward+ at 1600 × 900, two
 | `b55f518` | 29.8 ms | 36.8 ms | 62.6 ms |
 | `f42cb4a` | 35.6 ms | 52.8 ms | 104.0 ms |
 | `47d6085` | 33.3 ms | 42.9 ms | 68.2 ms |
+| `13c7647` | 30.2 ms | 40.0 ms | 61.0 ms |
+
+Pass 23 logged the same 37 events as pass 22 over the benchmark interval. Median GPU time was 2.70 ms. The 12 screenshot frames took a median 159.06 ms, including 119.29 ms for PNG writing. The slowest frame took 361.49 ms. This was one run, so timing differences do not establish a speedup. The live Wayland session also warned that the compositor lacked FIFO support, which can affect pacing.
+
+#### Pass 22 timing comparison
 
 I ran pass 21 and the first pass 22 build (`849ee5a`) without screenshots. The median rose 1.15 ms and the 99th percentile fell 10.50 ms. Background CPU work varied, so these timings cannot establish a consistent speed change. The final run includes the reactor, flash, hatch and sound corrections. It began after the other test jobs finished.
 
@@ -137,6 +143,7 @@ An earlier control kept the pass 17 assets and skipped the distance index buffer
 Run these checks from the project root after importing the project. Movie capture, the visual tests and the benchmark need a display.
 
 ```sh
+godot --headless --fixed-fps 30 -s tools/check_observer_pass.gd -- --autotest --observer --cinematic --squadrons=10 --factions=OUTER,SOL --templates=0,0 --seed=3 --seconds=12
 ./tools/check_observer.sh 70
 ./tools/check_breach_sync.sh
 godot --headless -s tools/check_crew_contact.gd
