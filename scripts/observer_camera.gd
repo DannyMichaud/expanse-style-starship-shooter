@@ -11,6 +11,8 @@ extends RefCounted
 ## (wheel), follow one ship (T) or hand control back to the director (Y).
 
 const HOLD_MIN := 20.0        # s a scene is held before the director may move on
+const CLOSE_HOLD := 8.0       # s for each of two views inside the same engagement
+const WIDE_HOLD := 3.5        # s for the intervening view of the whole formation
 const TAKEOVER := 1.8         # a rival scene must be this much hotter to take the shot
 const LOSS_HOLD := 6.0        # s the camera stays on a followed ship that was just destroyed
 const HEAT_DECAY := 5.0       # s e-folding time of the activity score
@@ -60,9 +62,11 @@ var _fov := FOV
 var _tele_push := 0.0
 var _float_t := 0.0
 var _establishing := false
+var _shot_start := 0.0
 var _shot_yaw := 0.98
 var _flip_bias := 0.0
 var _shock := 0.0
+var _jitter := RandomNumberGenerator.new()
 var _attached_mask: Dictionary = {}   # Ship -> last seen ShipStructure.attached bitmask
 var _linger_until := -1.0
 var _linger_pos := Vector3.ZERO
@@ -94,8 +98,11 @@ func reset(s: Ship) -> void:
 	_tele_push = 0.0
 	_flip_bias = 0.0
 	_float_t = 0.0
+	_shot_start = 0.0
 	_establishing = false
 	_shock = 0.0
+	_scene.clear()
+	_heat.clear()
 	_linger_until = -1.0
 	_linger_subject = null
 	_attached_mask.clear()
@@ -121,6 +128,8 @@ func next_subject() -> void:
 	if live.is_empty():
 		return
 	_set_subject(live[(live.find(subject) + 1) % live.size()])
+	_linger_until = -1.0
+	_linger_subject = null
 	manual = true
 
 
@@ -145,6 +154,12 @@ func on_ship_lost(s: Ship) -> void:
 
 
 func _start_linger(s: Ship, shock_amt: float) -> void:
+	# Other losses in a dense formation shouldn't drag the camera away
+	# from the first rupture, or away from a ship the viewer chose.
+	if s != subject and (manual or _idle < IDLE_DRIFT or battle.time < _linger_until):
+		return
+	if s != subject:
+		_snap = true
 	_linger_subject = s
 	_linger_pos = _pos(s)
 	_linger_vel = s.velocity
@@ -165,6 +180,7 @@ func _set_subject(s: Ship) -> void:
 		if _focus_off.length() > _dist * CUT_FRAMES:
 			_snap = true
 	subject = s
+	_shot_start = _float_t
 
 
 func _pos(s: Ship) -> Vector3:
@@ -345,9 +361,43 @@ func _pick_scene() -> void:
 							top_h = sh_h
 	if top == null:
 		return
-	# Ride the hottest ship, but don't hop between ships of similar heat.
-	if subject == null or subject.is_out() or not _scene.has(subject) or top_h > float(_heat.get(subject, 0.0)) * 2.0:
+	if subject == null or subject.is_out():
 		_set_subject(top)
+	elif not _scene.has(subject):
+		# The hottest cluster can move on the very next heat sample after
+		# a cut. Don't show a handful of frames of the old group.
+		if _establishing or _float_t - _shot_start >= 0.5 * CLOSE_HOLD:
+			_set_subject(top)
+	elif not _establishing and _idle > IDLE_DRIFT and _float_t - _shot_start >= CLOSE_HOLD:
+		# Leave time to read the shot before the next wide. A busy capital
+		# can dominate aggregate activity for the entire encounter. Show
+		# the other end of the exchange, giving fresh damage priority.
+		if _sequence_time() > 1.5 * CLOSE_HOLD:
+			return
+		var next: Ship = null
+		var best := maxf(0.5, top_h * 0.05)
+		for sh: Ship in _scene:
+			if sh == subject:
+				continue
+			var interest := _interest(sh)
+			if interest > best:
+				next = sh
+				best = interest
+		if next != null:
+			_snap = true
+			_set_subject(next)
+
+
+func _sequence_time() -> float:
+	return fmod(_float_t, 2.0 * CLOSE_HOLD + WIDE_HOLD)
+
+
+func _interest(s: Ship) -> float:
+	var since: float = battle.time - s.last_damage_time
+	var activity := float(_heat.get(s, 0.0)) + 12.0 * clampf(1.0 - since / 2.5, 0.0, 1.0)
+	if s == subject:
+		return activity * 0.42
+	return activity * (1.35 if s.class_id != subject.class_id else 1.0)
 
 
 ## Heat-weighted center of the scene's ships still in the fight (INF if none).
@@ -419,6 +469,38 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	_update_director(dt)
 	if subject == null:
 		return
+	var lingering: bool = float(battle.time) < _linger_until and _idle > 1.5
+	if not lingering and _linger_until >= 0.0 and battle.time >= _linger_until:
+		# The old subject can now be kilometres from the breakup.
+		if _linger_subject != subject and _idle > IDLE_DRIFT and not manual:
+			_snap = true
+			_shot_start = _float_t
+		_linger_until = -1.0
+		_linger_subject = null
+
+	# On a fleet-scale engagement a heat-weighted centre can lie several
+	# kilometres from every hull in the shot. Use the chosen ship as the
+	# foreground subject, with short establishing cuts for bearings.
+	# Keep manual follow and the dedicated wide camera independent.
+	var wide := not manual and not lingering and _idle > IDLE_DRIFT and _sequence_time() >= 2.0 * CLOSE_HOLD
+	if wide != _establishing:
+		_establishing = wide
+		_snap = true
+		if not wide and not lingering and not manual and _idle > IDLE_DRIFT:
+			# Cut directly from the wide to an active survivor, avoiding
+			# a momentary return to the previous subject before switching.
+			var hot := -1.0
+			var busiest: Ship = null
+			for s: Ship in _scene:
+				if not is_instance_valid(s) or s.is_out():
+					continue
+				var interest := _interest(s)
+				if interest > hot:
+					hot = interest
+					busiest = s
+			_set_subject(busiest)
+			_shot_start = _float_t
+
 	var sp := _pos(subject)
 	var near := subject.radius * 3.0 + 150.0
 	var want_dir := -subject.global_basis.z
@@ -426,16 +508,6 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var want_dist := near * 1.3
 	var base_yaw := BASE_YAW
 	var opp := _opponent(subject)
-	var lingering: bool = float(battle.time) < _linger_until and _idle > 1.5
-
-	# On a fleet-scale engagement a heat-weighted centre can lie several
-	# kilometres from every hull in the shot. Use the chosen ship as the
-	# foreground subject, with short establishing cuts for bearings.
-	# Keep manual follow and the dedicated wide camera independent.
-	var wide := not manual and not lingering and _idle > IDLE_DRIFT and fmod(_float_t, 23.0) >= 18.0
-	if wide != _establishing:
-		_establishing = wide
-		_snap = true
 
 	# Detect high-rate flip-and-burn passes for dramatic three-quarter framing.
 	var flipping := subject.alive and not subject.derelict and (
@@ -556,8 +628,8 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var micro_pitch := (sin(_float_t * 0.33 + 0.8) * 0.007 + sin(_float_t * 0.79 + 2.6) * 0.003) * float_amp
 	var micro_roll := (sin(_float_t * 0.27 + 2.1) * 0.015 + sin(_float_t * 0.61) * 0.005) * float_amp
 	if _shock > 0.0:
-		micro_yaw += randf_range(-0.004, 0.004) * _shock
-		micro_pitch += randf_range(-0.004, 0.004) * _shock
+		micro_yaw += _jitter.randf_range(-0.004, 0.004) * _shock
+		micro_pitch += _jitter.randf_range(-0.004, 0.004) * _shock
 		_shock = maxf(0.0, _shock - dt * 2.0)
 
 	# Spherical framing keeps the horizon mostly level with organic micro-drift.

@@ -23,7 +23,8 @@ func _process(_delta: float) -> bool:
 		return false
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
-	if _check_folds() and _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
+	if _check_director(current_scene) and _check_folds() and _check_classes() \
+			and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
 			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
@@ -31,6 +32,30 @@ func _process(_delta: float) -> bool:
 	else:
 		quit(1)
 	return false
+
+
+## Two active ships in one formation. Give the first time to read, then
+## let the second enter the shot even with much lower aggregate activity.
+func _check_director(battle) -> bool:
+	var director = load("res://scripts/observer_camera.gd").new(battle)
+	var first = battle.ships[0]
+	var second = battle.ships[1]
+	director.reset(first)
+	director._heat[first] = 60.0
+	director._heat[second] = 9.0
+	director._pick_scene()
+	_check(director.subject == first, "Opening shot lost its subject")
+	director._float_t = director.CLOSE_HOLD + 0.2
+	director._pick_scene()
+	_check(director.subject == second, "Capital monopolized the formation")
+	director._pick_scene()
+	_check(director.subject == second, "Director cut back immediately")
+	director.manual = true
+	director._start_linger(first, 0.7)
+	_check(director._linger_subject == null, "A different breakup took over manual follow")
+	director.reset(first)
+	_check(director._heat.is_empty() and director._scene.is_empty(), "Stale scene after reset")
+	return not _failed
 
 
 func _check_folds() -> bool:
