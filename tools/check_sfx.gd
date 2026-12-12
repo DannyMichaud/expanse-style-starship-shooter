@@ -22,14 +22,47 @@ func _check(ok: bool, message: String) -> void:
 # Compare with the delayed waveform, independent of playback gain.
 func _check_clatter() -> void:
 	var pcm: PackedByteArray = mix.stream("pdc_loop").data
-	var lag := int(mix.RATE / 50) * 2
+	var lag := int(mix.RATE / 50) * 4
 	var power := 0.0
+	var width := 0.0
 	var correlation := 0.0
-	for i in range(lag, pcm.size(), 2):
-		var sample := pcm.decode_s16(i)
+	for i in range(lag, pcm.size(), 4):
+		var sample := pcm.decode_s16(i) + pcm.decode_s16(i + 2)
+		var side := pcm.decode_s16(i) - pcm.decode_s16(i + 2)
 		power += sample * sample
-		correlation += sample * pcm.decode_s16(i - lag)
+		width += side * side
+		correlation += sample * (pcm.decode_s16(i - lag) + pcm.decode_s16(i - lag + 2))
 	_check(power > 0.0 and absf(correlation) < 0.30 * power, "Pitched buzz in continuous clatter")
+	_check(width > 0.004 * power and width < 0.20 * power, "Clatter lost the spread of the hull")
+
+
+# Compare the balance of snap and low pressure during the first 90 ms.
+# Different late rattles cannot rescue a family of identical attacks.
+func _check_attacks(family: Array) -> void:
+	var brightest := 0.0
+	var darkest := INF
+	var low_rate: float = mix._lp_coef(320.0)
+	var high_rate: float = mix._lp_coef(1350.0)
+	for kind in family:
+		var stream: AudioStreamWAV = mix.stream(kind)
+		var pcm := stream.data
+		var stride := 4 if stream.stereo else 2
+		var low := 0.0
+		var high := 0.0
+		var body := 0.0
+		var snap := 0.0
+		for i in range(0, int(0.09 * mix.RATE) * stride, stride):
+			var sample := pcm.decode_s16(i)
+			if stream.stereo:
+				sample += pcm.decode_s16(i + 2)
+			low += (sample - low) * low_rate
+			high += (sample - high) * high_rate
+			body += low * low
+			snap += (sample - high) * (sample - high)
+		var balance := snap / maxf(1.0, body)
+		brightest = maxf(brightest, balance)
+		darkest = minf(darkest, balance)
+	_check(brightest > 3.5 * darkest, "Repeated attack spectrum for " + family[0])
 
 
 # Each beat should have two audible pressure peaks. Measure the gap
@@ -151,6 +184,7 @@ func _check_tracking() -> void:
 		"Observer lost loaded frame")
 	_check(mix._loops.flow_loop.bus == mix.STERN_BUS and mix._loops.vent_loop.bus == mix.TRACK_BUS,
 		"Ship loops bypassed observer perspective")
+	_check(mix._loops.pdc_loop.bus == mix.MOUNT_BUS, "Clatter left behind at the camera")
 	mix._process(1.4)
 	_check(mix._loop_gain.vent_loop < initial * 0.5, "Leak kept its initial hiss")
 	ship.basis = Basis(Vector3.UP, -PI * 0.5)
@@ -221,10 +255,11 @@ func _process(_dt: float) -> bool:
 			kinds.append_array(family)
 		for kind in kinds:
 			var stream: AudioStreamWAV = mix.stream(kind)
-			var stereo: bool = kind in mix.BURSTS or kind in mix.PUNCHES or kind == "explosion_large"
+			var impact: bool = kind in mix.BURSTS or kind in mix.PUNCHES or kind == "explosion_large"
+			var stereo: bool = impact or kind == "pdc_loop"
 			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and stream.stereo == stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
-			if stereo and stream.stereo:
+			if impact and stream.stereo:
 				_check_impact(kind, bytes)
 			var peak := 0
 			for i in range(0, bytes.size(), 2):
@@ -232,8 +267,12 @@ func _process(_dt: float) -> bool:
 			_check(peak >= 25000 and peak < 28000, kind + " is silent or clipped")
 			if kind.ends_with("_loop"):
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
-				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
+				var stride := 4 if stereo else 2
+				for c in range(0, stride, 2):
+					_check(absi(bytes.decode_s16(c) - bytes.decode_s16(bytes.size() - stride + c)) < 3200, "Loop seam " + kind)
 		_check_clatter()
+		for family in [mix.BURSTS, mix.PUNCHES, mix.DISCHARGES]:
+			_check_attacks(family)
 		_check_pulse()
 		_check_steps(mix.LEFT_STEPS)
 		_check_steps(mix.RIGHT_STEPS)
@@ -279,10 +318,16 @@ func _process(_dt: float) -> bool:
 			for i in takes.size():
 				_check(mix.stream(takes[i]).data != mix.stream(takes[i-1]).data, "Identical takes for " + takes[0])
 		var previous: Dictionary = {}
+		var prior: Dictionary = {}
 		for i in 32:
 			for kind in mix.VARIANTS:
+				if kind in ["rail_pen", "explosion_small"]:
+					mix._alternate(kind, [], true)
 				var take: String = mix._alternate(kind)
 				_check(take in mix.VARIANTS[kind] and take != previous.get(kind, ""), "Repeated take for " + kind)
+				if kind in ["rail_pen", "explosion_small"]:
+					_check(take != prior.get(kind, ""), "Alternating pair of impacts for " + kind)
+					prior[kind] = previous.get(kind, "")
 				previous[kind] = take
 		for takes: Array in [mix.INTAKES, mix.RETURNS]:
 			_check(takes[0].data != takes[1].data, "Repeated identical breaths")
