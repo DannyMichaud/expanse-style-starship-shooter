@@ -18,8 +18,13 @@ const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
 const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate"]
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
 const FOLDS := ["sleeve", "sleeve_b", "sleeve_c"]
+const KEYS := ["slate_click", "slate_click_b", "slate_click_c"]
+const CUFFS := ["cuff_press", "cuff_press_b", "cuff_press_c"]
+const ROLLS := ["seal_roller", "seal_roller_b", "seal_roller_c"]
+const STOPS := ["tester_seat", "tester_seat_b", "tester_seat_c"]
 const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen": PUNCHES,
-	"tester_draw": PULLS, "sleeve": FOLDS}
+	"tester_draw": PULLS, "sleeve": FOLDS, "slate_click": KEYS, "cuff_press": CUFFS,
+	"seal_roller": ROLLS, "tester_seat": STOPS}
 ## Relative strength of the cloth heard inside the suit. The hand that
 ## works the jack travels considerably further than one tapping a slate.
 const HANDLING := {
@@ -32,13 +37,14 @@ const STRAIN := preload("res://assets/hull/strain.wav")
 const MIX_BUS := &"SfxMix"
 const SUIT_BUS := &"SfxSuit"
 const HULL_BUS := &"SfxHull"
+const FAN_BUS := &"SfxFan"
 const SPACE_BUS := &"SfxSpace"
 const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
-	"tester_clip": -11.0, "tester_draw": -13.0, "tester_seat": -12.0, "sleeve": -21.0,
-	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -16.5, "cuff_press": -17.0,
+	"tester_clip": -13.0, "tester_draw": -14.0, "tester_seat": -14.0, "sleeve": -22.0,
+	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -14.0, "cuff_press": -17.0,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
@@ -57,7 +63,7 @@ const RATE_LIMIT := {
 }
 const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop"]
 const LOOP_DB := {
-	"cabin_loop": -21.0,
+	"cabin_loop": -23.0,
 	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -11.0, "flow_loop": -13.5,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
@@ -68,10 +74,8 @@ const LOOP_FADE := {
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
-const ALL_KINDS := [
-	"tester_clip", "tester_draw", "tester_seat",
-	"tester_draw_b", "tester_draw_c", "sleeve", "sleeve_b", "sleeve_c",
-	"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click", "cuff_press",
+const ALL_KINDS := PULLS + STOPS + FOLDS + KEYS + CUFFS + ROLLS + [
+	"tester_clip", "brace_ratchet", "brace_ratchet_b",
 	"frame_shock", "boot", "boot_r", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
@@ -100,6 +104,8 @@ var _pressure := 1.0
 var _pilot_stress := 0.0
 var _suit_stress := 0.0
 var _room: AudioEffectReverb
+var _fan_pan: AudioEffectPanner
+var _fan_bearing := 0.0
 var _bay := 0.4
 var _room_size := 0.0
 var _breath: AudioStreamPlayer
@@ -110,6 +116,11 @@ var _wind := 0.0
 var _depth := 1.0
 var _take := -1
 var _return_take := -1
+var _draw_attack := 0.0
+var _draw_end := 0.0
+var _catch_at := 0.0
+var _catch_db := 0.0
+var _breath_rate := 1.0
 var _release := 0.0
 var _breath_gain := 0.0
 var _breath_gap := 0.0
@@ -152,7 +163,11 @@ func _ready() -> void:
 		lp.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		if _streams.has(n):
 			lp.stream = _streams[n]
-		lp.bus = MIX_BUS if n == "heartbeat_loop" else HULL_BUS
+		lp.bus = HULL_BUS
+		if n == "heartbeat_loop":
+			lp.bus = MIX_BUS
+		elif n == "cabin_loop":
+			lp.bus = FAN_BUS
 		lp.volume_db = -80.0
 		add_child(lp)
 		_loops[n] = lp
@@ -434,26 +449,40 @@ func _breathe(dt: float) -> void:
 		if _breath_gap <= 0.0:
 			_start_breath()
 	var valve := -3.8 if not _intake else -0.5
-	if _intake and _breath.playing:
-		# Pressure falls before the chest has fully relaxed. A short
-		# release cuts off more of the recorded room tail than a sigh.
+	if _breath.playing:
 		var t := _breath.get_playback_position() / _breath.stream.get_length()
-		valve -= 18.0 * smoothstep(_release, _release + 0.38, t)
-		valve -= 2.2 * (1.0 - _wind)
+		if _intake:
+			# A longer release spreads the pressure out across the stroke
+			# instead of repeating the same sharp puff at the valve.
+			var sigh := smoothstep(0.22, 0.62, _release)
+			var rise := smoothstep(0.17, 0.45, t)
+			var fall := smoothstep(_release, _release + 0.38, t)
+			valve += sigh * lerpf(-11.0, 4.5, rise) - 18.0 * fall - 1.7 * (1.0 - _wind)
+			_breath.pitch_scale = _breath_rate * (1.06 - 0.09 * sigh - 0.11 * fall)
+		else:
+			# Ease into the recorded regulator onset. Sometimes a second
+			# pull of air interrupts the draw, especially under load.
+			var flow := smoothstep(0.12, _draw_attack, t) * (1.0 - smoothstep(_draw_end - 0.23, _draw_end, t))
+			var dip := 1.0 - smoothstep(0.0, 0.128, absf(t - _catch_at))
+			valve -= 17.0 * (1.0 - flow) + _catch_db * dip
+			_breath.pitch_scale = _breath_rate * (0.94 + 0.10 * flow - 0.005 * _catch_db * dip)
 	_breath.volume_db = linear_to_db(_breath_gain * _depth) + lerpf(-20.0, -12.0, _wind) + valve
 
 
 func _start_breath() -> void:
 	if _intake:
 		_depth = _variation.randf_range(0.68, 1.10) + _wind * 0.18
-		if _take < 0 or _variation.randf() < 0.78:
-			_take = _variation.randi_range(0, 1) if _take < 0 else 1 - _take
+		_take = _variation.randi_range(0, 1) if _take < 0 else 1 - _take
 		_breath.stream = INTAKES[_take]
+		_draw_attack = _variation.randf_range(0.25, 0.53) - 0.08 * _wind
+		_draw_end = maxf(_draw_attack + 0.25, _variation.randf_range(0.55, 0.86) + 0.11 * (_depth - 0.8))
+		_catch_at = _variation.randf_range(0.33, _draw_end - 0.19)
+		_catch_db = _variation.randf_range(6.0, 15.0) if _variation.randf() < 0.21 + 0.33 * _wind else 0.0
 		_breath_gap = _variation.randf_range(0.12, 0.48)
 	else:
 		_return_take = _variation.randi_range(0, 1) if _return_take < 0 else 1 - _return_take
 		_breath.stream = RETURNS[_return_take]
-		_release = _variation.randf_range(0.19, 0.52) + 0.17 * (_depth - 0.8)
+		_release = _variation.randf_range(0.19, 0.64) + 0.17 * (_depth - 0.8)
 		_breath_gap = _variation.randf_range(0.47, 1.64) * _depth
 	# Set the muffling of the seal in the silent gap. A hard draw opens
 	# the regulator more and lets the higher hiss through.
@@ -461,23 +490,31 @@ func _start_breath() -> void:
 	_mask.cutoff_hz = lerpf(1600.0, 4250.0, flow) if _intake else lerpf(2200.0, 3900.0, flow)
 	_mask.resonance = 0.14
 	var rate := lerpf(0.95, 1.12, _wind) * _variation.randf_range(0.94, 1.06)
-	_breath.pitch_scale = clampf(rate / sqrt(_depth), 0.89, 1.18)
+	_breath_rate = clampf(rate / sqrt(_depth), 0.89, 1.18)
+	_breath.pitch_scale = _breath_rate
 	_breath.play()
 	_intake = not _intake
 
 
 ## Compartments can contain many decks. Limit the diffuse return to
 ## the nearer transverse wall or a single bay, with a tighter lift shaft.
-func set_compartment(bounds: AABB, pos: Vector3, climbing: bool) -> void:
+func set_compartment(bounds: AABB, pos: Vector3, climbing: bool, camera_right := Vector3.ZERO) -> void:
 	var edge := (pos - bounds.position).min(bounds.end - pos)
 	var clearance := minf(edge.x, edge.y)
 	_bay = 0.0 if climbing else smoothstep(0.55, 6.0, clearance)
+	# The cooling grilles line the back of the deck (-X in ship space).
+	# Air from the shaft sounds diffuse, as does a distant bank of racks.
+	_fan_bearing = 0.0 if climbing else camera_right.dot(Vector3.LEFT)
 
 
 func _perspective(dt: float) -> void:
 	# In a wide shot let the room dominate. If the room vents, bring
 	# the suit microphone back up even while the lens pulls out.
-	var suit_db := -7.5 * smoothstep(1.1, 3.25, _camera_span) * _pressure
+	var wide := smoothstep(1.1, 3.25, _camera_span)
+	var pan := 0.48 * _fan_bearing * (1.0 - wide) * _pressure if _inside else 0.0
+	if not is_equal_approx(_fan_pan.pan, pan):
+		_fan_pan.pan = move_toward(_fan_pan.pan, pan, 2.6 * dt)
+	var suit_db := -7.5 * wide * _pressure
 	if _suit_db != suit_db:
 		_suit_db = move_toward(_suit_db, suit_db, 38.0 * dt)
 		AudioServer.set_bus_volume_db(_suit_bus, _suit_db)
@@ -530,6 +567,10 @@ func _setup_buses() -> void:
 	_mask = AudioServer.get_bus_effect(_suit_bus, 0)
 	_suit_db = AudioServer.get_bus_volume_db(_suit_bus)
 	_hull_bus = _bus(HULL_BUS, MIX_BUS)
+	var fan := _bus(FAN_BUS, HULL_BUS)
+	if AudioServer.get_bus_effect_count(fan) == 0:
+		AudioServer.add_bus_effect(fan, AudioEffectPanner.new())
+	_fan_pan = AudioServer.get_bus_effect(fan, 0)
 	_space_bus = _bus(SPACE_BUS, HULL_BUS)
 	if AudioServer.get_bus_effect_count(_hull_bus) == 0:
 		AudioServer.add_bus_effect(_hull_bus, AudioEffectLowPassFilter.new())
@@ -575,14 +616,15 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"joint_tear": st = _to_stream(_gen_tear())
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
 		"boot", "boot_r": st = _to_stream(_gen_boot(kind == "boot_r"))
-		"tester_clip", "tester_seat", "tester_draw", "tester_draw_b", "tester_draw_c":
-			st = _to_stream(_gen_tester(kind))
+		"tester_clip": st = _to_stream(_gen_clip())
+		"tester_seat", "tester_seat_b", "tester_seat_c": st = _to_stream(_gen_stop(STOPS.find(kind)))
+		"tester_draw", "tester_draw_b", "tester_draw_c": st = _to_stream(_pull(PULLS.find(kind)))
 		"sleeve", "sleeve_b", "sleeve_c": st = _to_stream(_gen_sleeve(FOLDS.find(kind)))
 		"brace_ratchet": st = preload("res://assets/hull/ratchet_a.wav")
 		"brace_ratchet_b": st = preload("res://assets/hull/ratchet_b.wav")
-		"seal_roller": st = preload("res://assets/hull/roller.wav")
-		"slate_click": st = preload("res://assets/hull/slate.wav")
-		"cuff_press": st = _to_stream(_gen_cuff())
+		"seal_roller", "seal_roller_b", "seal_roller_c": st = _to_stream(_gen_roller(ROLLS.find(kind)))
+		"slate_click", "slate_click_b", "slate_click_c": st = _to_stream(_gen_key(KEYS.find(kind)))
+		"cuff_press", "cuff_press_b", "cuff_press_c": st = _to_stream(_gen_cuff(CUFFS.find(kind)))
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
@@ -1336,18 +1378,91 @@ static func _gen_shock() -> PackedFloat32Array:
 	return b
 
 
-## Over-centre catch. The pin seats first, then the webbing pulls the
-## clamp down against the padded forearm and damps its short rattle.
-static func _gen_cuff() -> PackedFloat32Array:
-	var b := _buf(0.18)
-	var pcm := preload("res://assets/hull/ratchet_a.wav").data
-	_contact(b, preload("res://assets/hull/slate.wav"), 0.63)
+## A gloved impact excites a few short-lived modes. Thin key caps
+## rebound quickly. A strike on the rubber stop dies in the housing.
+static func _tap(b: PackedFloat32Array, at: float, hz: float, decay: float, gain: float) -> void:
+	var first := int(at * RATE)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = first + roundi(hz)
+	var grain := 0.0
+	var cutoff := _lp_coef(hz * 2.7)
+	for i in mini(b.size() - first, int(6.0 * RATE / decay)):
+		var t := float(i) / RATE
+		var p := TAU * hz * t
+		var env := exp(-decay * t)
+		grain += cutoff * (rng.randf_range(-1.0, 1.0) - grain)
+		var body := sin(p) + env * (0.63 * sin(1.79 * p) + 0.46 * sin(3.18 * p))
+		b[first + i] += gain * env * (0.54 * body + 1.8 * grain)
+
+
+## Separate the tiny spring return from the push. Keep the light,
+## high end of the recorded contact only on the way down.
+static func _gen_key(take: int) -> PackedFloat32Array:
+	var b := _buf(0.24)
+	var release: float = [0.154, 0.118, 0.186][take]
+	var pcm := preload("res://assets/hull/slate.wav").data
+	var low := 0.0
+	for i in mini(pcm.size() >> 1, b.size()):
+		var v := pcm.decode_s16(2 * i) / 32768.0
+		low += 0.24 * (v - low)
+		b[i] = (v - low) * (0.94 - 0.14 * take)
+	_tap(b, 0.002, 827.0 + take * 33.0, 173.0, 0.22)
+	_tap(b, 0.010 + take * 0.002, 1340.0, 200.0, 0.14)
+	_tap(b, release, 1120.0, 193.0, 0.095 + take * 0.025)
+	return b
+
+
+## Small fibres break free at irregular intervals as webbing slides
+## through the cuff. Wider spacing produces the slower peel behind a roller.
+static func _friction(b: PackedFloat32Array, rng: RandomNumberGenerator, start: float, duration: float,
+		spacing: float, gain: float) -> void:
+	var at := int(start * RATE)
+	var end := int((start + duration) * RATE)
+	while at < end:
+		var t := (at / float(RATE) - start) / duration
+		var weight := gain * rng.randf_range(0.16, 1.0) * sin(t * PI)
+		var length := rng.randi_range(35, 280)
+		var filter := rng.randf_range(0.18, 0.73)
+		var rub := 0.0
+		for i in mini(length, b.size() - at):
+			rub += filter * (rng.randf_range(-1.0, 1.0) - rub)
+			b[at + i] += weight * rub * (1.0 - float(i) / length)
+		at += maxi(1, int(spacing * RATE * rng.randf_range(0.4, 1.6)))
+
+
+static func _gen_cuff(take: int) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4715 + take
+	var b := _buf(0.4)
+	var lock: float = [0.162, 0.233, 0.126][take]
+	_tap(b, 0.003, 152.0, 60.0, 0.17)
+	_friction(b, rng, 0.0, lock, 0.0025, 0.33)
+	_tap(b, lock, 239.0, 84.0, 0.36)
+	_tap(b, lock + rng.randf_range(0.018, 0.045), 419.0, 120.0, 0.17)
+	_friction(b, rng, lock, 0.104, 0.004, 0.16)
+	return b
+
+
+## Load the rubber wheel against the patch, roll across the adhesive,
+## then ease off. Each pass meets a different part of the recorded track.
+static func _gen_roller(take: int) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5871 + take
+	var b := _buf(0.97)
+	var pcm := preload("res://assets/hull/roller.wav").data
+	var offset := int([0.0, 0.19, -0.135][take] * RATE)
+	var rumble := 0.0
+	var surface := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
-		var catch := maxf(0.0, t - 0.031)
-		var rattle := pcm.decode_s16(2 * (i + 1864)) / 32768.0
-		b[i] += 1.3 * rattle * exp(-94.0 * absf(t - 0.032)) \
-			+ 0.31 * sin(TAU * 214.0 * catch) * exp(-67.0 * catch)
+		var load := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.65, 0.95, t))
+		var sample := pcm.decode_s16(2 * posmod(i + offset, pcm.size() >> 1)) / 32768.0
+		rumble += 0.093 * (sample - rumble)
+		surface += 0.12 * (rng.randf_range(-1.0, 1.0) - surface)
+		b[i] = load * (1.4 * rumble + 0.22 * surface)
+	_friction(b, rng, 0.08, 0.84, 0.004, 0.19)
+	_friction(b, rng, 0.74 + 0.025 * take, 0.18, 0.003, 0.18)
+	_tap(b, 0.006, 128.0 + 9.0 * take, 50.0, 0.17)
 	return b
 
 
@@ -1377,59 +1492,55 @@ static func _gen_sleeve(take: int) -> PackedFloat32Array:
 	return b
 
 
-## Mix a short window of the recorded rolling pass under the piston.
-## The contact, the initial stiction and the final relief have different
-## envelopes. The brief scrape should stop well before the seating cue.
+## A piston drawing against a dry seal. The narrow squeak follows
+## the changing slide speed. At full travel only the pressure hiss remains.
 static func _pull(take: int) -> PackedFloat32Array:
-	var b := _buf(0.39)
+	var b := _buf(0.41)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 936 + take
-	var start: float = [0.17, 0.33, 0.48][take]
 	var drag: float = [0.31, 0.235, 0.275][take]
-	var pcm := preload("res://assets/hull/roller.wav").data
-	var first := int(RATE * start)
 	var low := 0.0
-	var high := 0.0
+	var band := 0.0
+	var air := 0.0
+	var turbulence := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
+		var speed := smoothstep(0.008, 0.093, t) * (1.0 - smoothstep(0.54 * drag, drag, t))
 		var w := rng.randf_range(-1.0, 1.0)
-		low += 0.115 * (w - low)
-		high += 0.63 * (w - high)
-		var load := smoothstep(0.012, 0.083, t) * (1.0 - smoothstep(0.53 * drag, drag, t))
-		var grip := pcm.decode_s16(2 * (first + i)) / 32768.0
-		var click := exp(-96.0 * absf(t - 0.017)) + 0.67 * exp(-112.0 * absf(t - drag))
-		var bleed := exp(-30.0 * absf(t - 0.78 * drag))
-		b[i] = load * (0.60 * grip + 0.16 * low) + 0.28 * high * click + 0.24 * (high - low) * bleed
-	_contact(b, preload("res://assets/hull/slate.wav"), 0.28)
-	# A quiet ratchet underneath the seal gives the returning handle
-	# a hard point of contact distinct from the drag of the piston.
-	if take != 1:
-		var gear := preload("res://assets/hull/ratchet_a.wav") if take == 0 else preload("res://assets/hull/ratchet_b.wav")
-		_contact(b, gear, 0.15)
+		air += 0.46 * (w - air)
+		turbulence += 0.09 * (air - turbulence)
+		# State-variable bandpass driven by the same turbulence as the valve.
+		var f := TAU * (385.0 + 79.0 * take + 246.0 * speed) / RATE
+		low += f * band
+		band += f * (air - low - 0.54 * band)
+		var bleed := exp(-17.0 * absf(t - 0.90 * drag))
+		var drag_noise := 0.21 * band + 0.33 * turbulence
+		b[i] = speed * drag_noise + (0.44 + 0.15 * take) * (air - turbulence) * bleed
+	_tap(b, 0.004, 331.0, 96.0, 0.23)
+	_tap(b, drag, 544.0, 130.0, 0.22)
 	return b
 
 
-## The belt latch has a second spring contact. The plunger returns against
-## a damped stop, with a little air escaping past its seal.
-static func _gen_tester(kind: String) -> PackedFloat32Array:
-	if kind in PULLS:
-		return _pull(PULLS.find(kind))
-	var rng := RandomNumberGenerator.new()
-	rng.seed = kind.hash()
-	var clip := kind == "tester_clip"
+## The belt clip has a second spring contact and a short metallic rattle.
+static func _gen_clip() -> PackedFloat32Array:
 	var b := _buf(0.23)
-	var low := 0.0
-	var high := 0.0
-	for i in b.size():
+	_tap(b, 0.002, 554.0, 74.0, 0.29)
+	_tap(b, 0.046, 902.0, 87.0, 0.24)
+	var metal := preload("res://assets/hull/ratchet_b.wav").data
+	for i in mini(b.size(), metal.size() >> 1):
 		var t := float(i) / RATE
-		var w := rng.randf_range(-1.0, 1.0)
-		low += 0.094 * (w - low)
-		high += 0.53 * (w - high)
-		var x := t - (0.042 if clip else 0.017)
-		var tick := exp(-192.0 * t) + (0.63 * exp(-236.0 * x) if x > 0.0 else 0.0)
-		var thud := sin(TAU * (612.0 if clip else 213.0) * t) * exp(-68.0 * t)
-		var air := (high - low) * exp(-23.0 * t)
-		b[i] = (w + 1.5 * high) * tick + 0.59 * thud + air * (0.26 if clip else 0.74)
+		b[i] += metal.decode_s16(i * 2) / 32768.0 * exp(-28.0 * absf(t - 0.114))
+	return b
+
+
+## The plunger returns against a much lower stop, expelling air past the gasket.
+static func _gen_stop(take: int) -> PackedFloat32Array:
+	var b := _buf(0.23)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4732 + take
+	_tap(b, 0.002, 163.0 + 13.0 * take, 43.0, 0.53)
+	_tap(b, 0.017 + 0.005 * take, 367.0, 91.0, 0.15)
+	_friction(b, rng, 0.005, 0.154 - 0.027 * take, 0.0009, 0.27)
 	return b
 
 

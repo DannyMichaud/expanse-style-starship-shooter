@@ -5,6 +5,9 @@ var frames := 0
 var mix
 var failed := false
 var first_channel := -1
+var maximum_lift := -INF
+var intake_rate := 0.0
+var changing_rate := false
 
 
 func _check(ok: bool, message: String) -> void:
@@ -27,6 +30,22 @@ func _check_clatter() -> void:
 	_check(power > 0.0 and absf(correlation) < 0.30 * power, "Pitched buzz in continuous clatter")
 
 
+# Find when the first half of the energy has arrived. A selector tap
+# should be over before the cuff locks and the wheel reaches full load.
+func _half_energy(kind: String) -> float:
+	var pcm: PackedByteArray = mix.stream(kind).data
+	var power := 0.0
+	for i in range(0, pcm.size(), 2):
+		var sample := pcm.decode_s16(i)
+		power += sample * sample
+	for i in range(0, pcm.size(), 2):
+		var sample := pcm.decode_s16(i)
+		power -= 2.0 * sample * sample
+		if power <= 0.0:
+			return i / (2.0 * mix.RATE)
+	return -1.0
+
+
 func _process(_dt: float) -> bool:
 	if current_scene == null or current_scene.name != "Battle":
 		return false
@@ -41,10 +60,12 @@ func _process(_dt: float) -> bool:
 		# Make the randomized gap and stroke durations repeatable.
 		mix._variation.seed = 6271
 		mix.stop_all()
-		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
-				"tester_clip", "tester_seat", "cuff_press", "hull_hit_skin", "hull_hit_brace",
-				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click",
-				"rail_ricochet"] + mix.DISCHARGES + mix.LAUNCHES + mix.PUNCHES + mix.PULLS + mix.FOLDS:
+		var kinds := ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
+				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
+				"rail_ricochet"]
+		for family in mix.VARIANTS.values():
+			kinds.append_array(family)
+		for kind in kinds:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and not stream.stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
@@ -56,6 +77,13 @@ func _process(_dt: float) -> bool:
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
 		_check_clatter()
+		for key in mix.KEYS:
+			_check(_half_energy(key) < 0.04, "Selector lost its attack")
+		for cuff in mix.CUFFS:
+			var lock := _half_energy(cuff)
+			_check(lock > 0.05 and lock < 0.28, "Cuff lost the tightening stroke")
+		for roll in mix.ROLLS:
+			_check(_half_energy(roll) > 0.31, "Roller lost the sustained contact")
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -86,6 +114,7 @@ func _process(_dt: float) -> bool:
 		mix.set_drive(0.0)
 		_check(mix._loop_target.flow_loop == 0.0, "Coolant running while coasting")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
+		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.FAN_BUS)) == mix.HULL_BUS, "Fan bypassed hull filter")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
 			# Test perspective automation without needing a sound device.
@@ -93,16 +122,21 @@ func _process(_dt: float) -> bool:
 			mix.add_child(mix._loops.heartbeat_loop)
 			var box := AABB(-Vector3.ONE * 6, Vector3.ONE * 12)
 			mix.set_crew_listener(true)
-			mix.set_compartment(box, Vector3.ZERO, false)
+			mix.set_compartment(box, Vector3.ZERO, false, Vector3.RIGHT)
 			mix._perspective(1.0)
+			_check(mix._fan_pan.pan < -0.3, "Cooling racks should be on the left")
 			var size: float = mix._room.room_size
 			var wet: float = mix._room.wet
-			mix.set_compartment(box, Vector3(5, 0, 0), false)
+			mix.set_compartment(box, Vector3(5, 0, 0), false, Vector3.LEFT)
+			mix._perspective(0.05)
+			_check(mix._fan_pan.pan < 0.0, "Fan jumped across the stereo field")
 			mix._perspective(1.0)
+			_check(mix._fan_pan.pan > 0.3, "Cooling racks should be on the right")
 			_check(mix._room.room_size < size and mix._room.wet < wet, "Wall proximity did not shorten the return")
 			mix.set_compartment(box, Vector3.ZERO, true)
 			mix._perspective(1.0)
 			_check(mix._room.predelay_msec < 4.0, "Shaft has no close reflection")
+			_check(is_zero_approx(mix._fan_pan.pan), "Shaft still has a directional fan")
 			mix.set_crew_listener(true, false, 1.0, 0.0, true, 1.0, 0.0, 3.25)
 			mix._perspective(1.0)
 			_check(AudioServer.get_bus_volume_db(mix._suit_bus) < -7.0, "Wide cabin still sounds like a helmet closeup")
@@ -151,6 +185,15 @@ func _process(_dt: float) -> bool:
 		_check(mix._loop_target.cabin_loop > 0.99, "Pressure and power should run the blower")
 		_check(mix._loop_target.heartbeat_loop == 0.0, "Unexpected pulse in calm crew member")
 		mix.play("boot")
+	# A shallow breath can already be on the way out by frame 92.
+	# Observe the expansion and change of flow during the actual draw.
+	if frames > 48 and frames <= 92 and mix._breath.stream in mix.INTAKES:
+		maximum_lift = maxf(maximum_lift, mix.chest_lift())
+		var rate: float = mix._breath.pitch_scale
+		if intake_rate == 0.0:
+			intake_rate = rate
+		elif absf(rate - intake_rate) > 0.04:
+			changing_rate = true
 	if frames == 53:
 		mix.play("tester_clip")
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Tester bypassed compartment acoustics")
@@ -168,10 +211,11 @@ func _process(_dt: float) -> bool:
 	if frames == 63:
 		mix.play("cuff_press")
 		var buckle: AudioStreamPlayer = mix._pool[mix._rr - 1]
-		_check(buckle.bus == mix.SUIT_BUS and buckle.stream == mix.stream("cuff_press"), "Cuff bypassed the suit")
+		_check(buckle.bus == mix.SUIT_BUS and buckle.stream == mix.stream(mix.CUFFS[mix._last_take.cuff_press]), "Cuff bypassed the suit")
 	if frames == 66:
 		mix.play("tester_seat")
 	if frames == 68:
+		_check(mix._loops.cabin_loop.bus == mix.FAN_BUS and mix._loops.cabin_loop.playing, "Missing cabin air")
 		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
 		_check(mix._breath.bus == mix.SUIT_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")
 		var suit := AudioServer.get_bus_index(mix.SUIT_BUS)
@@ -180,7 +224,8 @@ func _process(_dt: float) -> bool:
 		mix.play("frame_shock")
 		mix.set_crew_listener(true, false, 0.18, 0.7)
 	if frames == 92:
-		_check(mix.chest_lift() > 0.001, "Suit did not expand on the intake")
+		_check(maximum_lift > 0.001, "Suit did not expand on the intake")
+		_check(changing_rate, "Missing change in regulator flow")
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
 	if frames == 121:

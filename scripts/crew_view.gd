@@ -497,7 +497,7 @@ func _process(dt: float) -> void:
 	var delta := _focus.waypoint() - _focus.pos
 	var climbing := _focus.task in ["transit","brace"] and not _focus.buckled and absf(delta.z) > 0.02 and Vector2(delta.x,delta.y).length() < 0.02
 	if body == null:
-		_battle.sfx.set_compartment(_subject.structure.layout.sec_boxes[_focus.section_idx], _focus.pos, climbing)
+		_battle.sfx.set_compartment(_subject.structure.layout.sec_boxes[_focus.section_idx], _focus.pos, climbing, _cam.basis.x)
 	_deck.visible = close
 	_key.visible = not close
 	var person: CrewRig = _suits[_focus]
@@ -516,7 +516,13 @@ func _process(dt: float) -> void:
 				partner = patient
 				offset_to_partner = gap
 	person.partner_offset = person.partner_offset.lerp(offset_to_partner,1.0-exp(-8.0*dt))
-	for c: CrewMember in _suits:
+	# Pose the other suit first so the helper reaches its current shoulder,
+	# even when the helper comes first in the crew manifest.
+	var order := _suits.keys()
+	if partner != null:
+		order.erase(_focus)
+		order.append(_focus)
+	for c: CrewMember in order:
 		var rig: CrewRig = _suits[c]
 		rig.chest_lift = chest if c == _focus else NAN
 		if outside and c == _focus and _bridge_active and _tracked_body == body:
@@ -538,7 +544,7 @@ func _process(dt: float) -> void:
 			rig.pose(body.age, "adrift" if c.capable() else "down", false, false, body.basis.transposed() * body._spin)
 			continue
 		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
-			_subject.g_load, _battle.time, dt, not close)
+			_subject.g_load, _battle.time, dt, not close, _suits.get(partner) if c == _focus else null)
 	_ground(person, close and body == null and _focus.capable() and not _focus.buckled and not climbing
 		and (_subject.g_load > 0.35 or _focus.task not in ["transit","brace"]))
 	var step := floori(person._phase / PI)

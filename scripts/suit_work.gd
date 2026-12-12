@@ -34,6 +34,9 @@ var shoulder_r := Vector2.ZERO
 var contact := ""
 var presenting := 0.0
 var pointing := 1.0
+var probe_side := 1.0
+var pressure_on_suit := 0.0
+var extension := 0.0
 var port := Vector3.ZERO
 
 
@@ -137,13 +140,19 @@ func _grip(frame: Transform3D, at: Vector3, side: float, roll := 0.0) -> Transfo
 
 
 func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float, partner: Vector3,
-		sleeve_at: Vector3, sleeve_weight: float) -> Vector3:
+		arm: Transform3D, sleeve_weight: float, opposite: bool) -> Vector3:
 	if task != _kind:
 		_equip(task)
 	show()
 	_shift = shift
 	contact = ""
 	presenting = 0.0
+	pressure_on_suit = 0.0
+	probe_side = -1.0 if opposite else 1.0
+	if opposite:
+		shift.x *= -1
+		partner.x *= -1
+		_shift = shift
 	var age := elapsed*(1.0+0.073*sin(id))
 	var drift := sin(age*1.73 + id)
 	var check := sin(age*2.23 + id*0.8)
@@ -224,11 +233,43 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			attitude = Vector3(-0.116-0.054*scan,0.057*check,0.027*press)
 			look = Vector2(-0.14+scan*(0.46+0.07*drift),0.31-0.374*scan)
 			if near:
+				# Lead the arm with the eyes as the selector springs back.
+				var glance := stroke(t,1.62,2.15,2.8,3.32)
 				attitude.y += turn*0.22*scan
-				look = look.lerp(Vector2(turn*0.84,0.055-partner.y*0.48),scan)
+				look = look.lerp(Vector2(turn*0.92,0.155-partner.y*0.48),glance)
+			# Once the second tap clears, bring the palm up over the
+			# shoulder shell. The thumb stays outside the neck seal.
+			var digits := Vector3(0.8,0,0.6)
+			var bearing := arm.basis * Basis(digits.cross(Vector3.UP),-digits,Vector3.DOWN)
+			var wrist := arm*Vector3(-0.037,0.115,0.007) + bearing.y*0.062
+			# Estimate reach from the loaded shoulder. If the patient is
+			# too far away or too low, leave the hand near the selector.
+			var distance := wrist.distance_to(Vector3(0.32,0.387,0.046))
+			var available := smoothstep(0.0,1.0,sleeve_weight) * smoothstep(0.24,0.31,distance)
+			available *= 1.0-smoothstep(0.511,0.636,distance)
+			available *= smoothstep(0.245,0.33,wrist.y)
+			available *= smoothstep(-0.04,0.09,arm.origin.z)
+			var extend := stroke(t,1.71,2.34,2.91,3.36)
+			presenting = available * lift * extend
+			if presenting > 0.0:
+				var load := stroke(t,2.33,2.55,2.69,2.94)
+				pressure_on_suit = load * smoothstep(0.95,1.0,presenting)
+				pointing *= 1.0-smoothstep(0.04,0.51,presenting)
+				_shift += Vector3(0.061,-0.017,0.019)*presenting
+				attitude += Vector3(0.052,0.102,-0.104-0.037*load)*presenting
+				shoulder_r += Vector2(0.028-0.015*load,0.035)*presenting
+				wrist -= arm.basis.y*0.004*pressure_on_suit
+				right = right.interpolate_with(Transform3D(bearing,wrist-shift),presenting)
+				right.origin += Vector3(0.0,0.137,0.034)*sin(PI*presenting)
+				left.origin += shift-_shift
+				right.origin += shift-_shift
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
 			_throw = stroke(t,0.24,0.95,2.12,2.73)
+			# The index finger finds the end of the bail just before the
+			# other three fingers take the load, then eases off first.
+			pointing = 0.42*stroke(t,0.04,0.29,0.42,0.72) + 0.48*stroke(t,1.83,2.12,2.23,2.76)
+			extension = stroke(t,0.59,0.94,1.07,1.68)
 			if _throw >= 0.975:
 				contact = "cuff_press"
 			var twist := 0.16*drift-0.21*_throw
@@ -245,32 +286,51 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				at.z += 0.072*sin(PI*lift)
 				if near:
 					var offer := stroke(t,0.88,1.57,1.95,2.69)
-					look = look.lerp(Vector2(turn*0.8,0.02),offer)
+					look = look.lerp(Vector2(turn*0.84,0.327-0.5*partner.y),stroke(t,0.72,1.34,1.94,2.52))
 					attitude.y += 0.12*turn*offer
 					at += Vector3(0.057*turn,0.018,0.037)*offer
 					# Turn the closed clamp to the sleeve for a size check.
 					# Keep the grip and buckle in both hands throughout.
-					var side := signf(sleeve_at.x)
-					var reach := absf(sleeve_at.x)
+					var sleeve_at := arm * Vector3(-0.083,-0.148,0.0)
+					var reach := sleeve_at.x + 0.083
 					presenting = lift * offer * smoothstep(0.0,1.0,sleeve_weight)
-					presenting *= smoothstep(0.39,0.48,reach) * (1.0-smoothstep(0.71,0.81,reach))
-					presenting *= 1.0 - smoothstep(0.102,0.21,absf(sleeve_at.z-0.27))
-					# The near cuff and handle project different distances from the clamp centre.
-					var gap := 0.292 if side > 0 else 0.311
-					var target := Vector3(clampf(side*(reach-gap),-0.38,0.42),clampf(sleeve_at.y,0.25,0.365),clampf(sleeve_at.z,0.21,0.34))
+					presenting *= smoothstep(0.39,0.48,reach) * (1.0-smoothstep(0.73,0.83,reach))
+					presenting *= 1.0 - smoothstep(0.145,0.25,absf(sleeve_at.z-0.22))
+					presenting *= 1.0 - smoothstep(0.084,0.178,absf(partner.y))
+					# The padded back of the buckle hand bears against the
+					# sleeve while the helper checks the collar's diameter.
+					var bearing := arm.basis * Basis(Vector3.UP,PI*0.5-0.87) * Basis(Vector3.BACK,PI*0.5)
+					var back := Vector3(0,-0.046,-0.040)
+					var contact_at := CLASP + BAIL + Basis(Vector3.RIGHT,PI+0.87)*(back-Glove.GRIP)
+					var target := sleeve_at - bearing * contact_at
 					at = at.lerp(target-shift,presenting)
-					collar = Basis(Vector3.UP,0.53*side*presenting) * Basis(Vector3.BACK,
-						PI*0.5+lerpf(twist,0.09,presenting))
+					collar = collar.slerp(bearing,presenting)
+					pressure_on_suit = 0.79*stroke(t,1.55,1.77,1.85,1.99)*smoothstep(0.95,1.0,presenting)
 					# Stand back as the clamp comes level with the patient.
 					# Leave room for the bent elbow behind the near handle.
 					attitude.x -= 0.151*presenting
-					attitude.y += (0.16*side-0.126)*presenting
-					attitude.z -= 0.13*side*presenting
+					attitude.y += 0.034*presenting
+					attitude.z -= 0.13*presenting
 					shoulder_l.y -= 0.032*presenting
-					shoulder_r.y -= 0.021*side*presenting
+					shoulder_r.y -= 0.021*presenting
 				transform = Transform3D(collar,at+shift)
 				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.58+0.46*presenting)
 				_latch()
+	if opposite:
+		# Mirror the instrument and exchange hands. The second reflection
+		# keeps both wrist frames proper rotations for the arm solver.
+		var mirror := Transform3D(Basis.FLIP_X, Vector3.ZERO)
+		transform = mirror * transform
+		var grip := left
+		left = mirror * right * mirror
+		right = mirror * grip * mirror
+		var socket := shoulder_l
+		shoulder_l = shoulder_r
+		shoulder_r = socket
+		_shift.x *= -1
+		look.x *= -1
+		attitude.y *= -1
+		attitude.z *= -1
 	return _shift
 
 

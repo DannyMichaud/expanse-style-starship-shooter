@@ -1,6 +1,6 @@
 extends "res://scripts/close_mesh.gd"
 ## One skinned mesh per hand, with continuous fingers. Poses use palm space,
-## one rigid bone for the palm and fourteen moving finger and thumb links.
+## with a rolling cuff, a palm and fourteen moving finger and thumb links.
 const BOOT := Color("202730")
 const SHELL := Color("454d58")
 const ALLOY := Color("8a9196")
@@ -17,7 +17,12 @@ const COUCH := [Vector3(0.969,1.192,1.915),Vector3(1.008,1.202,1.949),
 	Vector3(1.002,1.12,1.831),Vector3(0.944,0.984,1.6)]
 const PROBE := Vector3(0.0375,-0.1932,-0.001)
 const THUMB := Vector3(0.034,-0.022,0.012)
+# Fingers spread across a shoulder, with the outside pair dropping
+# farther over the edge. The middle two pads take most of the load.
+const DRAPE := [Vector3(0.26,0.67,0.87),Vector3(0.27,0.79,1.01),
+	Vector3(0.36,0.97,1.24),Vector3(0.46,1.09,1.39)]
 const RING := 16
+const CUFF := 15
 var _bones := PackedInt32Array()
 var _weights := PackedFloat32Array()
 # Wrist to knuckles. Distances, half-widths, half-depths and slope of the
@@ -43,7 +48,7 @@ func fitted(side: float, finish: Material) -> MeshInstance3D:
 	var glove := MeshInstance3D.new()
 	var joints := Skeleton3D.new()
 	joints.name = "Digits"
-	for i in 15:
+	for i in CUFF + 1:
 		joints.add_bone("link_%02d" % i)
 	glove.add_child(joints)
 	glove.skeleton = ^"Digits"
@@ -68,6 +73,20 @@ func _bind(link: int, blend := 0.0, base := false) -> void:
 func _model(side: float) -> ArrayMesh:
 	if _palms.has(side):
 		return _palms[side]
+	# The free end of the ribbed pressure bellows follows the gauntlet.
+	# Work in palm space so pronation cannot twist the wrist seal shut.
+	for i in 17:
+		var u := i / 16.0
+		var d := lerpf(-0.023,0.024,u)
+		var radius := lerpf(0.067,0.041,smoothstep(0.0,0.97,u)) - 0.0027*cos(u*TAU*4.0)
+		var ring := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in 33:
+			var angle := TAU*j/32.0
+			ring.append(Vector3(radius*cos(angle),-d,(radius-0.007*u)*sin(angle)))
+			normals.append(Vector3(cos(angle),0.82*sin(u*TAU*4.0)-0.47,sin(angle)).normalized())
+		row(ring,normals,Color(BOOT.lerp(SHELL,0.22-0.19*cos(u*TAU*4.0)),RUBBER),u,i==0)
+		_bind(CUFF,smoothstep(0.14,0.94,u),true)
 	for section: Vector4 in SECTIONS:
 		var ring := PackedVector3Array()
 		var normals := PackedVector3Array()
@@ -172,8 +191,10 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 
 # Each link rotates about its own rest knuckle. Keep the little and ring
 # fingers a little ahead of the index as the hand closes around the grip.
-static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, seated: bool, point: float) -> void:
+static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, seated: bool, point: float,
+		palm := 0.0, fore := Vector3.UP) -> void:
 	var rig := glove.get_child(0) as Skeleton3D
+	rig.set_bone_pose_rotation(CUFF,Quaternion(Vector3.UP,fore.normalized()))
 	if seated:
 		hold = 1.0
 		grip = 1.0
@@ -182,13 +203,16 @@ static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, s
 		var joint := rest
 		var angles: Vector3 = COUCH[finger] if seated else TOOL[finger]
 		var lengths: Vector3 = LENGTHS[finger]
-		var free := clampf(grip+(finger-1.5)*0.08,0.0,1.0)
+		var free := clampf(grip+(finger-1.5)*0.13,0.0,1.0)
 		var grasp := smoothstep((3-finger)*0.04,0.90+(3-finger)*0.03,hold)
 		var curl := lerpf(free,1.0,grasp)
-		var spread := side*(1.5-finger)*0.064*(1.0-curl)
+		# The outer two fingers fan a few millimetres along the grip.
+		var spread := side*(1.5-finger)*lerpf(0.106,0.043,curl)
 		if finger == 0:
 			curl *= 1.0-point
 			spread *= 1.0-point
+		var open := smoothstep(0.02+0.05*finger,0.48+0.05*finger,palm)
+		spread = lerpf(spread,side*(1.5-finger)*(0.175-0.06*palm),open)
 		var axis := Basis(Vector3.BACK,spread)
 		for segment in 3:
 			var angle := angles[segment]*curl
@@ -196,6 +220,7 @@ static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, s
 				angle *= 0.82+0.18*grasp
 			if segment == 2:
 				angle += maxf(0.0,grip-1.0)*0.92*curl
+			angle = lerpf(angle, DRAPE[finger][segment] * smoothstep(0.68,1.0,palm),open)
 			var rot := axis*Basis(Vector3.RIGHT,-angle)
 			rig.set_bone_pose(1+finger*3+segment,Transform3D(rot,joint-rot*rest))
 			rest -= Vector3.UP*lengths[segment]
@@ -207,6 +232,7 @@ static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, s
 		var dir := Vector3((0.025-0.014*hold)*side,-0.017 if seated else -0.026,0.044 if seated else 0.022+0.013*grip)
 		if i == 1:
 			dir = Vector3((0.003-0.024*hold)*side,-0.033+0.016*hold,0.004+0.021*grip)
+		dir = dir.lerp(Vector3(0.031*side,-0.021,0.014 if i == 0 else 0.026),smoothstep(0.04,0.62,palm))
 		var up := -dir.normalized()
 		var back := -Vector3.RIGHT.slide(up).normalized()*side
 		var rot := Basis(up.cross(back),up,back)
