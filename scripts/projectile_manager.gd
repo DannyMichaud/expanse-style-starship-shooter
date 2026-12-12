@@ -530,20 +530,15 @@ func _scan_all(dt: float, now: float, n: int) -> void:
 		_scans[c].end = mini(n, (c + 1) * chunk)
 	if tasks == 1:
 		_scan_task(0)
-		var sc0 := _scans[0]
-		_todo_buf = sc0.todo
-		_todo_flags_buf = sc0.todo_flags
-		_todo_ship_buf = sc0.todo_ship
-		return
-	var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
-	WorkerThreadPool.wait_for_group_task_completion(gid)
-	var todo := _todo_buf
-	var tflags := _todo_flags_buf
-	var tship := _todo_ship_buf
-	todo.resize(0)
-	tflags.resize(0)
-	tship.resize(0)
-	for c in tasks:
+	else:
+		var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
+		WorkerThreadPool.wait_for_group_task_completion(gid)
+	# The previous result may share worker zero's arrays. Clearing it now
+	# would erase the new prefix. Extend the prefix in scan order instead.
+	var todo := _scans[0].todo
+	var tflags := _scans[0].todo_flags
+	var tship := _scans[0].todo_ship
+	for c in range(1, tasks):
 		var sc := _scans[c]
 		if not sc.todo.is_empty():
 			todo.append_array(sc.todo)
