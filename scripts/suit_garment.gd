@@ -14,6 +14,47 @@ static var _digits: ImageTexture
 var _skin := PackedVector2Array()
 
 
+# Direction of the corneal pole in helmet-space millimetres, plus lid
+# closure. Use simulation time for repeatable fixations across camera cuts.
+static func gaze(time: float, offset: float, yaw: float, pitch: float,
+		concentration: float, limp: bool) -> Vector3:
+	if limp:
+		return Vector3(0.0,0.0,1.0)
+	# Vary the length of a fixation without accumulating mutable timers.
+	var scan := time*1.31+0.21*sin(2.2*time+offset)+0.13*sin(3.1*time)
+	var index := floorf(scan)
+	var phase := scan-index
+	var shift := smoothstep(0.0,0.093,phase)
+	var first := _fixation(index-1.0,offset)
+	var next := _fixation(index,offset)
+	var aim := first.lerp(next,shift)
+	# A small refixation after a long sweep, then drift during the hold.
+	aim += (next-first)*0.063*shift*(1.0-smoothstep(0.14,0.21,phase))
+	aim += Vector2(sin(7.1*time),cos(8.6*time))*0.071
+	aim *= 1.0-0.81*concentration
+	aim.x += 3.35*yaw
+	aim.y -= 3.1*pitch+0.64*concentration
+	# Lids close quickly and relax slowly. Stagger the interval and the
+	# occasional second blink independently of the scan.
+	var beat := time+offset+0.41*sin(0.97*time+offset)
+	var period := 3.54+0.51*cos(offset)
+	var t := fposmod(beat-0.69,period)
+	var blink := _blink(t)
+	if cos(floorf((beat-0.69)/period)*2.8+offset)>0.85:
+		blink += 0.84*_blink(t-0.29)
+	return Vector3(clampf(aim.x,-4.3,4.3),clampf(aim.y,-5.4,2.8),blink)
+
+
+static func _fixation(index: float, offset: float) -> Vector2:
+	var x := 1.73*sin(index*2.13+offset)+0.77*cos(index*0.92)
+	var y := 0.76*cos(index*1.63+offset)+0.46*sin(index*2.91)
+	return Vector2(x,y)
+
+
+static func _blink(t: float) -> float:
+	return smoothstep(0.0,0.051,t)*(1.0-smoothstep(0.076,0.184,t))
+
+
 # Print the roster number with the same strokes used on the ship.
 # Pad each character to retain its own border in the mipmaps.
 static func _labels() -> ImageTexture:
@@ -282,12 +323,12 @@ func _tri_sole(center: Vector3, a: Vector3, b: Vector3) -> void:
 func _yoke(side: float) -> void:
 	var rings: Array[PackedVector3Array] = []
 	# Height, half-width, depth and lateral offset, in millimetres.
-	var pattern := [Vector4(89,1,1,1),Vector4(88,20,23,1),Vector4(83,42,48,2),
-		Vector4(74,61,68,4),Vector4(61,74,82,6),Vector4(46,85,94,9),
-		Vector4(33,91,101,10),Vector4(23,94,104,10),Vector4(16,95,105,10),
-		Vector4(5,96,105,10),Vector4(-13,97,104,9),Vector4(-34,96,101,9),
-		Vector4(-47,95,97,8),Vector4(-55,94,94,8),Vector4(-59,95,95,8),
-		Vector4(-64,95,95,8),Vector4(-68,92,93,8),Vector4(-71,86,86,7),
+	var pattern := [Vector4(87,1,1,-16),Vector4(86,19,22,-16),Vector4(81,41,46,-11),
+		Vector4(73,60,64,-5),Vector4(63,74,77,1),Vector4(49,84,88,6),
+		Vector4(34,91,96,9),Vector4(24,94,99,10),Vector4(16,95,97,10),
+		Vector4(5,96,99,10),Vector4(-13,97,98,9),Vector4(-34,95,96,9),
+		Vector4(-47,93,93,8),Vector4(-55,91,91,8),Vector4(-59,92,92,8),
+		Vector4(-64,92,92,8),Vector4(-68,89,91,8),Vector4(-71,85,85,7),
 		Vector4(-72,73,72,6)]
 	for p: Vector4 in pattern:
 		var pts := PackedVector3Array()
@@ -296,9 +337,12 @@ func _yoke(side: float) -> void:
 			var a := TAU*i/SIDES
 			var x := cos(a)
 			var z := sin(a)
-			var sweep := x*side*(0.21+0.055*skirt)
-			var hem := skirt*(7.0*sin(2.0*a*side+0.66)-5.0*z)
-			var ease := skirt*(1.2*cos(a*5.0+p.x*0.03)+0.78*sin(8.0*a+p.x*0.047))
+			var sweep := x*side*(0.29+0.028*skirt)
+			# The front returns into the axilla. Leave the pad longest
+			# under the insignia and pinch it in at the sleeve seam.
+			var hem := skirt*(11.0*sin(2.0*a*side+0.66)-4.0*z+8.0*z*z)
+			var gather := smoothstep(0.0,73.0,p.z)*(0.21+0.79*absf(z))
+			var ease := gather*(2.2*cos(a*5.0+p.x*0.037)+1.6*sin(8.0*a+p.x*0.055))
 			pts.append(Vector3(side*p.w+x*(p.y+ease),p.x-p.y*sweep+hem,
 				z*(p.z+ease)-skirt*2.0)*0.001)
 		rings.append(pts)

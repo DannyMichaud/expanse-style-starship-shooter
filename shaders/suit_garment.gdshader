@@ -32,22 +32,40 @@ void vertex() {
 		VERTEX.y += size*local.x*(k == 0 ? 0.07 : -0.07);
 		VERTEX.z *= 1.0+size*0.061;
 		if (COLOR.a > 0.015 && COLOR.a < 0.05) {
-			// Lifting the upper arm bunches the skirt toward the torso.
-			// Keep the dome, badge mount and inner hem fixed.
-			float raise = 1.0-smoothstep(0.0,0.98,y.y);
+			// Take the collar and waist lines from the current shoulder
+			// and hip joints. The suit may be upside down on the couch.
+			vec3 left = vec3(palette[0].w,palette[1].w,palette[2].w);
+			vec3 right = vec3(palette[15].w,palette[16].w,palette[17].w);
+			vec3 hips = vec3(palette[6].w,palette[7].w,palette[8].w)
+				+ vec3(palette[21].w,palette[22].w,palette[23].w);
+			vec3 across = right-left;
+			across *= inversesqrt(max(1e-9,dot(across,across)));
+			vec3 ahead = cross(across,left+right-hips);
+			ahead *= inversesqrt(max(1e-9,dot(ahead,ahead)));
+			vec3 up = cross(ahead,across);
+			mat3 collar = transpose(frame)*mat3(across,up,ahead);
+			float raise = 1.0-smoothstep(-0.12,0.98,dot(y.xyz,up));
+			// The inboard seam follows the collar. The outer badge and
+			// hem follow the arm. Preserve loft between the two frames.
+			float outboard = local.x*(k == 0 ? -1.0 : 1.0);
+			float inner = 1.0-smoothstep(-0.035,0.079,outboard);
+			float tether = 0.39*inner*(1.0-smoothstep(0.24,0.76,UV.y));
+			float radius = length(VERTEX);
+			VERTEX = normalize(mix(VERTEX,collar*VERTEX,tether))*radius;
+			NORMAL = mix(NORMAL,collar*NORMAL,tether);
 			float skirt = smoothstep(0.36,0.68,UV.y)*(1.0-smoothstep(0.84,1.0,UV.y));
-			float wave = UV.y*21.0 + 3.8*sin(TAU*UV.x) + fit;
+			float wave = UV.y*22.0 + 4.6*sin(TAU*UV.x) + fit;
 			float front = abs(sin(TAU*UV.x));
-			float draw = skirt*raise*front;
+			float draw = skirt*raise*front*(0.6+0.4*sin(TAU*UV.x));
 			float drop = smoothstep(0.34,0.80,UV.y);
 			float tension = skirt*front*(0.68+0.32*fit);
 			VERTEX.y -= drop*shoulder_cut.x*(0.25+0.75*front);
 			VERTEX.z *= 1.0-0.042*drop+shoulder_cut.x*3.2*skirt;
 			VERTEX.z += tension*0.0036*sin(wave);
 			NORMAL.y += 0.29*tension*cos(wave)*NORMAL.z;
-			VERTEX.y += 0.008*draw;
-			VERTEX.z += 0.0022*draw*sin(wave);
-			NORMAL.y += 0.18*draw*cos(wave)*NORMAL.z;
+			VERTEX.y += 0.012*draw;
+			VERTEX.z += 0.0046*draw*sin(wave);
+			NORMAL.y += 0.30*draw*cos(wave)*NORMAL.z;
 		}
 	}
 	if (COLOR.a > 0.35) {
@@ -74,6 +92,15 @@ void vertex() {
 		float fold = sin(wrinkle)+0.69*cos(bias);
 		VERTEX += radial*(amplitude*fold);
 		NORMAL.y += amplitude*(119.0*cos(wrinkle)-46.0*sin(bias));
+		if (!leg) {
+			// The band restricts the sleeve on a reach. Folds form on
+			// both sides of the tape and flatten out over the biceps.
+			float pleat = 123.0*(d-0.126)+0.53*radial.z+0.38*radial.x;
+			float gather = (1.0-tape)*smoothstep(0.037,0.079,d)
+				*(1.0-smoothstep(0.154,0.227,d))*(0.71+0.29*squash);
+			VERTEX += radial*gather*(0.0031+0.0041*cos(pleat));
+			NORMAL.y -= gather*0.50*sin(pleat);
+		}
 	}
 	vec3 p = frame*VERTEX + offset;
 	if (UV2.y > 0.0) {
@@ -199,14 +226,21 @@ void fragment() {
 			float panel = 1.0-smoothstep(-0.014,0.014,crown);
 			float join = min(abs(crown),abs(UV.y-0.766));
 			float pixel = fwidth(UV.y);
+			// A pair of darts rounds the cap against the collar. Roll
+			// the bias tape under the rim where it meets the sleeve.
+			float dart = abs(abs(local.z)+side*local.x*0.26+0.29*local.y-0.047);
+			float edge_px = fwidth(dart);
+			float edge = seam(dart,0.0021,0.6*edge_px)*panel;
+			float hem = seam(dart-0.0037,0.00063,0.5*edge_px)*panel
+				*(1.0-smoothstep(0.0011,0.003,edge_px));
 			float piping = seam(join,0.009,pixel*0.43);
 			float thread = seam(join-0.022,0.003,pixel*0.37)
 				* (1.0-smoothstep(0.007,0.024,pixel));
 			float stitch = cos(TAU*203.0*fabric.x)*(1.0-smoothstep(0.001,0.003,fwidth(fabric.x)));
 			ALBEDO = mix(mix(cloth.rgb,plate.rgb,0.47),facing.rgb,panel)
 				* (1.0 + 0.65*grain + 0.39*stain + 0.81*yarn.x);
-			ALBEDO *= (1.0-0.66*piping)*(1.0-0.42*smoothstep(0.77,0.79,UV.y));
-			ALBEDO += vec3(0.116,0.102,0.083)*thread*(0.63+0.37*stitch);
+			ALBEDO *= (1.0-0.66*piping)*(1.0-0.47*edge)*(1.0-0.59*smoothstep(0.77,0.84,UV.y));
+			ALBEDO += vec3(0.116,0.102,0.083)*max(thread,hem)*(0.63+0.37*stitch);
 			vec3 along = cross(NORMAL,fibre);
 			along *= inversesqrt(max(dot(along,along),1e-9));
 			NORMAL = normalize(NORMAL + along*(1.36*yarn.x) +

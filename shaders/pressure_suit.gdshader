@@ -8,6 +8,17 @@ varying vec3 finish;
 varying vec3 local_pos;
 varying vec3 extent;
 
+// Dimensions of the fabric insignia and its three bars in CrewRig.
+// These parts share the hardware batch and the upper-arm transform.
+bool sleeve_patch(vec3 half_size) {
+	return all(lessThan(abs(half_size-vec3(0.009,0.044,0.051)),vec3(0.0004)));
+}
+
+bool sleeve_bar(vec3 half_size) {
+	return abs(half_size.x-0.003)<0.0004 && abs(half_size.y-0.005)<0.0004
+		&& half_size.z>0.019 && half_size.z<0.035;
+}
+
 void vertex() {
 	float exponent = INSTANCE_CUSTOM.x;
 	vec3 p = VERTEX;
@@ -16,6 +27,18 @@ void vertex() {
 	NORMAL = normalize(sign(p) * pow(a, vec3(2.0 - exponent)));
 	local_pos = VERTEX;
 	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	if (sleeve_patch(extent)) {
+		VERTEX.z *= 1.0-0.19*smoothstep(0.06,1.0,-VERTEX.y);
+		VERTEX.x *= 1.0-0.55*VERTEX.z*VERTEX.z;
+		NORMAL.z += 1.1*NORMAL.x*VERTEX.x*VERTEX.z;
+		NORMAL = normalize(NORMAL);
+	} else if (sleeve_bar(extent)) {
+		float corner = sqrt(0.016+VERTEX.z*VERTEX.z);
+		VERTEX.y = 0.81*VERTEX.y + (0.33-corner)*0.24*extent.z/extent.y;
+		VERTEX.x *= 1.0-0.54*VERTEX.z*VERTEX.z;
+		NORMAL.z += 0.30*NORMAL.y*VERTEX.z*extent.z/(corner*extent.y);
+		NORMAL = normalize(NORMAL);
+	}
 	// Give the shell a waist. The loose cloth gathers diagonally between
 	// the belt and the ribs, but stays under tension at the harness.
 	if (COLOR.a > 0.43 && COLOR.a < 0.49 && extent.x > 0.15) {
@@ -109,7 +132,21 @@ void fragment() {
 		ALBEDO = pow(ALBEDO, vec3(1.0 / 2.2));
 		EMISSION = pow(EMISSION, vec3(1.0 / 2.2));
 	}
-	if (!sleeve && finish.x < 0.2) {
+	if (sleeve_patch(extent) || sleeve_bar(extent)) {
+		vec2 badge = p.zy*extent.zy;
+		float px = max(0.0001,length(fwidth(badge)));
+		vec2 yarn = texture(twill,badge*4.8).rg-0.5;
+		float thread = cos((badge.x+0.37*badge.y)*TAU/0.0026)
+			* (1.0-smoothstep(0.0006,0.0017,px));
+		ALBEDO *= 0.85+1.28*yarn.x+0.23*thread+0.42*grit+0.36*stain;
+		if (sleeve_patch(extent)) {
+			float border = length(max(abs(badge)-vec2(0.035,0.028),vec2(0.0)))-0.009;
+			float seam = groove(border,0.001,px*0.41);
+			ALBEDO += vec3(0.079,0.073,0.064)*seam*min(1.0,0.0026/px)*(0.75+0.25*thread);
+		}
+		METALLIC = 0.0;
+		ROUGHNESS = 0.83+0.11*grit;
+	} else if (!sleeve && finish.x < 0.2) {
 		// The visor reflects the deck radiance indoors and Earth outside.
 		float rim = pow(1.0 - clamp(dot(VIEW, NORMAL), 0.0, 1.0), 3.0);
 		CLEARCOAT = 0.87;

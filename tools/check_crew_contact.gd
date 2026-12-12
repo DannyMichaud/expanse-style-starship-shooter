@@ -309,12 +309,12 @@ func _handoff(hz: int) -> bool:
 		var job := "station"
 		if t < 1.25:
 			job = "patch_suit"
-		elif t >= 2.15 and t < 3.65:
+		elif t >= 2.15 and t < 3.95:
 			job = "brace_joint"
-		elif t >= 4.55:
+		elif t >= 4.85:
 			job = "seal"
 		rig.aboard(Vector3.ZERO,Vector3.ZERO,job,false,1.58+1.04*sin(t*2.5),t,1.0/hz,false)
-		if (t >= 2.0 and t < 2.15) or (t >= 4.4 and t < 4.55):
+		if (t >= 2.0 and t < 2.15) or (t >= 4.7 and t < 4.85):
 			lean = minf(lean,rig._controls.basis.y.z)
 			carry = minf(carry,rig._gloves[0].position.z - rig._controls.position.z)
 		for j in 2:
@@ -343,6 +343,10 @@ func _turns(hz: int) -> bool:
 	var contacts := 0
 	var peak_rate := 0.0
 	var head_rate := 0.0
+	var boot_speed := 0.0
+	var glove_speed := 0.0
+	var feet := [Vector3.ZERO,Vector3.ZERO]
+	var hands := [Vector3.ZERO,Vector3.ZERO]
 	var lead := 0.0
 	var outside := 0.0
 	var reach := 0.0
@@ -374,6 +378,15 @@ func _turns(hz: int) -> bool:
 		for side in 2:
 			var i := 12 + side*15
 			var ankle := _joint(p,i)
+			# A planted foot can pass the drift check while its partner
+			# snaps through an implausibly fast recovery on a reversal.
+			var foot := rig.transform*ankle
+			var hand := rig.transform*rig._gloves[side].position
+			if frame > 0:
+				boot_speed = maxf(boot_speed,foot.distance_to(feet[side])/dt)
+				glove_speed = maxf(glove_speed,hand.distance_to(hands[side])/dt)
+			feet[side] = foot
+			hands[side] = hand
 			reach = maxf(reach, ankle.distance_to(_joint(p,i-6)))
 			var up := Vector3(p[i+1].x,p[i+1].y,p[i+1].z)
 			var ahead := Vector3(p[i+2].x,p[i+2].y,p[i+2].z)
@@ -393,8 +406,9 @@ func _turns(hz: int) -> bool:
 	rig.free()
 	print("Turn %d Hz, %d contacts, drift %.3f mm, floor error %.3f mm, rate %.2f, lead %.2f, bank %.2f, reach %.3f, separation %.3f" %
 		[hz, contacts, drift*1000.0, floor_error*1000.0, peak_rate, lead, outside, reach, separation])
-	print("  Peak helmet speed %.2f rad/s" % head_rate)
-	return settled and drift < 0.001 and floor_error < 0.0001 and peak_rate < 5.3 and head_rate < 9.0 and contacts >= 20 \
+	print("  Peak helmet speed %.2f rad/s, boot %.2f m/s, glove %.2f m/s" % [head_rate,boot_speed,glove_speed])
+	return settled and drift < 0.001 and floor_error < 0.0001 and peak_rate < 5.3 and head_rate < 7.5 and contacts >= 20 \
+		and boot_speed < 6.8 and glove_speed < 6.4 \
 		and lead > 0.45 and outside > 0.10 and reach < 0.814 and separation > 0.14
 
 
@@ -438,6 +452,10 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 	var widest := 0.0
 	var stop_width := INF
 	var samples := 0
+	var strap_time := 0.0
+	var strap_error := 0.0
+	var strap_angle := 0.0
+	var brake_rate := 0.0
 	var site := Vector3.RIGHT * (4.235 if variable else 4.544)
 	for frame in 6 * hz:
 		var t := float(frame) / hz
@@ -448,12 +466,14 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 		var at := site * 0.25 * (t - clampf(t - 4.0, 0.0, 1.0))
 		# Vary thrust in the middle of a step, including during braking.
 		var thrust := 1.68 + 1.12*sin(2.0*t) if variable else g
+		var sight := rig._helmet.basis.z
 		rig.aboard(at, site if t < 5.0 else site * 2.0, task, false, thrust, t, 1.0 / hz, false)
 		var p := rig._palette
 		var lowest := INF
 		# Measure the belt drop and the shoulder follow-through separately.
 		# The pack should still be travelling when the legs arrest the hips.
 		if t >= 4.0 and t < 4.46:
+			brake_rate = maxf(brake_rate,sight.angle_to(rig._helmet.basis.z)*hz)
 			var belt := 0.5*(_joint(p,6)+_joint(p,21))
 			if frame == 4*hz:
 				brake_height = belt.y
@@ -466,6 +486,14 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 		if t >= 4.15 and t < 4.5:
 			stop_width = minf(stop_width, _joint(p,24).x - _joint(p,9).x)
 		if t > 0.6 and t < 3.6:
+			# The engineer settles the left strap. Measure contact in
+			# the chest frame over several frames of a moving stride.
+			if rig._strap == 1.0:
+				var slide := rig._controls.transform * Vector3(-0.126,0.084,0.186)
+				var glove := rig._gloves[0]
+				strap_time += 1.0/hz
+				strap_error = maxf(strap_error,slide.distance_to(glove.transform * CrewRig.Glove.GRIP))
+				strap_angle = maxf(strap_angle,glove.basis.y.angle_to(_joint(p,3)-glove.position))
 			# The pack moves forward with the stride even when the helmet
 			# stays level. Measure pitch independently of side-to-side roll.
 			var tilt := asin(rig._controls.basis.y.z)
@@ -563,7 +591,10 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 		[narrowest * 1000.0, widest * 1000.0, stop_width * 1000.0])
 	print("  Heel interval %.0f–%.0f ms, belt drop %.1f mm, chest follow-through %.1f mm" %
 		[quickest*1000,slowest*1000,descent*1000,follow_through*1000])
+	print("  Strap %.0f ms, gap %.3f mm, wrist %.1f deg, braking gaze %.2f rad/s" %
+		[strap_time*1000, strap_error*1000, rad_to_deg(strap_angle), brake_rate])
 	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
+		and strap_time > 0.12 and strap_error < 0.001 and strap_angle < deg_to_rad(32) and brake_rate < 5.0 \
 		and slowest-quickest > 0.14 and descent > 0.025 and follow_through > 0.01 \
 		and stop_width > 0.26 and (not variable or widest - narrowest > 0.02) \
 		and sway > 0.03 and sway < 0.13 and bank < 0.05 and change > 0.16 and roll > 3.0 \
