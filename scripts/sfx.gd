@@ -16,6 +16,7 @@ const HITS := ["hull_hit", "hull_hit_skin", "hull_hit_brace"]
 const DISCHARGES := ["railgun", "railgun_b", "railgun_c"]
 const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
 const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate"]
+const BURSTS := ["explosion_small", "explosion_sharp", "explosion_heavy"]
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
 const FOLDS := ["sleeve", "sleeve_b", "sleeve_c"]
 const GLOVES := ["glove_rub", "glove_rub_b", "glove_rub_c"]
@@ -26,6 +27,7 @@ const STOPS := ["tester_seat", "tester_seat_b", "tester_seat_c"]
 const LEFT_STEPS := ["boot", "boot_b", "boot_c"]
 const RIGHT_STEPS := ["boot_r", "boot_r_b", "boot_r_c"]
 const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen": PUNCHES,
+	"explosion_small": BURSTS,
 	"tester_draw": PULLS, "sleeve": FOLDS, "glove_rub": GLOVES, "slate_click": KEYS, "cuff_press": CUFFS,
 	"seal_roller": ROLLS, "tester_seat": STOPS, "boot": LEFT_STEPS, "boot_r": RIGHT_STEPS}
 ## Relative strength of the cloth heard inside the suit. The hand that
@@ -43,6 +45,8 @@ const SUIT_BUS := &"SfxSuit"
 const HULL_BUS := &"SfxHull"
 const FAN_BUS := &"SfxFan"
 const SPACE_BUS := &"SfxSpace"
+const TRACK_BUS := &"SfxTrack"
+const STERN_BUS := &"SfxStern"
 const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
@@ -85,7 +89,7 @@ const ALL_KINDS := PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
-	"explosion_small", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
+	"explosion_small", "explosion_sharp", "explosion_heavy", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
 	"hull_hit_skin", "hull_hit_brace",
 	"railgun_b", "railgun_c", "torpedo_launch_b", "torpedo_launch_c", "rail_pen_skin", "rail_pen_plate",
 ]
@@ -112,6 +116,15 @@ var _pulse_time := 0.0
 var _pulse_shift := 0.0
 var _room: AudioEffectReverb
 var _fan_pan: AudioEffectPanner
+var _track_filter: AudioEffectLowPassFilter
+var _stern_pan: AudioEffectPanner
+var _tracking := false
+var _stand_off := 0.0
+var _stern_bearing := 0.0
+var _stern_gain := 1.0
+var _vent_onset := 0.0
+var _impact_load := 0.0
+var _impact_duck := 0.0
 var _fan_bearing := 0.0
 var _bay := 0.4
 var _room_size := 0.0
@@ -201,10 +214,26 @@ func _notification(what: int) -> void:
 func _process(dt: float) -> void:
 	_perspective(dt)
 	_breathe(dt)
+	if _tracking:
+		_track_filter.cutoff_hz = lerpf(4600.0, 820.0, _stand_off)
+		_stern_pan.pan = move_toward(_stern_pan.pan, _stern_bearing, 2.75 * dt)
+		_impact_load *= exp(-6.0 * dt)
+		_impact_duck = move_toward(_impact_duck, minf(_impact_load, 1.0), dt * 9.0)
+		_vent_onset *= exp(-1.85 * dt)
 	for n in _loops:
 		var p: AudioStreamPlayer = _loops[n]
 		var g: float = _loop_gain[n]
 		var tg: float = _loop_target[n]
+		if _tracking and not _inside:
+			# Preserve the first hiss of a new leak, then let the quieter
+			# steady flow recede under the ship's remaining machinery.
+			if n == "vent_loop":
+				if tg > 0.0 and g == 0.0:
+					_vent_onset = 1.0
+				tg *= 0.29 + 0.68 * _vent_onset
+			if n == "drive_loop" or n == "flow_loop":
+				tg *= _stern_gain
+			tg *= (1.0 - 0.79 * _stand_off) * (1.0 - 0.37 * _impact_duck)
 		if n == "vent_loop" and _inside:
 			tg *= sqrt(_pressure)
 		if n == "pdc_loop":
@@ -225,6 +254,8 @@ func _process(dt: float) -> void:
 		if _inside and n == "rail_charge_loop":
 			target_db -= 11.0
 		var pitch: float = _loop_pitch[n]
+		if _tracking and not _inside and n == "vent_loop":
+			pitch *= 0.64 + 0.19 * _vent_onset + 0.23 * tg
 		if n == "heartbeat_loop" and _breathing:
 			pitch += _pulse_cadence(dt)
 		if not p.playing:
@@ -241,6 +272,32 @@ func _process(dt: float) -> void:
 
 
 # --- Public API --------------------------------------------------------------
+
+## The observer hears a cinematic exterior mix. The drive sits aft, so
+## passing the stern moves the exhaust across the sound field and brings
+## its machinery forward. Approximate the near side by half the length.
+func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTITY, length := 0.0) -> void:
+	if _loops.is_empty():
+		return
+	var active := length > 0.0 and not _inside
+	if active != _tracking:
+		_tracking = active
+		_impact_load = 0.0
+		_impact_duck = 0.0
+		_vent_onset = 0.0
+		for n in ["pdc_loop", "rcs_loop", "vent_loop", "rail_charge_loop"]:
+			_loops[n].bus = TRACK_BUS if active else HULL_BUS
+		for n in ["drive_loop", "flow_loop"]:
+			_loops[n].bus = STERN_BUS if active else HULL_BUS
+	if active:
+		var to_hull := hull.origin - eye.origin
+		var aft := hull.basis.z
+		var to_drive := to_hull + aft * (0.46 * length)
+		var range_m := maxf(0.0, to_hull.length() - 0.5 * length)
+		_stand_off = range_m / (range_m + 720.0 + 1.65 * length)
+		_stern_bearing = clampf(1.7 * eye.basis.x.dot(to_drive.normalized()), -0.65, 0.65)
+		_stern_gain = lerpf(0.58, 1.26, smoothstep(-0.68, 0.89, -aft.dot(to_drive.normalized())))
+
 
 func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 	if _inside and not _detached and HANDLING.has(kind):
@@ -406,6 +463,12 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	p.stop()
 	p.stream = st
 	if bus == SPACE_BUS:
+		if _tracking and not _inside:
+			# Don't let simultaneous impacts hide the closest one.
+			# Weight the reduction toward quieter, more distant returns.
+			var level := db_to_linear(volume_db)
+			volume_db -= minf(_impact_load, 2.0) * (4.8 - 3.4 * level)
+			_impact_load = minf(2.0, _impact_load + level * level)
 		# Each voice retains its own spectrum and bearing through the tail.
 		# Reusing a shared panner would drag earlier impacts across the field.
 		var slot := posmod(_rr - 1, POOL_SIZE)
@@ -600,6 +663,14 @@ func _setup_buses() -> void:
 	_mask = AudioServer.get_bus_effect(_suit_bus, 0)
 	_suit_db = AudioServer.get_bus_volume_db(_suit_bus)
 	_hull_bus = _bus(HULL_BUS, MIX_BUS)
+	var track := _bus(TRACK_BUS, HULL_BUS)
+	var stern := _bus(STERN_BUS, TRACK_BUS)
+	if AudioServer.get_bus_effect_count(track) == 0:
+		AudioServer.add_bus_effect(track, AudioEffectLowPassFilter.new())
+	if AudioServer.get_bus_effect_count(stern) == 0:
+		AudioServer.add_bus_effect(stern, AudioEffectPanner.new())
+	_track_filter = AudioServer.get_bus_effect(track, 0)
+	_stern_pan = AudioServer.get_bus_effect(stern, 0)
 	var fan := _bus(FAN_BUS, HULL_BUS)
 	if AudioServer.get_bus_effect_count(fan) == 0:
 		AudioServer.add_bus_effect(fan, AudioEffectPanner.new())
@@ -665,7 +736,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
 		"railgun", "railgun_b", "railgun_c": st = _to_stream(_gen_railgun(DISCHARGES.find(kind)))
 		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
-		"explosion_small": st = _to_stream(_gen_explosion_small())
+		"explosion_small", "explosion_sharp", "explosion_heavy": st = _to_stream(_gen_explosion_small(BURSTS.find(kind)))
 		"explosion_large": st = _to_stream(_gen_explosion_large())
 		"hull_hit", "hull_hit_skin", "hull_hit_brace": st = _to_stream(_gen_hull_hit(HITS.find(kind)))
 		"hit_confirm": st = _to_stream(_gen_hit_confirm())
@@ -932,22 +1003,37 @@ static func _gen_torpedo(take: int) -> PackedFloat32Array:
 	return b
 
 
-static func _gen_explosion_small() -> PackedFloat32Array:
-	var b := _buf(1.3)
+## A short crack for light plating, a slower pressure wave for the heavier
+## take. The first uses the original noise sequence so adding the others
+## doesn't move the simulation's random sequence during preloading.
+static func _gen_explosion_small(take: int) -> PackedFloat32Array:
+	var size: float = [1.0, 0.56, 1.27][take]
+	var snap: float = [0.42, 0.88, 0.31][take]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9142 + 583 * take
+	var b := _buf(1.3 * size)
 	var y := 0.0
 	var y2 := 0.0
 	var ph := 0.0
 	var a := _lp_coef(2000.0)
 	var inv_r := 1.0 / RATE
 	for i in b.size():
-		var t := float(i) * inv_r
+		var t := float(i) * inv_r / size
 		if (i & 15) == 0:
-			a = _lp_coef(200.0 + 1800.0 * exp(-t * 6.0))
-		y += a * (randf_range(-1.0, 1.0) - y)
+			a = _lp_coef((200.0 + 1800.0 * exp(-t * 6.0)) / size)
+		var air := randf_range(-1.0, 1.0) if take == 0 else rng.randf_range(-1.0, 1.0)
+		y += a * (air - y)
 		y2 += a * (y - y2)
-		ph += TAU * (38.0 + 30.0 * exp(-t * 8.0)) * inv_r
+		ph += TAU * (36.0 + 48.0 * exp(-t * 18.0)) * inv_r / size
 		var env := (1.0 - exp(-t * 300.0)) * exp(-t * 3.2)
-		b[i] = y2 * env * 2.5 + sin(ph) * exp(-t * 4.0) * 0.7
+		var crack := (air - y) * snap * exp(-t * 112.0)
+		b[i] = y2 * env * 2.15 + sin(ph) * env * 0.64 + crack
+	# Discrete returns from loose fittings trail the sharp front.
+	_contact(b, CONTACTS[take], snap)
+	for hit in 5:
+		var wait := (0.041 + hit * 0.066 + rng.randf_range(-0.015, 0.022)) * size
+		var pcm: PackedByteArray = CONTACTS[rng.randi_range(0, 2)].data
+		_fragment(b, pcm, wait, 0.008, 0.17 * size, rng.randf_range(0.42, 1.12), 0.38 * exp(-wait * 5.0))
 	return b
 
 

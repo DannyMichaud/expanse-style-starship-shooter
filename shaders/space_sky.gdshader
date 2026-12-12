@@ -19,10 +19,19 @@ void sky() {
 		} else {
 			col = earth_color(d);
 		}
+	} else if (AT_CUBEMAP_PASS) {
+		// The direct light already represents the solar disc. The wide
+		// photographic glow and the bright point stars belong to the
+		// visible sky only, especially when filtering for rough metals.
+		col = vec3(0.0);
 	} else {
 		col = space_color(d, pixel);
 	}
 	COLOR = limb_halo(col, d);
+	if (AT_CUBEMAP_PASS) {
+		// Recover the bright side of the disc for indirect illumination.
+		COLOR *= 2.35;
+	}
 	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	// The RGBM bake stores linear radiance in either backend. Only the
 	// compatibility sky expects the display transfer function here.

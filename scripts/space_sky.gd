@@ -60,11 +60,11 @@ static func _set_scene(mat: ShaderMaterial, sun_dir: Vector3, earth_dir: Vector3
 ## inspection orbit to combat. Contact shading needs the Forward+ renderer.
 static func apply_lighting(env: Environment) -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	# The blue Earth fills a large solid angle. Retain a diffuse contribution
-	# outside its direct reflection, especially on leeward armor.
-	env.ambient_light_color = Color("95add2")
-	env.ambient_light_sky_contribution = 0.57
-	env.ambient_light_energy = 0.82
+	# Let the day side of the planet supply most of the diffuse fill.
+	# Leave a low floor on faces looking into deep space.
+	env.ambient_light_color = Color("8ca6c8")
+	env.ambient_light_sky_contribution = 0.74
+	env.ambient_light_energy = 0.81
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Leave headroom for grazing metal highlights before the glow pass.

@@ -206,16 +206,6 @@ func _ready() -> void:
 	camera.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(camera)
 	camera.current = true
-	# Faint key light riding with the camera so hulls on the night side of the
-	# sun still read as shapes instead of silhouettes. Kept well under the sun.
-	var fill := DirectionalLight3D.new()
-	fill.light_energy = 0.058
-	fill.light_color = Color(0.75, 0.82, 1.0)
-	fill.light_specular = 0.0
-	fill.shadow_enabled = false
-	fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
-	fill.basis = Basis(Vector3.UP, deg_to_rad(-20.0)) * Basis(Vector3.RIGHT, deg_to_rad(-25.0))
-	camera.add_child(fill)
 	director = ObserverCamera.new(self)
 	observer = (player == null) and not Net.is_client()
 	controller = PlayerController.new()
@@ -296,8 +286,8 @@ func _build_environment() -> void:
 	we.environment = env
 	add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.light_energy = 5.28
-	sun.light_specular = 0.84
+	sun.light_energy = 5.68
+	sun.light_specular = 0.95
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
@@ -317,9 +307,9 @@ func _build_environment() -> void:
 	# The planet subtends a broad patch of sky. Leave the narrow specular
 	# reflections to the sky map and the sun, including during a roll.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.76
-	earthshine.light_specular = 0.12
-	earthshine.light_color = Color(0.61, 0.76, 1.0)
+	earthshine.light_energy = 0.6
+	earthshine.light_specular = 0.0
+	earthshine.light_color = Color(0.66, 0.80, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	add_child(earthshine)
@@ -786,6 +776,11 @@ func set_observer(on: bool) -> void:
 ## Continuous sounds follow the player's ship state (the watched ship's when
 ## observing, minus alarms/heartbeat).
 func _update_audio(dt: float) -> void:
+	var pl: Ship = controller.view_ship() if observer and not Game.observer_wide else player
+	if observer and not Game.observer_wide and pl != null and pl.alive:
+		sfx.set_observer_focus(camera.global_transform, pl.global_transform, pl.length)
+	else:
+		sfx.set_observer_focus()
 	if Game.observer_wide:
 		var firing_all := 0
 		for s in ships:
@@ -801,7 +796,6 @@ func _update_audio(dt: float) -> void:
 		sfx.set_vent(0.0)
 		sfx.set_heartbeat(0.0)
 		return
-	var pl: Ship = controller.view_ship() if observer else player
 	if pl == null or not pl.alive:
 		sfx.set_pdc_firing(false)
 		sfx.set_alarm(false)

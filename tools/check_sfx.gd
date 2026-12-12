@@ -104,6 +104,43 @@ func _check_pawl(kind: String) -> void:
 	_check(lows > 0.0 and clicks > 2.5 * lows, "Tester lost the steel clicks " + kind)
 
 
+func _check_tracking() -> void:
+	var eye := Transform3D.IDENTITY
+	var ship := Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3.FORWARD * 280.0)
+	mix.set_observer_focus(eye, ship, 210.0)
+	mix.set_drive(0.85, 210.0)
+	mix.set_vent(0.45)
+	mix._process(0.25)
+	var initial: float = mix._loop_gain.vent_loop
+	_check(mix._stern_pan.pan > 0.4, "Stern on right is missing from stereo field")
+	_check(mix._loops.flow_loop.bus == mix.STERN_BUS and mix._loops.vent_loop.bus == mix.TRACK_BUS,
+		"Ship loops bypassed observer perspective")
+	mix._process(1.4)
+	_check(mix._loop_gain.vent_loop < initial * 0.5, "Leak kept its initial hiss")
+	ship.basis = Basis(Vector3.UP, -PI * 0.5)
+	mix.set_observer_focus(eye, ship, 210.0)
+	mix._process(0.5)
+	_check(mix._stern_pan.pan < -0.4, "Stern on left is missing from stereo field")
+	# Compare levels along the same exhaust axis. A broadside camera sees
+	# a different fraction of the stern as it moves closer to the ship.
+	ship.basis = Basis.IDENTITY
+	mix.set_observer_focus(eye, ship, 210.0)
+	mix._process(0.5)
+	var near_level: float = mix._loop_gain.drive_loop
+	ship.origin.z = -6000.0
+	mix.set_observer_focus(eye, ship, 210.0)
+	mix._process(0.5)
+	_check(mix._loop_gain.drive_loop < near_level * 0.4 and mix._track_filter.cutoff_hz < 1650.0,
+		"Drive did not recede with the hull")
+	mix.play_at("explosion_small", Vector3.BACK * 100, Vector3.ZERO)
+	mix._process(0.07)
+	_check(mix._impact_duck > 0.3, "Nearby burst did not clear space in the mix")
+	mix.set_observer_focus()
+	_check(mix._loops.drive_loop.bus == mix.HULL_BUS and mix._impact_duck == 0.0,
+		"Tracking survived return to pilot")
+	mix.stop_all()
+
+
 func _process(_dt: float) -> bool:
 	if current_scene == null or current_scene.name != "Battle":
 		return false
@@ -339,6 +376,7 @@ func _process(_dt: float) -> bool:
 		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
+		_check_tracking()
 	if frames == 225:
 		_finish()
 	return false
