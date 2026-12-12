@@ -2,7 +2,7 @@ extends Control
 ## Live longitudinal cutaway in ship coordinates. Build only on demand for
 ## the ship the player is inspecting. The battle keeps running behind it.
 const CUTAWAY := preload("res://scripts/ship_cutaway.gd")
-const INK := Color("07111dfb")
+const INK := Color("07111d")
 const TEXT := Color("e4effa")
 const MUTED := Color("97b3c9")
 const CYAN := Color("61dfec")
@@ -652,7 +652,9 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 			var gauge := person._duty.transform * CrewRig.Work.GAUGE
 			target = target.lerp(gauge, 0.35 * smoothstep(0.73, 0.95, person._work))
 		target.x *= 0.65
-		target.y = clampf(target.y - 0.052, 0.33, 0.48)
+		# Follow the patient and reader below the standing belt line.
+		var low := 0.33 - 0.19 * minf(person._knee_load, person._work)
+		target.y = clampf(target.y - 0.052, low, 0.48)
 		# Keep headroom when pushing in on the sleeve or the gauge.
 		target.y += 0.38 * push
 		aim = person.basis * (target - Vector3.UP * 0.685)

@@ -449,12 +449,22 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var yield_time := 0.0
 	var turn := 0.0
 	var turn_time := 0.0
+	var low_hip := 0.0
+	var pushing_off := 0.0
+	var standing := 0.0
 	for frame in 7 * hz:
 		var t := frame * dt
 		var helping := t > 1.0 and t < 5.3
 		patient.aboard(offset, offset, "down", false, 0.75, t, dt, false)
 		helper.aboard(Vector3.ZERO, Vector3.ZERO, "triage" if helping else "station",
 			false, 0.75, t, dt, false, patient if helping else null)
+		var height := 0.5 * (_joint(helper._palette, 6).y + _joint(helper._palette, 21).y)
+		if helping:
+			low_hip = height
+		elif t >= 5.3:
+			if t <= 5.56:
+				pushing_off = height
+			standing = height
 		var p := patient._palette
 		knee_gap = maxf(knee_gap, _knee_gap(p))
 		var hips := (_joint(p, 6) + _joint(p, 21)) * 0.5
@@ -517,8 +527,11 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	print("  Shoulder compression %.1f mm, helmet turn %.1f deg, delay %.0f ms" %
 		[1000 * yield_distance, rad_to_deg(turn), 1000 * (turn_time - yield_time)])
 	print("  Maximum knee pad gap %.3f mm" % (1000 * knee_gap))
+	print("  Helper hip rise at 0.25 s %.1f mm, full rise %.1f mm" %
+		[1000 * (pushing_off - low_hip), 1000 * (standing - low_hip)])
 	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
 		and knee_gap < 0.001
+		and standing - low_hip > 0.25 and pushing_off < lerpf(low_hip, standing, 0.5)
 		and yield_distance > 0.032 and turn > deg_to_rad(14.0) and turn_time - yield_time > 0.07
 		and nearest - furthest > 0.055 and transfer > 0.09 and following > 0.06 and absf(helper._controls.basis.y.z) < 0.01
 		and rest_height < -0.16 and drop > 0.025 and rebound > 0.025 and travel > 0.043 and travel < 0.18)

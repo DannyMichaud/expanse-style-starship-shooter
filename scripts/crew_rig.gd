@@ -37,6 +37,7 @@ var linked_oxygen := 1.0
 var partner_offset := Vector3.ZERO
 var _sleeve := Transform3D.IDENTITY
 var _sleeve_weight := 0.0
+var _knee_load := 0.0
 var _opposite := false
 # Signed by the receiving shoulder. The helmet and arm lag behind the load.
 var _support := 0.0
@@ -270,6 +271,11 @@ func _reach_partner(other: CrewRig, first: bool, dt: float) -> float:
 	elif not active:
 		_opposite = false
 	_sleeve_weight = move_toward(_sleeve_weight, 1.0 if near else 0.0, 4.2*dt) if active else 0.0
+	# Let go with the hand first. A retreating shoulder can move out
+	# of reach in a few frames, but the pack still has to come up
+	# over the planted foot before the rear knee can leave the deck.
+	var low := (1.0 - smoothstep(0.07, 0.23, _sleeve.origin.y)) if near else 0.0
+	_knee_load = move_toward(_knee_load, low, dt * (4.2 if near else 1.03)) if active else 0.0
 	return side
 
 
@@ -480,9 +486,13 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	if _job == "brace_joint" or _job == "seal":
 		speed = 1.13 if _job == "brace_joint" else 1.36
 	elif _job == "triage" or _job == "transfer":
-		speed = 1.11 if work > 0.0 else 1.62
+		speed = 1.11 if work > 0.0 else 1.06
 	_work = move_toward(_work, work, dt * speed) if planted and not first else work
-	_work_lag = lerpf(_work_lag, _work, 1.0 - exp(-4.4 * dt)) if planted and not first else _work
+	# Keep the shoulders forward until the hips are over the support
+	# foot. The back straightens after the kit comes off the knee.
+	var lifting := _job in ["triage", "transfer"] and work < _work
+	var follow_rate := 3.15 if lifting else 4.4
+	_work_lag = lerpf(_work_lag, _work, 1.0 - exp(-follow_rate * dt)) if planted and not first else _work
 	# The hands can still be putting away the tool on a short trip.
 	# Start a new brace from the walking stance even if they are busy.
 	_braced = move_toward(_braced, _work, dt * speed) if planted and not first else _work
@@ -730,8 +740,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		# patient. Measure the sleeve in this lowered working frame.
 		var crouch := Vector3.ZERO
 		if drawing:
-			kneeling = smoothstep(0.04,0.97,_work) * smoothstep(0.0,1.0,_sleeve_weight)
-			kneeling *= 1.0 - smoothstep(0.07,0.23,_sleeve.origin.y)
+			kneeling = smoothstep(0.04, 0.97, minf(_work, _knee_load))
 			crouch.y = -0.31 * kneeling
 		_shift = _duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen,
 			basis.inverse() * partner_offset, _sleeve.translated(-crouch), _sleeve_weight, _opposite)
