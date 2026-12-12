@@ -248,17 +248,21 @@ func _split(r: Rect2i) -> void:
 		_split(b)
 		return
 	var z := _rng.randf_range(0.52, 0.68)
-	var paint := Color(_rng.randf_range(0.72, 0.99), _rng.randf_range(0.32, 0.84), 0.0)
+	var paint := Color(_rng.randf_range(0.68, 0.99), _rng.randf_range(0.29, 0.87), 0.0)
+	# Recent enamel repairs have narrow, intact shoulders. The duller
+	# sheets have a wider worn patch near the edge of the coating.
+	var age := smoothstep(0.36, 0.81, paint.g)
+	var rub := 0.18 + 0.75 * age
 	_stamp(r, Color(0.14, 0.94, 0), 0.18)
 	_stamp(r.grow(-1), Color(0.39, 0.57, 0.018), z - 0.16)
 	# A slightly proud pressed shoulder catches light beyond the recess.
-	_stamp(r.grow(-2), Color(paint.r, 0.34, 0.09), z + 0.095)
+	_stamp(r.grow(-2), Color(paint.r, 0.36, 0.11 * rub, rub), z + 0.095)
 	_height.fill_rect(r.grow(-3), Color(z, z, z))
 	# 15.625 mm per texel. Fade the handling zone into the undisturbed
-	# enamel over 12–22 cm. Leave the height map flat across that zone.
-	var width := 8 + (w + h) % 7
+	# enamel over 5–24 cm. Leave the height map flat across that zone.
+	var width := 3 + roundi(age * 8.0) + (w + h) % 5
 	for i in width + 1:
-		_map.fill_rect(r.grow(-3 - i), Color(paint, 0.87 * pow(1.0 - float(i) / width, 2.0)))
+		_map.fill_rect(r.grow(-3 - i), Color(paint, rub * pow(1.0 - float(i) / width, 2.0)))
 	var x := r.position.x
 	var y := r.position.y
 	# Pressed corner gussets and narrow fastener strips are part of the
