@@ -258,11 +258,12 @@ func run(budget_usec := 0) -> bool:
 
 # --- The tear -----------------------------------------------------------------
 
-func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: int, detail: float) -> Dictionary:
+## Shared by the torn mesh and the equipment that can come loose.
+## The physical joint retains its original region and frame.
+static func breach_frame(def: Dictionary, lay: Dictionary, jd: Dictionary, side: int) -> Dictionary:
 	var cut := tear_frame(def, lay, jd, side)
 	var hu: float = cut.hu
 	var hv: float = cut.hv
-	var L := 2.0 * sqrt(hu * hv)
 	# An outrigger away from a transverse break can make an entire crew
 	# deck look like a shallow gouge. Measure the local hull at the seam
 	# for the exposed-room mesh only. Leave the simulation frame intact.
@@ -276,9 +277,6 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 		if width != Vector2.ZERO and width.x * 0.75 <= hu and width.y * 0.75 <= hv:
 			cut.through = true
 			cut.hab = true
-	var hab: bool = cut.hab
-	cut["L"] = L
-	cut["seed"] = hash([def.id, ji, side])
 	# An axial joint near the end of a flared hull is a full break too.
 	# The widest box in the section can be many decks aft of the joint.
 	var axial := absf(cut.n.z) == 1.0
@@ -288,6 +286,17 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 		if absf(end - cut.c.z) < cut.margin and minf(hu, hv) > 0.30 * maxf(section.size.x, section.size.y):
 			cut.through = true
 	cut["transverse"] = axial and cut.through and lay.sec_has[side]
+	return cut
+
+
+func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: int, detail: float) -> Dictionary:
+	var cut := breach_frame(def, lay, jd, side)
+	var hu: float = cut.hu
+	var hv: float = cut.hv
+	var L := 2.0 * sqrt(hu * hv)
+	var hab: bool = cut.hab
+	cut["L"] = L
+	cut["seed"] = hash([def.id, ji, side])
 	if hab:
 		cut["d0"] = clampf(L * 0.14, 2.5, 14.0)
 		cut["amp"] = clampf(L * 0.13, 1.2, 11.0)
@@ -831,10 +840,13 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 			# The offset can turn the lining back on itself at a crease.
 			# Keep the smooth bend only where it still faces the lining.
 			var lining := [k[0] - k[3] * th, k[1] - k[4] * th, k[2] - k[5] * th]
-			var facet: Vector3 = (lining[1] - lining[0]).cross(lining[2] - lining[0]).normalized()
+			var area: Vector3 = (lining[1] - lining[0]).cross(lining[2] - lining[0])
+			if area.is_zero_approx():
+				continue
+			var facet := area.normalized()
 			for v: int in [0, 2, 1]:
 				var n := -on[on.size() - 3 + v]
-				if n.dot(facet) < 0.67 and facet != Vector3.ZERO:
+				if n.dot(facet) < 0.67:
 					n = facet
 				var s: float = k[9 + v]
 				var p: Vector3 = k[v]
@@ -1142,7 +1154,12 @@ static func _put(ch: Array, p: Vector3, n: Vector3, c: Color) -> void:
 
 ## One triangle facing `n` (Godot: clockwise front faces).
 static func _tri_put(ch: Array, a: Vector3, b: Vector3, c: Vector3, n: Vector3, ca: Color, cb: Color, cc: Color) -> void:
-	if (b - a).cross(c - a).dot(n) > 0.0:
+	# A cut touching a corner can leave coincident or collinear
+	# vertices. Drop only the collapsed face, without moving its neighbours.
+	var area := (b - a).cross(c - a)
+	if area.is_zero_approx():
+		return
+	if area.dot(n) > 0.0:
 		var t := b
 		b = c
 		c = t

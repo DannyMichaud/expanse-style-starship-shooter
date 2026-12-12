@@ -5,7 +5,7 @@ extends Node3D
 ## and debris are GPU/MultiMesh-pooled with a fixed OmniLight3D pool so massive
 ## 50v50 ToT salvos never spike draw calls or scene-node churn.
 
-enum Scrap { PLATE, FRAME, DUCT }
+enum Scrap { PLATE, FRAME, DUCT, SHROUD, VESSEL, TRUSS }
 
 const MAX_ACTIVE := 160          # remaining node-based items (fireballs, shockwaves, rail hit glows)
 const MAX_SPARKS := 512          # hull-impact sparks alive at once (GPU-faded ring)
@@ -962,7 +962,9 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	var wp := ship.global_transform * c
 	# Failure releases material around the actual circumference of the
 	# broken joint. Keep the large spherical flash for a reactor event.
-	var tf := HullFracture.tear_frame(ship.def, ship.structure.layout, ship.structure.layout.joints[j.index], j.a)
+	var layout := ship.structure.layout
+	var joint: Dictionary = layout.joints[j.index]
+	var tf := HullFracture.breach_frame(ship.def, layout, joint, j.a)
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * c)
 	var near := _nearby(wp)
 	# Wider joints release over a longer interval. A crew member aboard
@@ -998,6 +1000,9 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		_shed(ship, local, out, 1, clampf(size * 0.08, 0.8, 5.0))
 	if near:
 		_strip_laminate(ship, tf, phase)
+		var other := HullFracture.breach_frame(ship.def, layout, joint, j.b)
+		var tank_bay: bool = (tf.transverse and not tf.hab) or (other.transverse and not other.hab)
+		_shed_fittings(ship, tf, phase, tank_bay)
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
 		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
@@ -1033,6 +1038,42 @@ func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
 			var motion := Transform3D(Basis(velocity, extent, spin), ship.global_position + origin)
 			var heat := _vfx_rng.randf_range(0.17, 0.71) if k % 4 == 0 else 0.0
 			_spray_pool.cycle(motion, Color(battle.time, _vfx_rng.randf_range(4.7, 9.3), _vfx_rng.randf() * TAU, heat))
+
+
+# Secondary structural scrap starts at the failed seam with the
+# motion of the hull there. These are visual instances in the existing
+# pool. Only ShipStructure releases a separate, hittable section.
+func _shed_fittings(ship: Ship, tf: Dictionary, phase: float, tank_bay: bool) -> void:
+	var span := minf(tf.hu, tf.hv)
+	var size := minf(10.0, span * 0.22)
+	var count := clampi(int(sqrt(span) * 1.43), 1, 10)
+	var axial: Vector3 = ship.global_basis * tf.n
+	var bottles := 2 if tank_bay else 0
+	for i in count:
+		# The failing side of the joint sheds most of its contents.
+		# Torn braces and their cladding start near one another.
+		var theta := phase + (i + _vfx_rng.randf_range(-0.47, 0.47)) * TAU / count
+		theta += 0.53 * sin(theta - phase)
+		var ray: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
+		var edge: Vector3 = tf.u * (cos(theta) * float(tf.hu)) + tf.v * (sin(theta) * float(tf.hv))
+		var pick := _vfx_rng.randf()
+		var shape := Scrap.SHROUD if pick < 0.53 else Scrap.TRUSS
+		if bottles > 0 and pick >= 0.71:
+			shape = Scrap.VESSEL
+			bottles -= 1
+		var panel := shape == Scrap.SHROUD
+		var arm: Vector3 = ship.global_basis * (tf.c + edge * (0.98 if panel else 0.81))
+		var drift := ship.velocity + ship.ang_vel.cross(arm)
+		var outward := ship.global_basis * ray
+		var lateral := outward.cross(axial)
+		var dir := (outward + axial * _vfx_rng.randf_range(-0.62, 0.62) + lateral * _vfx_rng.randf_range(-0.72, 0.72)).normalized()
+		var scale := size * _vfx_rng.randf_range(0.59, 1.35)
+		var extent := Vector3(_vfx_rng.randf_range(0.8, 1.12), 1.0, _vfx_rng.randf_range(0.81, 1.29)) * scale
+		var kick := (1.7 + 3.2 * sqrt(span)) * _vfx_rng.randf_range(0.51, 1.36) * sqrt(size / scale)
+		var rot := Basis(lateral, outward, axial).rotated(outward, _vfx_rng.randf_range(-0.63, 0.63))
+		var spin := ship.ang_vel + _random_direction() * _vfx_rng.randf_range(0.74, 2.7) / sqrt(maxf(scale, 0.44))
+		_add_debris_piece(_get_debris_pool(ship.def.livery, shape), ship.global_position + arm,
+			drift + dir * kick, rot, spin, extent, _vfx_rng.randf_range(12.0, 21.0))
 
 
 ## Joint `j` of `ship` torn on section `side`'s side, now on `node` (the ship,
@@ -1228,8 +1269,11 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	var key := livery + str(shape)
 	if _debris_pools.has(key):
 		return _debris_pools[key]
-	# Split the original budget in the same proportions as the emissions.
-	var capacity := MAX_DEBRIS_PER_LIVERY / (2 if shape == Scrap.PLATE else 4)
+	# Reserve a quarter of the original budget for equipment shed
+	# at failed joints. Keep ordinary hit debris in the 2:1:1 ratio.
+	var capacity := MAX_DEBRIS_PER_LIVERY / 12
+	if shape <= Scrap.DUCT:
+		capacity = MAX_DEBRIS_PER_LIVERY * 3 / (8 if shape == Scrap.PLATE else 16)
 	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity)
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = "Debris_" + key
@@ -1923,9 +1967,82 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	_trail_mesh.surface_add_vertex(b0)
 
 
+# Build these once per livery. Use only hull finishes, so the cladding,
+# accent paint and exposed braces merge into a single MultiMesh surface.
+static func _scrap_bar(scrap: Dictionary, key: String, a: Vector3, b: Vector3, w: float, h: float) -> void:
+	var dir := a.direction_to(b)
+	var rot := Basis.looking_at(dir, Vector3.UP if absf(dir.y) < 0.96 else Vector3.RIGHT)
+	ShipBuilder._emit_box(scrap, key, Transform3D(rot, (a + b) * 0.5), Vector3(w, h, a.distance_to(b)), true)
+
+
+static func _scrap_shroud(scrap: Dictionary) -> void:
+	# A curled fairing holds two lengths of torn rail and a partial
+	# livery band. The fold pulls away from its inner return sheet.
+	ShipBuilder._emit_loft(scrap, {"sections": [[-0.77,0.35,0.07,0.24,-0.27], [-0.45,1.14,0.085,0.06,-0.07],
+		[0.34,1.07,0.1,0.01,0.03], [0.59,0.87,0.095,-0.076,0.12], [0.71,0.36,0.053,-0.23,0.1]],
+		"xf": Transform3D.IDENTITY, "chamfer": 0.34, "round": 0, "mat": "hull3"})
+	ShipBuilder._emit_loft(scrap, {"sections": [[-0.56,0.28,0.038,0.185,-0.31], [-0.45,0.29,0.04,0.108,-0.29],
+		[0.34,0.29,0.05,0.064,-0.22], [0.59,0.155,0.042,-0.021,-0.13]],
+		"xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 0, "mat": "accent"})
+	for side: float in [-1.0, 1.0]:
+		_scrap_bar(scrap, "hull2", Vector3(side * 0.35, 0.01, -0.45), Vector3(side * 0.32, -0.13, 0.53), 0.079, 0.13)
+	_scrap_bar(scrap, "hull", Vector3(-0.41,-0.10,-0.26), Vector3(0.53,-0.12,-0.2), 0.13, 0.09)
+	_scrap_bar(scrap, "hull3", Vector3(0.35,0.01,-0.45), Vector3(0.46,-0.17,-0.79), 0.071, 0.11)
+	_scrap_bar(scrap, "hull2", Vector3(-0.34,-0.13,0.24), Vector3(0.23,-0.17,0.26), 0.085, 0.064)
+	_scrap_bar(scrap, "hull", Vector3(0.22,-0.17,0.26), Vector3(0.35,-0.26,0.32), 0.052, 0.046)
+	_scrap_bar(scrap, "hull2", Vector3(0.23,0.09,-0.42), Vector3(0.31,0.07,0.23), 0.072, 0.035)
+
+
+static func _scrap_vessel(scrap: Dictionary) -> void:
+	# Pressure bottle, still in one saddle. A crushed takeoff sits
+	# off axis and one of the two supply lines has snapped short.
+	ShipBuilder._emit_loft(scrap, {"sections": [[-0.63,0.23,0.23,0,0], [-0.58,0.39,0.39,0,0],
+		[-0.51,0.51,0.51,0,0], [-0.38,0.58,0.58,0,0], [0.39,0.58,0.58,0,0], [0.53,0.45,0.51,0.02,0.02],
+		[0.61,0.25,0.23,0.04,0.09], [0.63,0.19,0.14,0.05,0.11]],
+		"xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 12, "smooth_sweep": true, "mat": "hull3"})
+	for z: float in [-0.31, 0.26]:
+		ShipBuilder._emit_loft(scrap, {"sections": [[z-0.055,0.63,0.63,0,0], [z+0.055,0.63,0.63,0,0]],
+			"xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 12, "mat": "accent"})
+	ShipBuilder._emit_loft(scrap, {"sections": [[-0.69,0.21,0.21,0,0], [-0.66,0.29,0.29,0,0],
+		[-0.59,0.29,0.29,0,0]], "xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 8, "mat": "hull2"})
+	_scrap_bar(scrap, "hull2", Vector3(-0.22,0.21,-0.38), Vector3(-0.22,0.21,0.32), 0.085, 0.095)
+	_scrap_bar(scrap, "hull", Vector3(-0.22,0.21,0.32), Vector3(-0.33,0.29,0.45), 0.047, 0.049)
+	_scrap_bar(scrap, "hull3", Vector3(-0.24,0.25,0.22), Vector3(-0.34,0.25,0.3), 0.068, 0.082)
+	_scrap_bar(scrap, "hull2", Vector3(-0.42,-0.25,-0.31), Vector3(0.47,-0.25,-0.31), 0.14, 0.14)
+	_scrap_bar(scrap, "hull", Vector3(0.12,0.05,0.56), Vector3(0.24,0.11,0.82), 0.12, 0.115)
+	_scrap_bar(scrap, "accent", Vector3(-0.04,0.0,-0.57), Vector3(-0.16,-0.14,-0.77), 0.059, 0.067)
+	_scrap_bar(scrap, "hull2", Vector3(0.07,0.0,0.61), Vector3(0.23,0.09,0.68), 0.095, 0.14)
+
+
+static func _scrap_truss(scrap: Dictionary) -> void:
+	# Box truss with one chord buckled and a wiring tray torn free.
+	var a := Vector3(-0.26,0.03,-0.8)
+	var b := Vector3(-0.26,0.03,0.79)
+	var c := Vector3(0.27,-0.04,-0.61)
+	var d := Vector3(0.27,-0.04,0.38)
+	var pivot := a.lerp(b, 0.51)
+	_scrap_bar(scrap, "hull3", a, b, 0.12, 0.17)
+	_scrap_bar(scrap, "hull3", c, d, 0.11, 0.18)
+	_scrap_bar(scrap, "hull", d, Vector3(0.52,-0.23,0.61), 0.115, 0.18)
+	for tip: Vector3 in [c, d]:
+		_scrap_bar(scrap, "hull3", tip, pivot, 0.076, 0.079)
+		_scrap_bar(scrap, "hull", tip, Vector3(a.x, a.y, tip.z), 0.071, 0.14)
+	_scrap_bar(scrap, "accent", a + Vector3.UP * 0.13, pivot + Vector3.UP * 0.12, 0.17, 0.083)
+	_scrap_bar(scrap, "accent", pivot + Vector3.UP * 0.12, Vector3(-0.44,0.29,0.46), 0.12, 0.061)
+	_scrap_bar(scrap, "hull2", c - Vector3.UP * 0.1, d - Vector3.UP * 0.1, 0.19, 0.043)
+	_scrap_bar(scrap, "hull", b, b + Vector3(-0.13,-0.15,0.15), 0.083, 0.07)
+	_scrap_bar(scrap, "hull3", pivot + Vector3.UP * 0.14, pivot + Vector3(0.17,0.13,0.36), 0.054, 0.034)
+
+
 func _debris_mesh(livery: String, shape: Scrap) -> Mesh:
 	var scrap := {}
 	match shape:
+		Scrap.SHROUD:
+			_scrap_shroud(scrap)
+		Scrap.VESSEL:
+			_scrap_vessel(scrap)
+		Scrap.TRUSS:
+			_scrap_truss(scrap)
 		Scrap.FRAME:
 			# A twisted I-section with one torn flange.
 			for side: float in [-1.0, 1.0]:

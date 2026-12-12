@@ -45,21 +45,26 @@ static func build() -> Dictionary:
 		_bow_covers(d.parts[-1])
 	for f in ["top", "bottom"]:
 		_plate(d, fwd, -18.0, -12.8, f, -0.5, 0.5, 0.3, "hull3", ch)
-	_hatch(d, hull_point(fwd, -10.6, "top", 0.0, ch, 0.2), Vector3.UP, 2.4, 2.2, 0.3)
+	var sill := hull_point(fwd, -10.6, "top", 0.0, ch, 0.13)
+	_hatch(d, sill, Vector3.UP, 2.4, 2.2, 0.3)
+	d.parts[-1]["escape_hatch"] = Transform3D(Basis.IDENTITY, sill + Vector3.UP * 0.15)
 	_tier(d, fwd, [[-20.4, 1.8, 0.2], [-19.4, 2.6, 0.7], [-15.4, 2.8, 0.7], [-14.6, 2.0, 0.2]], 1.0, "hull3",
 		{"collide": false, "chamfer": 0.3})
 	_box(d, Vector3(0, -0.3, -22.1), Vector3(2.2, 1.4, 0.4), "dark")
 	# Sensor masts off the nose and a dorsal cable run back to the shoulders
 	_plate(d, fwd, -21.0, -8.8, "top_left", -0.55, -0.25, 0.6, "hull2", ch)
-	_box(d, Vector3(-1.6, 1.2, -22.4), Vector3(0.8, 0.8, 1.4), "hull2")
-	_box(d, Vector3(-1.6, 1.2, -25.4), Vector3(0.26, 0.26, 5.0), "metal")
-	_box(d, Vector3(-1.6, 1.2, -26.6), Vector3(1.2, 0.14, 0.14), "metal")
-	_box(d, Vector3(1.6, 1.1, -22.3), Vector3(0.7, 0.7, 1.2), "hull2")
-	_box(d, Vector3(1.6, 1.1, -24.2), Vector3(0.22, 0.22, 3.4), "metal")
+	_sensor_boom(d, Vector3(-1.6, 1.2, -23.1), 4.8)
+	_bell(d, Vector3(-1.6, 1.2, -26.6), [[-0.60, 0.018], [-0.18, 0.04],
+		[0.18, 0.04], [0.60, 0.018]], "metal", Basis(Vector3.UP, PI * 0.5), 6)
+	_sensor_boom(d, Vector3(1.6, 1.1, -22.9), 3.0)
 	# Shoulders: grey chevron glacis, black deck with MCRN lettering, orange
 	# armor pads on the flanks carrying the PDC outriggers
 	for f in diag:
 		_plate(d, sh, -6.6, 2.4, f, -0.92, 0.92, 0.18, "hull2", ch)
+		# Carry the tether rail across the crew deck and the machinery
+		# waist in two lengths so each ship section retains its own run.
+		var rail := hull_point(sh, -2.08, f, -0.06, ch, 0.08)
+		d.parts[-1]["tether"] = Transform3D(d.parts[-1].xf.basis, rail)
 		_plate(d, sh, -6.6, -4.2, f, -0.92, 0.92, 0.26, "hull3", ch)
 	for f in ["top", "bottom"]:
 		_plate(d, sh, -6.5, 2.3, f, -0.9, 0.9, 0.18, "hull2", ch)
@@ -77,9 +82,12 @@ static func build() -> Dictionary:
 		_loft(d, pad, "accent", Transform3D.IDENTITY, {"chamfer": 0.59, "collide": false})
 		for sy: float in [-1, 1]:
 			var n := Vector3(side, sy, 0).normalized()
-			var root := Vector3(6.64 * side, 3.4 * sy, 0)
+			# Center on the pad's 45-degree face. Sink both flanges
+			# clear of the breaks between that face and the flat sides.
+			var root := Vector3(6.69 * side, 3.33 * sy, 0)
 			_raceway(d.parts[-1], root + Vector3.FORWARD * 5.97, root + Vector3.BACK * 0.91,
-				n, 1.39, 0.59, "accent", "hull2")
+				n, 1.19, 0.41, "accent", "hull2")
+			d.parts[-1].raceways[-1]["split_clips"] = true
 		var f := "left" if side < 0 else "right"
 		_plate(d, pad, -5.32, 0.92, f, -0.75, 0.75, 0.15, "hull2", 0.59)
 		_text(d, "NAVY", hull_point(pad, -0.5, f, 0.0, 0.59, 0.06), Vector3(side, 0, 0), Vector3.UP, 0.8)
@@ -91,7 +99,9 @@ static func build() -> Dictionary:
 	_plate(d, waist, 7.0, 11.8, "top", -0.7, 0.7, 0.4, "hull3", ch)
 	_hatch(d, hull_point(waist, 7.5, "bottom", 0.0, ch, 0.12), Vector3.DOWN, 2.6, 2.2, 0.3)
 	for f in diag:
-		_plate(d, waist, 4.0, 11.6, f, -0.3, 0.3, 0.7, "metal", ch)
+		_plate(d, waist, 4.0, 11.6, f, -0.3, 0.3, 0.33, "hull2", ch)
+		var rail := hull_point(waist, 7.8, f, 0.0, ch, 0.23)
+		d.parts[-1]["tether"] = Transform3D(d.parts[-1].xf.basis, rail)
 		var tp := hull_point(waist, 7.4, f, 0.75, ch, 0.9)
 		# Rolled pressure jackets. The dished ends sit back from the
 		# protective hoops, with a flush socket inside each rim.
@@ -112,7 +122,8 @@ static func build() -> Dictionary:
 	_band(d, skirt, 12.8, 13.3, "hull3", 0.14, ch)
 	_band(d, skirt, 18.9, 19.4, "hull3", 0.14, ch)
 	# Drive: banded Epstein bell hung from the skirt on struts
-	_bell(d, Vector3.ZERO, [[20.2, 4.4], [20.7, 3.4]], "hull2", Basis.IDENTITY, 16)
+	_bell(d, Vector3.ZERO, [[20.2, 4.4], [20.7, 3.4], [20.74, 2.94],
+		[20.93, 2.96], [20.99, 2.70]], "hull2", Basis.IDENTITY, 24)
 	_bell(d, Vector3.ZERO, [[20.8, 2.7], [21.4, 3.0], [22.2, 3.5], [23.2, 4.2], [24.3, 4.8]], "engine", Basis.IDENTITY, 24)
 	for rz in [[21.6, 3.12], [22.6, 3.8], [23.6, 4.45]]:
 		_ring(d, Vector3.ZERO, [[rz[0] - 0.22, rz[1] + 0.06], [rz[0] + 0.22, rz[1] + 0.14]], "metal", Basis.IDENTITY, 24)
@@ -121,6 +132,12 @@ static func build() -> Dictionary:
 		var a := TAU * (i + 0.5) / 8.0
 		var dir := Vector3(cos(a), sin(a), 0)
 		_strip(d, dir * 4.8 + Vector3(0, 0, 20.4), dir * 3.79 + Vector3(0, 0, 22.45), dir, 0.3, 0.35, "metal")
+		# Spread each foot into the skirt, with a second ferrule over
+		# the joint at the bell. Both ride the original brace.
+		var brace: Dictionary = d.parts[-1]
+		_skin(brace, [_sec(-1.46, 0.74, 0.82), _sec(-1.04, 0.6, 0.72),
+			_sec(-0.86, 0.38, 0.44)], "cover_hull", 0.52)
+		_skin(brace, [_sec(0.87, 0.38, 0.43), _sec(1.14, 0.48, 0.55)], "cover_hull2", 0.38)
 	_drive(d, Vector3(0, 0, 24.3), 4.0)
 	# Keel railgun: runs the length of the keel and fires from under the nose
 	_bell(d, Vector3(0, -1.3, -22.0), [[-0.9, 0.55], [0.4, 0.62]], "metal", Basis.IDENTITY, 10)
@@ -160,6 +177,17 @@ static func build() -> Dictionary:
 	_crew(d, "engineer", Vector3(0.8, 0.5, 8.0))
 	_crew(d, "crew", Vector3(-1.0, -1.0, 4.6))
 	return d
+
+
+## The telescoping tubes nest into a boot which overlaps the bow
+## chamfer. Keep the terminal and cross-yard at their original stations.
+static func _sensor_boom(d: Dictionary, foot: Vector3, length: float) -> void:
+	_loft(d, [_sec(0.0, 0.39, 0.39), _sec(0.15, 0.62, 0.62), _sec(0.78, 0.7, 0.7),
+		_sec(1.46, 0.92, 0.82)], "hull2", Transform3D(Basis.IDENTITY, foot), {"collide": false, "chamfer": 0.6})
+	_bell(d, foot, [[-length, 0.034], [-length + 0.47, 0.046], [-length + 0.51, 0.075],
+		[-length * 0.4, 0.081], [-length * 0.4 + 0.09, 0.114],
+		[-0.37, 0.124], [-0.27, 0.183], [0.05, 0.185]], "metal", Basis.IDENTITY, 8)
+	_skin(d.parts[-1], [_sec(-0.17, 0.44, 0.44), _sec(-0.08, 0.44, 0.44)], "cover_accent", 0.61)
 
 
 ## A recessed bed and three replaceable covers along the back of the

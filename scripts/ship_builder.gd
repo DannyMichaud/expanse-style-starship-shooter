@@ -70,6 +70,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			_emit_port(hardware, Transform3D(part.xf.basis, part.port))
 		if part.has("coupling"):
 			_emit_coupling(hardware, part.coupling)
+		if part.has("tether"):
+			_emit_tether(hardware, part.tether, lay.part_section[pi] == lay.ids.waist)
+		if part.has("escape_hatch"):
+			_emit_escape_hatch(hardware, part.escape_hatch)
 		if part.has("raceways"):
 			for run: Dictionary in part.raceways:
 				_emit_raceway(hardware, run)
@@ -995,8 +999,62 @@ static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: fl
 	return true
 
 
-## Both shoes enter the supporting facet. The tapered collar edges
-## overlap the cylindrical shell, with the clamp bolts on top.
+## The escape hatch has a raised coaming with a seam underneath the
+## lip. Its foot penetrates the sloping deck below the flat mounting pad.
+static func _emit_escape_hatch(sf: Dictionary, xf: Transform3D) -> void:
+	var dark := _surf(sf, "dark")
+	var metal := _surf(sf, "metal")
+	var rim := _surf(sf, "cover_hull")
+	var base := _panel_loop(3.03, 2.63, -0.36)
+	var ledge := _panel_loop(2.72, 2.31, -0.014)
+	_panel_band(rim, xf, base, ledge)
+	_panel_band(metal, xf, ledge, _panel_loop(2.38, 2.14, -0.012))
+	var socket := xf * Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3.ZERO)
+	_turn_profile(socket, 1.0, 24, PackedVector2Array([
+		Vector2(0.75, 0.01), Vector2(0.79, 0.16), Vector2(0.84, 0.17),
+		Vector2(0.91, 0.17), Vector2(1.03, 0.08), Vector2(1.08, -0.06)]),
+		[dark, metal, rim, metal, rim])
+	_emit_loft(sf, {"xf": socket, "mat": "cover_hull3", "chamfer": 0.0, "round": 24,
+		"sections": [[-0.018, 1.47, 1.47, 0, 0], [0.075, 1.42, 1.42, 0, 0]]})
+	_lid_detail(sf, xf.translated_local(Vector3.UP * 0.075), 1.07, 1.1)
+	for side: float in [-1, 1]:
+		var hand := xf.translated_local(Vector3.RIGHT * side * 1.18)
+		for dz: float in [-0.29, 0.29]:
+			_emit_box(sf, "cover_hull2", hand.translated_local(Vector3(0, 0.064, dz)), Vector3(0.13, 0.19, 0.115), true)
+		_emit_box(sf, "metal", hand.translated_local(Vector3.UP * 0.153), Vector3(0.044, 0.05, 0.65), true)
+	for i in 8:
+		var latch := xf.rotated_local(Vector3.UP, i * TAU / 8.0).translated_local(Vector3(0.856, 0.156, 0))
+		_emit_box(sf, "cover_accent" if i % 4 == 0 else "cover_hull2", latch, Vector3(0.16, 0.072, 0.092), true)
+
+
+## Two sliding shoes ride a continuous track with a retaining lip on
+## either side. The grab rail stands clear of the removable covers.
+static func _emit_tether(sf: Dictionary, xf: Transform3D, machinery: bool) -> void:
+	_emit_box(sf, "dark", xf, Vector3(0.98, 0.2, 7.36), true)
+	var offset := 0.81 if machinery else -1.17
+	for side: float in [-1, 1]:
+		_emit_box(sf, "metal", xf.translated_local(Vector3(0.22 + 0.097 * side, 0.115, 0)),
+			Vector3(0.06, 0.094, 7.28), true)
+		var shoe := xf.translated_local(Vector3(0.22, 0.147, offset + side * 1.73))
+		_sheet(sf, shoe, "cover_hull", 0.32, 0.51, 0.078)
+		_emit_box(sf, "cover_accent", shoe.translated_local(Vector3.UP * 0.079), Vector3(0.26, 0.042, 0.075), true)
+		_emit_box(sf, "cover_hull3", xf.translated_local(Vector3(0.22, 0.157, 3.53 * side)), Vector3(0.37, 0.15, 0.16), true)
+	var edges := [-3.65, -1.82, 1.09, 3.65] if machinery else [-3.65, -2.61, -0.83, 1.8, 3.65]
+	for i in edges.size() - 1:
+		var z: float = (edges[i] + edges[i + 1]) * 0.5
+		var lid := xf.translated_local(Vector3(-0.194, 0.09, z))
+		_sheet(sf, lid, "cover_hull3" if i == 0 else "cover_hull", 0.486, edges[i + 1] - edges[i] - 0.09, 0.081)
+	var grips := [-2.66, 2.67] if machinery else [-1.92, -0.13, 1.28]
+	for z: float in grips:
+		var hand := xf.translated_local(Vector3(-0.19, 0.156, z))
+		for sign_z: float in [-1, 1]:
+			_emit_box(sf, "cover_hull2", hand.translated_local(Vector3(0, 0.062, sign_z * 0.32)),
+				Vector3(0.15, 0.138, 0.11), true)
+		_emit_box(sf, "metal", hand.translated_local(Vector3.UP * 0.124), Vector3(0.043, 0.047, 0.69), true)
+
+
+## The two feet penetrate the facet. Seat the collars on the same
+## angular grid as the rolled jacket so their narrow lips stay flush.
 static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
 	var r := 0.0
 	for section: Array in part.sections:
@@ -1004,6 +1062,24 @@ static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
 	var axis: Vector3 = part.xf.basis.z
 	var normal: Vector3 = part.saddle.normalized()
 	var drop: float = part.saddle.length()
+	var metal := _surf(surfaces, "metal")
+	var seal := _surf(surfaces, "dark")
+	var band := _surf(surfaces, "cover_hull")
+	var shell := _surf(surfaces, "cover_accent")
+	# Fit a small inventory plate to the outboard face, legible from
+	# the side. Its corners enter the jacket on both sides of the crown.
+	var out := Vector3.RIGHT * signf(normal.x)
+	var plate := Transform3D(Basis(out.cross(axis), out, axis), part.xf.origin + out * r + axis * 0.18)
+	_sheet(surfaces, plate, "cover_hull", 0.278, 0.81, 0.027)
+	var number := (1 if normal.y > 0 else 2) + (2 if normal.x > 0 else 0)
+	_cover_mark(surfaces, plate.origin + out * 0.018, out, "C%d" % number, 0.152)
+	for z: float in [-0.296, 0.296]:
+		_emit_box(surfaces, "metal", plate.translated_local(Vector3(0, 0.027, z)), Vector3(0.158, 0.017, 0.024), true)
+	for seam: float in [-0.86, 1.22]:
+		var joint: Transform3D = part.xf.translated_local(Vector3.BACK * seam)
+		_turn_profile(joint, r, part.round, PackedVector2Array([
+			Vector2(0.99, 0.088), Vector2(1.021, 0.047), Vector2(1.021, -0.047), Vector2(0.99, -0.088)]),
+			[shell, band, shell])
 	for side: float in [-1.0, 1.0]:
 		var anchor: Vector3 = part.xf.origin + axis * side * part.sections[-1][0] * 0.62
 		var xf := Transform3D(Basis(normal.cross(axis), normal, axis), anchor)
@@ -1011,10 +1087,28 @@ static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
 		_emit_box(surfaces, "hull2", shoe, Vector3(1.54 * r, drop, 0.72 * r))
 		_emit_box(surfaces, "metal", xf.translated_local(Vector3.DOWN * drop * 0.93),
 			Vector3(2.1 * r, drop * 0.27, r * 0.95))
-		_emit_loft(surfaces, {"xf": xf, "mat": "hull2", "chamfer": 0.0, "round": part.round, "open": true,
-			"sections": [[-0.33 * r, 1.81 * r, 1.81 * r, 0, 0], [-0.24 * r, 2.21 * r, 2.21 * r, 0, 0],
-				[0.24 * r, 2.21 * r, 2.21 * r, 0, 0], [0.33 * r, 1.81 * r, 1.81 * r, 0, 0]]})
-		_emit_box(surfaces, "metal", xf.translated_local(Vector3.UP * r * 1.08), Vector3(0.52, 0.19, 0.37) * r)
+		var hoop := Transform3D(part.xf.basis, anchor)
+		_turn_profile(hoop, r, part.round, PackedVector2Array([
+			Vector2(0.98, 0.178), Vector2(1.032, 0.152), Vector2(1.032, 0.111),
+			Vector2(1.064, 0.091), Vector2(1.064, -0.091), Vector2(1.032, -0.111),
+			Vector2(1.032, -0.152), Vector2(0.98, -0.178)]), [seal, seal, metal, band, metal, seal, seal])
+		var lock := xf.translated_local(Vector3.UP * r * 1.06)
+		_emit_box(surfaces, "metal", lock, Vector3(0.318, 0.068, 0.126), true)
+		for x: float in [-0.096, 0.096]:
+			_emit_box(surfaces, "cover_hull2", lock.translated_local(Vector3(x, 0.013, 0)), Vector3(0.078, 0.124, 0.17), true)
+	# A narrow feed line clips into both shoes and bends back under the end caps.
+	var feed := Transform3D(Basis(normal.cross(axis), normal, axis), part.xf.origin)
+	feed = feed.translated_local(Vector3(0.57, -0.46, 0))
+	_emit_loft(surfaces, {"xf": feed, "mat": "metal", "chamfer": 0.0, "round": 8,
+		"sections": [[-2.83, 0.089, 0.089, -0.5, 0], [-2.54, 0.089, 0.089, 0, 0],
+			[2.42, 0.089, 0.089, 0, 0], [2.79, 0.089, 0.089, -0.5, 0]]})
+	for z: float in [-1.98, 1.98]:
+		_emit_box(surfaces, "cover_hull", feed.translated_local(Vector3(-0.08, -0.095, z)), Vector3(0.34, 0.34, 0.145), true)
+	for z: float in [-2.78, 2.72]:
+		var inlet := feed.translated_local(Vector3(0, -0.434, z))
+		_emit_box(surfaces, "cover_hull", inlet, Vector3(0.29, 0.19, 0.32), true)
+		_emit_box(surfaces, "metal", inlet.translated_local(Vector3(0, 0.111, -signf(z) * 0.062)),
+			Vector3(0.156, 0.088, 0.19), true)
 
 
 ## Fold the blades across the pitch instead of drawing straight thin
@@ -1397,6 +1491,18 @@ static func _emit_raceway(surfaces: Dictionary, run: Dictionary) -> void:
 				_tri(shell, xf, ring[cap[i]], ring[cap[i + 1]], ring[cap[i + 2]], out)
 		prev = ring
 	# Clamps are separate raised bridges with their feet inside the flanges.
+	if run.get("split_clips", false):
+		for t: float in [0.238, 0.773]:
+			var bridge := xf.translated_local(Vector3(-0.03 * w, h * 0.97, t * span))
+			for side: float in [-1, 1]:
+				var shoe := bridge.translated_local(Vector3(side * 0.273, -0.036, 0))
+				_emit_box(surfaces, run.clips, shoe, Vector3(0.132, 0.21, 0.199), true)
+				_emit_box(surfaces, "metal", shoe.translated_local(Vector3.UP * 0.113), Vector3(0.065, 0.043, 0.079), true)
+			_emit_box(surfaces, "metal", bridge, Vector3(0.51, 0.055, 0.098), true)
+		for t: float in [0.33, 0.46, 0.65]:
+			var splice := xf.translated_local(Vector3(0, h * 0.65, t * span))
+			_emit_box(surfaces, run.clips, splice, Vector3(0.156, 0.117, 0.086), true)
+		return
 	var length := minf(w * 0.19, span * 0.053)
 	for t: float in [0.245, 0.735]:
 		var mount := xf.translated_local(Vector3(-0.03 * w, h * 0.88, t * span))

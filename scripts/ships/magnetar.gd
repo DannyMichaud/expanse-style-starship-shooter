@@ -110,13 +110,61 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
 			var radius := (4.7 + 0.96 * offset * wave) * swell
-			var height := (5.5 + 1.7 * offset * wave) * swell
+			# On the crest leave the upper rebate clear of the tall lip.
+			var cut := smoothstep(85.0, 119.0, z) * (1.0 - smoothstep(119.0, 149.0, z))
+			var height := (5.5 + 1.7 * offset * wave - (2.1 * cut if j == 0 else 0.0)) * swell
 			var lift := (1.5 + 0.85 * offset * wave) * swell - 0.64 * half_gap
 			paths[3 + j].append(_sec(z, radius * 2.0, height * 2.0,
 					base.y + offset * (height + half_gap), edge + side * (lift - radius)))
 	for i in 5:
 		var mat: String = ["cover_alien", "glow", "cover_alien2", "alien2", "alien2"][i]
 		_loft(d, paths[i], mat, Transform3D.IDENTITY, {"round": 4 if i == 1 else 8, "collide": false, "open": true})
+
+
+# At each exposed deck insert the living shell recedes into a dark
+# pocket. The widely spaced growths on either side of the opening
+# taper into the same curved surface as the parent scale. In this
+# frame X is outwards, Y runs around the shell and Z follows its rake.
+static func _inlay(d: Dictionary, hull: Array, z: float, angle: float, lift: float) -> void:
+	var at := round_point(hull, z, angle, lift)
+	var slope := round_point(hull, z + 4.0, angle) - round_point(hull, z - 4.0, angle)
+	var normal := Vector3(cos(angle), sin(angle), 0.0)
+	var xf := Transform3D(axes(normal, slope), at)
+	var frame := Transform3D(axes(xf.basis.z, xf.basis.x), at)
+	var inv := xf.affine_inverse()
+	var skirt: Array = []
+	var lips := [[], []]
+	# Distance along the hull, half width, thickness, lift.
+	for p: Array in [[-18, 0.4, 0.6, -1], [-10, 3.3, 3, 1.1], [-6, 5.6, 6, 2.2],
+			[-2, 6.8, 7, 2.5], [3, 6.6, 7, 2.6], [9, 4.6, 6, 2.2],
+			[17, 2.7, 4, 1.7], [25, 0.4, 0.6, -1]]:
+		var pt := inv * round_point(hull, z + p[0], angle)
+		var blend := smoothstep(5.0, 17.0, absf(p[0]))
+		var radius: float = p[1] * 0.91
+		var height: float = p[2]
+		var x: float = lerpf(-1.6, pt.x, blend) + p[3]
+		var y: float = pt.y * blend + blend * sin(z * 0.065 + angle) * smoothstep(0.0, 15.0, p[0]) * 4.3
+		skirt.append(_sec(pt.z, height, radius * 2.3, y, x - 0.5 * height))
+		for i in 2:
+			var side := -1.0 if i == 0 else 1.0
+			lips[i].append(_sec(pt.z, 0.46 * height, 0.46 * radius,
+					y + side * radius * 0.76, x - height * (0.15 + side * 0.05)))
+	_loft(d, skirt, "cover_alien2", xf, {"round": 8, "collide": false})
+	for lip: Array in lips:
+		_loft(d, _smooth(lip, 2), "alien2", xf, {"round": 6, "collide": false})
+	# A chamfered graphite seal and a narrow worn metal rebate meet
+	# the smaller round metalwork inside the much larger grown fold.
+	_loft(d, [_sec(-2.1, 11.0, 9.2), _sec(1.12, 9.8, 8.2), _sec(1.38, 9.2, 7.6)],
+			"hull2", frame, {"chamfer": 0.53, "collide": false})
+	_bell(d, at, [[1.32, 3.48], [1.57, 3.28]], "dark", frame.basis, 16)
+	_ring(d, at, [[1.54, 2.86], [1.74, 2.52], [1.60, 2.35]], "hull3", frame.basis, 16)
+	# Exposed lands alternate with narrow shadow gaps around the seal.
+	for i in 8:
+		var angle_at := (i + 0.5) * PI * 0.25
+		var rot := frame.basis * Basis(Vector3.BACK, angle_at)
+		var length := 1.44 if i % 2 == 0 else 0.81
+		_box(d, at + rot * Vector3(3.21, 0, 1.59), Vector3(0.42, length, 0.25),
+				"accent" if i % 2 == 0 else "metal", false, rot)
 
 
 # The cheek plates continue up onto the brow. Each fork starts at
@@ -384,9 +432,9 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 			fold.append(_sec(z_at, p[2], p[4], y, x))
 			ridge.append(_sec(z_at, p[2] * 0.3, p[4] * 0.39, y + dir * p[4] * 0.29, x + side * p[2] * 0.33))
 		var xf := Transform3D.IDENTITY
-		_loft(d, root, "cover_alien2", xf, {"round": 8, "collide": false})
-		_loft(d, _smooth(fold,2), "alien2", xf, {"round": 10, "collide": false})
-		_loft(d, _smooth(ridge,2), "alien2", xf, {"round": 6, "collide": false})
+		_loft(d, _smooth(root, 2), "cover_alien2", xf, {"round": 10, "collide": false})
+		_loft(d, _smooth(fold, 3), "alien2", xf, {"round": 14, "collide": false})
+		_loft(d, _smooth(ridge, 2), "alien2", xf, {"round": 8, "collide": false})
 
 
 # Wrap the flat end of each sponson and turn inward toward the narrow
@@ -447,6 +495,35 @@ static func _deck_rim(d: Dictionary, hab: Array, spon: Array, side: float) -> vo
 		var sides := [10, 8, 6, 10, 8]
 		for i in paths.size():
 			_loft(d, _smooth(paths[i], 2), mats[i], Transform3D.IDENTITY, {"round": sides[i], "collide": false})
+
+
+# The smaller aft gallery follows the falling roof of the sponson.
+# Its closely spaced lights give the long flank scale. Both lips meet
+# at the end of the glazing, then turn down into the growing shell.
+static func _aft_gallery(d: Dictionary, spon: Array) -> void:
+	var aft := _tier(d, spon, [[115, 3, 0.5], [129, 20, 6.5], [189, 20, 6], [207, 3, 0.2]],
+			1.0, "hull2", {"chamfer": 0.24, "collide": false})
+	_gallery(d, aft, 135, 183, 0.51, 0.24)
+	var hood: Array = []
+	for row: Array in [[96, 4, 2, -4], [116, 19, 8, -1], [129, 28, 7, 2],
+			[142, 27, 3, 1], [171, 24, 3, 1], [187, 27, 5, 1], [201, 18, 8, -1], [222, 2, 1, -3]]:
+		var pt := round_point(spon, row[0], PI * 0.5)
+		var roof := hull_point(aft, row[0], "top")
+		var y := maxf(pt.y, roof.y) if row[0] > 115 and row[0] < 207 else pt.y
+		hood.append(_sec(pt.z, row[1], row[2], y + row[3], pt.x))
+	_loft(d, _smooth(hood, 3), "alien2", Transform3D.IDENTITY, {"round": 14, "collide": false})
+	for dir: float in [-1.0, 1.0]:
+		var sill: Array = []
+		for p: Array in [[101, 2, 1, -8], [116, 7, 6, -4], [128, 11, 10, 2.2],
+				[137, 12, 7, -1.7], [157, 12, 5.7, -2.0], [179, 12, 8, -1.8],
+				[191, 10, 11, 1.3], [202, 8, 7, -1.4], [219, 1, 1, -6]]:
+			var pt := hull_point(aft, p[0], "top", 0.0)
+			var y := hull_point(aft, p[0], "right", 0.51, 0.24).y
+			if p[0] < 115 or p[0] > 207:
+				pt = round_point(spon, p[0], PI * 0.5)
+				y = pt.y
+			sill.append(_sec(p[0], p[2] * 1.5, p[2], y + p[3] - p[2] * 0.5, pt.x + dir * p[1]))
+		_loft(d, _smooth(sill, 3), "alien2", Transform3D.IDENTITY, {"round": 10, "collide": false})
 
 
 # Narrow pressure windows set back under a continuous brow. Sills and
@@ -778,6 +855,7 @@ static func build() -> Dictionary:
 			var p := round_point(jaw, z, PI * 0.5 * dir, 2.2)
 			_pdc(d, p + Vector3(0, dir * 4.0, 0), Vector3(0, dir, -0.25))
 		for sx: float in [-1.0, 1.0]:
+			_inlay(d, jaw, -210.0, PI * 0.5 * dir - sx * dir * 0.9, 3.0)
 			_pdc(d, round_point(jaw, -210.0, PI * 0.5 * dir - sx * dir * 0.9, 3.0), Vector3(sx * 0.6, dir * 0.8, 0.0))
 
 	# The Axial Magnetic Field Projector: a spindle wound in lit coils.
@@ -833,6 +911,7 @@ static func build() -> Dictionary:
 			Vector3.UP, Vector3.FORWARD, 4.0)
 		for z: float in [-30.0, 40.0]:
 			_hatch(d, hull_point(hab, z, "top", 0.0, 0.3, 0.3), Vector3.UP, 8.0, 6.0, 0.6)
+		_aft_gallery(d, spon)
 		# These scales fit the widening prow of each sponson and sweep
 		# inward beneath the habitat, keeping its upper face readable.
 		for i in 3:
@@ -881,6 +960,7 @@ static func build() -> Dictionary:
 			_tube(d, p + Vector3(0, 0, -3.0))
 		for z: float in [-60.0, 30.0, 120.0, 200.0]:
 			for a: float in [0.7, -0.7]:
+				_inlay(d, spon, z, f + a * sx, 1.0)
 				_pdc(d, round_point(spon, z, f + a * sx, 1.0), Vector3(sx, a, 0.0))
 
 	# Six drives in a fluted crown at the stern.

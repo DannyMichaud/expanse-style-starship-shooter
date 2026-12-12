@@ -48,6 +48,18 @@ void fragment() {
 	float pores = texture(grain, p.xz * 0.096).r;
 	float dust = texture(grain, p.zy * 0.153).r;
 
+	// Long, partly exposed laminae. The cut is in hull metres so a
+	// broken section retains the same inclusions as its neighbours.
+	// Two frequencies split and rejoin along the grain rather than
+	// making a regular contour map across the shell.
+	float seam = band * 0.193 + 0.49 * shell + 0.31 * mantle;
+	float hair = seam * 4.63 + 0.19 * crystal + point.z * 0.003;
+	float trace = 1.0 - smoothstep(0.012, 0.078, abs(fract(seam) - 0.5));
+	float thread = 1.0 - smoothstep(0.029, 0.141, abs(fract(hair) - 0.5));
+	float vein = (0.60 * trace * (1.0 - smoothstep(0.024, 0.34, fwidth(seam)))
+			+ 0.40 * thread * (1.0 - smoothstep(0.078, 0.45, fwidth(hair))))
+			* smoothstep(0.41, 0.77, 0.71 * shell + 0.29 * crystal);
+
 	// Short, broken stress marks at the margins of mineral deposits.
 	// Broaden a fissure to its pixel footprint as the camera pulls away,
 	// reducing its strength to keep the area of the mark constant.
@@ -65,9 +77,11 @@ void fragment() {
 	float fleck = smoothstep(0.58, 0.78, 0.55 * pores + 0.45 * dust) * smoothstep(0.42, 0.68, flake);
 	float pit = smoothstep(0.64, 0.82, pores + 0.38 * (dust - 0.5));
 	// Keep filtered widths out of relief. Its derivatives drive the normal.
-	float relief = 0.059 * depth + 0.031 * crystal + 0.014 * flake + 0.007 * pores
+	float basin = smoothstep(0.37, 0.64, 0.67 * mantle + 0.33 * bed);
+	float strata = smoothstep(0.38, 0.66, 0.46 * shell + 0.26 * crystal + 0.28 * bed);
+	float relief = 0.096 * depth + 0.050 * crystal + 0.017 * flake + 0.007 * pores
 			+ 0.004 * dust - 0.010 * (1.0 - smoothstep(0.0, 0.04, abs(joint))) * stress
-			- 0.007 * pit + 0.009 * gem + 0.006 * laminate;
+			- 0.009 * pit + 0.009 * gem + 0.006 * laminate + 0.004 * cos(seam * 6.283185) + 0.022 * strata;
 
 	// Surface gradients give the rotated lofts a physical bump scale
 	// without UV tangents. Fade the relief at grazing angles.
@@ -87,15 +101,23 @@ void fragment() {
 	// depends on the thickness of the laminate and the viewing angle.
 	float film = smoothstep(0.28, 0.75, depth + 0.13 * (crystal - 0.5));
 	float rim = smoothstep(0.05, 0.89, edge);
-	vec3 pearl = mix(vec3(0.008, 0.072, 0.085), vec3(0.062, 0.062, 0.123),
-			smoothstep(0.08, 0.85, 0.35 * film + 0.56 * rim));
-	float luster = smoothstep(0.36, 0.73, 0.45 * shell + 0.35 * flake + 0.20 * bed);
-	float inclusion = mix(0.34 * film, 0.19, enamel) * (0.33 + 0.56 * luster);
-	float silver = (0.062 * lip + 0.14 * fleck + 0.012 * laminate) * (1.0 - 0.36 * enamel);
-	vec3 carbon = mix(vec3(0.002, 0.006, 0.012), vec3(0.015, 0.025, 0.041), 0.49 * depth + 0.51 * enamel);
-	vec3 mineral = mix(carbon, pearl, inclusion + 0.21 * rim + 0.04 * gem);
-	mineral = mix(mineral, vec3(0.10, 0.19, 0.20), silver);
-	mineral *= 0.83 + 0.15 * pores + 0.11 * dust + 0.11 * laminate - 0.28 * fissure - 0.20 * pit;
+	// Bare carbon is dark and porous. Polished scales extend from a
+	// blue-grey matrix into translucent nacre. Sulphide deposits at the
+	// outer edges introduce a muted warm reflection on the exposed side.
+	float luster = smoothstep(0.31, 0.71, 0.45 * shell + 0.35 * flake + 0.20 * bed);
+	float polish = clamp(0.05 + 0.16 * strata + 0.28 * basin + 0.41 * enamel + 0.10 * gem, 0.0, 1.0);
+	float oxide = smoothstep(0.54, 0.78, 0.23 * bed + 0.27 * shell + 0.50 * crystal)
+			* (0.22 + 0.78 * luster) * (0.15 + 0.47 * enamel + 0.16 * strata);
+	float silver = (0.060 * lip + 0.17 * fleck + 0.015 * laminate + 0.20 * vein);
+	vec3 graphite = mix(vec3(0.002, 0.003, 0.006), vec3(0.022, 0.035, 0.055),
+			0.31 * polish + 0.21 * film + 0.34 * enamel);
+	vec3 pearl = mix(vec3(0.009, 0.074, 0.087), vec3(0.074, 0.069, 0.151),
+			smoothstep(0.09, 0.82, 0.45 * film + 0.51 * rim));
+	vec3 mineral = mix(graphite, pearl, 0.065 + 0.18 * rim + 0.18 * strata);
+	mineral = mix(mineral, vec3(0.134, 0.117, 0.096), oxide * (0.34 + 0.21 * rim));
+	mineral = mix(mineral, vec3(0.15, 0.21, 0.22), silver);
+	mineral *= (0.60 + 0.56 * polish) * (0.83 + 0.15 * pores + 0.11 * dust
+			+ 0.11 * laminate - 0.28 * fissure - 0.20 * pit);
 
 	// A cover with enamel is a recessed ligament. The bare mineral
 	// covers form the beds of the luminous veins. Let a little blue
@@ -119,13 +141,13 @@ void fragment() {
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.43;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
-	METALLIC = 0.42 + 0.14 * enamel + 0.08 * gem;
+	METALLIC = 0.21 + 0.40 * polish + 0.19 * oxide + 0.09 * gem;
 	SPECULAR = 0.34;
-	ROUGHNESS = min(1.0, 0.43 - 0.041 * enamel + 0.061 * (pores - 0.5) + 0.12 * (crystal - 0.5)
-			+ 0.082 * fissure + 0.11 * pit - 0.069 * gem - 0.18 * silver + 0.17 * root + 0.092 * rim
-			+ 0.16 * smoothstep(0.45, 0.90, edge) + 0.022 * unresolved);
-	CLEARCOAT = (0.19 + 0.16 * luster) * (1.0 - 0.64 * root) * (1.0 - 0.65 * rim);
-	CLEARCOAT_ROUGHNESS = 0.46 + 0.14 * rim - 0.063 * gem;
+	ROUGHNESS = clamp(0.67 - 0.39 * polish + 0.061 * (pores - 0.5) + 0.095 * (crystal - 0.5)
+			+ 0.082 * fissure + 0.11 * pit - 0.043 * gem - 0.38 * silver + 0.15 * root
+			+ 0.18 * smoothstep(0.44, 0.90, edge) + 0.038 * unresolved, 0.26, 0.92);
+	CLEARCOAT = (0.025 + 0.44 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
+	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = sky_access(point, surface_normal);
 	AO_LIGHT_AFFECT = 0.62;
 }
