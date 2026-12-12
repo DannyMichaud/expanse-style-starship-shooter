@@ -45,7 +45,7 @@ var sim_pos := Vector3.ZERO          # thread-safe cached world position
 var sim_basis := Basis.IDENTITY      # thread-safe cached world basis
 var sim_inv_basis := Basis.IDENTITY  # thread-safe cached inverse basis
 var battle_idx := -1                 # index in battle.ships (assigned at spawn)
-var _drawn_aabb := AABB()            # tight AABB of hull_mesh for fast hull_clear reject
+var _drawn_aabb := AABB()            # conservative bounds for every surviving hull triangle
 var _pending_pdc_shots: Array = []   # [p, v, target_torp] queued by parallel PDC step
 var _pending_pdc_claims: Array = []  # [PDC, new_uid, new_cl] queued by parallel PDC step
 var _pending_rail_arcs: Array = []   # [Railgun] queued by parallel Railgun step
@@ -311,6 +311,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	_tube_sec = geo.struct.tube_section
 	_rake_until.resize(6)
 	_rake_until.fill(-10.0)
+	DamageModel.prepare_rake_geometry(self, _RAKE_FACE_DIRS)
 	_build_drive_visuals(geo.drive_cores)
 
 
@@ -1693,7 +1694,9 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, previous)
 	if not alive:
 		darken_hull(hull_mesh)
-	_drawn_aabb = hull_mesh.mesh.get_aabb().grow(0.5)
+	# Keep the original broad bounds. The collision triangles are a
+	# subset of that hull, while the visual mesh may already have a
+	# recessed cut depending on when the worker finished.
 	if _tear_glow != null:
 		_tear_glow.queue_free()
 	_tear_glow = ShipBuilder.tear_glow(def, structure.attached, battle.time)
@@ -2053,7 +2056,7 @@ func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
 	var ox := from.x
 	var oy := from.y
 	var oz := from.z
-	# Tight overall drawn-mesh AABB reject.
+	# Conservative drawn-mesh AABB reject.
 	var dlo := _drawn_aabb.position
 	var dhi := _drawn_aabb.end
 	var umin := 0.0

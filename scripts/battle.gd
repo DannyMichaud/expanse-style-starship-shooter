@@ -140,7 +140,12 @@ var _ship_breach_until: Dictionary = {}   # Ship -> battle time venting subsides
 var _ship_breach_count: Dictionary = {}   # Ship -> active breach intensity count
 # Parallel physics worker state (used when fleet size >= PARALLEL_THRESHOLD).
 const PARALLEL_THRESHOLD := 16
-const PARALLEL_CHUNKS := 8
+# Each group has more chunks than workers. Workers that finish a
+# cheap batch can pick up another while a busy ship is still running.
+# The short integration pass benefits from fewer thread wakeups.
+const PARALLEL_CHUNKS := 32
+const SIM_WORKERS := 7
+const BODY_WORKERS := 4
 var _use_threads: bool = not OS.has_feature("web")
 var _ai_list: Array[Ship] = []
 var _ai_dt := 0.0
@@ -188,6 +193,8 @@ func _ready() -> void:
 	projectiles.name = "Projectiles"
 	add_child(projectiles)
 	projectiles.setup(self)
+	if DisplayServer.get_name() != "headless":
+		Torpedo.prepare_meshes()
 	sfx = Sfx.new()
 	sfx.name = "Sfx"
 	add_child(sfx)
@@ -549,10 +556,10 @@ func _physics_process(dt: float) -> void:
 			_ai_list.append(s)
 	var ai_n := _ai_list.size()
 	if _use_threads and ai_n >= PARALLEL_THRESHOLD:
-		_ensure_ai_nets()
 		_ai_dt = dt
-		_ai_chunks = mini(PARALLEL_CHUNKS, ai_n)
-		var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, -1, true, "ShipAI")
+		_ai_chunks = mini(PARALLEL_CHUNKS, (ai_n + 3) >> 2)
+		_ensure_ai_nets()
+		var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, SIM_WORKERS), true, "ShipAI")
 		WorkerThreadPool.wait_for_group_task_completion(ai_gid)
 		for s in _ai_list:
 			s.ai.commit_parallel()
@@ -567,8 +574,8 @@ func _physics_process(dt: float) -> void:
 		for s in ships:
 			s.step_body_serial(dt)
 		_body_dt = dt
-		_body_chunks = mini(PARALLEL_CHUNKS, sn)
-		var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, -1, true, "ShipBody")
+		_body_chunks = mini(PARALLEL_CHUNKS, (sn + 3) >> 2)
+		var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, mini(_body_chunks, BODY_WORKERS), true, "ShipBody")
 		WorkerThreadPool.wait_for_group_task_completion(body_gid)
 		for s in ships:
 			s.transform = Transform3D(s.sim_basis, s.sim_pos)
@@ -585,8 +592,8 @@ func _physics_process(dt: float) -> void:
 	var wpn_n := _wpn_list.size()
 	if _use_threads and wpn_n >= PARALLEL_THRESHOLD:
 		_wpn_dt = dt
-		_wpn_chunks = mini(PARALLEL_CHUNKS, wpn_n)
-		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, -1, true, "ShipWeapons")
+		_wpn_chunks = mini(PARALLEL_CHUNKS, (wpn_n + 3) >> 2)
+		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, mini(_wpn_chunks, SIM_WORKERS), true, "ShipWeapons")
 		for s in ships:
 			if s.alive and (s.is_player or s.owner_peer_id > 0):
 				s.step_weapons_parallel(dt, false)
@@ -649,7 +656,7 @@ func _physics_process(dt: float) -> void:
 
 
 func _ensure_ai_nets() -> void:
-	if _ai_ev_nets.size() >= PARALLEL_CHUNKS:
+	if _ai_ev_nets.size() >= _ai_chunks:
 		return
 	var base_ev := ShipAI._shared_evasion_net
 	var base_tc := ShipAI._shared_tactical_net
@@ -659,31 +666,27 @@ func _ensure_ai_nets() -> void:
 	if base_tc == null:
 		base_tc = AIWeights.build_tactical_net()
 		ShipAI._shared_tactical_net = base_tc
-	while _ai_ev_nets.size() < PARALLEL_CHUNKS:
+	while _ai_ev_nets.size() < _ai_chunks:
 		_ai_ev_nets.append(base_ev.clone_buffers())
 		_ai_tc_nets.append(base_tc.clone_buffers())
 
 
 func _ai_worker(c: int) -> void:
 	var n := _ai_list.size()
-	var stride := _ai_chunks
+	var chunks := _ai_chunks
 	var dt := _ai_dt
 	var ev_net := _ai_ev_nets[c]
 	var tc_net := _ai_tc_nets[c]
-	var i := c
-	while i < n:
+	for i in range(n * c / chunks, n * (c + 1) / chunks):
 		_ai_list[i].ai.update(dt, ev_net, tc_net, true)
-		i += stride
 
 
 func _body_worker(c: int) -> void:
 	var n := ships.size()
-	var stride := _body_chunks
+	var chunks := _body_chunks
 	var dt := _body_dt
-	var i := c
-	while i < n:
+	for i in range(n * c / chunks, n * (c + 1) / chunks):
 		ships[i].step_kinematics_parallel(dt)
-		i += stride
 
 
 func _snapshot_weapons_state() -> void:
@@ -759,12 +762,10 @@ func _snapshot_weapons_state() -> void:
 
 func _wpn_worker(c: int) -> void:
 	var n := _wpn_list.size()
-	var stride := _wpn_chunks
+	var chunks := _wpn_chunks
 	var dt := _wpn_dt
-	var i := c
-	while i < n:
+	for i in range(n * c / chunks, n * (c + 1) / chunks):
 		_wpn_list[i].step_weapons_parallel(dt, true)
-		i += stride
 
 
 ## Switches the camera between the director and your own ship. Your ship

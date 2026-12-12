@@ -36,7 +36,8 @@ const GRID_VOLUME := 1 << (3 * GRID_BITS)
 const GRID_STEP := 75.0          # covers all PDC rounds up to 4500 m/s
 const TORP_HASH_SIZE := 1024     # lock-free flat torpedo uid -> index hash (power of 2)
 const SCAN_CHUNK := 512          # minimum rounds per scan task
-const MAX_SCAN_TASKS := 12       # utilizes 12 threads on multi-core CPUs
+const MAX_SCAN_TASKS := 28
+const SCAN_WORKERS := 7          # let a worker take multiple chunks in dense battles
 # Scan flags (_scan_range): any of them puts a round in the serial pass.
 const F_TORP := 1                # crosses its torpedo's path (if it's still alive)
 const F_LOST := 2                # fired at a torpedo that is gone
@@ -551,7 +552,7 @@ func _scan_all(dt: float, now: float, n: int) -> void:
 	if tasks == 1:
 		_scan_task(0)
 	else:
-		var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, -1, true, "PDC round scan")
+		var gid := WorkerThreadPool.add_group_task(_scan_task, tasks, mini(tasks, SCAN_WORKERS), true, "PDC round scan")
 		WorkerThreadPool.wait_for_group_task_completion(gid)
 	# The previous result may share worker zero's arrays. Clearing it now
 	# would erase the new prefix. Extend the prefix in scan order instead.

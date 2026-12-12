@@ -199,8 +199,7 @@ func _ready() -> void:
 		# an ignition. Resolve the shaders before the simulation starts.
 		for shader: Shader in [SCAR_SHADER, EJECTA_SHADER, SHOCKWAVE_SHADER,
 				ShipBuilder.TEAR_SHADER, preload("res://shaders/reactor_leak.gdshader"),
-				preload("res://shaders/shearing_skin.gdshader"),
-				preload("res://shaders/torp_wake_head.gdshader")]:
+				preload("res://shaders/shearing_skin.gdshader")]:
 			shader.get_rid()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256

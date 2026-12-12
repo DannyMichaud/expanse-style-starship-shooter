@@ -213,6 +213,59 @@ static func weak_point(ship: Ship, from: Vector3, pen: float) -> Array:
 	return best
 
 
+# One table per shared class layout, built at spawn and read-only thereafter.
+# Store no ship, crew, component, damage state or scores. Nonstandard layouts
+# and moving points use the same live geometry queries as before.
+class _RakeGeometry:
+	var layout: Dictionary
+	var boxes: Array[AABB]
+	var bounds: AABB
+	var sections := {}  # fixed local point -> section
+	var faces := {}     # local origin -> local point -> surface intersection
+
+
+static var _rake_geometry := {}
+
+
+static func prepare_rake_geometry(ship: Ship, directions: Array[Vector3]) -> void:
+	var st := ship.structure
+	var geo: _RakeGeometry = _rake_geometry.get(ship.class_id)
+	if geo != null and is_same(geo.layout, st.layout):
+		return
+	# Bound startup work and storage even for custom definitions.
+	var sec_boxes: Array[AABB] = st.layout.sec_boxes
+	if _rake_geometry.size() >= 32 or directions.size() > 6 or ship.hull_boxes.size() > 256:
+		return
+	if ship.modules.size() + ship.crew.size() + sec_boxes.size() > 96:
+		return
+	geo = _RakeGeometry.new()
+	geo.layout = st.layout
+	geo.boxes = ship.hull_boxes.duplicate()
+	geo.bounds = ship.hull_bounds
+	for m in ship.modules:
+		if AIM_VALUE.has(m.type):
+			var pos := m.aabb.get_center()
+			geo.sections[pos] = st.section_at(pos)
+	for c in ship.crew:
+		geo.sections[c.pos] = st.section_at(c.pos)
+	var points := geo.sections.keys()
+	for box in sec_boxes:
+		points.append(box.get_center())
+	for axis in directions:
+		var origin := axis * (ship.radius * 2.0 + 50.0)
+		var hits := {}
+		for point: Vector3 in points:
+			hits[point] = _surface_entry(ship, origin, point)
+		geo.faces[origin] = hits
+	_rake_geometry[ship.class_id] = geo
+
+
+static func _section(st: ShipStructure, geo: _RakeGeometry, pos: Vector3) -> int:
+	if geo != null and geo.sections.has(pos):
+		return geo.sections[pos]
+	return st.section_at(pos) if st != null else -1
+
+
 ## Builds up to `max_points` spatially distributed PDC hull-raking strokes
 ## `[point_a: Vector3, point_b: Vector3, what: Variant, section_i: int]` in
 ## `ship`-local space from firing point `from`.
@@ -227,6 +280,13 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 	var st: ShipStructure = ship.structure
 	var has_cs := cs != null and st != null
 	var hb := ship.hull_bounds
+	var geo: _RakeGeometry = _rake_geometry.get(ship.class_id)
+	if geo != null and (st == null or not is_same(geo.layout, st.layout)):
+		geo = null
+	var face := {}
+	# A split keeps the section layout but changes the box order and bounds.
+	if geo != null and hb == geo.bounds and ship.hull_boxes == geo.boxes:
+		face = geo.faces.get(from, {})
 
 	# 1. Unprotected / external and lightly-shielded functional systems.
 	for m in ship.modules:
@@ -247,7 +307,7 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 		elif m.shielding <= 25.0:
 			v *= 1.25
 		var ctr := m.aabb.get_center()
-		var si := st.section_at(ctr) if st != null else -1
+		var si := _section(st, geo, ctr)
 		var span_z := clampf(m.aabb.size.z * 0.45 + 3.0, 2.5, 11.0)
 		var span_y := clampf(m.aabb.size.y * 0.30, 0.5, 3.5)
 		cands.append([v, ctr, Vector3(0.0, span_y, span_z), m, si])
@@ -262,7 +322,7 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 	for cm in ship.crew:
 		if cm.dead():
 			continue
-		var si := st.section_at(cm.pos) if st != null else -1
+		var si := _section(st, geo, cm.pos)
 		if si >= 0:
 			sec_crew[si] = int(sec_crew.get(si, 0)) + 1
 		if not cm.capable():
@@ -299,7 +359,7 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 	# Score by actual penetration / surface reach from `from`.
 	var scored: Array = []   # [score, center, span_vec, what, section_i]
 	for cd in cands:
-		var r := _reach(ship, from, cd[1], cd[3], pen)
+		var r := _reach(ship, from, cd[1], cd[3], pen, face.get(cd[1]))
 		if r > 0.0:
 			scored.append([float(cd[0]) * r, cd[1], cd[2], cd[3], int(cd[4])])
 
@@ -311,7 +371,7 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 			var b: AABB = boxes[bi]
 			var ctr := b.get_center()
 			var span := Vector3(0.0, clampf(b.size.y * 0.25, 0.5, 4.0), clampf(b.size.z * 0.40, 3.0, 14.0))
-			var si := st.section_at(ctr) if st != null else -1
+			var si := _section(st, geo, ctr)
 			scored.append([1.0, ctr, span, null, si])
 			if scored.size() >= max_points:
 				break
@@ -320,14 +380,18 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 
 	# Greedy spatially-diverse selection so multiple mounts fan out across every section.
 	var picked: Array = []
-	var picked_pts: Array[Vector3] = []
+	# Once a point is near a previous pick it stays near. Each pass
+	# needs to compare only against the newest pick.
+	var nearby := PackedByteArray()
+	nearby.resize(scored.size())
+	var last_pick := Vector3.ZERO
 	var used_sec := {}
 	var min_sep := maxf(ship.length * 0.14, 8.0)
 	var min_sep_sq := min_sep * min_sep
 	var want_n := mini(max_points, scored.size())
 	var taken := PackedByteArray()
 	taken.resize(scored.size())
-	for _k in want_n:
+	for k in want_n:
 		var best_i := -1
 		var best_s := -1.0
 		for i in scored.size():
@@ -339,10 +403,11 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 			if sec_i >= 0 and used_sec.has(sec_i):
 				s *= 0.52 / float(int(used_sec[sec_i]) + 1)
 			var p: Vector3 = sc[1]
-			for prev_p in picked_pts:
-				if p.distance_squared_to(prev_p) < min_sep_sq:
+			if k > 0:
+				if nearby[i] == 0 and p.distance_squared_to(last_pick) < min_sep_sq:
+					nearby[i] = 1
+				if nearby[i] != 0:
 					s *= 0.42
-					break
 			if s > best_s:
 				best_s = s
 				best_i = i
@@ -357,18 +422,17 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 		var sec_i: int = int(win[4])
 		if sec_i >= 0:
 			used_sec[sec_i] = int(used_sec.get(sec_i, 0)) + 1
-		picked_pts.append(ctr)
+		last_pick = ctr
 		picked.append([pa, pb, win[3], sec_i])
 	return picked
 
 
-## 0 if rounds of `pen` from `from` can't get through to `target` at local
-## point `to`, else 0.4..1 with how much penetration they arrive with.
-static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen: float) -> float:
+# Geometric part only. Preserve box order and the exact entry point.
+static func _surface_entry(ship: Ship, from: Vector3, to: Vector3) -> Array:
 	var rel := to - from
 	var r2 := rel.length_squared()
 	if r2 < 1e-6:
-		return 1.0
+		return []
 	var dir := rel / sqrt(r2)
 	var has_x := absf(dir.x) >= 1e-9
 	var has_y := absf(dir.y) >= 1e-9
@@ -385,29 +449,29 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	var umin := 0.0
 	var umax := INF
 	if not has_x:
-		if ox < hb_lo.x or ox > hb_hi.x: return 1.0
+		if ox < hb_lo.x or ox > hb_hi.x: return []
 	else:
 		var t1 := (hb_lo.x - ox) * inv_x; var t2 := (hb_hi.x - ox) * inv_x
 		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
 		if t1 > umin: umin = t1
 		if t2 < umax: umax = t2
-		if umin > umax: return 1.0
+		if umin > umax: return []
 	if not has_y:
-		if oy < hb_lo.y or oy > hb_hi.y: return 1.0
+		if oy < hb_lo.y or oy > hb_hi.y: return []
 	else:
 		var t1 := (hb_lo.y - oy) * inv_y; var t2 := (hb_hi.y - oy) * inv_y
 		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
 		if t1 > umin: umin = t1
 		if t2 < umax: umax = t2
-		if umin > umax: return 1.0
+		if umin > umax: return []
 	if not has_z:
-		if oz < hb_lo.z or oz > hb_hi.z: return 1.0
+		if oz < hb_lo.z or oz > hb_hi.z: return []
 	else:
 		var t1 := (hb_lo.z - oz) * inv_z; var t2 := (hb_hi.z - oz) * inv_z
 		if t1 > t2: var tmp := t1; t1 = t2; t2 = tmp
 		if t1 > umin: umin = t1
 		if t2 < umax: umax = t2
-		if umin > umax: return 1.0
+		if umin > umax: return []
 	var entry := INF
 	var box_i := -1
 	var hboxes := ship.hull_boxes
@@ -444,10 +508,24 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		entry = bt0
 		box_i = i
 	if box_i < 0:
-		return 1.0
+		return []
 	var p := from + dir * entry
-	var plate: float = ship.plate(box_i, Ballistics.aabb_normal(p, hboxes[box_i]))
-	var cos_i := absf(dir.dot(Ballistics.aabb_normal(p, hboxes[box_i])))
+	var normal := Ballistics.aabb_normal(p, hboxes[box_i])
+	return [box_i, dir, p, normal]
+
+
+## 0 if rounds of `pen` from `from` can't get through to `target` at local
+## point `to`, else 0.4..1 with how much penetration they arrive with.
+static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen: float, cached: Variant = null) -> float:
+	var hit: Array = cached if cached != null else _surface_entry(ship, from, to)
+	if hit.is_empty():
+		return 1.0
+	var box_i: int = hit[0]
+	var dir: Vector3 = hit[1]
+	var p: Vector3 = hit[2]
+	var normal: Vector3 = hit[3]
+	var plate := ship.plate(box_i, normal)
+	var cos_i := absf(dir.dot(normal))
 	if cos_i < 0.17 and pen < plate * 6.0:
 		return 0.0
 	var remaining := pen - plate / maxf(cos_i, 0.25)
@@ -473,6 +551,12 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 		t_to = Ship.ray_sphere(p, dir, target.pos, ship.crew_radius)
 	if t_to <= 0.0:
 		return 0.4 + 0.6 * minf(remaining / pen, 1.0)
+	var has_x := absf(dir.x) >= 1e-9
+	var has_y := absf(dir.y) >= 1e-9
+	var has_z := absf(dir.z) >= 1e-9
+	var inv_x := (1.0 / dir.x) if has_x else 0.0
+	var inv_y := (1.0 / dir.y) if has_y else 0.0
+	var inv_z := (1.0 / dir.z) if has_z else 0.0
 	var px := p.x
 	var py := p.y
 	var pz := p.z

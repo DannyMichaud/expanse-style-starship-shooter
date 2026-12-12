@@ -62,6 +62,58 @@ static var _plume_mat: Material
 static var _wake_head_mesh: Mesh
 
 
+## Share the same resources across local and remote instances. Initialize
+## all three together, including the wake needed after a client round.
+static func prepare_meshes() -> void:
+	if _body_mesh != null:
+		return
+	var cm := CapsuleMesh.new()
+	cm.radius = 0.55
+	cm.height = BODY_LENGTH
+	cm.radial_segments = 8
+	cm.rings = 2
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.25, 0.25, 0.27)
+	m.metallic = 0.7
+	cm.material = m
+	_body_mesh = cm
+	# As on the show: a fat golden plume, white-hot at the nozzle and
+	# cooling to orange, trailing a golden wake that reads as a missile
+	# from afar. Both fleets' torpedoes look alike; the HUD tells them apart.
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.45
+	pm.bottom_radius = 2.4
+	pm.height = 1.0
+	pm.radial_segments = 8
+	pm.cap_top = false
+	pm.cap_bottom = false
+	_plume_mesh = pm
+	var sm := ShaderMaterial.new()
+	sm.shader = preload("res://shaders/plume.gdshader")
+	sm.set_shader_parameter("intensity", 1.6)
+	sm.set_shader_parameter("core_color", Color(1.0, 0.96, 0.8))
+	sm.set_shader_parameter("edge_color", Color(1.0, 0.72, 0.25))
+	sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
+	sm.set_shader_parameter("tail_mix", 1.0)
+	sm.set_shader_parameter("pinch_strength", 0.22)
+	_plume_mat = sm
+	var wm := QuadMesh.new()
+	wm.size = Vector2.ONE
+	var ws := ShaderMaterial.new()
+	ws.shader = preload("res://shaders/torp_wake_head.gdshader")
+	ws.set_shader_parameter(&"life", WAKE_LIFE)
+	wm.material = ws
+	_wake_head_mesh = wm
+	# Force lazy mesh uploads and the material variants during loading.
+	if DisplayServer.get_name() != "headless":
+		cm.get_rid()
+		pm.get_rid()
+		wm.get_rid()
+		sm.get_rid()
+		m.get_rid()
+		ws.get_rid()
+
+
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
 	battle = p_battle
 	_next_uid += 1
@@ -75,44 +127,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	sim_pos = pos
 	velocity = vel
 	_wake_drift = shooter.velocity
-	if _body_mesh == null:
-		var cm := CapsuleMesh.new()
-		cm.radius = 0.55
-		cm.height = BODY_LENGTH
-		cm.radial_segments = 8
-		cm.rings = 2
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.25, 0.25, 0.27)
-		m.metallic = 0.7
-		cm.material = m
-		_body_mesh = cm
-		# As on the show: a fat golden plume, white-hot at the nozzle and
-		# cooling to orange, trailing a golden wake that reads as a missile
-		# from afar. Both fleets' torpedoes look alike; the HUD tells them apart.
-		var pm := CylinderMesh.new()
-		pm.top_radius = 0.45
-		pm.bottom_radius = 2.4
-		pm.height = 1.0
-		pm.radial_segments = 8
-		pm.cap_top = false
-		pm.cap_bottom = false
-		_plume_mesh = pm
-		var sm := ShaderMaterial.new()
-		sm.shader = preload("res://shaders/plume.gdshader")
-		sm.set_shader_parameter("intensity", 1.6)
-		sm.set_shader_parameter("core_color", Color(1.0, 0.96, 0.8))
-		sm.set_shader_parameter("edge_color", Color(1.0, 0.72, 0.25))
-		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
-		sm.set_shader_parameter("tail_mix", 1.0)
-		sm.set_shader_parameter("pinch_strength", 0.22)
-		_plume_mat = sm
-		var wm := QuadMesh.new()
-		wm.size = Vector2.ONE
-		var ws := ShaderMaterial.new()
-		ws.shader = preload("res://shaders/torp_wake_head.gdshader")
-		ws.set_shader_parameter(&"life", WAKE_LIFE)
-		wm.material = ws
-		_wake_head_mesh = wm
+	prepare_meshes()
 	var body := MeshInstance3D.new()
 	body.mesh = _body_mesh
 	body.rotation.x = PI * 0.5
@@ -150,34 +165,7 @@ func setup_visual_remote(p_battle: Node, p_uid: int, p_fac: int, pos: Vector3, v
 	prev_position = pos
 	sim_pos = pos
 	velocity = vel
-	if _body_mesh == null:
-		var cm := CapsuleMesh.new()
-		cm.radius = 0.55
-		cm.height = BODY_LENGTH
-		cm.radial_segments = 8
-		cm.rings = 2
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.25, 0.25, 0.27)
-		m.metallic = 0.7
-		cm.material = m
-		_body_mesh = cm
-		var pm := CylinderMesh.new()
-		pm.top_radius = 0.45
-		pm.bottom_radius = 2.4
-		pm.height = 1.0
-		pm.radial_segments = 8
-		pm.cap_top = false
-		pm.cap_bottom = false
-		_plume_mesh = pm
-		var sm := ShaderMaterial.new()
-		sm.shader = preload("res://shaders/plume.gdshader")
-		sm.set_shader_parameter("intensity", 1.6)
-		sm.set_shader_parameter("core_color", Color(1.0, 0.96, 0.8))
-		sm.set_shader_parameter("edge_color", Color(1.0, 0.72, 0.25))
-		sm.set_shader_parameter("tail_color", Color(1.0, 0.52, 0.12))
-		sm.set_shader_parameter("tail_mix", 1.0)
-		sm.set_shader_parameter("pinch_strength", 0.22)
-		_plume_mat = sm
+	prepare_meshes()
 	var body := MeshInstance3D.new()
 	body.mesh = _body_mesh
 	body.rotation.x = PI * 0.5
