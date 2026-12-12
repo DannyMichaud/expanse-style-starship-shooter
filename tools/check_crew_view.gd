@@ -138,6 +138,11 @@ func _check_free_balance(ship) -> bool:
 	var valid := true
 	var wrists := PackedVector3Array()
 	var late_reach := Vector2.ZERO
+	var held := 0
+	var last_body := Quaternion.IDENTITY
+	var last_hand := [Quaternion.IDENTITY, Quaternion.IDENTITY]
+	var peak_rate := 0.0
+	var low_rate := INF
 	for i in 330:
 		drift.step(1.0 / 30, Vector3.ZERO)
 		# Sample in rig space: the overall tumble cannot count as a reach.
@@ -148,7 +153,30 @@ func _check_free_balance(ship) -> bool:
 			for j in 2:
 				var travel := wrists[j].distance_to(drift._rig._gloves[j].position)
 				late_reach[j] = maxf(late_reach[j], travel)
+		# The glove must stay at the side of the moving helmet, not
+		# hover in world space as the wearer tumbles.
+		var rig: CrewRig = drift._rig
+		for j in 2:
+			var palm_rotation: Quaternion = rig._gloves[j].basis.get_rotation_quaternion()
+			if drift.age > 1.5:
+				valid = valid and palm_rotation.angle_to(last_hand[j]) < 0.30
+			last_hand[j] = palm_rotation
+		var effort := rig.drift_clock(drift.age)
+		if effort > 3.12 and effort < 4.22:
+			var error := INF
+			for j in 2:
+				var palm: Vector3 = rig._gloves[j].transform * Vector3(0,-0.056,0.029)
+				var cup := rig._helmet.transform * Vector3(-0.169 if j == 0 else 0.169,-0.007,-0.014)
+				error = minf(error, palm.distance_to(cup))
+			valid = valid and error < 0.012
+			held += 1
 		var visual: Transform3D = drift._rig.transform
+		var trunk: Quaternion = (drift.basis * visual.basis).get_rotation_quaternion()
+		if drift.seconds_clear() > 1.1:
+			var rate := last_body.angle_to(trunk) * 30
+			peak_rate = maxf(rate,peak_rate)
+			low_rate = minf(rate,low_rate)
+		last_body = trunk
 		var rotation := visual.basis.get_rotation_quaternion()
 		maximum = maxf(maximum, rotation.get_angle())
 		valid = valid and rotation.angle_to(last) < 0.10 and visual.origin.length() < 0.22
@@ -163,6 +191,7 @@ func _check_free_balance(ship) -> bool:
 	drift.step(1.0 / 30, Vector3.ZERO)
 	valid = valid and drift._rig.transform.is_equal_approx(Transform3D.IDENTITY)
 	drift.free()
+	valid = valid and held > 27 and peak_rate - low_rate > 0.40
 	return valid and maximum > 0.05 and maximum < 0.33 and minf(late_reach.x, late_reach.y) > 0.35
 
 

@@ -640,20 +640,22 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 			"seal":
 				# Look along the first track, then across the seam as
 				# the roller comes back toward the operator.
-				orbit = Vector2(-0.17 - 0.39*read, 0.57 + 0.42*read)
-				offset = 0.045
+				orbit = Vector2(0.39 - 0.22*read, 0.68 + 0.36*read)
+				offset = -0.29
 			"patch_suit":
-				orbit = Vector2(-0.38 - 0.33*read, 0.55 - 0.42*read)
-				offset = 0.41
-				push = 0.135 + 0.055*read
+				orbit = Vector2(-0.59 - 0.11*read, 0.42 - 0.25*read)
+				offset = 0.54
+				push = 0.104 + 0.037*read
 			"triage":
 				orbit = Vector2((0.62 - 0.19*read) * side, 0.31 - 0.34*read)
 			"transfer":
-				orbit = Vector2((-0.28 - 0.34*read) * side, 0.16 + 0.25*read)
+				orbit = Vector2((-0.49 + 0.23*read) * side, 0.17 + 0.25*read)
 			"repair":
-				orbit = Vector2(0.14 + 0.32*read, 0.14 + 0.16*read)
-				offset = -0.25
-				push = 0.046*read
+				# See across the face of the gauge while the piston
+				# seats. When pressure builds, come level with the readout.
+				orbit = Vector2(-0.33 - 0.21*read, 0.49 - 0.39*read)
+				offset = 0.51
+				push = 0.022 + 0.027*read
 		# Keep both visors and the reader in the tighter two-shot, with
 		# room for the patient's shoulders to shift under the examiner.
 		var pair := smoothstep(0.1, 0.74, person.partner_offset.length())
@@ -687,8 +689,15 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		target.y = clampf(target.y - 0.052, low, 0.48)
 		# Keep headroom when pushing in on the sleeve or the gauge.
 		target.y += 0.38 * maxf(push, 0.0) - 0.031 * pair
+		if person._job == "seal":
+			# Sight the near edge of the work plate as the seam comes
+			# under the roller. The angled view otherwise clips its lip.
+			target.z += 0.083
+			target.y -= 0.059
+		elif person._job == "repair":
+			target.y += 0.041
 		aim = person.basis * (target - Vector3.UP * 0.685)
-		aim += person.partner_offset * 0.46
+		aim += person.partner_offset * (0.54 if person._job == "transfer" else 0.49)
 		aim.y += offset * lerpf(0.54, 1.0, smoothstep(0.84, 1.18, _span))
 		aim *= smoothstep(0.04, 0.9, person._work)
 	# A new crew selection is a cut. Do not slew there from another bay.

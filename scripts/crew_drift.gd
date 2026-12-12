@@ -99,7 +99,17 @@ func _balance_pose(spin: Vector3, turn: Vector3, weight: float) -> Transform3D:
 		# small angular lead until the wearer extends again.
 		tuck += (arm - center).cross(axis).length_squared() - (hand - center).cross(axis).length_squared()
 		tuck += 2.0 * ((leg - center).cross(axis).length_squared() - (boot - center).cross(axis).length_squared())
-	turn += spin.limit_length(1.8) * (0.23 * tuck)
+	# A compact pose speeds up the roll over the duration of the
+	# tuck. Accumulate a small phase lead through the two folds and
+	# give it back as the arms and legs extend. These integrated
+	# pulses depend only on flight age, even after switching views.
+	var lead := 0.0
+	if member.capable():
+		var t := _rig.drift_clock(age)
+		lead = 0.147 * (smoothstep(1.22,2.48,t) - smoothstep(2.49,3.92,t))
+		lead += 0.162 * (smoothstep(3.97,5.34,t) - smoothstep(5.47,6.82,t))
+		lead -= 0.183 * (smoothstep(5.69,7.39,t) - smoothstep(7.84,9.78,t))
+	turn += spin.limit_length(1.8) * (0.17 * tuck + lead)
 	var angle := turn.length()
 	# Round off the recoil at full extension to avoid a hard stop.
 	var response := 0.32 * tanh(angle / 0.32)
