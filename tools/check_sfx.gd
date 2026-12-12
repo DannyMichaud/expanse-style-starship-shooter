@@ -26,14 +26,21 @@ func _check_clatter() -> void:
 	var power := 0.0
 	var width := 0.0
 	var correlation := 0.0
+	var frame := 0.0
+	var rumble := 0.0
+	var contacts := 0.0
 	for i in range(lag, pcm.size(), 4):
 		var sample := pcm.decode_s16(i) + pcm.decode_s16(i + 2)
 		var side := pcm.decode_s16(i) - pcm.decode_s16(i + 2)
+		frame += 0.124 * (sample - frame)
+		rumble += frame * frame
+		contacts += (sample - frame) * (sample - frame)
 		power += sample * sample
 		width += side * side
 		correlation += sample * (pcm.decode_s16(i - lag) + pcm.decode_s16(i - lag + 2))
 	_check(power > 0.0 and absf(correlation) < 0.30 * power, "Pitched buzz in continuous clatter")
 	_check(width > 0.004 * power and width < 0.20 * power, "Clatter lost the spread of the hull")
+	_check(contacts > 0.5 * rumble and contacts < 1.7 * rumble, "Clatter lost contact or frame detail")
 
 
 # Compare the balance of snap and low pressure during the first 90 ms.
@@ -149,6 +156,8 @@ func _check_busy_pool() -> void:
 		player.play()
 	_check(mix._voice(mix.SPACE_BUS, -41.0) == -1, "Distant return stole foreground voice")
 	_check(mix._voice(mix.SPACE_BUS, -7.0) == 2, "Impact interrupted loud attack or suit cue")
+	mix.play("mount_settle")
+	_check(mix._rr == 0, "Mount release stole a voice during a busy scene")
 	mix.stop_all()
 
 
@@ -206,6 +215,15 @@ func _check_clatter_motion() -> void:
 	mix.set_pdc_firing(false)
 	mix._process(0.45)
 	_check(not mix._clatter_next.playing and not mix._loops.pdc_loop.playing, "Clatter survived release")
+	var release: AudioStreamPlayer = mix._pool[mix._rr - 1]
+	_check(release.playing and release.stream == mix.stream("mount_settle") and release.bus == mix.HULL_BUS,
+			"Missing hull response after a sustained burst")
+	var slot: int = mix._rr
+	mix.set_pdc_firing(true, 0.5)
+	mix._process(0.05)
+	mix.set_pdc_firing(false)
+	mix._process(0.45)
+	_check(mix._rr == slot, "Brief tap produced a second impact")
 	mix.stop_all()
 
 
@@ -287,7 +305,7 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace",
-				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop", "explosion_large"]
+				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop", "mount_settle", "explosion_large"]
 		kinds.append_array(mix.SHORT_BREATHS)
 		kinds.append_array(mix.HALF_PULLS)
 		kinds.append_array(mix.JACK_LONG + mix.JACK_SHORT)
@@ -546,7 +564,9 @@ func _process(_dt: float) -> bool:
 		_check(changing_rate, "Missing change in regulator flow")
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
+		_check(mix._pulse_surge == 1.0, "Detachment missed the initial pulse rise")
 	if frames > 92 and frames <= 131:
+		mix.set_crew_listener(true, true, 0.0, 0.9)
 		var pulse: AudioStreamPlayer = mix._loops.heartbeat_loop
 		_check(pulse.playing and pulse.bus == mix.MIX_BUS, "Missing internal pulse in vacuum")
 		slow_pulse = minf(slow_pulse, pulse.pitch_scale)
@@ -554,6 +574,7 @@ func _process(_dt: float) -> bool:
 	if frames == 121:
 		_check(mix._breath.stream in mix.RETURNS and mix._breath.playing, "No exhalation in vacuum")
 	if frames == 131:
+		_check(mix._pulse_surge < 0.80, "Repeated listener updates kept retriggering the pulse")
 		_check(fast_pulse - slow_pulse > 0.02, "Pulse stayed locked to a fixed interval")
 		_check(mix.chest_lift() < 0.0, "Suit did not relax with the exhale")
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
