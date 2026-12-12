@@ -21,6 +21,22 @@ static var _geom_queue: Array[String] = []
 static var _tri_queue: Array[String] = []
 static var _queues_ready := false
 
+# Keep the optional web resources alive for ResourceLoader's weak cache.
+# No offscreen crew draw here. A single cold WebGL link can block input
+# longer than the entire mesh load, even in a 32 px viewport.
+const CREW_FILES := [
+	"res://web_cache/bridge.res",
+	"res://web_cache/suits.res",
+	"res://web_cache/deck.res",
+	"res://shaders/cabin_radiance.gdshader",
+	"res://shaders/suit_glove.gdshader",
+	"res://shaders/suit_garment.gdshader",
+	"res://shaders/cabin_lining.gdshader",
+	"res://shaders/equipment.gdshader",
+]
+static var _crew_cache: Array[Resource] = []
+var _crew_pointer := Vector2.INF
+
 # Live offscreen SubViewport used to compile WebGL2 shaders 1 batch per frame.
 var _vp: SubViewport = null
 var _root: Node3D = null
@@ -106,7 +122,39 @@ func step_menu(host: Node, priority_ids: Array[String] = [], budget_usec := 4000
 			if Time.get_ticks_usec() - t0 >= budget_usec:
 				return false
 
+	# Never extend the launch burst or overlap these with hull assembly.
+	if OS.has_feature("web"):
+		return _step_web_crew(host)
 	return true
+
+
+func _step_web_crew(host: Node) -> bool:
+	if _crew_cache.size() == CREW_FILES.size():
+		return true
+	var pointer := host.get_viewport().get_mouse_position()
+	if pointer != _crew_pointer or Input.is_anything_pressed():
+		_crew_pointer = pointer
+		_frame_delay = 6
+		return false
+	var path: String = CREW_FILES[_crew_cache.size()]
+	# The bundled fleet template links programs only on first draw.
+	# Stock Web can link every variant immediately on get_rid().
+	if path.ends_with(".gdshader") and not ClassDB.class_exists(&"FleetBroadphase"):
+		return true
+	if not ResourceLoader.exists(path):
+		return true
+	var start := Time.get_ticks_usec()
+	var asset := load(path)
+	if asset == null:
+		return true
+	if asset is Shader:
+		asset.get_rid()
+	_crew_cache.append(asset)
+	# The bridge is roughly a quarter the size of the next two reads.
+	# If it runs slowly, leave the larger meshes for a later visit.
+	var limit := 8000 if _crew_cache.size() == 1 else 25000
+	_frame_delay = 3
+	return _crew_cache.size() == CREW_FILES.size() or Time.get_ticks_usec() - start > limit
 
 
 ## Fallback for when the player launches a battle immediately before menu warmup
