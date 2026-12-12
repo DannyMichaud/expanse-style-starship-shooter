@@ -73,11 +73,22 @@ var layout: Dictionary          # the class's (ShipBuilder._layout)
 var joints: Array[Joint] = []   # holding attached sections together, intact or not yet torn
 var attached: int               # bitmask of sections still part of the ship
 var _failed: Array[Joint] = []  # torn since the last flush()
+var _deck_min := PackedVector3Array()
+var _deck_max := PackedVector3Array()
+var _deck_centres := PackedVector3Array()
+var _deck_sections := PackedInt32Array()
 
 
 func _init(p_ship: Ship, p_layout: Dictionary) -> void:
 	ship = p_ship
 	layout = p_layout
+	# All section lookups use the immutable tagged layout even after a separation.
+	for tag in layout.tagged:
+		var box: AABB = tag[0]
+		_deck_min.append(box.position)
+		_deck_max.append(box.end)
+		_deck_centres.append(box.get_center())
+		_deck_sections.append(tag[1])
 	attached = (1 << layout.sections.size()) - 1
 	for ji in layout.joints.size():
 		var jd: Dictionary = layout.joints[ji]
@@ -96,8 +107,23 @@ func broken_up() -> bool:
 	return attached != (1 << layout.sections.size()) - 1
 
 
+## Match ShipBuilder.nearest_section, including its overlap and tie
+## rules. Travelling crew query every step, so use packed bounds and
+## only measure centre distance for candidates still in contention.
 func section_at(p: Vector3) -> int:
-	return ShipBuilder.nearest_section(layout, p)
+	var best := INF
+	var best_c := INF
+	var section := 0
+	for i in _deck_min.size():
+		var d := p.clamp(_deck_min[i], _deck_max[i]).distance_to(p)
+		if d >= best + 1e-4:
+			continue
+		var c := _deck_centres[i].distance_squared_to(p)
+		if d < best - 1e-4 or c < best_c:
+			best = d
+			best_c = c
+			section = _deck_sections[i]
+	return section
 
 
 func has_section(si: int) -> bool:

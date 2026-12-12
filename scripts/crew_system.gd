@@ -11,6 +11,8 @@ const BASE_FLOAT_SPEED := 4.0       # m/s zero-g transit speed on small hulls
 const TRIAGE_RATE := 0.22           # ~4.5 s to stabilize a bleeding crewmate
 const PATCH_SUIT_RATE := 0.26       # ~3.8 s to patch a punctured vac-suit
 const SEAL_BREACH_RATE := 0.10      # ~10 s to weld/seal one hull breach
+const ENGINEER_REPAIR_BONUS := 1.2
+const CURRENT_JOB_BONUS := 1.0
 const AUTO_BRACE_G := 3.2           # AI auto-braces before burning above this
 const AUTO_UNBRACE_DELAY := 3.0     # s below low-g before AI lifts brace
 const CREW_STEP_TICKS := 6          # 10 Hz staggered crew/station updates for AI ships (60 Hz for player)
@@ -55,11 +57,10 @@ var _max_tox := 0.0
 var _peak_stress := 0.0
 var _standing := false
 var _seated := false             # all stations manned, no pending handoffs
-var _repair_sites: Dictionary[Vector3, Vector3] = {}
-var _deck_min := PackedVector3Array()
-var _deck_max := PackedVector3Array()
-var _deck_centres := PackedVector3Array()
-var _deck_sections := PackedInt32Array()
+
+# Module and joint work sites, descriptions and targets stay fixed
+# until a section tears off. Joint urgency still follows its current HP.
+var _repair_jobs: Dictionary[RefCounted, Array] = {}
 
 
 func _init(p_ship: Ship) -> void:
@@ -70,13 +71,6 @@ func _init(p_ship: Ship) -> void:
 	_ship_scale = clampf(ship.length / 75.0, 1.0, 3.5)
 	_stand_in = float(ship.def.tech.stand_in)
 	var lay := ship.structure.layout
-	# Routes use the immutable tagged layout even after a separation.
-	for tag in lay.tagged:
-		var box: AABB = tag[0]
-		_deck_min.append(box.position)
-		_deck_max.append(box.end)
-		_deck_centres.append(box.get_center())
-		_deck_sections.append(tag[1])
 	var n_sec: int = lay.sections.size()
 	section_pressure.resize(n_sec)
 	section_pressure.fill(1.0)
@@ -466,7 +460,7 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 	var crew_lost := PackedInt32Array()
 	crew_lost.resize(group_count)
 	var kept_crew: Array[CrewMember] = []
-	_repair_sites.clear()
+	_repair_jobs.clear()
 	for c in ship.crew:
 		var si := ship.structure.section_at(c.pos)
 		var gi := piece[si]
@@ -719,12 +713,12 @@ func update_repairs(dt: float) -> void:
 	var jobs: Array = []
 	# 1. Bleeding crewmates (medical triage)
 	for p in ship.crew:
-		if not p.dead() and p.bleeding > CrewMember.BLEED_THRESHOLD:
+		if p.bleeding > CrewMember.BLEED_THRESHOLD and p.hp > 0.0:
 			var pri := -3.0 if _is_station_crew(p) or p.hp < 55.0 else -1.5
 			jobs.append([pri, "triage", p, p.pos, "Triage %s" % p.title()])
 	# 2. Punctured vac-suits (urgent if in vacuum/leaking section)
 	for p in ship.crew:
-		if not p.dead() and p.suit_integrity < 0.99:
+		if p.suit_integrity < 0.99 and p.hp > 0.0:
 			var in_vac := p.section_idx >= 0 and p.section_idx < section_pressure.size() and section_pressure[p.section_idx] < 0.5
 			var pri := -2.0 if in_vac else 1.8
 			jobs.append([pri, "patch_suit", p, p.pos, "Patching %s" % p.name])
@@ -735,14 +729,20 @@ func update_repairs(dt: float) -> void:
 			jobs.append([pri, "seal", si, _breach_pos[si], "Sealing %s" % section_name(si)])
 	# 4. Damaged modules
 	for m in ship.modules:
-		if m.hp < m.repair_limit() - 0.01:
-			var pri: float = Ship.REPAIR_PRIORITY.get(m.type, 8)
-			jobs.append([pri, "repair", m, _repair_site(m.aabb.get_center()), "Fixing %s" % _short_mod_name(m)])
+		if m.hp < m.max_hp and m.hp < m.repair_limit() - 0.01:
+			if not _repair_jobs.has(m):
+				var pri: float = Ship.REPAIR_PRIORITY.get(m.type, 8)
+				_repair_jobs[m] = [pri, "repair", m, _clamp_to_hull(m.aabb.get_center()), "Fixing %s" % _short_mod_name(m)]
+			jobs.append(_repair_jobs[m])
 	# 5. Weakened structural joints
 	for j in ship.structure.joints:
 		if j.needs_repair():
 			var pri: float = Ship.BRACE_PRIORITY[0 if j.frac() < 0.25 else 1]
-			jobs.append([pri, "brace_joint", j, _repair_site(j.region.get_center()), "Bracing Hull"])
+			if not _repair_jobs.has(j):
+				_repair_jobs[j] = [pri, "brace_joint", j, _clamp_to_hull(j.region.get_center()), "Bracing Hull"]
+			else:
+				_repair_jobs[j][0] = pri
+			jobs.append(_repair_jobs[j])
 
 	if jobs.is_empty():
 		# No urgent work: return to home couch and strap in!
@@ -843,12 +843,16 @@ func _pick_job_for(c: CrewMember, jobs: Array, counts: PackedInt32Array) -> int:
 	for i in jobs.size():
 		var jb: Array = jobs[i]
 		var pri: float = jb[0]
+		# Jobs are sorted. The largest possible discount goes to an
+		# engineer continuing a repair. Travel and crowding add to the score.
+		if pri - ENGINEER_REPAIR_BONUS - CURRENT_JOB_BONUS >= best_score:
+			break
 		var kind: String = jb[1]
 		var score := pri + float(counts[i]) * 3.5
 		# Engineers excel at reactor/drive/module repairs; corpsman/DC at triage & sealing.
 		if role == "engineer":
 			if kind == "repair":
-				score -= 1.2
+				score -= ENGINEER_REPAIR_BONUS
 			elif kind == "triage" or kind == "patch_suit":
 				score += 0.8
 		elif role == "crew":
@@ -859,7 +863,7 @@ func _pick_job_for(c: CrewMember, jobs: Array, counts: PackedInt32Array) -> int:
 		score += pos.distance_to(dpos) / length * 1.4
 		# Stickiness for current job so crew finish what they started.
 		if previous == kind and target == jb[2]:
-			score -= 1.0
+			score -= CURRENT_JOB_BONUS
 		if score < best_score:
 			best_score = score
 			best_i = i
@@ -933,33 +937,14 @@ func _do_repair_module(helper: CrewMember, m: ShipModule, dt: float, tech_rep: f
 
 # --- Movement, Atmosphere & Station Helpers -----------------------------------
 
-## Match ShipBuilder.nearest_section, including its overlap and tie
-## rules. Travelling crew query every step, so use packed bounds and
-## only measure centre distance for candidates still in contention.
-func _deck_section(p: Vector3) -> int:
-	var best := INF
-	var best_c := INF
-	var section := 0
-	for i in _deck_min.size():
-		var d := p.clamp(_deck_min[i], _deck_max[i]).distance_to(p)
-		if d >= best + 1e-4:
-			continue
-		var c := _deck_centres[i].distance_squared_to(p)
-		if d < best - 1e-4 or c < best_c:
-			best = d
-			best_c = c
-			section = _deck_sections[i]
-	return section
-
-
 ## Deck changes go by the local lift shaft. To enter another section,
 ## route through the intervening intact joint centres in order. Rebuild
 ## only when assigned a different destination or after a separation.
 func _route(c: CrewMember) -> void:
 	c.route.clear()
 	c.route_goal = c.dest_pos
-	var from := _deck_section(c.pos)
-	var to := _deck_section(c.dest_pos)
+	var from := ship.structure.section_at(c.pos)
+	var to := ship.structure.section_at(c.dest_pos)
 	var path: Array[Vector3] = []
 	if from != to:
 		var pending := [from]
@@ -982,7 +967,7 @@ func _route(c: CrewMember) -> void:
 	var pitch := HullFracture.deck_pitch(ship.length)
 	for end in path:
 		if absf(start.z - end.z) > pitch:
-			var section := _deck_section(start.lerp(end, 0.5))
+			var section := ship.structure.section_at(start.lerp(end, 0.5))
 			var bounds: AABB = ship.structure.layout.sec_boxes[section]
 			var shaft := Vector3.ZERO.clamp(bounds.position, bounds.end)
 			# Offset nacelles have their own local shaft.
@@ -1004,7 +989,7 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 	if dist_sq <= 0.0025:
 		if dist_sq > 0.0:
 			c.pos = c.dest_pos
-			c.section_idx = _deck_section(c.pos)
+			c.section_idx = ship.structure.section_at(c.pos)
 		if c.task == "brace":
 			c.buckled = true
 			c.pinned = false
@@ -1040,7 +1025,7 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 		if leg <= distance:
 			c.route.pop_front()
 		distance -= leg
-	c.section_idx = _deck_section(c.pos)
+	c.section_idx = ship.structure.section_at(c.pos)
 	if c.task == "brace" and c.pos.distance_squared_to(c.dest_pos) <= _arrive_dist_sq:
 		c.buckled = true
 		c.pinned = false
@@ -1221,14 +1206,6 @@ func _section_center(si: int) -> Vector3:
 			sum += b.get_center() * b.get_volume()
 			v += b.get_volume()
 	return sum / v if v > 0.0 else Vector3.ZERO
-
-
-## A module or joint only moves relative to the habitable hull on separation.
-## Keep this cache bounded to fixed repair sites, excluding individual hits.
-func _repair_site(p: Vector3) -> Vector3:
-	if not _repair_sites.has(p):
-		_repair_sites[p] = _clamp_to_hull(p)
-	return _repair_sites[p]
 
 
 func _clamp_to_hull(p: Vector3) -> Vector3:
