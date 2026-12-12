@@ -29,6 +29,7 @@ static func build() -> Dictionary:
 			_sec(28.0, 8.0, 9.4, 0.0, side * 10.5),
 		]
 		_loft(d, pon, "hull", Transform3D.IDENTITY, {"chamfer": 0.16, "greeble": 14})
+		_pontoon_decks(d.parts[-1], side)
 		var outer := "left" if side < 0 else "right"
 		# Stepped slag-tungsten ram over the bow, chevrons across its face.
 		var ram := [_sec(-37.0, 6.0, 7.0, 0.0, side * 10.5), _sec(-35.0, 9.0, 10.4, 0.0, side * 11.0),
@@ -84,3 +85,47 @@ static func build() -> Dictionary:
 	_crew(d, "engineer", Vector3(0, 0.5, 10.0))
 	_crew(d, "crew", Vector3(-10.0, 0.0, -4.0))
 	return d
+
+
+## A tapered cheek wraps under the weather deck. The two pontoons
+## share a casting, but only the port one has an access hatch to the
+## bunks. The opposite pocket carries the return lines and saddle.
+static func _pontoon_decks(hull: Dictionary, side: float) -> void:
+	var x := side * 11
+	var outer := x + 3.4 * side
+	_skin(hull, [_sec(-26, 3.5, 2.7, -4, outer), _sec(-20, 4.6, 3.8, -5, outer),
+		_sec(-8, 4.1, 4.2, -5.4, outer), _sec(6, 3.3, 2.2, -5.1, outer)],
+		"hull3", 0.61)
+	_skin(hull, [_sec(-22, 2, 0.9, -6.2, outer), _sec(-16, 3.2, 1.5, -7, outer),
+		_sec(-7, 2.73, 1.3, -7.4, outer)], "hull2")
+	_skin(hull, [_sec(-18, 3.4, 1.9, -6.89, outer),
+		_sec(-17.3, 3.4, 2, -6.92, outer)], "stripe")
+	_skin(hull, [_sec(-9, 1.8, 1.8, -5.4, outer), _sec(4, 3.5, 3.1, -5.8, outer),
+		_sec(14, 3.5, 3.1, -5.3, outer), _sec(20, 2, 1.8, -4.3, outer)], "hull")
+	_raceway(hull, Vector3(outer, -7.31, 4), Vector3(outer, -6.82, 14),
+		Vector3.DOWN, 1.78, 0.67, "hull2", "metal")
+	# The raised cap on top overlaps the root of the forward plate.
+	var turn := -9.0 + 4 * side
+	_skin(hull, [_sec(-25, 4.5, 1.1, 5.64, x), _sec(-18, 7, 3, 6.4, x),
+		_sec(turn, 6.4, 3.7, 6.6, x), _sec(turn + 7, 4.1, 1.7, 5.84, x)], "hull2")
+	_skin(hull, [_sec(-24, 2.42, 1.4, 5.98, x - side), _sec(-18, 3.6, 1.2, 7.9, x - side),
+		_sec(turn + 1, 3.1, 1.5, 8.12, x - side)], "hull3")
+	for i in 4:
+		var z := turn - 4.7 + 1.34 * i
+		_skin(hull, [_sec(z, 1.69, 1.18, 7.92, x + side * 1.86),
+			_sec(z + 0.68, 1.55, 1.23, 8.56, x + side * 1.86)], "metal", 0.24)
+	var inner := x - side * 1.4
+	if side < 0:
+		_skin(hull, [_sec(-21, 2.4, 1.7, -5.6, inner), _sec(-12, 5.7, 3.6, -6.4, inner),
+			_sec(0, 5.7, 3.6, -6.4, inner), _sec(7, 3.9, 2, -5.7, inner)], "hull2")
+		_skin(hull, [_sec(-9, 4, 0.84, -8.2, inner),
+			_sec(-3, 4, 0.84, -8.2, inner)], "hull")
+		hull.escape_hatch = Transform3D(Basis(Vector3.BACK, PI), Vector3(inner, -8.64, -6))
+	else:
+		for line: float in [inner - 1, inner + 1]:
+			_skin(hull, [_sec(-22, 1, 1, -5, line), _sec(-15, 1.47, 1.47, -7, line),
+				_sec(1, 1.47, 1.47, -7, line), _sec(9, 1, 1, -5, line)], "metal")
+			hull.skins[-1].round = 8
+		for z: float in [-14, -2]:
+			_skin(hull, [_sec(z, 5.4, 3.3, -6.53, inner),
+				_sec(z + 1.45, 5.4, 3.3, -6.53, inner)], "hull2")

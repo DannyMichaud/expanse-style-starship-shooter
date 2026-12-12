@@ -37,6 +37,7 @@ static func build() -> Dictionary:
 			_sec(100.0, 22.0, 26.0, 0.0, side * 32.0),
 		]
 		_loft(d, hull, "hull", Transform3D.IDENTITY, {"chamfer": 0.16, "greeble": 32})
+		_outrigger(d.parts[-1], side)
 		var outer := "left" if side < 0 else "right"
 		var inner := "right" if side < 0 else "left"
 		# Ram armour over the bow: stepped slabs, chevrons on the face.
@@ -114,3 +115,97 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(32.0, 0.0, -30.0))
 	_crew(d, "crew", Vector3(0, -4.0, 4.0))
 	return d
+
+
+## Reinforce each end of the existing transverse trusses. The lower
+## chords meet at the centerline, so a broken hull takes its own half.
+static func _crosshead(hull: Dictionary, s: float, z: float) -> void:
+	var seat := Transform3D(axes(Vector3.FORWARD * s, Vector3.RIGHT * s), Vector3(0, 0, z))
+	_skin(hull, [_sec(0, 6.1, 4.5, -3), _sec(3, 4.2, 3.1, -3),
+		_sec(13, 4.2, 3.1, -3), _sec(21, 10, 6, -3)], "hull2")
+	hull.skins[-1].xf = seat
+	_skin(hull, [_sec(0, 2.6, 1.8, -5), _sec(14, 1.75, 1.34, -4.5),
+		_sec(20, 4.9, 2.23, -5.4)], "metal")
+	hull.skins[-1].xf = seat
+	_skin(hull, [_sec(13, 5, 9, 1), _sec(17, 8, 16, 1),
+		_sec(23, 17, 22)], "hull", 0.34)
+	hull.skins[-1].xf = seat
+	for d: float in [1, 14.5]:
+		_skin(hull, [_sec(d, 7, 13, 0.8), _sec(d + 1.5, 7, 13, 0.8)], "hull3")
+		hull.skins[-1].xf = seat
+		_skin(hull, [_sec(d + 0.2, 7.18, 13.18, 0.8),
+			_sec(d + 0.7, 7.18, 13.18, 0.8)], "stripe")
+		hull.skins[-1].xf = seat
+	for i in 3:
+		var u := 2.5 + i * 3.7
+		_skin(hull, [_sec(u, 1.6, 1.4, 0.1), _sec(u + 3.6, 1.6, 1.4, -3.5)], "metal", 0)
+		hull.skins[-1].xf = seat
+	if z > 0:
+		_skin(hull, [_sec(0, 4.4, 3, 7), _sec(8, 4.4, 3, 7),
+			_sec(14, 6.5, 3.4, 7)], "hull3")
+		hull.skins[-1].xf = seat
+
+
+## Two unequal banks of sloped plating overlap the lower cheek. The
+## service spaces in the center open onto different sides of the ship.
+static func _outrigger(hull: Dictionary, s: float) -> void:
+	_crosshead(hull, s, -78)
+	_crosshead(hull, s, 74)
+	var x := 32 * s
+	for h: float in [-1, 1]:
+		_skin(hull, [_sec(-113, 5, 3, 9 * h, x + 5 * s), _sec(-102, 9, 7.4, 13 * h, x + 6 * s),
+			_sec(-95, 9.5, 8.6, 14 * h, x + 7 * s), _sec(-74, 5, 4, 13.4 * h, x + 7 * s)],
+			"hull", 0.58)
+		_skin(hull, [_sec(-107, 1.5, 1.7, 14 * h, x + 6 * s), _sec(-97, 4, 2, 18 * h, x + 7 * s),
+			_sec(-81, 2.7, 2, 16 * h, x + 7 * s)], "hull3")
+		_skin(hull, [_sec(-89, 9, 3.4, 15.3 * h, x - 3 * s),
+			_sec(-78, 14.3, 9.3, 16 * h, x - 2 * s),
+			_sec(-62, 13.8, 8.7, 16.2 * h, x - 2 * s),
+			_sec(-51, 7, 3, 14 * h, x - 3 * s)], "hull2")
+		_skin(hull, [_sec(-83, 9, 2.1, 18 * h, x - 2 * s), _sec(-77, 8.7, 2.6, 20 * h, x - 2 * s),
+			_sec(-63, 8, 2.4, 20 * h, x - 2 * s)], "hull3")
+		_raceway(hull, Vector3(x - 3 * s, h * 21.2, -77), Vector3(x - 3 * s, h * 21.1, -63),
+			Vector3.UP * h, 3.1, 1.22, "hull", "stripe")
+	# Keep the outer side windows and their armor shutters exposed.
+	_skin(hull, [_sec(-70, 4.75, 3, -11, 42 * s), _sec(-54, 8, 7, -13, 44 * s),
+		_sec(-26, 6.45, 9, -15, 44 * s), _sec(-2, 4.45, 4, -14, 42 * s)], "hull3")
+	_skin(hull, [_sec(-46, 2.7, 2, -16, 44 * s), _sec(-28, 4.7, 3, -19, 44 * s),
+		_sec(-13, 4.4, 2, -17, 43 * s)], "hull2")
+	_skin(hull, [_sec(-15, 7, 4, -13, 41 * s), _sec(15, 8, 12, -15, 42 * s),
+		_sec(38, 9, 12, -15, 42 * s), _sec(49, 4, 5, -13, 41 * s)], "hull")
+	_raceway(hull, Vector3(42 * s, -20.96, 15), Vector3(42 * s, -20.96, 38),
+		Vector3.DOWN, 4.8, 1.39, "metal", "hull2")
+	_skin(hull, [_sec(-30, 10, 3, 14, x), _sec(-20, 21, 8, 16, x),
+		_sec(1, 18, 9, 16.5, x), _sec(18, 11, 4, 15, x)], "hull", 0.55)
+	var deck := Vector3(x + 2 * s, 20.48, -9.6)
+	var under := Vector3(x - 5 * s, -15.39, 4 * s)
+	hull.inspection_walks = [{"xf": Transform3D(Basis.IDENTITY, deck), "span": 27, "glazed": false},
+		{"xf": Transform3D(Basis(Vector3.BACK, PI), under), "span": 49, "glazed": false}]
+	if s < 0:
+		_skin(hull, [_sec(-37, 7, 5, -15, x - 3), _sec(-26, 11, 9, -17, x - 2),
+			_sec(14, 9, 16, -20, x - 2), _sec(29, 6, 5, -16, x - 2)], "hull3")
+		_skin(hull, [_sec(-27, 7, 1.7, -21, x - 2), _sec(13, 6, 3, -27, x - 2)], "hull2")
+		for i in 9:
+			var z := -22.0 + 3.8 * i
+			var y := -22.4 - 0.16 * (z + 22)
+			_skin(hull, [_sec(z, 4.8, 1, y, x - 2),
+				_sec(z + 2, 4.6, 1, y - 1.8, x - 2)], "metal", 0.6)
+	else:
+		var cx := x + 2.7
+		_skin(hull, [_sec(-35, 3, 3, -15, cx), _sec(-29, 7, 7, -21, cx),
+			_sec(-24, 10, 10, -21, cx), _sec(3, 10, 10, -21, cx),
+			_sec(11, 5, 5, -21, cx), _sec(16, 4.4, 4.4, -15, cx)], "hull3")
+		hull.skins[-1].round = 12
+		for z: float in [-24, -20, 1]:
+			_skin(hull, [_sec(z, 11.8, 11.8, -21, cx), _sec(z + 1.6, 11.8, 11.8, -21, cx)],
+				"hull2" if z != -20 else "stripe")
+			hull.skins[-1].round = 12
+		_raceway(hull, Vector3(cx, -26, -18), Vector3(cx, -26, 1), Vector3.DOWN, 2, 0.95, "metal")
+	# Stern service collar and a smaller return leg running to the inner beam.
+	var mid := 53.0 + 8 * s
+	_skin(hull, [_sec(mid - 19, 9, 3, -15, x), _sec(mid - 9, 19, 9, -17, x),
+		_sec(mid + 8, 20, 9, -17, x), _sec(mid + 22, 10, 3, -15, x)], "hull2")
+	_skin(hull, [_sec(mid - 8, 11, 3, -22, x), _sec(mid + 7, 11, 3, -22, x)], "hull")
+	_coupling(hull, Vector3(x, -23.49, mid), Vector3.DOWN)
+	_skin(hull, [_sec(mid - 7, 3, 3, -20, x - 7 * s),
+		_sec(mid + 1, 3, 3, -22, x - 7 * s), _sec(74, 3, 3, -12, x - 12 * s)], "metal")

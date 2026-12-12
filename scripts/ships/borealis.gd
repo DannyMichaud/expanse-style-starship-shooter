@@ -237,9 +237,7 @@ static func _foundry_tanks(plate: Dictionary, x: float) -> void:
 		_sec(125, 4.7, 3, 32, x)], "hull")
 
 
-## Ore-handling plant on the shaded face of each bastion. The stepped
-## end castings trap the long skids. Leave the middle open on the inside
-## edge, with the return pipes visible above the transfer bed.
+## Shared skid castings support the different plants on the two bastions.
 static func _bastion_foot(foot: Dictionary, s: float) -> void:
 	var x := 69.0 * s
 	_skin(foot, [_sec(-147, 23, 3, -30, x), _sec(-123, 32, 5.3, -31.8, x),
@@ -257,29 +255,82 @@ static func _bastion_foot(foot: Dictionary, s: float) -> void:
 		for span: Vector2 in [Vector2(-92, -47), Vector2(-44, 9), Vector2(12, 65)]:
 			_raceway(foot, Vector3(line, -37.77 - span.x * 0.014, span.x),
 				Vector3(line, -37.77 - span.y * 0.014, span.y), Vector3.DOWN, 5.1, 2.35, "hull2", "metal")
-	# Stagger the hatch pairs on the two sides of the ship.
-	var offset := 8.4 if s > 0 else -5.2
-	for k in 3:
-		var z := -83.0 + k * 44.0 + offset
-		_skin(foot, [_sec(z - 18, 13.9, 4.81, -34, x), _sec(z - 14, 19.5, 7.91, -35.48, x),
-			_sec(z + 12, 19.5, 8.5, -35.72, x), _sec(z + 18, 16, 4.52, -34, x)], "hull2", 0.62)
-		_skin(foot, [_sec(z - 11, 13.1, 2.6, -39.14, x), _sec(z + 12, 13.1, 2.6, -39.72, x)],
-			"hull3" if k == 0 else "hull", 0.43)
-		_skin(foot, [_sec(z - 11.5, 0.7, 0.51, -40.46, x), _sec(z + 12, 0.7, 0.51, -41.04, x)], "metal")
-		for i in 4:
-			var y := -40.43 - 0.15 * i
-			var p := z - 10.0 + 6.1 * i
-			_skin(foot, [_sec(p, 5.72, 1.18, y, x + 3.75 * s),
-				_sec(p + 0.68, 5.72, 1.22, y, x + 3.75 * s)], "metal", 0.3)
-		_skin(foot, [_sec(z + 10, 5.71, 2.2, -40.83, x - 3.81 * s),
-			_sec(z + 11.6, 5.71, 2.2, -40.83, x - 3.81 * s)], "accent")
-	for line: float in [x - 4.5, x + 4.5]:
-		_skin(foot, [_sec(12, 3, 3, -32, line), _sec(32, 4.7, 4.7, -38, line),
-			_sec(67, 5.4, 5.4, -38, line), _sec(84, 3.1, 3.1, -33.3, line)], "metal")
+	_bastion_cheek(foot, s)
+	if s < 0:
+		_cooling_plant(foot, x)
+	else:
+		_transfer_bed(foot, x)
+
+
+## Outboard armor hangs on three sets of triangular knees. The narrow
+## shadow slot between the cheek and the deck reveals the service line.
+static func _bastion_cheek(foot: Dictionary, s: float) -> void:
+	var shift := 4.0 if s < 0 else -7.0
+	for interval: Vector2 in [Vector2(-130, -65), Vector2(-43, 21), Vector2(42, 104)]:
+		var a := interval.x
+		var b := interval.y
+		var c := (a + b) * 0.5 + shift
+		_skin(foot, [_sec(a, 4, 4, -26, 86 * s), _sec(a + 11, 7, 12, -30, 94 * s),
+			_sec(c, 7, 14, -31, 94 * s), _sec(b - 8, 5, 9, -29, 93 * s),
+			_sec(b, 5, 3, -26, 87 * s)], "hull", 0.68)
+		_skin(foot, [_sec(a + 9, 1.5, 4, -29, 96 * s), _sec(a + 18, 3.4, 8, -30, 97 * s),
+			_sec(c + 3, 3.4, 8, -30, 97 * s), _sec(b - 6, 1.5, 4, -28, 94 * s)], "hull3")
+		_skin(foot, [_sec(a + 4, 2, 2, -26, 87 * s), _sec(a + 11, 2, 2, -33, 88.6 * s),
+			_sec(b - 8, 2, 2, -33, 88.6 * s), _sec(b, 2, 2, -26, 87 * s)], "metal")
+		for z: float in [a + 9, c, b - 11]:
+			_skin(foot, [_sec(z - 2, 10, 7, -28, 85 * s), _sec(z + 2, 14, 6, -34, 89 * s)],
+				"hull2", 0.22)
+		_skin(foot, [_sec(c - 2, 8.6, 15, -31, 94 * s), _sec(c, 8.6, 15, -31, 94 * s)], "stripe", 0.65)
+		_skin(foot, [_sec(c + 2, 7.3, 14.4, -31, 94 * s), _sec(c + 3, 7.3, 14.4, -31, 94 * s)], "metal", 0.65)
+
+
+## Port carries the circulation plant. A single tapered accumulator and
+## narrower bypass feed the pump. Leave the manifold exposed aft of it.
+static func _cooling_plant(foot: Dictionary, x: float) -> void:
+	_skin(foot, [_sec(-139, 6, 6, -32, x), _sec(-125, 15, 15, -41, x),
+		_sec(-118, 19, 19, -41, x), _sec(-57, 19, 19, -41, x),
+		_sec(-49, 14, 14, -41, x), _sec(-44, 8, 8, -41, x)], "hull3")
+	foot.skins[-1].round = 18
+	for z: float in [-116, -112, -90, -63]:
+		_skin(foot, [_sec(z, 21, 21, -41, x), _sec(z + 2, 21, 21, -41, x)],
+			"stripe" if z == -112 else "hull2")
+		foot.skins[-1].round = 18
+	_skin(foot, [_sec(-130, 3, 3, -39, x), _sec(-113, 4, 3, -51, x - 3),
+		_sec(-62, 4, 3, -51, x - 3), _sec(-47, 3, 2, -44, x)], "hull")
+	_raceway(foot, Vector3(x - 3, -52.46, -111), Vector3(x - 3, -52.46, -64),
+		Vector3.DOWN, 3.2, 1.16, "hull2", "metal")
+	for line: float in [x + 5, x + 7]:
+		_skin(foot, [_sec(-122, 1.6, 1.6, -43, line), _sec(-107, 1.6, 1.6, -50, line),
+			_sec(-54, 1.6, 1.6, -50, line), _sec(-40, 1.6, 1.6, -43, line)], "metal")
+	# A short offset neck seats the pump under the end of the vessel.
+	_skin(foot, [_sec(-47, 9, 9, -41, x), _sec(-30, 11, 11, -41, x)], "metal")
+	foot.skins[-1].round = 10
+	_skin(foot, [_sec(-41, 13, 8, -37, x), _sec(-33, 27, 17, -39, x),
+		_sec(-8, 27, 17, -39, x), _sec(9, 20, 7, -35, x)], "hull", 0.63)
+	var hub := Transform3D(axes(Vector3.RIGHT, Vector3.DOWN), Vector3(x, -46, -21))
+	for step: Array in [[-3, 3, 24, 24, "hull2"], [2.8, 5, 23, 19, "hull3"],
+			[4.9, 5.4, 16, 16, "dark"], [5.2, 7, 12, 10, "metal"], [6.8, 8, 8, 8, "hull"]]:
+		_skin(foot, [_sec(step[0], step[2], step[2]), _sec(step[1], step[3], step[3])], step[4])
+		foot.skins[-1].xf = hub
+		foot.skins[-1].round = 20
+	for i in 12:
+		_skin(foot, [_sec(1.2, 2.22, 5.7, 9.8), _sec(5.92, 1.48, 3.86, 8.1)],
+			"accent" if i % 4 == 0 else "hull", 0.26)
+		foot.skins[-1].xf = hub.rotated_local(Vector3.BACK, i * TAU / 12)
+	foot.escape_hatch = Transform3D(Basis(Vector3.BACK, PI), Vector3(x, -54.02, -21))
+	for line: float in [x - 5.7, x - 2.6, x + 4.5]:
+		var diameter := 5.44 if line > x else 2.58
+		_skin(foot, [_sec(-10, diameter, diameter, -40, line), _sec(12, diameter, diameter, -43, line),
+			_sec(67, diameter, diameter, -43, line), _sec(90, diameter, diameter, -35, line)], "metal")
 		foot.skins[-1].round = 8
-	for z: float in [29, 64]:
-		_skin(foot, [_sec(z - 2.25, 21.1, 8.6, -37.31, x),
-			_sec(z + 2.25, 21.1, 8.6, -37.31, x)], "hull", 0.67)
+		for z: float in [21, 25, 51]:
+			var w := diameter + 0.99
+			_skin(foot, [_sec(z, w, w, -43, line), _sec(z + 1.35, w, w, -43, line)],
+				"stripe" if z == 21 else "hull2")
+			foot.skins[-1].round = 8
+	for z: float in [11, 61]:
+		_skin(foot, [_sec(z - 2, 21, 12, -39, x), _sec(z + 2, 21, 12, -39, x)], "hull2", 0.45)
+		_skin(foot, [_sec(z - 1, 25, 5, -46, x), _sec(z + 1, 25, 5, -46, x)], "hull3", 0.67)
 	# An armoured hood over the pumps with an open bank of heat vanes.
 	_skin(foot, [_sec(75, 11.2, 4.3, -34, x), _sec(86, 23.61, 12.75, -36.8, x),
 		_sec(112, 23, 11, -37.71, x), _sec(127, 17.9, 5.3, -34, x)], "hull2")
@@ -287,6 +338,61 @@ static func _bastion_foot(foot: Dictionary, s: float) -> void:
 	for i in 7:
 		var z := 88.1 + 2.94 * i
 		_skin(foot, [_sec(z, 16, 0.92, -43, x), _sec(z + 1.74, 15.35, 1.12, -45.5, x)], "hull3", 0.66)
+
+
+## Starboard has a freight lock forward and a partly exposed conveyor
+## under the transverse transfer bridge. The inner edge carries the walk.
+static func _transfer_bed(foot: Dictionary, x: float) -> void:
+	_skin(foot, [_sec(-148, 11, 3, -31, x), _sec(-128, 18, 9, -36, x),
+		_sec(-109, 17, 10, -37, x), _sec(-101, 14, 5, -35, x)], "hull3")
+	_coupling(foot, Vector3(x, -41.71, -117), Vector3.DOWN)
+	_skin(foot, [_sec(-99, 22, 6, -35, x), _sec(-62, 22, 6, -35, x)], "dark")
+	foot.shutter_frame = Transform3D(Basis(Vector3.BACK, PI), Vector3(x, -35.94, -80))
+	for z: float in [-100, -60]:
+		_skin(foot, [_sec(z - 4, 29, 11, -37, x), _sec(z, 34, 14, -38, x),
+			_sec(z + 3, 32, 10, -38, x)], "hull2", 0.64)
+		_skin(foot, [_sec(z - 1, 19, 2.1, -44.65, x), _sec(z + 1, 19, 2.1, -44.65, x)], "stripe")
+	for edge: float in [-1, 1]:
+		var line := x + 12 * edge
+		_skin(foot, [_sec(-99, 6, 6, -40, line), _sec(-61, 6, 6, -40, line)], "hull3")
+		_skin(foot, [_sec(-97, 1.1, 0.9, -43, line), _sec(-62, 1.1, 0.9, -43, line)], "metal")
+		_skin(foot, [_sec(-57, 4, 3, -36, line), _sec(-33, 9, 14, -40, line),
+			_sec(19, 9, 14, -40, line), _sec(41, 6, 7, -36, line)], "hull2")
+		_skin(foot, [_sec(-43, 2, 2, -43, line), _sec(-32, 4, 2, -47, line),
+			_sec(18, 4, 2, -47, line), _sec(34, 2, 2, -40, line)], "hull3")
+		_skin(foot, [_sec(-31, 1.6, 0.74, -48, line), _sec(19, 1.6, 0.74, -48, line)], "metal")
+	# Three parked leaves in the forward pocket, each stepping over the next.
+	for i in 3:
+		var z := -55.0 + 7 * i
+		var y := -36.0 - 1.8 * i
+		_skin(foot, [_sec(z, 19, 2.5, y, x), _sec(z + 12, 19, 2.5, y, x)], "hull")
+		_skin(foot, [_sec(z, 14, 1.1, y - 1.37, x), _sec(z + 1.3, 14, 1.1, y - 1.37, x)], "metal")
+	for i in 12:
+		var z := -26.5 + 4.67 * i
+		_skin(foot, [_sec(-8, 2.82, 2.82), _sec(8, 2.82, 2.82)], "metal")
+		foot.skins[-1].round = 8
+		foot.skins[-1].xf = Transform3D(axes(Vector3.BACK, Vector3.RIGHT),
+			Vector3(x, -36, z))
+	_skin(foot, [_sec(-10, 32, 4.78, -50, x), _sec(1, 32, 4.78, -50, x)], "hull3")
+	_skin(foot, [_sec(-12, 6, 5, -51, x + 6), _sec(-8, 14, 9, -53, x + 6),
+		_sec(0, 14, 9, -53, x + 6), _sec(7, 8, 6, -49, x + 6)], "stripe")
+	_skin(foot, [_sec(-9, 8, 2, -57, x + 6), _sec(-2, 8, 2, -57, x + 6)], "hull2")
+	foot.escape_hatch = Transform3D(Basis(Vector3.BACK, PI), Vector3(x + 5.5, -58.01, -5.4))
+	# Tapered discharge chute, with the observation walk on its recessed side.
+	_skin(foot, [_sec(22, 13, 6, -36, x), _sec(34, 25, 12, -40, x + 4),
+		_sec(65, 18, 17, -42, x + 6), _sec(89, 16, 11, -39, x + 6),
+		_sec(106, 14, 5, -36, x + 5)], "hull", 0.6)
+	_skin(foot, [_sec(34, 15, 3, -45, x + 4), _sec(64, 10, 5, -50, x + 6),
+		_sec(73, 10, 5, -48, x + 6)], "hull3")
+	_raceway(foot, Vector3(x + 4, -46.45, 35), Vector3(x + 6, -52.21, 64),
+		Vector3.DOWN, 5, 1.9, "hull2", "accent")
+	foot.inspection_walks = [{"xf": Transform3D(Basis(Vector3.BACK, PI),
+		Vector3(x - 6, -35.4, 67)), "span": 47, "glazed": false}]
+	_skin(foot, [_sec(85, 9, 5, -35, x - 3), _sec(104, 24, 10, -39, x - 1),
+		_sec(133, 15, 4, -32, x)], "hull2")
+	for z: float in [101, 106, 117]:
+		var y := -43.6 + maxf(0, z - 104) * 0.34
+		_skin(foot, [_sec(z, 15, 2, y, x), _sec(z + 2, 15, 2, y + 0.48, x)], "metal")
 
 
 ## Twin keels run clear of the central mount. Machinery access galleries
@@ -318,3 +424,54 @@ static func _keel_works(spine: Dictionary) -> void:
 	_skin(spine, [_sec(99, 19.1, 2.83, -48.76), _sec(126, 21.8, 3.16, -50.8),
 		_sec(147, 11.56, 1.96, -47.91)], "hull", 0.63)
 	_coupling(spine, Vector3(0, -51.34, 116.41), Vector3.DOWN)
+	_keel_services(spine)
+
+
+## The fore access gallery serves a sloped heat exchanger. The aft one
+## looks across a pair of delivery lines to the service collar. Stay
+## inside the keel runners and clear of the mount between the two bays.
+static func _keel_services(spine: Dictionary) -> void:
+	_skin(spine, [_sec(-130, 8, 4, -34, 4), _sec(-109, 16, 11, -36, 6),
+		_sec(-84, 18, 12, -37, 6), _sec(-60, 8, 4, -36, 7)], "hull", 0.57)
+	_skin(spine, [_sec(-111, 12, 2, -41, 6), _sec(-87, 13, 3, -42, 6),
+		_sec(-77, 10, 2, -41, 6)], "dark")
+	for i in 9:
+		var z := -109.0 + 3.31 * i
+		var y := -41.76 - 0.161 * i
+		_skin(spine, [_sec(z, 11, 1.2, y, 6), _sec(z + 1.74, 10, 1.1, y - 2.84, 6)],
+			"hull3" if i < 7 else "hull2", 0.58)
+	_skin(spine, [_sec(-165, 4, 3, -32, 10), _sec(-147, 8, 5, -35, 9),
+		_sec(-123, 7, 6, -36, 8), _sec(-106, 4, 3, -38, 8)], "hull3")
+	_raceway(spine, Vector3(9, -37.42, -147), Vector3(8, -38.92, -123),
+		Vector3.DOWN, 3.94, 1.28, "hull2", "metal")
+	for x: float in [-10.65, -6.89]:
+		_skin(spine, [_sec(25, 2, 2, -37, x), _sec(38, 3.1, 3.1, -42, x),
+			_sec(78, 3.1, 3.1, -45, x), _sec(100, 2.4, 2.4, -44, x)], "metal")
+		spine.skins[-1].round = 8
+	for z: float in [41, 67, 72]:
+		var y := -41.31 - (z - 41) * 0.075
+		_skin(spine, [_sec(z, 11, 7, y, -8.6), _sec(z + 2, 11, 7, y - 0.16, -8.6)],
+			"hull" if z != 72 else "stripe")
+	# Folded skirts around the docking deck sit below the collar face.
+	for s: float in [-1, 1]:
+		var x := s * 12
+		_skin(spine, [_sec(90, 3, 3, -42, x), _sec(102, 7, 9, -47, x),
+			_sec(123, 7, 8, -48, x), _sec(147, 3, 3, -44, x * 0.71)], "hull3")
+		_raceway(spine, Vector3(x, -51.4, 102), Vector3(x, -51.96, 123),
+			Vector3.DOWN, 4.6, 1.76, "hull2", "metal")
+		var line := 24.75 * s
+		_skin(spine, [_sec(-33, 4, 2, -41, line), _sec(-16, 9, 4, -41, line),
+			_sec(12, 9, 5, -42, line), _sec(49, 6, 2, -44, line)], "hull2")
+		for i in 3:
+			var z := -15.0 + i * 9
+			var y := -43.1 - i * 0.48
+			_skin(spine, [_sec(z, 6, 1.3, y, line), _sec(z + 7, 6, 1.7, y - 0.37, line)],
+				"hull3" if i == 0 else "hull")
+	# Sill, inset and projecting hood of the aft lookout.
+	_skin(spine, [_sec(128, 13, 5, -50), _sec(141, 12, 5, -48)], "dark")
+	for i in 6:
+		var x := -4.84 + i * 1.9
+		_skin(spine, [_sec(128.5, 1.36, 0.61, -52.26, x),
+			_sec(129.4, 1.36, 0.61, -52.11, x)], "window", 0)
+	_skin(spine, [_sec(130, 15, 2.4, -52.23), _sec(136, 14, 3.4, -51.77),
+		_sec(145, 9, 4, -47)], "hull3")
