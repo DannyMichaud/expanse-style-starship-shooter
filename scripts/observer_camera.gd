@@ -12,7 +12,9 @@ extends RefCounted
 const HOLD_MIN := 20.0        # s a scene is held before the director may move on
 const CLOSE_HOLD := 8.0       # s for each of two views inside the same engagement
 const WIDE_HOLD := 3.5        # s for a view along the formation
-const FORMATION_FOV := 24.0   # compress the range between foreground and escort
+const FORMATION_FOV := 17.0   # compress the range between foreground and escort
+const COMPANION_WEIGHT := 1.4
+const SECOND_COMPANION := 0.35
 const NO_VIEW := Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO)
 const TAKEOVER := 1.8         # a rival scene must be this much hotter to take the shot
 const LOSS_HOLD := 6.0        # s the camera stays on a followed ship that was just destroyed
@@ -440,10 +442,60 @@ func _opponent(s: Ship) -> Ship:
 	return best
 
 
+## Estimate how much of the broad plating faces both the lens and the
+## sun. A bright rim on an otherwise dark plan view scores poorly even
+## when the overall angle to the sun would suggest a good shot.
+static func plating_light(hull: Basis, eye: Vector3, sun: Vector3) -> float:
+	var v := hull.transposed() * eye
+	var l := hull.transposed() * sun
+	return maxf(v.x * l.x, 0.0) + maxf(v.y * l.y, 0.0) + 0.24 * maxf(v.z * l.z, 0.0)
+
+
+## A separate, smaller silhouette in the open part of the frame gives
+## a tracking shot scale. Predict its position partway into the take.
+## The prediction only selects a shoulder at a cut. The actual escort
+## is free to overtake, drop behind or leave the frame.
+static func companion_score(view: Basis, distance: float, tangent: Vector2,
+		centers: PackedVector3Array, spans: PackedVector3Array, travel: PackedVector3Array) -> float:
+	var best := 0.0
+	var next := 0.0
+	var to_eye := view.transposed()
+	for i in centers.size():
+		var p := to_eye * centers[i]
+		p.z -= distance
+		if -p.z < distance * 1.08:
+			continue
+		var reach := -p.z * tangent
+		if absf(p.x) > reach.x * 1.2 or absf(p.y) > reach.y * 1.2:
+			continue
+		var span := to_eye * spans[i]
+		var width := Vector2(absf(span.x), absf(span.y)) / reach
+		var size := smoothstep(0.039, 0.111, width.length())
+		if size <= 0.0:
+			continue
+		# Sample the same hull on either side of the midpoint. Reject
+		# glancing appearances and hulls hidden behind the main subject.
+		var step := to_eye * travel[i]
+		var score := 0.0
+		for time in range(-1, 2):
+			var at := p + step * time
+			if -at.z < distance:
+				continue
+			var uv := Vector2(absf(at.x), absf(at.y)) / (-at.z * tangent)
+			var edge := uv + width * 0.45
+			if maxf(edge.x, edge.y) > 0.97:
+				continue
+			var margin := maxf((uv.y - 0.50) * 4.6, (uv.x - 0.68) * 6.9)
+			score += clampf(margin, 0.0, 1.0) * size / 3.0
+		next = maxf(next, minf(best, score))
+		best = maxf(best, score)
+	return best + next * SECOND_COMPANION
+
+
 ## Choose a straight tracking pass at the cut. Prefer an oblique view
 ## across the plating to a plan view of two symmetric banks of pods.
 ## Keep the first shot high enough to put the limb of Earth in frame.
-func _choose_pass(aim: Vector3) -> void:
+func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
 	_pass_reverse = _sequence_time() >= CLOSE_HOLD
 	var heading := atan2(aim.x, aim.z)
 	var sun: Vector3 = battle.SUN_DIR.normalized()
@@ -452,10 +504,28 @@ func _choose_pass(aim: Vector3) -> void:
 	var spin := subject.ang_vel.length()
 	if spin > 0.001:
 		hull = Basis(subject.ang_vel / spin, minf(0.37, 1.7 * spin)) * hull
+	var centers := PackedVector3Array()
+	var spans := PackedVector3Array()
+	var travel := PackedVector3Array()
+	var distance := extent * (1.24 if _pass_reverse else 1.42)
+	var tangent := Vector2(aspect, 1.0) * tan(deg_to_rad(23.5 if _pass_reverse else 17.5))
+	var lead := CLOSE_HOLD * 0.435
+	var sp := _pos(subject)
+	for escort: Ship in battle.ships:
+		if escort == subject or not is_instance_valid(escort) or escort.is_out():
+			continue
+		var delta := _pos(escort) - sp + (escort.velocity - subject.velocity) * lead
+		# Skip hulls too far away to resolve even broadside.
+		var limit := escort.length * 54.0
+		if delta.length_squared() > limit * limit:
+			continue
+		centers.append(delta)
+		travel.append((escort.velocity - subject.velocity) * 1.9)
+		spans.append(escort.global_basis.z * escort.length)
 	var best := -INF
-	var elevations := [-0.29, -0.12, 0.16, 0.35] if _pass_reverse else [-0.48, -0.43]
-	for i in 16:
-		var h := heading + TAU * (i + 0.5) / 16.0
+	var elevations := [-0.52, -0.29, -0.12, 0.16, 0.35] if _pass_reverse else [-0.68, -0.58, -0.48, -0.41]
+	for i in 48:
+		var h := heading + TAU * (i + 0.5) / 48.0
 		for elev: float in elevations:
 			var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
 			var local := hull.transposed() * view
@@ -463,13 +533,24 @@ func _choose_pass(aim: Vector3) -> void:
 			score -= 1.45 * absf(absf(local.z) - (0.48 if _pass_reverse else 0.32))
 			score -= 0.79 * absf(absf(local.y) - 0.37)
 			score -= 0.28 * absf(view.dot(aim))
+			score += 0.92 * plating_light(hull, -view, sun)
+			score -= 1.3 * maxf(0.34 + view.dot(sun), 0.0)
+			# Skip projecting every escort when even two ideal silhouettes
+			# cannot make up for poor light or an end-on angle.
+			if score + COMPANION_WEIGHT * (1.0 + SECOND_COMPANION) <= best:
+				continue
+			score += COMPANION_WEIGHT * companion_score(Basis.looking_at(view, Vector3.UP),
+					distance, tangent, centers, spans, travel)
 			if score > best:
 				best = score
 				_pass_axis = view
+	# Cancel the accumulated automatic orbit at the cut. Otherwise the
+	# selected angle can be up to 17 degrees away from the rendered one.
+	_pass_axis = _pass_axis.rotated(Vector3.UP, -sin(_drift + lead * DRIFT_RATE) * DRIFT_YAW)
 	# Move parallel to the projected long axis. The camera translates
 	# through the midpoint instead of pivoting with every target change.
 	var track := hull.z.slide(_pass_axis).normalized()
-	_pass_slide = track * (0.43 if _pass_reverse else -0.26)
+	_pass_slide = track * (0.57 if _pass_reverse else -0.38)
 
 
 ## Solve each frustum plane for the camera distance. Include the depth
@@ -505,7 +586,8 @@ static func formation_basis(delta: Vector3, near_eye: Vector3, far_ray: Vector3)
 func _choose_formation(sp: Vector3, depth: float, tangent: Vector2) -> void:
 	var best := -INF
 	var sun: Vector3 = battle.SUN_DIR.normalized()
-	var axis := subject.get_global_transform_interpolated().basis.z
+	var hull := subject.get_global_transform_interpolated().basis
+	var axis := hull.z
 	_formation_side = 1.0
 	# If there is no suitable second ship, hold a broadside above Earth.
 	var sideways := Vector3.UP.cross(axis)
@@ -534,7 +616,8 @@ func _choose_formation(sp: Vector3, depth: float, tangent: Vector2) -> void:
 			var light := absf((-basis.z).dot(sun) + 0.42)
 			var end_on := (basis * foreground.normalized()).dot(axis)
 			var score := minf(length_on_screen, 0.24) * 7.0 - 0.8 * end_on * end_on - 0.36 * light
-			score -= 0.28 * absf(basis.z.y - 0.45)
+			score += 1.15 * plating_light(hull, basis.z, sun)
+			score -= 0.62 * absf(basis.z.y - 0.58) + 0.64 * pow(hull.y.dot(basis.z), 4.0)
 			if score > best:
 				best = score
 				_formation_basis = basis
@@ -545,7 +628,7 @@ func _track_formation(cam: Camera3D, sp: Vector3) -> void:
 	var aspect := cam.get_viewport().get_visible_rect().size.aspect()
 	var tangent := Vector2(aspect, 1.0) * tan(deg_to_rad(FORMATION_FOV * 0.5))
 	var breadth := maxf(subject.length, 1.8 * subject.radius)
-	var depth := breadth / (0.62 * minf(tangent.x, 1.65 * tangent.y))
+	var depth := breadth / (0.74 * minf(tangent.x, 1.65 * tangent.y))
 	if _snap or not is_equal_approx(aspect, _formation_aspect):
 		_choose_formation(sp, depth, tangent)
 		_formation_aspect = aspect
@@ -661,7 +744,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 					want_dir = aim
 					want_off = aim * (0.065 * extent)
 			if _snap and _idle > IDLE_DRIFT:
-				_choose_pass(want_dir)
+				_choose_pass(want_dir, extent, cam.get_viewport().get_visible_rect().size.aspect())
 			var phase := clampf((_float_t - _shot_start) / CLOSE_HOLD, 0.0, 1.0) - 0.5
 			var sight := _pass_axis + phase * _pass_slide
 			want_dir = sight.normalized()

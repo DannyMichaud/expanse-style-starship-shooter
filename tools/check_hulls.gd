@@ -55,6 +55,24 @@ func _check_director(battle) -> bool:
 	_check(director._linger_subject == null, "A different breakup took over manual follow")
 	director.reset(first)
 	_check(director._heat.is_empty() and director._scene.is_empty(), "Stale scene after reset")
+	# The useful escort remains clear of the foreground hull. A crossing
+	# at the same midpoint only briefly establishes the relative scale.
+	var lens := Vector2(0.56, 0.315)
+	var neighbors := PackedVector3Array([Vector3(0, 154, -400)])
+	var spans := PackedVector3Array([Vector3.RIGHT * 48.0])
+	var travel := PackedVector3Array([Vector3.ZERO])
+	var held: float = director.companion_score(Basis.IDENTITY, 200.0, lens, neighbors, spans, travel)
+	travel[0] = Vector3.UP * 185.0
+	var crossing: float = director.companion_score(Basis.IDENTITY, 200.0, lens, neighbors, spans, travel)
+	_check(held > crossing and crossing > 0.0, "Director lost sustained escort separation")
+	travel[0] = Vector3.ZERO
+	for center: Vector3 in [Vector3(0, 0, -400), Vector3(0, 210, -400), Vector3(0, 154, 320)]:
+		neighbors[0] = center
+		_check(is_zero_approx(director.companion_score(Basis.IDENTITY, 200.0, lens, neighbors, spans, travel)),
+				"Director rated a hidden or offscreen companion")
+	var light := Vector3(0.71, 0.52, 0.48).normalized()
+	_check(director.plating_light(Basis.IDENTITY, Vector3.RIGHT, light) >
+			director.plating_light(Basis.IDENTITY, Vector3.LEFT, light), "Lost the sunlit flank")
 	# The second ray is a constraint on the projected position, not the
 	# distance between the silhouettes. Try both shoulders and aspect ratios.
 	for aspect: float in [0.75, 16.0 / 9.0, 2.4]:
