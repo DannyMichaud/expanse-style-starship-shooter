@@ -431,7 +431,7 @@ static func _can_pack(mesh: ArrayMesh) -> bool:
 	var engine := Engine.get_version_info()
 	if engine.major != 4 or engine.minor != 7 or OS.get_environment("FLIP_NO_NATIVE") == "1":
 		return false
-	if not OS.has_feature("single") or not OS.has_feature("x86_64") or not mesh.has_method(&"_set_surfaces"):
+	if not OS.has_feature("single") or (not OS.has_feature("x86_64") and not OS.has_feature("web")) or not mesh.has_method(&"_set_surfaces"):
 		return false
 	if RenderingServer.ARRAY_FLAG_FORMAT_CURRENT_VERSION != SURFACE_VERSION or not mesh.get_surface_count():
 		return false

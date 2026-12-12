@@ -191,6 +191,11 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 			var glove := Glove.new().fitted(side, _controls.material_override)
 			add_child(glove)
 			_gloves.append(glove)
+		if OS.has_feature("web"):
+			# Match the wider body bounds. Crossing the edge of a light
+			# volume can otherwise trigger a new WebGL program per fitting.
+			for part: MeshInstance3D in [_helmet, _controls, _gloves[0], _gloves[1]]:
+				part.extra_cull_margin = 1.25
 	if _helmet != null:
 		_helmet.visible = enabled
 		_garment.visible = enabled

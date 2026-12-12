@@ -135,6 +135,11 @@ func _init(trim: Color) -> void:
 	_mount.mesh = _stand
 	_mount.material_override = _finish
 	add_child(_mount)
+	if OS.has_feature("web"):
+		# Keep the small fixtures paired with the same light types when
+		# the camera changes seats. The physical light ranges stay fixed.
+		for fixture: MeshInstance3D in [_mount, _ports, _lockers]:
+			fixture.extra_cull_margin = 1.0
 	# Every third equipment bay carries a hooded work light. A cone
 	# reaches the equipment face without lighting the open side of F6.
 	for i in range(-WALL_BAYS, WALL_BAYS, 3):
