@@ -782,6 +782,7 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 	for k: Array in kept:
 		var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
 		var tilt := Vector3.ZERO
+		var crease := Vector3.ZERO
 		if smax > -reach:
 			var a: Vector3 = k[0]
 			var b: Vector3 = k[1]
@@ -793,6 +794,9 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 			var bent: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
 			if old.dot(bent) > 0.1:
 				tilt = bent - old
+			else:
+				# A doubled-over triangle now faces the other way.
+				crease = bent
 		for v in 3:
 			var s: float = k[9 + v]
 			var p: Vector3 = k[v]
@@ -801,20 +805,31 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 				m = clampf(1.0 + s / scorch, 0.0, 1.0)
 				m *= clampf(0.94 + 0.51 * (cut0.noise as FastNoiseLite).get_noise_3dv(p * 0.32), 0.35, 1.0)
 			ov.append(p)
-			on.append(k[3 + v] if tilt == Vector3.ZERO else ((k[3 + v] as Vector3) + tilt).normalized())
+			var normal: Vector3 = k[3 + v]
+			if crease != Vector3.ZERO:
+				normal = crease
+			elif tilt != Vector3.ZERO:
+				normal = (normal + tilt).normalized()
+			on.append(normal)
 			ot.append(base.lerp(charred, m))
 		if shell and smax > -band:
 			# Conduct some of the heat around the inner lip. The outer
 			# skin casts the shadow. Pack heat, proximity and shelter into
 			# the lining itself, with no additional layer of geometry.
+			# The offset can turn the lining back on itself at a crease.
+			# Keep the smooth bend only where it still faces the lining.
+			var lining := [k[0] - k[3] * th, k[1] - k[4] * th, k[2] - k[5] * th]
+			var facet: Vector3 = (lining[1] - lining[0]).cross(lining[2] - lining[0]).normalized()
 			for v: int in [0, 2, 1]:
-				var n: Vector3 = k[3 + v]
+				var n := -on[on.size() - 3 + v]
+				if n.dot(facet) < 0.67 and facet != Vector3.ZERO:
+					n = facet
 				var s: float = k[9 + v]
 				var p: Vector3 = k[v]
 				var lip := maxf(0.0, 1.0 + s / (th * 4.2))
 				var h := _heat(_nearest_cut(si, p), p) if lip > 0.0 else 0.0
 				var exposed := maxf(0.0, 1.0 + s / float(_ao[si]))
-				_put(tear, p - n * th, -n, Color(h, lip, exposed, LINING))
+				_put(tear, lining[v], n, Color(h, lip, exposed, LINING))
 	if segs.is_empty() or not shell:
 		return
 	var inner := _chunk(INTERIOR)
@@ -848,7 +863,7 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 		_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
 		_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
 		var mid := (q0 + q1) * 0.5
-		if _hp(mid, 11) < 0.087 and q0.distance_to(q1) > emax * 0.28:
+		if _hp(mid, 11) < 0.087 and q0.distance_to(q1) > emax * 0.4:
 			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
 
 
@@ -937,6 +952,11 @@ func _umbilical(ch: Array, cut: Dictionary, p: Vector3, axis: Vector3, z: Vector
 
 static func _rim(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3, normal: Vector3,
 		left: Color, right: Color, start: float, end: float) -> void:
+	# The diagonal cross follows the actual rake of the exposed
+	# laminate. Its outward side is known from the unbent skin.
+	var facet := (d - a).cross(c - b).normalized()
+	if not facet.is_zero_approx():
+		normal = facet if facet.dot(normal) > 0.0 else -facet
 	left.b = start
 	right.b = start
 	var l := Color(left.r, left.g, end)
@@ -954,10 +974,13 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 	var normal: Vector3 = sg[2]
 	var outward: Vector3 = sg[3]
 	var across := (right - left).normalized()
-	var length := scale * (0.61 + 1.22 * _hp(mid, 13))
+	# Narrow strips break short. The broader remnants still carry
+	# their insulating core and the return sheet inside the fold.
+	var width := left.distance_to(right)
+	var length := minf(width * 2.36, scale * (0.59 + 1.04 * _hp(mid, 13)))
 	var angle := 0.24 + 0.91 * _hp(mid, 17)
 	var twist := (_hp(mid, 19) - 0.5) * 0.62
-	var gauge := minf(scale * 0.082, left.distance_to(right) * 0.21)
+	var gauge := minf(scale * 0.14, width * 0.32)
 	var back_l := left - normal * gauge
 	var back_r := right - normal * gauge
 	var charred := Color(SOOT, base.a)
@@ -976,8 +999,8 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		_quad_raw(out, left, tip_l, tip_r, right, folded, face, burnt)
 		_quad_raw(inner, back_l, under_l, under_r, back_r, -folded, C_INNER, SOOT)
 		var split := Color(heat.r * (0.59 + 0.56 * _hp(mid, 25 + i)), 0.51, 0.08)
-		_quad_raw(tear, left, tip_l, under_l, back_l, -across, heat, split)
-		_quad_raw(tear, right, tip_r, under_r, back_r, across, split, heat)
+		_rim(tear, left, tip_l, back_l, under_l, -across, heat, split, 0.0, 1.0)
+		_rim(tear, right, tip_r, back_r, under_r, across, heat, split, 0.0, 1.0)
 		if i == 1 and _notches_left > 0 and gauge > 0.039 and twist < 0.03:
 			_notches_left -= 1
 			_torn_tip(out, inner, tear, tip_l, tip_r, tangent, folded, gauge, burnt, heat, _hp(mid, 20))
@@ -987,7 +1010,7 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		right = tip_r
 		back_l = under_l
 		back_r = under_r
-	_quad_raw(tear, left, right, back_r, back_l, outward, heat, heat)
+	_rim(tear, left, right, back_l, back_r, outward, heat, heat, 0.0, 1.0)
 
 
 # Split a folded end at an unequal pair of shears. The crests of the
@@ -1013,7 +1036,7 @@ static func _torn_tip(out: Array, inner: Array, tear: Array, a: Vector3, b: Vect
 		_tri_put(inner, mid - dz, u - dz, v - dz, -n, C_INNER, SOOT, SOOT)
 		var e := (v - u).normalized()
 		var side := (forward * e.dot(across) - across * e.dot(forward)).normalized()
-		_quad_raw(tear, u, v, v - dz, u - dz, side, heat, heated)
+		_rim(tear, u, v, u - dz, v - dz, side, heat, heated, 0.0, 1.0)
 
 
 ## How hot the plating tore at `p`: in patches along the edge, some of it dark.
@@ -1215,7 +1238,8 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 			var col := _shade((sg[4] as Color) * 0.85, -2.0, ao)
 			if bend and _hp(q0, 273) < 0.42:
 				var heat := Color(0.31 + 0.56 * _hp(q0, 197), 0.43, 0.06)
-				_quad_raw(result.tear, q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], heat, Color(heat.r * 0.48, 0.57, 0.97))
+				_rim(result.tear, q0, q1, q0 - fn * edge, q1 - fn * edge, sg[3], heat,
+					Color(heat.r * 0.48, 0.57, 0.97), 0.0, 1.0)
 				continue
 			_quad_raw(ch if not glow else _chunk(INTERIOR), q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], col, col)
 

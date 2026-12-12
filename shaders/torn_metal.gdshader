@@ -173,10 +173,14 @@ void fragment() {
 	} else {
 		float blur = min(fwidth(depth) * 0.65, 0.48);
 		float core = smoothstep(0.18 - blur, 0.26 + blur, depth) * (1.0 - smoothstep(0.73 - blur, 0.83 + blur, depth));
+		// Small, elongated chips in the laminate. Keep them fixed to
+		// the metal while the section tumbles and filter them at range.
+		float close = 1.0 - smoothstep(0.012, 0.085, pixel);
+		float chip = deposit(obj_pos * vec3(26.0, 26.0, 13.0) + 0.31 * grit).x * close;
 		// Most metal shears cold. Concentrate heat at a few pinched
 		// folds, interrupting even those with patches of oxide.
-		float stress = profile.r + 0.51 * plume + 0.17 * grit;
-		float mass = smoothstep(0.39, 0.94, stress);
+		float stress = profile.r + 0.41 * plume + 0.18 * grit;
+		float mass = smoothstep(0.47, 1.02, stress);
 		float soot = clamp(0.11 + 0.52 * profile.g + 0.46 * core + grit * 0.19
 			+ (1.0 - mass) * 0.21 + scale * 0.23, 0.0, 1.0);
 		vec3 steel = mix(vec3(0.29, 0.28, 0.26), vec3(0.086, 0.103, 0.14), depth);
@@ -184,32 +188,41 @@ void fragment() {
 		METALLIC = 0.88 - 0.64 * soot;
 		ROUGHNESS = 0.31 + 0.52 * soot;
 		// The outer skin flashes, then the backing holds a deeper red.
-		float initial = mass * (0.56 + 0.56 * profile.r - 0.35 * scale);
-		float retained = mass * mass;
-		// A line of scale on the thin face sheet breaks up the hot lip.
-		float oxide = smoothstep(0.21, 0.68, -0.73 * grit + flakes);
-		initial *= 1.0 - oxide * 0.83;
-		ALBEDO *= (1.0 - core * 0.46) * (1.0 - oxide * 0.72);
-		AO = 1.0 - 0.52 * core;
-		float sheet = exp(-age / (0.38 + 4.9 * retained));
-		float backing = exp(-age / (1.0 + 11.0 * retained + depth * 2.4));
+		float initial = mass * (0.53 + 0.49 * profile.r - 0.28 * scale);
+		// Break up the hot skin with char, oxide and cooler chips.
+		float oxide = smoothstep(0.06, 0.57, -0.43 * grit + 0.88 * flakes + 0.38 * profile.g + 0.98 * chip);
+		float retained = mass * mass * (1.0 - 0.61 * oxide);
+		initial *= 1.0 - oxide * 0.78;
+		AO = 1.0 - core * (0.43 + 0.28 * profile.g);
+		ALBEDO *= AO * (1.0 - oxide * 0.65);
+		SPECULAR = (0.49 - 0.29 * soot) * AO;
+		float sheet = exp(-age / (0.31 + 2.85 * retained));
+		float backing = exp(-age / (0.84 + 6.7 * retained + depth * 1.5));
 		float heat = initial * (0.76 * sheet + (0.23 + 0.12 * depth) * backing);
-		// Preserve the combined radiance of both bright face sheets when
-		// the entire sandwich projects to a single pixel.
+		// Filter the two hot skins down to an area-weighted mean.
 		float unresolved = smoothstep(0.23, 0.94, pixel);
-		heat *= 1.0 - core * mix(0.71, 0.31, unresolved);
-		heat *= 1.0 + 0.17 * unresolved;
+		heat *= mix(1.0 - core * 0.77, 0.54, unresolved);
 		if (COLOR.a < 0.97) {
 			// The lining recedes from the opening into shadow. Adjacent
 			// to a hot fold, a short temper stain stays as the glow fades.
 			float lip = profile.g;
-			float stain = smoothstep(0.12, 0.89, lip + plume + 0.17 * grit);
-			vec3 insulation = vec3(0.027, 0.026, 0.025) * (1.0 + 0.40 * grit + 0.43 * flakes);
+			float stain = smoothstep(0.12, 0.89, lip + plume + 0.17 * grit + 0.51 * chip);
+			// The blanket wrinkles against its retaining strips. At a
+			// tear, broken insulation shows the foil backing in patches.
+			float wrap = obj_pos.z * 1.21 + 0.045 * grit + 0.041 * flakes;
+			float gap = abs(fract(wrap) - 0.5);
+			float seam = band(gap, 0.015, fwidth(wrap)) * grain;
+			float tape = band(gap, 0.066, fwidth(wrap)) * grain;
+			float bare = smoothstep(0.28, 0.55, 0.73 * flakes + 0.26 * grit + chip) * lip;
+			vec3 insulation = vec3(0.027, 0.026, 0.025) * max(0.16, 1.0 + 0.47 * grit + 0.86 * flakes + 1.23 * chip);
 			vec3 burnt = mix(vec3(0.007, 0.009, 0.012), vec3(0.054, 0.023, 0.011), mass);
-			AO = 0.22 + 0.78 * depth;
-			ALBEDO = mix(insulation, burnt, stain) * AO;
-			METALLIC = 0.59 - 0.37 * stain;
-			ROUGHNESS = 0.52 + 0.23 * stain + 0.12 * scale;
+			AO = 0.18 + 0.82 * depth;
+			vec3 lining = mix(insulation, burnt * (1.0 + 1.3 * chip), stain);
+			float foil = max(bare, tape * 0.41 * (1.0 - stain));
+			ALBEDO = mix(lining, vec3(0.15, 0.125, 0.091), foil) * AO * (1.0 - seam * 0.8);
+			METALLIC = mix(0.59 - 0.37 * stain, 0.84, foil);
+			ROUGHNESS = mix(0.62 + 0.19 * stain + 0.12 * scale, 0.47, foil);
+			SPECULAR = AO * (0.34 - 0.19 * stain);
 			heat = initial * sheet * lip * lip * (0.15 + 0.46 * pow(lip, 7.0));
 		}
 		vec3 hot = mix(vec3(0.93, 0.043, 0.004), vec3(1.0, 0.30, 0.049), smoothstep(0.18, 0.68, heat));
