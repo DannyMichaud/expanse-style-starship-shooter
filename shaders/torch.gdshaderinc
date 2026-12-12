@@ -64,7 +64,7 @@ void vertex() {
 	profile = vec2(0.60 + 0.56 * nozzle.x - 0.08 * scale, 0.55 + 0.86 * nozzle.z);
 	// Keep the length independent of the pressure wave so that even
 	// the slowest streams continue downstream during a pressure dip.
-	float reach = min(1.0, 0.57 + 0.18 * throttle + 0.73 * (nozzle.y - 0.5) - 0.18 * damage);
+	float reach = min(1.0, 0.665 + 0.13 * throttle + 0.60 * (nozzle.y - 0.5) - 0.18 * damage);
 	length_in_radii = reach * length(MODELVIEW_MATRIX[1].xyz) / radius;
 
 	// Project the cross sections onto a plane through the axis. Sampling
@@ -142,7 +142,10 @@ void fragment() {
 	// in the bell's frame and advect down the column. Keep a narrow, smooth
 	// core separate so it can be resolved even between integration samples.
 	float d = a * length_in_radii;
-	float mixing = smoothstep(0.058, 0.51 + 0.12 * pressure, a);
+	// The first radius lies inside the bell. Begin cooling beyond it
+	// so the shortest burns still have a hot core at the mouth.
+	float free_jet = max(d - 1.1, 0.0) / max(length_in_radii - 1.1, 0.5);
+	float mixing = smoothstep(0.02, 0.46 + 0.13 * pressure, free_jet);
 	float age = d / (0.84 + 0.38 * throttle);
 	float x = radial.x;
 	float feather = 1.0 - smoothstep(0.65, 0.97, abs(offset));
@@ -152,39 +155,39 @@ void fragment() {
 
 	// Compression near the exit, followed by gradual expansion. The
 	// centreline wanders with low-frequency fluctuations in mass flow.
-	vec2 stream = vec2(age * 0.031 - flow_time * 0.79, seed);
+	vec2 stream = vec2((age - flow_time * 26.0) * (0.022 + 0.013 * profile.x), seed);
 	float feed = texture(flow, stream).r;
 	vec2 sway = vec2(texture(flow, stream * 0.73 + vec2(0.01, 0.08)).r,
 			texture(flow, stream * 0.67 + vec2(0.24, 0.35)).r) - 0.5;
 	float pulse = smoothstep(0.16, 0.86, feed + 0.2 * pressure);
 	// A broad hot throat contracts into a column. Fluctuations in the
 	// feed become visible first as a moving waist, then as drifting gas.
-	vec2 centre = sway * (0.018 + mixing * (0.12 + 0.20 * spread));
+	vec2 centre = sway * (0.018 + mixing * (0.13 + 0.23 * spread));
 	float pinch = exp(-age * age * 0.11);
-	float half_width = (0.077 + 0.080 * pinch + 0.079 * pulse + 0.043 * mixing)
+	float half_width = (0.085 + 0.063 * pinch + 0.093 * pulse + 0.044 * mixing)
 			* (0.77 + 0.27 * throttle) * profile.x;
 	float core_x = x - dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
 	// Thin, intermittent strands peel off the hot column. Fold their
 	// subpixel widths into intensity as the camera pulls away.
-	float breakup = smoothstep(0.023, 0.36 + 0.12 * pressure, a);
+	float breakup = smoothstep(0.01, 0.30 + 0.12 * pressure, free_jet);
 	float filament_width = 0.026 + 0.034 * mixing;
 	float variance2 = filament_width * filament_width + 0.11 * footprint * footprint;
 	vec2 strand = vec2(core_x) - (half_width + 0.41 * mixing) * spread *
 			(vec2(0.89, -0.71) + sway * 1.09);
 	vec2 curls = exp(-strand * strand / variance2) * filament_width * inversesqrt(variance2);
 	float split = dot(curls, max(vec2(0.0), sway * 1.76 + vec2(0.20, 0.14)));
-	float decay = exp(-(4.25 + 1.36 * profile.x - 1.57 * pressure) * a);
-	hot = mix(hot, hot * (0.15 + 0.69 * pulse) + split, breakup);
-	float frost = smoothstep(0.036, 0.26 + 0.12 * pressure, a - 0.06 * pulse);
+	float decay = exp(-(5.05 + 1.36 * profile.x - 1.30 * pressure) * mix(a, free_jet, 0.68));
+	hot = mix(hot, hot * (0.045 + 0.82 * pulse) + split, breakup);
+	float frost = smoothstep(0.018, 0.24 + 0.09 * pressure, free_jet - 0.06 * pulse);
 	vec3 filament = mix(vec3(0.69, 0.88, 1.0), vec3(0.070, 0.36, 1.0), frost)
-			* hot * decay * (3.45 + 6.3 * pulse) * (0.22 + 0.92 * throttle) * tip_kill;
+			* hot * decay * (4.15 + 6.2 * pulse) * (0.38 + 0.76 * throttle) * tip_kill;
 
 	// Sample staggered projections of the same parcel on the near and
 	// far sides. The cooler envelope drifts more slowly. Its shear layer
 	// develops curls that vary across the depth as well as along the jet.
-	float radius = 0.39 + 0.17 * pinch + (0.18 + 1.02 * spread) * a;
+	float radius = 0.39 + 0.17 * pinch + (0.28 + 1.08 * spread) * a;
 	radius *= 1.0 + mixing * (0.32 * (feed - 0.5) + 0.16 * pressure);
 	float fog = 0.0;
 	float light = 0.0;
@@ -192,34 +195,33 @@ void fragment() {
 		float z = float(i - 2) * 0.48 * radius;
 		vec2 p = (cross_dir * x + depth_dir * z - centre) / radius;
 		float s = max(0.0, d + z * jet_basis.z);
-		// A streak carries its cross section downstream as the jet opens.
-		// Let shear roll the edges without breaking the interior into
-		// isolated round puffs. All spatial frequencies are in bell radii.
-		float phase = s * (0.007 + 0.009 * profile.x) - flow_time * 0.27;
-		vec2 path = vec2(phase, seed) + p * vec2(0.078, 0.11);
+		// Advect the large eddies and the finer strands together.
+		float phase = (s - flow_time * (15.0 + 4.0 * profile.x)) * (0.010 + 0.010 * profile.x);
+		vec2 path = vec2(phase, seed) + p * vec2(0.065, 0.14);
 		float fold = texture(flow, path).r - 0.5;
 		// Gas at the edge lags the core. Roll up the slower layer as it
 		// spreads, preserving the origin and axial momentum of the jet.
-		vec2 q = p + vec2(fold, -0.63 * fold) * (0.12 + 0.56 * mixing);
-		phase += mixing * (0.067 * fold + 0.036 * dot(p, p));
-		float r2p = dot(q, q);
+		phase += mixing * (0.086 * fold + 0.075 * dot(p, p));
+		vec2 q = p + vec2(-p.y, p.x) * fold * (0.28 + 0.81 * mixing);
 		vec2 transverse = mat2(vec2(0.88, 0.47), vec2(-0.47, 0.88)) * q;
 		float band = texture(flow, vec2(phase * 0.72, seed * 1.3)
 				+ transverse * vec2(0.052, 0.42) + 0.023 * fold).r;
-		float streak = texture(flow, vec2(phase * 1.35, seed * 0.81)
-				+ vec2(0.032 * q.y, 0.79 * q.x) + 0.043 * fold).r;
-		float layer = smoothstep(0.40, 0.75, 0.43 * band + 0.57 * streak + 0.72 * fold);
+		float streak = texture(flow, vec2(phase * 1.63, seed * 0.81)
+				+ vec2(0.032 * q.y, 0.71 * q.x) + 0.043 * fold).r;
+		q += vec2(fold, band - 0.5) * (0.14 + 0.63 * mixing);
+		float r2p = dot(q, q);
+		float layer = smoothstep(0.38, 0.79, 0.45 * band + 0.55 * streak + 0.62 * fold);
 		float gas = exp(-r2p * 2.48);
 		float mantle = exp(-9.8 * abs(r2p - 0.58 + fold * 0.15));
-		fog += (0.38 * gas + 0.24 * mantle) * (0.048 + 1.44 * layer * layer);
+		fog += (0.44 * gas + 0.27 * mantle) * (0.057 + 1.50 * layer * layer);
 		light += gas * gas * (0.21 + 0.73 * layer + 0.37 * streak);
 	}
 	vec3 throat_glow = mix(edge_color, core_color, 0.12 + 0.26 * pinch) * light
 			* exp(-age * 0.32) * (0.16 + 0.79 * throttle) * tip_kill;
 	// Denser folds radiate a lighter blue, even within the same ring.
-	vec3 sheath = mix(vec3(0.11, 0.24, 1.0), vec3(0.28, 0.64, 1.0),
+	vec3 sheath = mix(vec3(0.09, 0.27, 1.0), vec3(0.32, 0.66, 1.0),
 			smoothstep(0.10, 0.93, 0.65 * fog + 0.49 * pulse)) * fog
-			* (0.18 + 0.91 * throttle) * (0.42 + 0.68 * pulse) * profile.y;
+			* (0.32 + 0.91 * throttle) * (0.46 + 0.61 * pulse) * profile.y;
 #else
 	float th = a * 23.0;
 	float throat = exp(-th * th);
@@ -261,8 +263,14 @@ void fragment() {
 	}
 	// Round the upstream edge inside the liner. The separate nozzle
 	// glow remains visible when looking straight down the drive.
-	col *= axis_fade * feather * smoothstep(0.0, 0.36 + 2.37 * abs(radial.x), d);
+	float coverage = axis_fade * feather * smoothstep(0.0, 0.36 + 2.37 * abs(radial.x), d);
+	col *= coverage;
+	// The cooler sheath scatters some of the background light. Keep
+	// the hot column additive and bound attenuation in a cluster.
+	float depth = fog * fade * (1.24 + 0.26 * throttle);
+	ALPHA = 0.65 * depth / (1.0 + depth) * coverage * intensity * sputter;
+#else
+	ALPHA = 1.0;
 #endif
 	ALBEDO = col * intensity * sputter;
-	ALPHA = 1.0;
 }

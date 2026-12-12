@@ -23,7 +23,7 @@ var _seed := PackedFloat32Array()
 var _intensity := PackedFloat32Array()
 var _vis := false
 var lod_enabled := true
-var _needs_clear := false
+var _has_active_data := false
 
 static var _plume_mesh: ArrayMesh
 static var _plume_mat: ShaderMaterial
@@ -114,7 +114,7 @@ func set_lod_enabled(enabled: bool) -> void:
 	if not enabled and _vis:
 		_vis = false
 		_mmi.visible = false
-		_needs_clear = true
+		_intensity.fill(0.0)
 
 
 ## Updates all RCS plumes from ship-local angular acceleration `local_alpha` (rad/s^2)
@@ -122,12 +122,6 @@ func set_lod_enabled(enabled: bool) -> void:
 func step(dt: float, local_alpha: Vector3, rcs_cmd: Vector3) -> void:
 	if not lod_enabled or _count == 0:
 		return
-	if _needs_clear:
-		_needs_clear = false
-		for i in _count:
-			if _intensity[i] != 0.0:
-				_intensity[i] = 0.0
-				_mm.set_instance_custom_data(i, Color(0.0, _seed[i], _len[i], _rad[i]))
 	if not ship.alive or ship.derelict:
 		if _vis:
 			_vis = false
@@ -147,28 +141,36 @@ func step(dt: float, local_alpha: Vector3, rcs_cmd: Vector3) -> void:
 	if not any_cmd and not _vis:
 		return
 
+	# Ship.set_lod can hide the bank and zero the CPU intensities without
+	# touching the MultiMesh. Replace stale ports on the first burn back.
+	var refresh := not _vis and _has_active_data
 	var any_active := false
 	var atk := minf(1.0, dt * ATTACK_RATE)
 	var dec := minf(1.0, dt * DECAY_RATE)
 	for i in _count:
 		var target := 0.0
+		var drive := 0.0
 		var mounted := (attached & (1 << _section[i])) != 0
 		if any_cmd and mounted:
 			var eff := fore_eff if _is_fore[i] == 1 else aft_eff
 			if eff > 0.05:
-				var drive := maxf(0.0, _torque_w[i].dot(ang)) * 1.35 + maxf(0.0, _trans_w[i].dot(trans))
+				# Combine signed demands before opening a valve. Rotation
+				# and translation can cancel at just one end of the ship.
+				drive = _torque_w[i].dot(ang) * 1.35 + _trans_w[i].dot(trans)
 				if drive > DEADZONE:
 					target = clampf((drive - DEADZONE) / (1.0 - DEADZONE), 0.18, 1.0) * (0.45 + 0.55 * eff)
 		var prev := _intensity[i]
 		var cur := lerpf(prev, target, atk if target > prev else dec)
-		if not mounted or cur < 0.012:
+		# A reversal closes the old port before its opposite fires.
+		if not mounted or drive < -DEADZONE or cur < 0.012:
 			cur = 0.0
 		if cur > 0.0:
 			any_active = true
-		if absf(cur - prev) > 0.002 or (cur == 0.0 and prev != 0.0):
+		if refresh or absf(cur - prev) > 0.002 or (cur == 0.0 and prev != 0.0):
 			_intensity[i] = cur
 			_mm.set_instance_custom_data(i, Color(cur, _seed[i], _len[i], _rad[i]))
 
+	_has_active_data = any_active
 	if any_active != _vis:
 		_vis = any_active
 		_mmi.visible = any_active
