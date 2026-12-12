@@ -591,8 +591,20 @@ func _check_venting(battle: Node) -> bool:
 	for i in 300:
 		fx._step_vents(dt, camera, true)
 	_check(not fx._vents.has(vent), "Detached cabin supplied gas indefinitely")
+	var debris = fx._get_debris_pool("MCRN", fx.Scrap.PLATE)
+	fx._add_debris_piece(debris, Vector3.ZERO, Vector3.ZERO, Basis.IDENTITY, Vector3.ONE, Vector3.ONE, 2.0)
+	var pools := [fx._sparks, fx._glitter, fx._streaks, fx._spray_pool, fx._cold_puffs,
+			fx._ignitions, fx._flashes, fx._wakes]
+	for cycle in pools:
+		cycle.cycle(Transform3D.IDENTITY, Color.WHITE)
 	fx.clear_all()
 	_check(fx._vents.is_empty() and pool.visible_instance_count == 0, "Vapor survived battle reset")
+	_check(debris.count == 0 and not debris.mmi.visible, "Debris survived battle reset")
+	for cycle in pools:
+		_check(cycle.mm.visible_instance_count == 0, "Timed effects survived battle reset")
+		cycle.cycle(Transform3D.IDENTITY, Color.WHITE)
+		_check(cycle.mm.visible_instance_count == 1, "Timed effect did not restart at slot zero")
+	fx.clear_all()
 	return not _failed
 
 

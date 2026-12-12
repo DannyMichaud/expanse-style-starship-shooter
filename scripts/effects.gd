@@ -60,12 +60,21 @@ const MAX_TEAR_FX := 64
 
 var battle: Node
 var _items: Array = []           # [node, age, duration, kind, data]
+var _cloud_pool: Array[MeshInstance3D] = []
+var _burst_pool: Array[MeshInstance3D] = []
 var _sphere: SphereMesh
 var _shockwave_mesh: ArrayMesh
 var _debris_pools: Dictionary = {}  # (livery, shape) -> MultiMesh + packed arrays
-var _trail_mesh: ImmediateMesh
-var _trail_open := false         # _trail_mesh has a surface begun this frame
+var _debris_dt := 0.0
+var _trail_mesh: ArrayMesh
+var _strip_pos := PackedVector3Array()
+var _strip_uv := PackedVector2Array()
+var _strip_color := PackedColorArray()
+var _strip_indices := PackedInt32Array()
+var _vertices := 0
+var _indices := 0
 var _cam_fwd := Vector3.FORWARD
+var _planes: Array[Plane] = []
 var _rail_trails: Dictionary = {}  # id -> [muzzle, head, age, finished]
 var _rail_flashes: Array = []      # [Railgun, age]: barrel flashes, drawn along the live barrel
 var _arc_guns: Dictionary = {}     # Railgun -> Vector2(battle time its charge arcs, after-shot lightning end)
@@ -96,7 +105,10 @@ var fragments_ver := 0                      # bumped whenever `fragments` change
 const WRECK_CELL := 1000.0                  # coarse grid torpedoes look wreckage up in
 const WRECK_PAD := 300.0                    # covers a torpedo's step and the piece's own
 const _NO_WRECK: Array[ShipFragment] = []
-var _wreck_cells := {}                      # Vector3i -> Array[ShipFragment], rebuilt each tick
+var _wreck_cells := {}                      # Vector3i -> Array[ShipFragment], in fragments order
+var _wreck_version := -1
+var _wreck_lo: Array[Vector3i] = []
+var _wreck_hi: Array[Vector3i] = []
 var _tear_fx: Array[TearFx] = []
 var _openings: Array[Opening] = []
 var _light_pool: Array[OmniLight3D] = []
@@ -158,7 +170,7 @@ func _ready() -> void:
 	_sphere.rings = 7
 	if DisplayServer.get_name() != "headless":
 		_shockwave_mesh = _burst_mesh()
-	_trail_mesh = ImmediateMesh.new()
+	_trail_mesh = ArrayMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _trail_mesh
 	var m := ShaderMaterial.new()
@@ -183,6 +195,13 @@ func _ready() -> void:
 		_pierced_shader.code = "#define PIERCED_HULL\n" + NOISE.SHADER.code
 		# Compile the variant during load so the first hit does not stall.
 		_pierced_shader.get_rid()
+		# These are otherwise first requested during a hit, a breakup or
+		# an ignition. Resolve the shaders before the simulation starts.
+		for shader: Shader in [SCAR_SHADER, EJECTA_SHADER, SHOCKWAVE_SHADER,
+				ShipBuilder.TEAR_SHADER, preload("res://shaders/reactor_leak.gdshader"),
+				preload("res://shaders/shearing_skin.gdshader"),
+				preload("res://shaders/torp_wake_head.gdshader")]:
+			shader.get_rid()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256
 	var n_glitter := MAX_GLITTER if large_battle else 128
@@ -290,7 +309,16 @@ func clear_all() -> void:
 		if g != null and is_instance_valid(g):
 			g.queue_free()
 	_breach_fx.clear()
-	_vapor.clear_cycle()
+	# The battle clock resets between multiplayer rounds. Retain the pool
+	# allocations but discard all old shader timestamps and debris.
+	for pool: GpuPool in [_vapor, _sparks, _glitter, _streaks, _spray_pool, _cold_puffs,
+			_ignitions, _flashes, _wakes]:
+		pool.clear_cycle()
+	for debris: Dictionary in _debris_pools.values():
+		debris.count = 0
+		debris.next = 0
+		debris.mm.visible_instance_count = 0
+		debris.mmi.hide()
 	_vapor_left = 0.0
 	_vents.clear()
 	for k in _scars:
@@ -316,13 +344,16 @@ func clear_all() -> void:
 			l.visible = false
 	if _trail_mesh != null:
 		_trail_mesh.clear_surfaces()
-		_trail_open = false
+		_vertices = 0
+		_indices = 0
 
 
 func _exit_tree() -> void:
 	RenderLod.cleanup()
 	adrift.clear()
 	_items.clear()
+	_cloud_pool.clear()
+	_burst_pool.clear()
 	_debris_pools.clear()
 	_rail_trails.clear()
 	_rail_flashes.clear()
@@ -1409,22 +1440,34 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	_cloud(pos, size, color, duration, drift, outlet, secondary)
 
 
+# Reuse the paired instance and material during salvos. Park only a
+# bounded number of idle nodes. Active lifetimes and admission are unchanged.
+func _take_burst(pool: Array[MeshInstance3D], mesh: Mesh, shader: Shader) -> MeshInstance3D:
+	if not pool.is_empty():
+		return pool.pop_back()
+	var node := MeshInstance3D.new()
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter(&"turbulence", NOISE.noise_map())
+	node.material_override = mat
+	node.mesh = mesh
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	return node
+
+
 func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3,
 		axis := Vector3.ZERO, secondary := Vector3.ZERO) -> MeshInstance3D:
-	var ball := MeshInstance3D.new()
-	ball.mesh = _sphere
-	var m := ShaderMaterial.new()
-	m.shader = EJECTA_SHADER
+	var ball := _take_burst(_cloud_pool, _sphere, EJECTA_SHADER)
+	var m := ball.material_override as ShaderMaterial
+	m.set_shader_parameter(&"progress", 0.0)
 	m.set_shader_parameter(&"jet_axis", axis)
 	m.set_shader_parameter(&"secondary", secondary)
 	m.set_shader_parameter(&"color", color)
-	m.set_shader_parameter(&"turbulence", NOISE.noise_map())
 	m.set_shader_parameter(&"seed", _vfx_rng.randf())
-	ball.material_override = m
-	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	ball.position = pos
-	ball.scale = Vector3.ONE * (size * 0.25)
-	add_child(ball)
+	ball.transform = Transform3D(Basis.from_scale(Vector3.ONE * (size * 0.25)), pos)
+	ball.reset_physics_interpolation()
+	ball.show()
 	# Cool a large flash promptly. Keep its slot and lifetime unchanged so
 	# effect admission order and random streams are independent of rendering.
 	_items.append([ball, 0.0, duration, "explosion", {"mat": m, "size": size,
@@ -1490,27 +1533,23 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 		energy := 4.0, drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
 	if _items.size() > MAX_ACTIVE:
 		return
-	var mi := MeshInstance3D.new()
-	mi.mesh = _shockwave_mesh
-	var sm := ShaderMaterial.new()
-	sm.shader = SHOCKWAVE_SHADER
+	var mi := _take_burst(_burst_pool, _shockwave_mesh, SHOCKWAVE_SHADER)
+	var sm := mi.material_override as ShaderMaterial
 	sm.set_shader_parameter(&"color", col)
-	sm.set_shader_parameter(&"turbulence", NOISE.noise_map())
 	sm.set_shader_parameter(&"core_color", core_col)
 	sm.set_shader_parameter(&"progress", 0.0)
 	sm.set_shader_parameter(&"energy", energy)
 	var phase := _vfx_rng.randf() * TAU
 	sm.set_shader_parameter(&"seed", phase)
-	mi.basis = Basis.from_euler(Vector3(phase * 1.9, phase, phase * 0.79))
+	var rot := Basis.from_euler(Vector3(phase * 1.9, phase, phase * 0.79))
 	# Rotate the cloud of dispersed particles for each event, while
 	# retaining the actual hull exits in world space.
-	sm.set_shader_parameter(&"outlet", mi.basis.transposed() * outlet if outlet != Vector3.ZERO else Vector3.BACK)
-	sm.set_shader_parameter(&"secondary", mi.basis.transposed() * secondary if secondary != Vector3.ZERO else Vector3(0.75, -0.30, -0.59))
-	mi.material_override = sm
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.position = pos
+	sm.set_shader_parameter(&"outlet", rot.transposed() * outlet if outlet != Vector3.ZERO else Vector3.BACK)
+	sm.set_shader_parameter(&"secondary", rot.transposed() * secondary if secondary != Vector3.ZERO else Vector3(0.75, -0.30, -0.59))
+	mi.transform = Transform3D(rot, pos)
 	mi.scale = Vector3.ONE * r0
-	add_child(mi)
+	mi.reset_physics_interpolation()
+	mi.show()
 	_items.append([mi, 0.0, duration, "shockwave", {"mat": sm, "r0": r0, "r1": r1, "drift": drift}])
 
 
@@ -1577,6 +1616,7 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	var age_arr := PackedFloat32Array()
 	var dur_arr := PackedFloat32Array()
 	var rot_arr: Array[Basis] = []
+	var spin: Array[Basis] = []
 	pos_arr.resize(capacity)
 	vel_arr.resize(capacity)
 	w_arr.resize(capacity)
@@ -1584,9 +1624,10 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	age_arr.resize(capacity)
 	dur_arr.resize(capacity)
 	rot_arr.resize(capacity)
+	spin.resize(capacity)
 	var pool := {
 		"mm": mm, "mmi": mmi, "count": 0, "next": 0,
-		"pos": pos_arr, "vel": vel_arr, "rot": rot_arr, "w": w_arr, "scl": scl_arr,
+		"pos": pos_arr, "vel": vel_arr, "rot": rot_arr, "spin": spin, "w": w_arr, "scl": scl_arr,
 		"age": age_arr, "dur": dur_arr,
 	}
 	_debris_pools[key] = pool
@@ -1607,6 +1648,7 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 	pool.vel[idx] = v
 	pool.rot[idx] = rot
 	pool.w[idx] = w
+	pool.spin[idx] = _spin_step(w, _debris_dt)
 	pool.scl[idx] = scl
 	pool.age[idx] = 0.0
 	pool.dur[idx] = dur
@@ -1741,7 +1783,19 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 					-0.27 if i < 2 else 0.0, AABB(), scatter)
 
 
+static func _spin_step(w: Vector3, dt: float) -> Basis:
+	var speed := w.length_squared()
+	if speed <= 1e-8:
+		return Basis.IDENTITY
+	var magnitude := sqrt(speed)
+	return Basis(w / magnitude, magnitude * dt)
+
+
 func _step_debris(dt: float) -> void:
+	# Ballistic fragments keep their angular velocity. Cache the exact
+	# per-tick rotation until a change in the simulation time step.
+	var refresh := dt != _debris_dt
+	_debris_dt = dt
 	for k in _debris_pools:
 		var pool: Dictionary = _debris_pools[k]
 		var cnt: int = pool.count
@@ -1752,6 +1806,10 @@ func _step_debris(dt: float) -> void:
 		var vel_arr: PackedVector3Array = pool.vel
 		var rot_arr: Array[Basis] = pool.rot
 		var w_arr: PackedVector3Array = pool.w
+		var spin: Array[Basis] = pool.spin
+		if refresh:
+			for j in cnt:
+				spin[j] = _spin_step(w_arr[j], dt)
 		var scl_arr: PackedVector3Array = pool.scl
 		var age_arr: PackedFloat32Array = pool.age
 		var dur_arr: PackedFloat32Array = pool.dur
@@ -1765,6 +1823,7 @@ func _step_debris(dt: float) -> void:
 					vel_arr[i] = vel_arr[cnt]
 					rot_arr[i] = rot_arr[cnt]
 					w_arr[i] = w_arr[cnt]
+					spin[i] = spin[cnt]
 					scl_arr[i] = scl_arr[cnt]
 					age_arr[i] = age_arr[cnt]
 					dur_arr[i] = dur_arr[cnt]
@@ -1773,15 +1832,12 @@ func _step_debris(dt: float) -> void:
 			age_arr[i] = a
 			var p := pos_arr[i] + vel_arr[i] * dt
 			pos_arr[i] = p
-			var w := w_arr[i]
-			var r := rot_arr[i]
-			var wl2 := w.length_squared()
-			if wl2 > 1e-8:
-				var wl := sqrt(wl2)
-				r = (Basis(w / wl, wl * dt) * r).orthonormalized()
-				rot_arr[i] = r
+			var r := (spin[i] * rot_arr[i]).orthonormalized()
+			rot_arr[i] = r
 			mm.set_instance_transform(i, Transform3D(r.scaled_local(scl_arr[i]), p))
 			i += 1
+		if cnt == pool.count:
+			continue
 		pool.count = cnt
 		mm.visible_instance_count = cnt
 		if cnt == 0:
@@ -2013,8 +2069,12 @@ func _step_lights(dt: float, cp: Vector3, draw: bool) -> void:
 
 ## Camera-facing ribbons for railgun shots, arcs, PDC barrel heat & reactor breaches.
 func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
-	_trail_mesh.clear_surfaces()
-	_trail_open = false
+	if _vertices > 0:
+		_trail_mesh.clear_surfaces()
+		_vertices = 0
+		_indices = 0
+	if draw:
+		_planes = cam.get_frustum()
 	_cam_fwd = -cam.global_basis.z if draw else Vector3.FORWARD
 	# Light left along the path. The wake widens and cools in place.
 	if not _rail_trails.is_empty():
@@ -2042,17 +2102,32 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 	_draw_hit_arcs(dt, cp, draw)
 	_draw_pdc_heat(dt, cp, draw)
 	_draw_breach_arcs(cp, draw)
-	if _trail_open:
-		_trail_mesh.surface_end()
+	if _vertices > 0:
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = _strip_pos.slice(0, _vertices)
+		arrays[Mesh.ARRAY_TEX_UV] = _strip_uv.slice(0, _vertices)
+		arrays[Mesh.ARRAY_COLOR] = _strip_color.slice(0, _vertices)
+		arrays[Mesh.ARRAY_INDEX] = _strip_indices.slice(0, _indices)
+		_trail_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
-## ImmediateMesh vertices use world coordinates. During a physics
+## Trail vertices use world coordinates. During a physics
 ## tick get_global_transform_interpolated() still returns the current
 ## transform. Sample the same translation the hull will display.
 static func _ribbon_offset(hull: Ship) -> Vector3:
 	if not hull.is_physics_interpolated_and_enabled():
 		return Vector3.ZERO
 	return (hull.prev_position - hull.position) * (1.0 - Engine.get_physics_interpolation_fraction())
+
+
+# Leave a guard band for camera motion between the physics and render
+# transforms. A straddling ribbon must draw even if both ends are offscreen.
+func _offscreen(a: Vector3, b: Vector3, pad: float) -> bool:
+	for plane in _planes:
+		if plane.distance_to(a) > pad and plane.distance_to(b) > pad:
+			return true
+	return false
 
 
 ## Barrel flashes along the live barrel (a gun keeps moving with its ship),
@@ -2112,7 +2187,9 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		# Arcs run along the rails, lifted toward the camera so the barrel
 		# mesh doesn't hide them.
 		var base := mp + (cp - mp).normalized() * blen * 0.08
-		if charged:
+		# Charged filaments use deterministic phases. Cull only these
+		# here so after-flash arcs still consume exactly the same RNG.
+		if charged and not _offscreen(base, base - dir * blen, 0.16 * blen + 0.05 * mp.distance_to(cp)):
 			# Keep each luminous thread alive for several frames. Its
 			# envelope dies away before the next one appears elsewhere.
 			var fill := (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE)
@@ -2273,13 +2350,10 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 	var inv_steps := 1.0 / float(steps)
 	# Two triangles per span. The shader resolves the filament inside
 	# the wider scattered light, including at subpixel widths.
-	if not _trail_open:
-		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-		_trail_open = true
 	var radius := minf(maxf(w * 2.7, a.distance_to(cp) * 0.0018), seg.length() * 0.15)
 	var color := core_c.lerp(glow_c, 0.54)
 	var prev := a
-	var offset := Vector3.ZERO
+	_strip_edge(a, a, -2.0, color)
 	var jitter := Vector3.ZERO
 	for k in range(1, steps + 1):
 		var f := float(k) * inv_steps
@@ -2298,31 +2372,32 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 		if local_side.dot(side) < 0.0:
 			local_side = -local_side
 		var reach := side.lerp(local_side, 0.75).normalized() * radius * profile * (1.0 - f * 0.36)
-		_trace_span(prev - offset, prev + offset, p - reach, p + reach, -2.0 - (k - 1) * inv_steps, -2.0 - f, color, color)
+		_strip_edge(p - reach, p + reach, -2.0 - f, color)
+		_strip_quad()
 		prev = p
-		offset = reach
 
 
 ## A nonnegative offset tracks metres from the beginning of the broad wake.
 ## Preserve that coordinate across splits so the frayed edges cannot slide.
 func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float,
 		ca: Color, cb: Color, depth := 0, offset := -1.0) -> void:
-	if depth == 0 and _cam_fwd.dot(a - cp) < 0.0 and _cam_fwd.dot(b - cp) < 0.0:
-		return
+	if depth == 0:
+		if _cam_fwd.dot(a - cp) < 0.0 and _cam_fwd.dot(b - cp) < 0.0:
+			return
+		var far_end := sqrt(maxf(a.distance_squared_to(cp), b.distance_squared_to(cp)))
+		if _offscreen(a, b, maxf(min_w, far_end * width_per_m) + 0.05 * far_end):
+			return
 	var seg := b - a
 	var seg_len_sq := seg.length_squared()
 	if seg_len_sq < 1e-6:
 		return
-	if not _trail_open:
-		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-		_trail_open = true
 	# Width is set per endpoint from camera distance, so a long segment passing
 	# near the camera would inherit the far end's width. Split until each piece
 	# is short relative to its distance from the camera.
 	if depth < 6:
-		var near := Ballistics.point_segment_distance(cp, a, b)
-		var thr := maxf(near, 25.0) * 1.1
-		if seg_len_sq > thr * thr:
+		var u := clampf((cp - a).dot(seg) / seg_len_sq, 0.0, 1.0)
+		var near_sq := cp.distance_squared_to(a + seg * u)
+		if seg_len_sq > maxf(near_sq, 625.0) * 1.21:
 			var m := (a + b) * 0.5
 			var cm := ca.lerp(cb, 0.5)
 			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1, offset)
@@ -2341,27 +2416,38 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	var b0 := b - side * wb
 	var b1 := b + side * wb
 	var end := offset + sqrt(seg_len_sq) if offset >= 0.0 else offset
-	_trace_span(a0, a1, b0, b1, offset, end, ca, cb)
+	_strip_edge(a0, a1, offset, ca)
+	_strip_edge(b0, b1, end, cb)
+	_strip_quad()
 
 
-func _trace_span(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3, offset: float, end: float,
-		ca: Color, cb: Color) -> void:
-	_trail_mesh.surface_set_color(ca)
-	_trail_mesh.surface_set_uv(Vector2(-1.0, offset))
-	_trail_mesh.surface_add_vertex(a0)
-	_trail_mesh.surface_set_uv(Vector2(1.0, offset))
-	_trail_mesh.surface_add_vertex(a1)
-	_trail_mesh.surface_set_color(cb)
-	_trail_mesh.surface_set_uv(Vector2(1.0, end))
-	_trail_mesh.surface_add_vertex(b1)
-	_trail_mesh.surface_set_color(ca)
-	_trail_mesh.surface_set_uv(Vector2(-1.0, offset))
-	_trail_mesh.surface_add_vertex(a0)
-	_trail_mesh.surface_set_color(cb)
-	_trail_mesh.surface_set_uv(Vector2(1.0, end))
-	_trail_mesh.surface_add_vertex(b1)
-	_trail_mesh.surface_set_uv(Vector2(-1.0, end))
-	_trail_mesh.surface_add_vertex(b0)
+# A connected arc shares both vertices of each interior cross section.
+# Reuse the staging buffers between frames and submit one indexed surface.
+func _strip_edge(left: Vector3, right: Vector3, along: float, color: Color) -> void:
+	if _vertices >= _strip_pos.size():
+		var size := maxi(256, 2 * _vertices)
+		_strip_pos.resize(size)
+		_strip_uv.resize(size)
+		_strip_color.resize(size)
+		_strip_indices.resize(size * 3)
+	_strip_pos[_vertices] = left
+	_strip_uv[_vertices] = Vector2(-1.0, along)
+	_strip_color[_vertices] = color
+	_strip_pos[_vertices + 1] = right
+	_strip_uv[_vertices + 1] = Vector2(1.0, along)
+	_strip_color[_vertices + 1] = color
+	_vertices += 2
+
+
+func _strip_quad() -> void:
+	var base := _vertices - 4
+	_strip_indices[_indices] = base
+	_strip_indices[_indices + 1] = base + 1
+	_strip_indices[_indices + 2] = base + 3
+	_strip_indices[_indices + 3] = base
+	_strip_indices[_indices + 4] = base + 3
+	_strip_indices[_indices + 5] = base + 2
+	_indices += 6
 
 
 # Build these once per livery. Use only hull finishes, so the cladding,
@@ -2482,23 +2568,52 @@ func _debris_mesh(livery: String, shape: Scrap) -> Mesh:
 ## Moves the torn-off pieces; before rounds and torpedoes are swept against
 ## them this tick (Battle._physics_process).
 func step_fragments(dt: float) -> void:
-	_wreck_cells.clear()
-	for f in fragments:
+	var rebuild := _wreck_version != fragments_ver or _wreck_lo.size() != fragments.size()
+	if rebuild:
+		_wreck_version = fragments_ver
+		_wreck_cells.clear()
+		_wreck_lo.resize(fragments.size())
+		_wreck_hi.resize(fragments.size())
+	for i in fragments.size():
+		var f := fragments[i]
 		f.step(dt)
 		if f.hull_boxes.is_empty():
 			continue
-		var r := f.radius + WRECK_PAD
-		var lo := Vector3i(((f.position - Vector3.ONE * r) / WRECK_CELL).floor())
-		var hi := Vector3i(((f.position + Vector3.ONE * r) / WRECK_CELL).floor())
+		var r := Vector3.ONE * (f.radius + WRECK_PAD)
+		var lo := Vector3i(((f.position - r) / WRECK_CELL).floor())
+		var hi := Vector3i(((f.position + r) / WRECK_CELL).floor())
+		if not rebuild:
+			if _wreck_lo[i] == lo and _wreck_hi[i] == hi:
+				continue
+			_remove_wreck(f, _wreck_lo[i], _wreck_hi[i])
+		_wreck_lo[i] = lo
+		_wreck_hi[i] = hi
 		for x in range(lo.x, hi.x + 1):
 			for y in range(lo.y, hi.y + 1):
 				for z in range(lo.z, hi.z + 1):
 					var c := Vector3i(x, y, z)
-					if _wreck_cells.has(c):
-						(_wreck_cells[c] as Array[ShipFragment]).append(f)
-					else:
+					if not _wreck_cells.has(c):
 						var l: Array[ShipFragment] = [f]
 						_wreck_cells[c] = l
+						continue
+					# Preserve the sweep order when a piece crosses a cell edge.
+					var occupants: Array[ShipFragment] = _wreck_cells[c]
+					var slot := occupants.size()
+					if not rebuild:
+						while slot > 0 and fragments.find(occupants[slot - 1]) > i:
+							slot -= 1
+					occupants.insert(slot, f)
+
+
+func _remove_wreck(f: ShipFragment, lo: Vector3i, hi: Vector3i) -> void:
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			for z in range(lo.z, hi.z + 1):
+				var c := Vector3i(x, y, z)
+				var occupants: Array[ShipFragment] = _wreck_cells[c]
+				occupants.erase(f)
+				if occupants.is_empty():
+					_wreck_cells.erase(c)
 
 
 ## Wreckage that may lie within WRECK_PAD of world point `p`.
@@ -2540,7 +2655,12 @@ func step(dt: float) -> void:
 			_items.resize(n)
 			continue
 		if t >= 1.0:
-			node.queue_free()
+			var idle := _cloud_pool if it[3] == "explosion" else _burst_pool
+			if idle.size() < 48:
+				node.hide()
+				idle.append(node as MeshInstance3D)
+			else:
+				node.queue_free()
 			n -= 1
 			_items[i] = _items[n]
 			_items.resize(n)
@@ -2548,13 +2668,12 @@ func step(dt: float) -> void:
 		var data: Dictionary = it[4]
 		match it[3]:
 			"explosion":
-				var size: float = data.size
-				var r := size * (0.25 + 0.75 * sqrt(t))
-				node.scale = Vector3.ONE * r
-				node.position += (data.drift as Vector3) * dt
-				var m: ShaderMaterial = data.mat
 				var cooling := t * float(data.cool)
 				if cooling < 1.0:
+					var r := float(data.size) * (0.25 + 0.75 * sqrt(t))
+					var p := node.position + (data.drift as Vector3) * dt
+					node.transform = Transform3D(Basis.from_scale(Vector3.ONE * r), p)
+					var m: ShaderMaterial = data.mat
 					m.set_shader_parameter(&"progress", cooling)
 				elif node.visible:
 					node.visible = false

@@ -8,10 +8,12 @@ extends RefCounted
 var mm: MultiMesh
 var _renderer: MultiMeshInstance3D
 var _free := PackedInt32Array()
+var _capacity: int
 var _used := 0   # slots handed out so far (the drawn range)
 
 
 func _init(parent: Node3D, mesh: Mesh, count: int, colors := false) -> void:
+	_capacity = count
 	mm = ShipBuilder.pooled_multimesh(mesh, count, true, colors)
 	var mmi := MultiMeshInstance3D.new()
 	_renderer = mmi
@@ -30,7 +32,7 @@ func open(xform: Transform3D, custom: Color) -> int:
 	if not _free.is_empty():
 		s = _free[_free.size() - 1]
 		_free.resize(_free.size() - 1)
-	elif _used < mm.instance_count:
+	elif _used < _capacity:
 		s = _used
 		_used += 1
 		mm.visible_instance_count = _used
@@ -51,11 +53,11 @@ func close(s: int) -> void:
 ## round-robin, reusing the oldest once all have been handed out. Don't mix
 ## with open()/close() on one pool.
 func cycle(xform: Transform3D, custom: Color) -> int:
-	var s := _used % mm.instance_count
+	var s := _used % _capacity
 	_used += 1
 	if _used == 1:
 		_renderer.show()
-	if _used <= mm.instance_count:
+	if _used <= _capacity:
 		mm.visible_instance_count = _used
 	mm.set_instance_transform(s, xform)
 	mm.set_instance_custom_data(s, custom)

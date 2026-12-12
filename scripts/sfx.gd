@@ -154,6 +154,8 @@ var _stern_gain := 1.0
 var _vent_onset := 0.0
 var _clatter_offset := 0.0
 var _clatter_run := 0.0
+var _clatter_start := 0.0
+var _clatter_previous := 0.0
 var _clatter_next: AudioStreamPlayer
 var _clatter_rng := RandomNumberGenerator.new()
 var _clatter_hold := 0.0
@@ -287,9 +289,13 @@ func _process(dt: float) -> void:
 		_impact_duck = move_toward(_impact_duck, minf(_impact_load, 1.0), dt * 9.0)
 		_vent_onset *= exp(-1.85 * dt)
 	for n in _loops:
-		var p: AudioStreamPlayer = _loops[n]
 		var g: float = _loop_gain[n]
 		var tg: float = _loop_target[n]
+		# An idle loop is already stopped. The mount alone derives its
+		# target from the exterior drive rather than the loop table.
+		if tg == 0.0 and g == 0.0 and n != "mount_loop":
+			continue
+		var p: AudioStreamPlayer = _loops[n]
 		if _tracking and not _inside:
 			# Preserve the first hiss of a new leak, then let the quieter
 			# steady flow recede under the ship's remaining machinery.
@@ -381,6 +387,8 @@ func _clatter(playing: AudioStreamPlayer, level_db: float, pitch: float, dt: flo
 		_clatter_hold = _clatter_rng.randf_range(0.32, 0.79)
 		playing.pitch_scale = pitch * _clatter_rate
 		playing.volume_db = level_db
+		_clatter_start = _clatter_offset
+		_clatter_previous = _clatter_offset
 		playing.play(_clatter_offset)
 		return
 	playing.pitch_scale = pitch * _clatter_rate
@@ -397,7 +405,24 @@ func _clatter(playing: AudioStreamPlayer, level_db: float, pitch: float, dt: flo
 		_clatter_next.bus = playing.bus
 		_clatter_next.pitch_scale = pitch * _next_rate
 		_clatter_next.volume_db = -80.0
-		_clatter_next.play(fmod(playing.get_playback_position() + jump, length))
+		# A random jump can land back on the same group we heard two
+		# strokes ago. Compare a few positions on the same recording
+		# before the handoff, keeping the pitch, beat and gain envelope.
+		var cursor := playing.get_playback_position()
+		var best := -1.0
+		var start := 0.0
+		for i in 4:
+			var offset := fmod(jump + length * 0.19 * i, length * 0.55) + length * 0.10
+			var at := fmod(cursor + offset, length)
+			var last := absf(_clatter_start - at)
+			var prior := absf(_clatter_previous - at)
+			var gap := minf(minf(last, length - last), minf(prior, length - prior))
+			if gap > best:
+				start = at
+				best = gap
+		_clatter_previous = _clatter_start
+		_clatter_start = start
+		_clatter_next.play(start)
 		return
 	_clatter_blend = minf(1.0, _clatter_blend + dt / 0.17)
 	var angle := _clatter_blend * PI * 0.5
