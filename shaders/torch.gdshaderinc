@@ -174,7 +174,7 @@ void fragment() {
 	// A tightly collimated stream inside the more mobile mantle.
 	// Let pressure fronts pass along it without bending the whole jet.
 	vec2 centre = sway * (0.012 + split * (0.084 + 0.36 * spread));
-	float half_width = (0.045 + 0.135 * pinch + 0.069 * pulse + 0.016 * mixing)
+	float half_width = (0.048 + 0.097 * pinch + 0.063 * pulse + 0.016 * mixing)
 			* (0.72 + 0.31 * throttle) * profile.x;
 	float core_x = x - 0.23 * dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
@@ -184,6 +184,15 @@ void fragment() {
 	float frost = smoothstep(0.01, 0.18 + 0.09 * pressure, free_jet - 0.038 * pulse);
 	vec3 filament = mix(vec3(0.93, 0.94, 1.0), vec3(0.09, 0.43, 1.0), frost)
 			* hot * decay * (3.5 + 5.7 * pulse) * (0.49 + 0.63 * throttle) * tip_kill;
+	// At the mouth the white column is wrapped in a translucent skirt.
+	// Resolve its two tangent edges as the flow leaves the liner, then
+	// let them expand and dissolve into the faster-moving mantle.
+	float waist = (0.16 + 0.17 * pinch + 0.084 * feed) * profile.x;
+	float lip = abs(core_x - (sway.x - sway.y) * 0.085) - waist;
+	float spread2 = 0.0028 + 0.035 * split + 0.11 * footprint * footprint;
+	float rim_light = exp(-lip * lip / spread2) * 0.053 * inversesqrt(spread2);
+	float skirt = rim_light * (0.31 + 0.81 * pulse) * throttle * exp(-0.28 * age);
+	filament += vec3(0.24, 0.56, 1.0) * skirt * tip_kill;
 
 	// Sample the near and far sides of a sheared jet. The hot gas near
 	// the axis is nearly transparent. Narrow folds of the slower outer
@@ -261,7 +270,7 @@ void fragment() {
 	}
 	// Round the upstream edge inside the liner. The separate nozzle
 	// glow remains visible when looking straight down the drive.
-	float coverage = axis_fade * feather * smoothstep(0.0, 0.36 + 2.37 * abs(radial.x), d);
+	float coverage = axis_fade * feather * smoothstep(0.0, 0.58 + 2.37 * abs(radial.x), d);
 	col *= coverage;
 	// The cooler sheath scatters some of the background light. Keep
 	// the hot column additive and bound attenuation in a cluster.

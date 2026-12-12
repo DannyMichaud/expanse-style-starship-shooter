@@ -96,7 +96,7 @@ void fragment() {
 			vec2 stream = vec2(source_phase, age * 0.037) - battle_now * vec2(0.023, 0.105);
 			float drift = texture(flow, path * 0.11 + stream).r - 0.5;
 			float wisp = texture(flow, path * 0.41 + 0.07 * drift + stream * 1.39).r - 0.5;
-			float eddy = clamp(1.0 + detail * (1.68 * drift + 0.92 * wisp), 0.18, 1.99);
+			float eddy = clamp(1.0 + detail * (1.86 * drift + 1.11 * wisp), 0.16, 2.05);
 			// A compact aperture and a long low-energy scattering tail.
 			// The broad component falls continuously across the liner
 			// even when the source itself is smaller than a pixel.
@@ -109,15 +109,20 @@ void fragment() {
 				vec2 q = p - d * projected_axis;
 				column += exp(-dot(q,q) * (78.0 - 34.0 * d)) * (1.0 - 0.38 * d);
 			}
-			column = (0.72 * column + 0.69 * flare * flare) * eddy;
+			// Expose more of the dark liner on the side away from the
+			// plume. The bright footprint follows the projected column.
+			float port = smoothstep(-0.028, 0.072, dot(p, projected_axis));
+			float inner = 1.0 - smoothstep(0.0, 0.17, r2);
+			column = (0.56 * column + 0.62 * flare * flare) * eddy;
 			// More distant parcels obscure different portions of the rim
 			// as they flow through the sightline towards the camera.
 			float lobe = texture(flow, vec2(source_phase, 0.12) + plume * 0.057 + stream * 0.42).r;
 			float veil = exp(-dot(plume, plume) * 2.23);
 			vec2 downstream = p - 5.7 * projected_axis;
 			float spill = exp(-dot(downstream, downstream) * 4.25);
-			column += (0.012 + 0.139 * smoothstep(0.19, 0.82, lobe) * eddy * eddy)
-					* (0.69 * veil + 1.38 * spill);
+			column += (0.007 + 0.117 * smoothstep(0.19, 0.82, lobe) * eddy * eddy)
+					* (0.39 * veil + 1.65 * spill);
+			column *= mix(0.52 + port * 0.67, 1.0, inner);
 			column *= 1.0 - smoothstep(0.61, 0.98, r2 / (field * field));
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
