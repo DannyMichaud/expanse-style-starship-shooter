@@ -843,6 +843,7 @@ func _process(dt: float) -> void:
 	_deck.visible = close
 	_key.visible = not close
 	var person: CrewRig = _suits[_focus]
+	var was_stowed := person._work <= 0.0
 	var partner: CrewMember
 	var offset_to_partner := Vector3.ZERO
 	if close and body == null and _focus.task in ["triage", "patch_suit"]:
@@ -919,6 +920,10 @@ func _process(dt: float) -> void:
 		elif _last_stroke > 0.025 and stroke <= 0.025 and person._work >= 1.0:
 			_battle.sfx.play("tester_seat")
 	_last_stroke = stroke
+	# Only a visible opening stroke, never a return or a cut to a raised jack.
+	if _listener == _focus and close and body == null and was_stowed and person._job == "brace_joint" \
+			and person._work > 0.0 and person._work < 1.0:
+		_battle.sfx.play_brace_lift()
 	var contact := person.work_contact if close and body == null else ""
 	if _listener == _focus and contact != "" and contact != _last_contact:
 		_battle.sfx.play(contact)

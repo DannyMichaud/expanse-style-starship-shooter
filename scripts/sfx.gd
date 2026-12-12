@@ -23,6 +23,7 @@ const BURSTS := ["explosion_small", "explosion_sharp", "explosion_heavy", "explo
 const TAKE_DB := {"railgun": -1.4, "railgun_b": -3.2, "railgun_d": -0.8,
 	"rail_pen_skin": -2.7, "rail_pen_seam": -1.1, "explosion_sharp": -2.0, "explosion_vent": -2.8}
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
+const LIFT_SLIDE := "tester_draw_b"
 const HALF_PULLS := ["tester_short", "tester_short_b", "tester_short_c"]
 const JACK_LONG := ["brace_ratchet", "jack_long_2", "jack_long_3", "jack_long_4"]
 const JACK_SHORT := ["brace_ratchet_b", "jack_short_2", "jack_short_3", "jack_short_4"]
@@ -446,6 +447,14 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 		_stern_gain = lerpf(0.46, 1.33, _exposure)
 
 
+## Play the cached rack slide through the local tool path. The stop at
+## 0.477 s seats about 0.85 s into the jack's one-second opening stroke.
+## Direct selection keeps the next glove, breath and ratchet unchanged.
+func play_brace_lift() -> void:
+	if _inside and not _detached:
+		_play(LIFT_SLIDE, -18.5, 0.56, TOOL_BUS)
+
+
 func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 	var handling := _inside and not _detached and HANDLING.has(kind)
 	if handling:
@@ -674,7 +683,7 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		load = level * level
 	volume_db += float(KIND_DB.get(kind, 0.0))
 	var slot := _voice(bus, volume_db)
-	if slot == -1 or (kind == "mount_settle" and _pool[slot].playing):
+	if slot == -1 or (kind in ["mount_settle", LIFT_SLIDE] and _pool[slot].playing):
 		return
 	# All takes share one rate limit, priority and spatial routing. Only
 	# accepted events advance the sequence, independent of the battle RNG.
