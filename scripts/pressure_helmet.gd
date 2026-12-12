@@ -47,6 +47,10 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	material.set_shader_parameter(&"enamel",enamel)
 	material.set_shader_parameter(&"flash_filter",FILTER.get(role,FILTER.crew))
 	material.set_shader_parameter(&"helmet_stripe",stripe)
+	# Flight masks have a narrower microphone. Route the cheek pickup
+	# on the same side as the original headset leads.
+	material.set_shader_parameter(&"mask_fit", Vector2(
+		1.0 if role in ["engineer","crew"] else 0.0, 1.0 if sin(offset)>=0.0 else -1.0))
 	var wearer: Array = WEARER.get(role, WEARER.crew)
 	material.set_shader_parameter(&"facial_bones", wearer[0])
 	material.set_shader_parameter(&"lid_shape", wearer[1])

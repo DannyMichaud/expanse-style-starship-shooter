@@ -16,6 +16,14 @@ void vertex() {
 	NORMAL = normalize(sign(p) * pow(a, vec3(2.0 - exponent)));
 	local_pos = VERTEX;
 	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	// The three neck seals sit inside a circular locking ring. A
+	// superellipse in XZ would push their corners through the catches.
+	if (min(extent.x,extent.z)>0.14 && max(extent.x,extent.z)<0.162 && extent.y<0.056) {
+		float r = max(0.00001,length(p.xz));
+		VERTEX.xz = 0.948*p.xz*pow(r,exponent-1.0);
+		NORMAL.xz = p.xz*pow(r,1.0-exponent);
+		NORMAL = normalize(NORMAL);
+	}
 	if (COLOR.a > 0.81 && COLOR.a < 0.93 && extent.y > 0.06) {
 		// Pull the flat web tight at the buckle. The upper return rolls
 		// over the shoulder, the front run bows over the chest plate.
@@ -118,7 +126,13 @@ void fragment() {
 		float dashed = cos(at.y * TAU / 0.0054) * (1.0-smoothstep(0.001,0.003,px.y));
 		float warp = cos(at.x * TAU / 0.0032) * (1.0-smoothstep(0.0006,0.0017,px.x));
 		vec2 yarn = texture(twill,at*2.8).rg - 0.5;
-		float weft = 0.78 + 0.55*grit + 0.37*stain + 0.11*warp + 0.84*yarn.x;
+		float weft = 0.75 + 0.64*grit + 0.46*stain + 0.11*warp + 0.84*yarn.x;
+		// Repeated travel through the keeper polishes the raised warp
+		// and leaves a faint, uneven band of darker fibres at the ends.
+		float contact = smoothstep(0.49,0.94,abs(p.y));
+		float polish = smoothstep(0.13,0.42,0.67*grit+stain+0.17*contact);
+		weft *= 1.0-0.26*contact;
+		float fray = smoothstep(0.05,0.37,grit+0.74*stain)*binding;
 		// Dark selvedges and a box-X reinforcement where the tails
 		// double back on the load-bearing side of the buckle.
 		vec2 box = vec2(abs(at.x),abs(at.y+extent.y-0.055));
@@ -133,12 +147,13 @@ void fragment() {
 		float tuck = groove(abs(p.y-0.42)-0.053,0.006,d.y*0.5)*loop;
 		float tape = groove(at.x,0.0032,px.x*0.5)*(1.0-loop);
 		vec3 fabric = mix(ALBEDO,vec3(0.035,0.038,0.042),max(binding,loop)*0.95);
+		fabric = mix(fabric,vec3(0.30,0.225,0.159),0.43*polish+0.21*fray);
 		ALBEDO = fabric*weft*(0.68+0.16*tape)*(1.0-0.42*seam);
 		ALBEDO += vec3(0.24,0.18,0.13)*(max(seam,tack)*(1.0-loop)+tuck)*(0.74+0.26*dashed);
 		vec3 tangent = dFdx(VERTEX)*dFdy(at.y)-dFdy(VERTEX)*dFdx(at.y);
 		tangent *= inversesqrt(max(1e-20,dot(tangent,tangent)));
 		NORMAL = normalize(NORMAL + tangent*(1.32*yarn.x+0.17*warp) + cross(NORMAL,tangent)*yarn.y);
-		ROUGHNESS = 0.83 + 0.13*grit + 0.09*binding;
+		ROUGHNESS = 0.83 + 0.13*grit + 0.09*binding - 0.19*polish;
 		SPECULAR = 0.23;
 		RIM = 0.17;
 		RIM_TINT = 0.84;

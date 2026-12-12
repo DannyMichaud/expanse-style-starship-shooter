@@ -25,6 +25,7 @@ void fragment() {
 	vec2 cloth = finger ? vec2(UV.x * 0.076, UV.y) : UV * vec2(0.31, 0.125);
 	vec2 weave = texture(twill, cloth * 4.5).rg - 0.5;
 	float rub = texture(wear, cloth * 18.0).r - 0.5;
+	float abrasion = smoothstep(0.06,0.31,rub+0.28*weave.x);
 	ALBEDO = COLOR.rgb * (1.0 + 0.57 * rub);
 	ROUGHNESS = 0.73 + 0.14 * rub;
 	SPECULAR = 0.32;
@@ -46,7 +47,11 @@ void fragment() {
 		float edging = band(abs(UV.x-0.75)-0.117,0.009,fwidth(UV.x));
 		ALBEDO *= 1.0-0.49*edging;
 		ALBEDO += vec3(0.038,0.032,0.024)*cover*smoothstep(0.03,0.28,rub);
-		ROUGHNESS -= 0.14*cover;
+		// The binding and high points at the knuckles take the wear.
+		float joint = band(UV.y-0.038,0.006,pixel.y)+band(UV.y-0.065,0.004,pixel.y);
+		float exposed = (0.43*cover+0.52*joint+0.36*thread)*abrasion;
+		ALBEDO += vec3(0.091,0.075,0.056)*exposed;
+		ROUGHNESS -= 0.14*cover+0.09*exposed;
 		float tread = smoothstep(0.002, 0.006, side) * step(UV.x, 0.5);
 		float course = cloth.y + abs(cloth.x - 0.019) * 0.41;
 		float rib = cos(course * TAU / 0.0044) * (1.0 - smoothstep(0.001, 0.0024, fwidth(course)));
@@ -76,6 +81,8 @@ void fragment() {
 		float mask = band(UV.x - 0.5, 0.299, fwidth(UV.x));
 		ALBEDO *= 0.86 + (0.61*lip-1.14*slot) * mask + 0.53*weave.x;
 		ALBEDO += vec3(0.061,0.046,0.031)*border*(0.65+rub);
+		float scraped = smoothstep(0.08,0.17,edge)*abrasion;
+		ALBEDO += vec3(0.105,0.087,0.065)*scraped;
 		ALBEDO *= 1.0-0.51*smoothstep(0.17,0.22,edge);
 		ROUGHNESS = 0.55 + 0.28 * rub + 0.17*slot*mask;
 	} else if (kind < 0.15) {

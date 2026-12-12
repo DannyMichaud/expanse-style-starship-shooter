@@ -9,6 +9,7 @@ uniform bool command;
 uniform vec4 badge : source_color;
 uniform float roster = 1.0;
 uniform float fit = 0.0;
+uniform float service = 0.5;
 uniform sampler2D digits : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D twill : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D wear : filter_linear_mipmap, repeat_enable;
@@ -93,9 +94,18 @@ float seam(float p,float w,float pixel) {
 }
 
 void fragment() {
-	vec2 surface = local.xy + vec2(0.41,-0.62)*local.z + vec2(0.13*fit,0.057*roster);
+	// Offset each sleeve in the wear map. Scuffs stay on the actual
+	// fibres as the arm bends and the camera changes sides.
+	vec2 surface = local.xy + vec2(0.41,-0.62)*local.z;
+	if (COLOR.a>0.35) {
+		// Follow the tube to avoid streaks over a bent arm.
+		surface = vec2(UV.x*0.5,UV.y);
+	}
+	surface += vec2(0.13*fit,0.057*roster+0.19*UV2.x);
 	float grain = texture(wear,surface*8.2).r - 0.5;
 	float stain = texture(wear,surface*2.2).r - 0.5;
+	float rub = smoothstep(0.032,0.35,grain + 0.62*stain);
+	float soil = smoothstep(0.01,0.26,-stain-0.41*grain);
 	ALBEDO = COLOR.rgb;
 	ROUGHNESS = 0.57;
 	METALLIC = 0.12;
@@ -128,6 +138,24 @@ void fragment() {
 		ALBEDO = mix(cloth.rgb,web*0.72,binding)*(1.0 + 0.54*grain + 0.4*stain + 0.45*twine.x);
 		ALBEDO *= (1.0-0.58*piping*(1.0-binding)) * (1.0-0.61*welt);
 		ALBEDO += vec3(0.14,0.114,0.088)*stitch;
+		// Bias-cut reinforcement over the outside of each elbow and
+		// knee. Two rows of thread hold the raised patch down. The outer
+		// seam fades where the suit rubs on rails and hatch coamings.
+		float side = UV2.x > 4.5 ? 1.0 : -1.0;
+		float outside = abs(fract(UV.x+(side>0.0 ? 0.5 : 0.0))-0.5)*0.55;
+		float bend = uv.y-(sleeve ? 0.302 : 0.410);
+		float patch_edge = length(max(vec2(outside-0.049,abs(bend)-0.053),vec2(0.0)))-0.027;
+		float footprint = max(px.x,px.y);
+		float patch = 1.0-smoothstep(-0.001,0.001+footprint,patch_edge);
+		float hem = seam(patch_edge+0.006,0.0008,0.45*footprint)*visible;
+		float scuff = (0.24+0.76*service)*rub;
+		vec3 pad = mix(cloth.rgb,plate.rgb,0.45)*(0.89+0.71*grain+0.47*twine.y);
+		pad += vec3(0.028,0.023,0.019)*scuff;
+		ALBEDO = mix(ALBEDO,pad,patch);
+		ALBEDO *= 1.0-0.64*seam(patch_edge,0.002,0.45*footprint);
+		ALBEDO += vec3(0.145,0.118,0.077)*hem*(0.64+0.36*course);
+		ALBEDO *= 1.0-0.33*soil*service;
+		ALBEDO += vec3(0.012,0.010,0.009)*scuff*(1.0+0.54*piping);
 		vec3 tangent = normalize(cross(NORMAL,fibre));
 		float ridge = seam(run-0.003,0.0012,px.x*0.5) * (1.0-binding) * visible;
 		vec3 along = cross(tangent,NORMAL);
@@ -135,7 +163,7 @@ void fragment() {
 			+ 0.28*(tangent*ridge*sign(panel-0.051)+along*welt*sign(distance_to_tape)));
 		RIM = 0.22 + 0.11*grain;
 		RIM_TINT = 0.68;
-		ROUGHNESS = 0.83 + 0.18*grain - 0.14*binding;
+		ROUGHNESS = 0.83 + 0.18*grain - 0.14*binding - 0.13*patch*scuff;
 		METALLIC = 0.0;
 	} else if (COLOR.a > 0.25) {
 		// The outer welt recesses between two layers of rubber. Polished
@@ -187,7 +215,10 @@ void fragment() {
 			vec2 span = vec2(0.1,1.0);
 			float ink = textureGrad(digits,glyph,dFdx(label)*span,dFdy(label)*span).r;
 			ink *= step(ext.x,1.0)*step(ext.y,0.5);
-			float chips = smoothstep(0.18,0.42,grain+stain*0.51);
+			float chips = smoothstep(0.17,0.41,grain+stain*0.51+0.075*service);
+			float fray = smoothstep(0.0,0.02,0.04-join)*rub;
+			ALBEDO *= 1.0-0.53*soil*service;
+			ALBEDO += vec3(0.054,0.044,0.033)*service*fray;
 			ALBEDO = mix(ALBEDO,badge.rgb*(0.68+grain),signal*(1.0-chips));
 			if (UV2.x > 4.5) {
 				ALBEDO = mix(ALBEDO,vec3(0.012,0.016,0.021),field*0.89);
@@ -195,7 +226,31 @@ void fragment() {
 				ROUGHNESS += 0.13*field;
 			}
 		} else {
+			// Worn paint on the lip of each hard guard. Short scratches
+			// follow the direction of travel.
+			float bevel = smoothstep(0.16,0.42,abs(UV.y-0.51));
+			float worn = bevel*mix(0.21,0.83,service)*rub;
+			float drag = texture(wear,vec2(surface.x*39.0,surface.y*2.7)).r;
+			float scratch = smoothstep(0.65,0.84,drag)*rub*service;
 			ALBEDO *= 1.0-0.8*seam(UV.y-0.74,0.009,fwidth(UV.y));
+			ALBEDO = mix(ALBEDO,vec3(0.22,0.225,0.216),min(0.92,worn+scratch));
+			ROUGHNESS -= 0.15*worn;
+			METALLIC += 0.38*worn;
+			if (abs(UV2.x-1.0)<0.5 || abs(UV2.x-6.0)<0.5) {
+				// Raised perimeter around the forearm guard, inset
+				// fasteners, and the short painted registration mark.
+				float width = max(fwidth(local.x),fwidth(local.y));
+				vec2 at = vec2(local.x,local.y+0.124);
+				float border = length(max(abs(at)-vec2(0.031,0.042),vec2(0.0)))-0.017;
+				float rim = seam(border,0.0014,width*0.62);
+				float rivet = length(abs(at)-vec2(0.034,0.047));
+				float stud = seam(rivet,0.0037,width*0.6);
+				float mark = seam(at.y+0.029,0.0033,width*0.5)*seam(at.x,0.021,width*0.5);
+				float face = smoothstep(0.05,0.074,local.z);
+				ALBEDO *= 1.0-face*(0.63*rim+0.85*stud);
+				ALBEDO += face*vec3(0.29)*seam(rivet,0.0021,width*0.49);
+				ALBEDO = mix(ALBEDO,badge.rgb*0.66,face*mark*(1.0-soil*service));
+			}
 		}
 	} else if (COLOR.a < 0.15) {
 		ROUGHNESS = 0.36 + grain*0.28;

@@ -62,6 +62,10 @@ func fitted(plate: Color, cloth: Color, trim: Color, stripe := Color.WHITE, slot
 		"captain", "gunner": facing = plate.darkened(0.35)
 	m.set_shader_parameter(&"facing",facing)
 	m.set_shader_parameter(&"command",role == "captain")
+	# Maintenance crews see more abrasion at the elbow and cuff. Stagger
+	# older repairs across sides, even between suits of the same issue.
+	var service := 0.71 if role in ["engineer","crew"] else 0.26
+	m.set_shader_parameter(&"service",service+0.25*sin(slot*1.86+0.45))
 	# Use the same fit for the wearer's liner and outer garment. Older
 	# liners fade toward grey on the creases.
 	var fit := cos(slot*1.51+1.4)
