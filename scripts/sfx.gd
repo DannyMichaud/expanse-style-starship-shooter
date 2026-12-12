@@ -159,6 +159,7 @@ var _clatter_blend := 0.0
 var _clatter_rate := 1.0
 var _next_rate := 1.0
 var _impact_load := 0.0
+var _impact_direction := Vector2.ZERO
 var _impact_duck := 0.0
 var _fan_bearing := 0.0
 var _bay := 0.4
@@ -275,7 +276,9 @@ func _process(dt: float) -> void:
 		_stern_filter.cutoff_hz = 165.0 + _exposure * (840.0 + 3000.0 * _thrust)
 		_stern_pan.pan = move_toward(_stern_pan.pan, _stern_bearing, 3.8 * dt)
 		_mount_pan.pan = move_toward(_mount_pan.pan, _mount_bearing, 3.8 * dt)
-		_impact_load *= exp(-6.0 * dt)
+		var recovery := exp(-6.0 * dt)
+		_impact_load *= recovery
+		_impact_direction *= recovery
 		_impact_duck = move_toward(_impact_duck, minf(_impact_load, 1.0), dt * 9.0)
 		_vent_onset *= exp(-1.85 * dt)
 	for n in _loops:
@@ -417,6 +420,7 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 	if active != _tracking:
 		_tracking = active
 		_impact_load = 0.0
+		_impact_direction = Vector2.ZERO
 		_impact_duck = 0.0
 		_vent_onset = 0.0
 		for n in ["rcs_loop", "vent_loop", "rail_charge_loop"]:
@@ -642,11 +646,21 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	if int(r[1]) >= int(RATE_LIMIT.get(kind, 20)):
 		return
 	var load := 0.0
+	var pan := 0.73 * clampf(bearing, -1.0, 1.0)
+	var direction := Vector2.ZERO
 	if bus == SPACE_BUS and _tracking and not _inside:
-		# Weight simultaneous events towards the nearest source.
+		# Spread nearby sources across the tracking view, preserving the
+		# centre and easing back to normal perspective in the distance.
+		var width := 3.9 * (1.0 - smoothstep(1300.0, 5600.0, distance))
+		pan *= (1.0 + width) / (1.0 + width * absf(bearing))
+		# A recent strike masks more of a second one on the same bearing
+		# than a reply across the frame. Retain only the weighted direction
+		# and energy of the preceding sound, without scanning active voices.
+		direction = Vector2(0.20, pan).normalized()
+		var overlap := 0.86 * _impact_load + 0.52 * direction.dot(_impact_direction)
 		volume_db -= 7.5 * smoothstep(1200.0, 8900.0, distance)
 		var level := db_to_linear(volume_db)
-		volume_db -= minf(_impact_load, 2.0) * (4.8 - 3.4 * level)
+		volume_db -= minf(overlap, 2.0) * (4.8 - 3.4 * level)
 		load = level * level
 	volume_db += float(KIND_DB.get(kind, 0.0))
 	var slot := _voice(bus, volume_db)
@@ -677,10 +691,13 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	p.stop()
 	p.stream = st
 	if bus == SPACE_BUS:
-		_impact_load = minf(2.0, _impact_load + load)
+		_impact_load += load
+		_impact_direction += load * direction
+		if _impact_load > 2.0:
+			_impact_direction *= 2.0 / _impact_load
+			_impact_load = 2.0
 		# Each voice retains its own spectrum and bearing through the tail.
 		# Reusing a shared panner would drag earlier impacts across the field.
-		var pan := 0.73 * clampf(bearing, -1.0, 1.0)
 		_panners[slot].pan = pan
 		_distance_filters[slot].cutoff_hz = 610.0 + 11000.0 / (1.0 + pow(distance / 1500.0, 2.45))
 		p.bus = _channels[slot]
@@ -1320,33 +1337,49 @@ static func _gen_railgun(take: int) -> AudioStreamWAV:
 		left[i] = (modes + body) * movement * weight + edge * snap
 	# A tight kick, a short double crack, a slower rolling load and a
 	# deep return after release. Keep even the secondary return dry.
+	var drag := preload("res://assets/hull/roller.wav").data
+	var teeth := preload("res://assets/hull/ratchet_a.wav").data
 	match take:
 		0:
 			_fragment(left, CONTACTS[0].data, 0.0, 0.018, 0.054, 2.1, 0.58)
-			_fragment(left, STRAIN.data, 0.003, 0.119, 0.21, 1.44, 0.48)
+			_fragment(left, teeth, 0.008, 0.060, 0.15, 0.59, 0.82)
+			_fragment(left, drag, 0.047, 0.315, 0.22, 1.32, 0.65)
 		1:
-			_fragment(left, CONTACTS[1].data, 0.0, 0.05, 0.09, 1.64, 1.23)
-			_fragment(left, CONTACTS[0].data, 0.064, 0.019, 0.12, 1.69, 0.78)
+			_fragment(left, CONTACTS[1].data, 0.0, 0.05, 0.062, 1.64, 0.84)
+			_fragment(left, CONTACTS[0].data, 0.064, 0.019, 0.082, 1.69, 0.78)
+			_fragment(left, teeth, 0.073, 0.213, 0.18, 0.42, 0.70)
 		2:
-			_fragment(left, STRAIN.data, 0.0, 0.136, 0.49, 0.73, 0.80)
+			_fragment(left, STRAIN.data, 0.0, 0.136, 0.49, 0.73, 0.43)
+			_fragment(left, drag, 0.036, 0.227, 0.59, 0.66, 0.85)
 		3:
 			_fragment(left, CONTACTS[2].data, 0.0, 0.104, 0.22, 1.92, 0.68)
-			_fragment(left, STRAIN.data, 0.081, 0.15, 0.52, 0.70, 0.59)
+			_fragment(left, drag, 0.081, 0.32, 0.42, 0.91, 0.73)
 			_fragment(left, CONTACTS[2].data, 0.148, 0.023, 0.19, 1.45, 0.49)
 	_frame_response(left, [45.0, 104.0, 56.0, 38.0][take], [0.26, 0.10, 0.36, 0.34][take])
 	var right := left.duplicate()
+	var wash: float = [0.14, 0.11, 0.36, 0.16][take]
+	var stress: float = [0.19, 0.12, 0.32, 0.23][take]
 	for channel: PackedFloat32Array in [left, right]:
 		var travel := rng.randf_range(0.016, 0.049) * size + lag
 		var steel: PackedByteArray = CONTACTS[(take + 1) % CONTACTS.size()].data
 		_fragment(channel, steel, travel, rng.randf_range(0.056, 0.176),
-			0.23 * size, rng.randf_range(0.84, 1.39) / size, 0.29)
+			0.16 * size, rng.randf_range(0.84, 1.39) / size, 0.21)
 		# The housing carries a diffuse return, without a second sharp
 		# attack. Leave a little movement behind the dry leading edge.
 		_fragment(channel, preload("res://assets/hull/flow.wav").data, travel + 0.018,
-			rng.randf_range(0.35, 5.45), 0.45 * size, rng.randf_range(1.14, 2.04), 0.65)
+			rng.randf_range(0.35, 5.45), 0.45 * size, rng.randf_range(1.14, 2.04), wash)
 		var settle: float = [0.31, 0.52, 0.89, 0.42][take]
 		_fragment(channel, STRAIN.data, travel + rng.randf_range(0.068, 0.153),
-			rng.randf_range(0.14, 0.36), settle, rng.randf_range(0.55, 0.96), 0.49)
+			rng.randf_range(0.14, 0.36), settle, rng.randf_range(0.55, 0.96), stress)
+		# A rigid mount snaps home quickly. On the heavier frames several
+		# joints take up the load in succession, with a longer last slip.
+		var contacts: int = [3, 2, 6, 4][take]
+		var slip := travel + lag
+		for j in contacts:
+			slip += rng.randf_range(0.013, 0.044) * size * (1.0 + 0.43 * j)
+			var gain := (0.49 - 0.30 * j / contacts) * rng.randf_range(0.61, 1.0)
+			_fragment(channel, CONTACTS[(take + j) % 3].data, slip, rng.randf_range(0.008, 0.117),
+				0.042 + 0.014 * j, rng.randf_range(1.24, 2.1) / size, gain)
 	return _to_stream(left, false, right)
 
 
@@ -1422,9 +1455,9 @@ static func _impact_stream(body: PackedFloat32Array, take: int, puncture := fals
 				travel * 1.8, rng.randf_range(0.1, 6.0), 0.87 * scale,
 				rng.randf_range(1.61, 2.32) / sqrt(scale), 0.96 * level)
 		_fragment(side, CONTACTS[(take + 1) % 3].data, travel, rng.randf_range(0.003, 0.048),
-			0.42 * scale, speed, level)
+			(0.24 if puncture else 0.31) * scale, speed, 0.68 * level)
 		_fragment(side, STRAIN.data, rng.randf_range(0.11, 0.23) * scale,
-			rng.randf_range(0.089, 0.49), 0.93 * scale, 0.66 * speed, level * 0.55)
+			rng.randf_range(0.089, 0.49), 0.93 * scale, 0.66 * speed, level * 0.36)
 		for j in taps:
 			# Separation increases as the fragments spread. Bright small
 			# strikes drop out first through the existing distance filter.
@@ -1846,8 +1879,8 @@ static func _gen_torp_ping() -> PackedFloat32Array:
 	return b
 
 
-## Eight pressure cycles. Vary the separation, decay and relative force of
-## the two sounds within a beat independently of the live breathing rate.
+## A broad first pressure wave, then a shorter, quieter closure. The
+## later vibration travels through soft tissue and blends into the flow.
 static func _gen_heartbeat_loop() -> PackedFloat32Array:
 	var b := _buf(8.0)
 	# Preserve the original noise budget so prewarming leaves seeded
@@ -1857,28 +1890,53 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 		noise[i] = randf_range(-1.0, 1.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1132
+	var wave := _buf(0.18)
 	for beat in 8:
-		var onset := rng.randf_range(0.009, 0.085)
-		var delay := rng.randf_range(0.17, 0.25)
+		var onset := rng.randf_range(0.007, 0.052)
+		var delay := rng.randf_range(0.192, 0.246)
 		for second in 2:
 			var at := int((beat + onset + delay * second) * RATE)
-			var weight := rng.randf_range(0.33, 0.73) if second else rng.randf_range(0.74, 1.00)
-			var hz := rng.randf_range(58.0, 67.0) if second else rng.randf_range(48.0, 54.0)
-			var decay := rng.randf_range(21.0, 27.0) + 5 * second
+			var weight := rng.randf_range(0.24, 0.57) if second else rng.randf_range(0.68, 1.00)
+			var hz := rng.randf_range(57.0, 74.0) if second else rng.randf_range(36.0, 51.0)
+			var decay := rng.randf_range(22.0, 29.0) + 12.0 * second
 			var phase := 0.0
 			var grain := 0.0
 			var low := 0.0
-			var cutoff := _lp_coef(203.0 + 34 * second)
+			var tissue := 0.0
+			var cutoff := _lp_coef(146.0 + 65.0 * second)
 			var start := rng.randi_range(0, int(0.87 * RATE))
-			for i in int(RATE * 0.25):
+			var split := rng.randf_range(0.011, 0.032)
+			var pressure := rng.randf_range(0.26, 0.52)
+			var attack := 93.0 if second else 67.0
+			var peak := 0.001
+			for i in wave.size():
 				var t := float(i) / RATE
-				phase += TAU * hz * (1.0 - 0.37 * minf(8.0 * t, 1.0)) / RATE
-				grain += 0.042 * (noise[start + (i >> 1)] - grain)
-				var tone := 0.84 * sin(phase) + 0.16 * sin(phase * 1.58)
-				var hit := (1.0 - exp(-t * 114.0)) * exp(-t * decay)
-				var flow := 0.37 * exp(-absf(t - 0.085) * 19.0)
-				low += cutoff * (hit * (tone + 1.1 * grain) + flow * grain - low)
-				b[at + i] += weight * low * (1.0 - smoothstep(0.212, 0.25, t))
+				var age := maxf(0.0, t - split)
+				grain += 0.049 * (noise[start + (i >> 1)] - grain)
+				tissue += 0.013 * (grain - tissue)
+				phase += TAU * hz * (1.0 - 0.18 * minf(9.0 * t, 1.0) + tissue) / RATE
+				var hit := (1.0 - exp(-t * attack)) * exp(-t * decay)
+				var after := (1.0 - exp(-age * 115.0)) * exp(-age * 31.0)
+				var flow := 0.68 * exp(-absf(t - 0.077) * 20.0)
+				var front := 0.68 * sin(phase) + 1.29 * grain
+				var back := pressure * sin(TAU * hz * 1.47 * age) + 1.20 * tissue
+				low += cutoff * (hit * front + after * back + flow * tissue - low)
+				wave[i] = low * (1.0 - smoothstep(0.093, 0.18, t))
+				peak = maxf(peak, absf(wave[i]))
+			# Keep the strength of each pressure independent of the noise.
+			for i in wave.size():
+				b[at + i] = weight * wave[i] / peak
+		# A soft rush connects the two pressures and ebbs after closure.
+		# Keep it below the seal and breath, with silence before the next beat.
+		var rush := 0.0
+		var deep := 0.0
+		var first := int((beat + onset + 0.041) * RATE)
+		for i in int(0.42 * RATE):
+			var t := float(i) / RATE
+			rush += 0.018 * (noise[i + beat * 1217] - rush)
+			deep += 0.051 * (rush - deep)
+			var lift := smoothstep(0.0, 0.074, t) * (1.0 - smoothstep(delay * 0.62, 0.42, t))
+			b[first + i] += deep * lift * 0.47
 	return b
 
 
@@ -1912,20 +1970,25 @@ static func _gen_rail_pen(take: int) -> PackedFloat32Array:
 		var pressure := (1.0 - exp(-age * rise)) * exp(-age * decay)
 		var rasp := (w - high) * exp(-t * 146.0) + (high - low) * exp(-t * 21.0)
 		b[i] = weight * thump * pressure + bite * rasp
+	# Short sections of recorded friction give the sliding surfaces a
+	# different sound from the next impact against a rigid support.
+	var drag := preload("res://assets/hull/roller.wav").data
+	var teeth := preload("res://assets/hull/ratchet_b.wav").data
 	if take == 0:
-		_fragment(b, CONTACTS[2].data, 0.0, 0.0, 0.35, 0.69, 1.84)
-		_fragment(b, STRAIN.data, 0.026, 0.14, 0.47, 0.89, 0.62)
+		_fragment(b, CONTACTS[2].data, 0.0, 0.0, 0.23, 0.69, 1.36)
+		_fragment(b, drag, 0.025, 0.38, 0.32, 1.38, 0.70)
 	elif take == 1:
-		_fragment(b, CONTACTS[1].data, 0.0, 0.026, 0.19, 1.27, 1.56)
-		_fragment(b, CONTACTS[0].data, 0.023, 0.0, 0.32, 1.72, 0.82)
+		_fragment(b, CONTACTS[1].data, 0.0, 0.026, 0.095, 1.27, 1.06)
+		_fragment(b, teeth, 0.023, 0.08, 0.22, 0.53, 1.33)
 	elif take == 2:
-		_fragment(b, CONTACTS[0].data, 0.0, 0.017, 0.116, 1.31, 1.05)
-		_fragment(b, STRAIN.data, 0.009, 0.082, 0.66, 0.57, 0.96)
+		_fragment(b, CONTACTS[0].data, 0.0, 0.017, 0.11, 1.31, 0.86)
+		_fragment(b, drag, 0.009, 0.32, 0.66, 0.64, 1.24)
 		_fragment(b, CONTACTS[2].data, lag, 0.0, 0.48, 0.73, 1.34)
 	else:
 		# A seam skids open under strain before the two edges rebound.
-		_fragment(b, STRAIN.data, 0.0, 0.128, 0.57, 1.65, 1.18)
-		_fragment(b, CONTACTS[1].data, 0.092, 0.042, 0.19, 0.87, 1.10)
+		_fragment(b, teeth, 0.0, 0.044, 0.29, 0.39, 1.78)
+		_fragment(b, STRAIN.data, 0.032, 0.128, 0.36, 1.65, 0.56)
+		_fragment(b, CONTACTS[1].data, 0.092, 0.042, 0.16, 0.87, 0.79)
 	return b
 
 

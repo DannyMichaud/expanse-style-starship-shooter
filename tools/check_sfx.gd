@@ -96,6 +96,8 @@ func _check_pulse() -> void:
 	_check(pcm.size() >= 16 * rate, "Short repeating heartbeat")
 	var shortest := INF
 	var longest := 0.0
+	var faintest := INF
+	var strongest := 0.0
 	for beat in int(pcm.size() / (2.0 * rate)):
 		var peaks := [0, 0]
 		var times := [0, 0]
@@ -106,11 +108,15 @@ func _check_pulse() -> void:
 				peaks[slot] = value
 				times[slot] = i
 		var gap := float(times[1] - times[0]) / rate
+		var ratio := float(peaks[1]) / maxf(1.0, peaks[0])
+		faintest = minf(faintest, ratio)
+		strongest = maxf(strongest, ratio)
 		_check(peaks[0] > 12000 and peaks[1] > 5000, "Missing pressure peak")
 		_check(gap > 0.14 and gap < 0.29, "Pulse pair out of time")
 		shortest = minf(shortest, gap)
 		longest = maxf(longest, gap)
 	_check(longest - shortest > 0.025, "Identical separation on every heartbeat")
+	_check(faintest < 0.45 and strongest > 0.50 and strongest < 0.85, "Lost variation in pulse closure")
 
 
 # Find when the first half of the energy has arrived. A selector tap
@@ -159,6 +165,27 @@ func _check_impact(kind: String, bytes: PackedByteArray) -> void:
 		sides += (left - right) * (left - right)
 	_check(front == 0, "Scatter precedes impact " + kind)
 	_check(sides > 0.001 * centre and sides < 0.65 * centre, "Missing width or weak mono impact " + kind)
+
+
+# Compare two identical strikes. Only the bearing of the second changes.
+func _check_overlap() -> void:
+	var same := 0.0
+	var ship := Transform3D(Basis.IDENTITY, Vector3.FORWARD * 620.0)
+	for bearing in [-0.14, 0.14]:
+		mix.set_observer_focus(Transform3D.IDENTITY, ship, 118.0)
+		mix._play("rail_ricochet", -0.5, 1.0, mix.SPACE_BUS, -0.14, 620.0)
+		var first: int = mix._rr - 1
+		mix._play("rail_ricochet", -7.0, 1.0, mix.SPACE_BUS, bearing, 620.0)
+		var second: int = mix._rr - 1
+		_check(mix._panners[first].pan < -0.27, "Crossing strike dragged the first source")
+		if bearing < 0.0:
+			same = mix._pool[second].volume_db
+		else:
+			_check(mix._panners[second].pan > 0.27, "Nearby strikes collapsed into the centre")
+			_check(mix._pool[second].volume_db > same + 1.0, "Opposite bearing lost beneath the first strike")
+		mix.stop_all()
+		mix.set_observer_focus()
+		_check(mix._impact_direction.is_zero_approx(), "Directional masking survived observer exit")
 
 
 func _check_busy_pool() -> void:
@@ -628,6 +655,7 @@ func _process(_dt: float) -> bool:
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
 		_check_tracking()
+		_check_overlap()
 		_check_clatter_motion()
 		_check_busy_pool()
 	if frames == 225:
