@@ -10,6 +10,8 @@ const ALERT := Color("ff9862")
 
 const SPILL_LAYER := 20
 const BRIDGE_TIME := 0.206
+const WORK_PAN_LIMIT := 0.49 # radians per second
+const MAX_LENS_RISE := 0.94 # metres above the standing belt
 const KEY_MOUNT := Vector3(1.04, -1.12, -1.57)
 const RIM_MOUNT := Vector3(-1.22, 0.81, -1.41)
 
@@ -47,6 +49,7 @@ var _span := 2.65
 var _zoom_goal := 0.0
 var _angle := 0.28
 var _work_orbit := Vector2.ZERO
+var _pan_rate := Vector2.ZERO
 var _work_aim := Vector3.ZERO
 var _rest_time := 0.0
 var _pair_offset := 0.0
@@ -608,6 +611,19 @@ func _deck_direction(seated: bool, portrait: float) -> Vector3:
 	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
 
 
+# Keep a standing observer inside the bay as the player pulls back.
+# Lower the sightline without changing the bearing or optical distance.
+func _standing_direction(dir: Vector3, dist: float, target_height: float) -> Vector3:
+	var rise := -dir.z * dist
+	var knee := MAX_LENS_RISE - target_height - 0.13
+	if rise <= knee or _work_weight <= 0.0:
+		return dir
+	var allowed := knee + 0.13 * tanh((rise - knee) / 0.13)
+	var sine := clampf(lerpf(rise, allowed, _work_weight) / dist, -0.96, 0.96)
+	var across := dir.slide(Vector3.FORWARD).normalized()
+	return across * sqrt(1.0 - sine*sine) + Vector3.FORWARD * sine
+
+
 # Pan with the reach rather than changing the player's zoom. Use the two
 # solved wrist positions so the lens settles with the actual work, even
 # when a job is interrupted or pauses under heavy acceleration.
@@ -627,34 +643,34 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 	var push := 0.0
 	if active and body == null and person._work > 0.0:
 		var side := clampf(-person.partner_offset.y / 0.8, -1.0, 1.0)
-		# Change shoulder and elevation as the instrument comes into use.
-		# The work clock stops with the hands under heavy acceleration.
+		# Stay on a nearby shoulder. Most of the change in sightline
+		# comes from looking down at the work, not circling the wearer.
 		var read := smoothstep(0.05, 3.2, person._testing_time)
 		var offset := 0.0
 		match person._job:
 			"brace_joint":
 				# Come up over the lever on the return stroke so the
 				# raised glove leaves the visor visible.
-				orbit = Vector2(0.66 - 0.35*read, 0.06 + 0.12*read)
+				orbit = Vector2(0.45 - 0.06*read, 0.052 + 0.063*read)
 				offset = -0.29
 			"seal":
 				# Look along the first track, then across the seam as
 				# the roller comes back toward the operator.
-				orbit = Vector2(0.39 - 0.22*read, 0.68 + 0.36*read)
+				orbit = Vector2(0.32 - 0.082*read, 0.32 + 0.072*read)
 				offset = -0.29
 			"patch_suit":
-				orbit = Vector2(-0.59 - 0.11*read, 0.42 - 0.25*read)
-				offset = 0.54
+				orbit = Vector2(-0.16 - 0.13*read, 0.205 - 0.067*read)
+				offset = 0.39
 				push = 0.104 + 0.037*read
 			"triage":
-				orbit = Vector2((0.62 - 0.19*read) * side, 0.31 - 0.34*read)
+				orbit = Vector2((0.37 - 0.081*read) * side, 0.165 - 0.093*read)
 			"transfer":
-				orbit = Vector2((-0.49 + 0.23*read) * side, 0.17 + 0.25*read)
+				orbit = Vector2((-0.28 + 0.086*read) * side, 0.175 + 0.025*read)
 			"repair":
 				# See across the face of the gauge while the piston
 				# seats. When pressure builds, come level with the readout.
-				orbit = Vector2(-0.33 - 0.21*read, 0.49 - 0.39*read)
-				offset = 0.51
+				orbit = Vector2(-0.21 - 0.082*read, 0.186 - 0.114*read)
+				offset = 0.382
 				push = 0.022 + 0.027*read
 		# Keep both visors and the reader in the tighter two-shot, with
 		# room for the patient's shoulders to shift under the examiner.
@@ -741,13 +757,29 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		# a frontal pose on the way back to the same side.
 		if not reset:
 			orbit = _work_orbit.lerp(orbit, maxf(release,follow))
-	var turn_speed := lerpf(0.55, 2.75, follow)
+	var turn_speed := lerpf(1.35, 4.25, follow)
 	# Settle onto the fitting, then let the arms move through the frame.
 	var aim_speed := lerpf(2.25, 6.4, follow) - 4.9 * smoothstep(0.0, 0.46, person._testing_time) * follow
 	_push = push if reset else lerpf(_push, push, 1.0 - exp(-2.4 * dt))
-	var pan := _work_orbit.lerp(orbit, 1.0 - exp(-turn_speed * dt))
-	_work_orbit = orbit if reset else _work_orbit.move_toward(pan, 1.06 * dt)
-	_work_aim = aim if reset else _work_aim.lerp(aim, 1.0 - exp(-aim_speed * dt))
+	if reset:
+		_pan_rate = Vector2.ZERO
+		_work_orbit = orbit
+		_work_aim = aim
+		return
+	# Critically damp the shoulder move. Ease in and out of a turn
+	# instead of snapping straight to a constant orbit speed. The
+	# manual bearing is applied separately and remains immediate.
+	var error := _work_orbit - orbit
+	var slope := _pan_rate + error * turn_speed
+	var decay := exp(-turn_speed * dt)
+	var pan := orbit + (error + slope * dt) * decay
+	_pan_rate = (_pan_rate - slope * turn_speed * dt) * decay
+	var step := pan - _work_orbit
+	var allowance := WORK_PAN_LIMIT * dt
+	if allowance > 0.0:
+		_work_orbit += step.normalized() * allowance * tanh(step.length() / allowance)
+		_pan_rate = _pan_rate.limit_length(WORK_PAN_LIMIT)
+	_work_aim = _work_aim.lerp(aim, 1.0 - exp(-aim_speed * dt))
 
 
 func _process(dt: float) -> void:
@@ -939,8 +971,9 @@ func _process(dt: float) -> void:
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		if close:
 			dist *= 1.0 - _push * _work_weight * smoothstep(0.74, 1.25, _span) * (1.0 - smoothstep(1.28, 1.9, _span))
-		if close:
 			dist *= 1.0 + 0.53 * _socket_drop * _work_weight
+		if close and not _focus.buckled:
+			dir = _standing_direction(dir, dist, person.position.z - focus.z)
 		if close and _focus.buckled:
 			dist *= 1.0 - 0.085 * smoothstep(1.82, 2.58, _span)
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)

@@ -267,18 +267,21 @@ static func _torn_wall(outer := false) -> ArrayMesh:
 	var m := Parts.new()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2714
+	# The seam unzips along the right channel and the lower left
+	# corner. Across the web it tears diagonally. Keep the corners
+	# in winding order so the folds can run out to the intact frame.
 	var cut := PackedVector3Array([
-		Vector3(0.91,-0.36,0.027),Vector3(0.83,-0.23,0.08),Vector3(0.811,0.086,0.176),
-		Vector3(0.944,0.181,0.029),Vector3(0.874,0.205,0.042),Vector3(0.84,0.542,0.088),
-		Vector3(0.756,0.62,0.15),Vector3(0.693,0.83,0.117),Vector3(0.586,0.887,0.064),
-		Vector3(0.33,1.157,0.023),Vector3(0.26,1.134,0.115),Vector3(-0.125,1.106,0.165),
-		Vector3(-0.20,1.229,0.013),Vector3(-0.375,1.104,0.018),Vector3(-0.58,0.999,0.074),
-		Vector3(-0.713,0.733,0.173),Vector3(-0.871,0.67,0.009),Vector3(-0.815,0.424,0.024),
-		Vector3(-0.788,0.287,0.093),Vector3(-0.863,0.243,0.012),Vector3(-0.838,-0.05,0.052),
-		Vector3(-0.78,-0.109,0.127),Vector3(-0.784,-0.434,0.161),Vector3(-0.927,-0.543,0.01),
-		Vector3(-0.703,-0.7,0.029),Vector3(-0.538,-0.92,0.09),Vector3(-0.383,-1.046,0.116),
-		Vector3(-0.334,-1.172,0.04),Vector3(0.021,-1.157,0.025),Vector3(0.265,-1.077,0.128),
-		Vector3(0.533,-1.014,0.177),Vector3(0.602,-0.981,0.055),Vector3(0.742,-0.729,0.019)
+		Vector3(0.908,-0.382,0.064),Vector3(0.787,-0.241,0.216),Vector3(0.809,0.098,0.192),
+		Vector3(0.976,0.142,0.021),Vector3(0.866,0.213,0.061),Vector3(0.854,0.53,0.118),
+		Vector3(0.791,0.582,0.19),Vector3(0.937,0.831,0.052),Vector3(0.925,1.12,0.031),
+		Vector3(0.573,1.089,0.094),Vector3(0.446,1.198,0.046),Vector3(0.319,1.031,0.215),
+		Vector3(-0.132,1.069,0.148),Vector3(-0.221,1.225,0.028),Vector3(-0.435,1.215,0.02),
+		Vector3(-0.556,0.905,0.158),Vector3(-0.884,0.611,0.031),Vector3(-0.827,0.421,0.04),
+		Vector3(-0.779,0.302,0.163),Vector3(-0.911,0.271,0.034),Vector3(-0.88,-0.052,0.06),
+		Vector3(-0.746,-0.122,0.188),Vector3(-0.76,-0.443,0.206),Vector3(-0.963,-0.602,0.025),
+		Vector3(-0.951,-1.048,0.029),Vector3(-0.726,-1.062,0.086),Vector3(-0.644,-1.174,0.043),
+		Vector3(-0.301,-1.172,0.039),Vector3(-0.202,-1.046,0.131),Vector3(0.292,-1.057,0.199),
+		Vector3(0.475,-1.017,0.145),Vector3(0.574,-0.818,0.223),Vector3(0.946,-0.557,0.02)
 	])
 	# The relief runs continuously from the jamb into the pulled face.
 	# The bonded sheets behind it break along independent contours.

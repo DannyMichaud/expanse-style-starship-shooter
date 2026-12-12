@@ -266,7 +266,7 @@ func _check_work_orbit(view) -> bool:
 			rig.aboard(Vector3.ZERO, Vector3.ZERO, job, false, 0.75, i/30.0, 1.0/30, false)
 			var previous: Vector2 = view._work_orbit
 			view._compose_work(rig, true, null, 1.0/30)
-			valid = valid and view._work_orbit.distance_to(previous) < 0.036
+			valid = valid and view._work_orbit.distance_to(previous) < deg_to_rad(29.0) / 30.0
 		if job == "brace_joint":
 			valid = valid and view._work_orbit.x > 0.3
 		elif job == "seal":
@@ -277,6 +277,11 @@ func _check_work_orbit(view) -> bool:
 			var dir: Vector3 = view._deck_direction(false, 1.0)
 			var yaw := atan2(dir.y, dir.x)
 			valid = valid and yaw > last and absf(yaw) <= 0.811
+			# Even at the wide end the observer should remain below
+			# the ceiling, on the shoulder chosen with the mouse.
+			var wide: Vector3 = view._standing_direction(dir, 3.9, 0.52)
+			valid = valid and wide.is_normalized() and 0.52 - wide.z * 3.9 < 0.941
+			valid = valid and absf(atan2(wide.y,wide.x) - yaw) < 0.0001
 			last = yaw
 		# A brief stop between tasks should not reset to a centred portrait.
 		var bearing: Vector2 = view._work_orbit

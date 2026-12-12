@@ -34,7 +34,12 @@ vec3 handoff(vec2 uv, vec3 cabin, vec3 space) {
 	// The channel, vent and wearer cross the plane at different
 	// depths. The latter two remain visible through the near lip.
 	float metal = 1.0 - smoothstep(0.94,1.16,frame);
-	float inside = 1.0 - smoothstep(0.65,0.93,length(jamb));
+	// Pressure spills along the two opened corners in the seam.
+	// Taper it across the diagonally sheared webs. The torn mesh
+	// supplies the fine edge on both sides of the transition.
+	vec2 gap = abs(hit) - vec2(0.84,1.095);
+	float shear = max(hit.y - hit.x - 1.48, hit.x - hit.y - 1.42);
+	float inside = 1.0 - smoothstep(-0.16,0.095,max(max(gap.x,gap.y),0.707*shear));
 	float exposure = 1.0 - smoothstep(0.09,0.87,progress);
 	float opening = 1.0 - smoothstep(0.21,0.86,progress);
 	float suit = texture(wearer,uv).a;
