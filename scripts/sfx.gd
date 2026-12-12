@@ -379,6 +379,10 @@ func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 
 
 func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist := 30000.0, right := Vector3.ZERO, source_pitch := 1.0) -> void:
+	# Once the cabin is silent, distant events must not advance the suit
+	# variation sequence or restart halfway through a tail on a camera cut.
+	if _inside and (_detached or _pressure <= 0.0):
+		return
 	var d := world_pos.distance_to(listener_pos)
 	if d >= max_dist:
 		return
@@ -498,14 +502,47 @@ func _alternate(kind: String, choices: Array = []) -> String:
 	return choices[index]
 
 
+## A distant return must never cut through the attack of a nearby impact
+## or steal a private suit cue. Estimate the decaying tail from the audio
+## clock only when the pool is busy. Keep the usual rotation for ties.
+func _voice(bus: StringName, level_db: float) -> int:
+	var quietest := level_db if bus == SPACE_BUS else INF
+	var slot := -1
+	for i in POOL_SIZE:
+		var index := (_rr + i) % POOL_SIZE
+		var player := _pool[index]
+		if not player.playing:
+			return index
+		var remote := player.bus == _channels[index]
+		if not remote and bus == SPACE_BUS:
+			continue
+		var progress := player.get_playback_position() / player.stream.get_length()
+		var remaining := player.volume_db - 42.0 * progress + (0.0 if remote else 18.0)
+		if remaining < quietest:
+			quietest = remaining
+			slot = index
+	return slot
+
+
 func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearing := 0.0, distance := 0.0) -> void:
-	if _pool.is_empty():
+	if _pool.is_empty() or (_detached and bus == HULL_BUS):
 		return
 	var now := Time.get_ticks_msec()
 	var r: Array = _recent.get(kind, [0, 0])
 	if now - int(r[0]) >= 1000:
 		r = [now, 0]
 	if int(r[1]) >= int(RATE_LIMIT.get(kind, 20)):
+		return
+	var load := 0.0
+	if bus == SPACE_BUS and _tracking and not _inside:
+		# Weight simultaneous events towards the nearest source.
+		volume_db -= 7.5 * smoothstep(1200.0, 8900.0, distance)
+		var level := db_to_linear(volume_db)
+		volume_db -= minf(_impact_load, 2.0) * (4.8 - 3.4 * level)
+		load = level * level
+	volume_db += float(KIND_DB.get(kind, 0.0))
+	var slot := _voice(bus, volume_db)
+	if slot == -1:
 		return
 	# All takes share one rate limit, gain, and spatial routing. Only
 	# accepted events advance the sequence, independent of the battle RNG.
@@ -527,32 +564,14 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		return
 	r[1] = int(r[1]) + 1
 	_recent[kind] = r
-	# Prefer an idle voice; otherwise steal the oldest (round-robin order).
-	var p: AudioStreamPlayer = null
-	for i in POOL_SIZE:
-		var c := _pool[(_rr + i) % POOL_SIZE]
-		if not c.playing:
-			p = c
-			_rr = (_rr + i + 1) % POOL_SIZE
-			break
-	if p == null:
-		p = _pool[_rr]
-		_rr = (_rr + 1) % POOL_SIZE
+	var p := _pool[slot]
+	_rr = (slot + 1) % POOL_SIZE
 	p.stop()
 	p.stream = st
 	if bus == SPACE_BUS:
-		if _tracking and not _inside:
-			# Don't let simultaneous impacts hide the closest one.
-			# Weight the reduction toward quieter, more distant returns.
-			# Avoid a continuous low roll from dozens of very distant
-			# transients. Keep the foreground attack and its stereo tail.
-			volume_db -= 7.5 * smoothstep(1200.0, 8900.0, distance)
-			var level := db_to_linear(volume_db)
-			volume_db -= minf(_impact_load, 2.0) * (4.8 - 3.4 * level)
-			_impact_load = minf(2.0, _impact_load + level * level)
+		_impact_load = minf(2.0, _impact_load + load)
 		# Each voice retains its own spectrum and bearing through the tail.
 		# Reusing a shared panner would drag earlier impacts across the field.
-		var slot := posmod(_rr - 1, POOL_SIZE)
 		var pan := 0.73 * clampf(bearing, -1.0, 1.0)
 		_panners[slot].pan = pan
 		_distance_filters[slot].cutoff_hz = 610.0 + 11000.0 / (1.0 + pow(distance / 1500.0, 2.45))
@@ -563,7 +582,7 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		volume_db += linear_to_db(1.0 - 0.89 * _stand_off)
 	else:
 		p.bus = bus
-	p.volume_db = volume_db + float(KIND_DB.get(kind, 0.0))
+	p.volume_db = volume_db
 	p.pitch_scale = maxf(pitch, 0.05)
 	if bus == TOOL_BUS:
 		_tool_tail = maxf(_tool_tail, st.get_length() / p.pitch_scale + 0.03)
@@ -753,7 +772,7 @@ func _perspective(dt: float) -> void:
 	# Slew gains and bandwidth. Cutting a playing low-frequency voice at
 	# once would click, especially during decompression.
 	var hull_gain := 0.0 if _detached else (0.76 if _inside else 1.0)
-	var space_gain := 0.032 if _inside else 1.0
+	var space_gain := 0.032 * _pressure if _inside else 1.0
 	var cutoff := 19000.0 if not _inside else lerpf(410.0, lerpf(4090.0, 1850.0, wide), _pressure * sqrt(_pressure))
 	var room_size := _bay if _inside and not _detached else 0.0
 	if _hull_gain == hull_gain and _space_gain == space_gain and _cutoff == cutoff and _room_size == room_size:
@@ -901,8 +920,10 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"pdc_loop": st = _to_stream(_gen_pdc_loop(), true)
 		"railgun", "railgun_b", "railgun_c": st = _to_stream(_gen_railgun(DISCHARGES.find(kind)))
 		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
-		"explosion_small", "explosion_sharp", "explosion_heavy": st = _to_stream(_gen_explosion_small(BURSTS.find(kind)))
-		"explosion_large": st = _to_stream(_gen_explosion_large())
+		"explosion_small", "explosion_sharp", "explosion_heavy":
+			var take := BURSTS.find(kind)
+			st = _impact_stream(_gen_explosion_small(take), take)
+		"explosion_large": st = _impact_stream(_gen_explosion_large(), 3)
 		"hull_hit", "hull_hit_skin", "hull_hit_brace": st = _to_stream(_gen_hull_hit(HITS.find(kind)))
 		"hit_confirm": st = _to_stream(_gen_hit_confirm())
 		"ui_click": st = _to_stream(_gen_ui_click())
@@ -920,7 +941,9 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"vent_loop": st = _to_stream(_gen_vent_loop(), true)
 		"torp_ping": st = _to_stream(_gen_torp_ping())
 		"heartbeat_loop": st = _to_stream(_gen_heartbeat_loop(), true)
-		"rail_pen", "rail_pen_skin", "rail_pen_plate": st = _to_stream(_gen_rail_pen(PUNCHES.find(kind)))
+		"rail_pen", "rail_pen_skin", "rail_pen_plate":
+			var take := PUNCHES.find(kind)
+			st = _impact_stream(_gen_rail_pen(take), take, true)
 		"rail_ricochet": st = _to_stream(_gen_rail_ricochet())
 		"pdc_hull_hit": st = _to_stream(_gen_pdc_hull_hit())
 	if st != null:
@@ -973,27 +996,32 @@ static func _lp_coef(fc: float) -> float:
 
 
 ## Normalizes, fades edges (one-shots), and packs to 16-bit PCM.
-static func _to_stream(buf: PackedFloat32Array, loop := false) -> AudioStreamWAV:
+static func _to_stream(buf: PackedFloat32Array, loop := false, right := PackedFloat32Array()) -> AudioStreamWAV:
 	var n := buf.size()
-	if not loop:
-		var fin := mini(22, n)          # 1 ms fade-in
-		for i in fin:
-			buf[i] *= float(i) / fin
-		var fout := mini(int(RATE * 0.01), n)  # 10 ms fade-out
-		for i in fout:
-			buf[n - 1 - i] *= float(i) / fout
+	var channels := [buf] if right.is_empty() else [buf, right]
 	var peak := 0.0001
-	for v in buf:
-		peak = maxf(peak, absf(v))
+	for side: PackedFloat32Array in channels:
+		if not loop:
+			var fin := mini(22, n)          # 1 ms fade-in
+			for i in fin:
+				side[i] *= float(i) / fin
+			var fout := mini(int(RATE * 0.01), n)  # 10 ms fade-out
+			for i in fout:
+				side[n - 1 - i] *= float(i) / fout
+		for v in side:
+			peak = maxf(peak, absf(v))
 	var k := PEAK / peak
 	var bytes := PackedByteArray()
-	bytes.resize(n * 2)
-	for i in n:
-		bytes.encode_s16(i * 2, int(clampf(buf[i] * k, -1.0, 1.0) * 32767.0))
+	var stride := channels.size() * 2
+	bytes.resize(n * stride)
+	for c in channels.size():
+		var samples: PackedFloat32Array = channels[c]
+		for i in n:
+			bytes.encode_s16(i * stride + c * 2, int(clampf(samples[i] * k, -1.0, 1.0) * 32767.0))
 	var s := AudioStreamWAV.new()
 	s.format = AudioStreamWAV.FORMAT_16_BITS
 	s.mix_rate = RATE
-	s.stereo = false
+	s.stereo = channels.size() == 2
 	s.data = bytes
 	if loop:
 		s.loop_mode = AudioStreamWAV.LOOP_FORWARD
@@ -1169,6 +1197,37 @@ static func _gen_torpedo(take: int) -> PackedFloat32Array:
 	return b
 
 
+## Keep the pressure front centred and scatter the later metal contacts.
+## Each side hears a different run of fasteners, followed by the heavier
+## section flexing. No phase inversion or additional voices on a busy deck.
+static func _impact_stream(body: PackedFloat32Array, take: int, puncture := false) -> AudioStreamWAV:
+	var right := body.duplicate()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 15128 + take * 73 + int(puncture)
+	var scale := float(body.size()) / (RATE * 1.45)
+	var taps: int = [9, 4, 13][take] if puncture else [3, 6, 4, 12][take]
+	for side: PackedFloat32Array in [body, right]:
+		var travel := rng.randf_range(0.014, 0.049) * scale
+		var speed := rng.randf_range(0.47, 0.82) / sqrt(scale)
+		var level := 0.93 if puncture else 0.65
+		_fragment(side, CONTACTS[(take + 1) % 3].data, travel, rng.randf_range(0.003, 0.048),
+			0.42 * scale, speed, level)
+		_fragment(side, STRAIN.data, rng.randf_range(0.11, 0.23) * scale,
+			rng.randf_range(0.089, 0.49), 0.93 * scale, 0.66 * speed, level * 0.55)
+		for j in taps:
+			# Separation increases as the fragments spread. Bright small
+			# strikes drop out first through the existing distance filter.
+			var u := (j + rng.randf_range(0.25, 0.95)) / taps
+			var spread := 0.68 if puncture else 0.42
+			var at := travel + (0.032 + spread * u * u) * scale
+			var hit := rng.randf_range(0.28, 1.0) * (1.0 - 0.72 * u)
+			var pcm: PackedByteArray = CONTACTS[rng.randi_range(0, 2)].data
+			_fragment(side, pcm, at, rng.randf_range(0.0, 0.16), 0.079,
+				rng.randf_range(1.1, 2.15), hit * level)
+			_tap(side, at, rng.randf_range(640.0, 1950.0), rng.randf_range(18.0, 59.0), 0.21 * hit)
+	return _to_stream(body, false, right)
+
+
 ## A short crack for light plating, a slower pressure wave for the heavier
 ## take. The first uses the original noise sequence so adding the others
 ## doesn't move the simulation's random sequence during preloading.
@@ -1186,20 +1245,15 @@ static func _gen_explosion_small(take: int) -> PackedFloat32Array:
 	for i in b.size():
 		var t := float(i) * inv_r / size
 		if (i & 15) == 0:
-			a = _lp_coef((200.0 + 1800.0 * exp(-t * 6.0)) / size)
+			a = _lp_coef((116.0 + 1800.0 * exp(-t * 12.0)) / size)
 		var air := randf_range(-1.0, 1.0) if take == 0 else rng.randf_range(-1.0, 1.0)
 		y += a * (air - y)
 		y2 += a * (y - y2)
 		ph += TAU * (36.0 + 48.0 * exp(-t * 18.0)) * inv_r / size
 		var env := (1.0 - exp(-t * 300.0)) * exp(-t * 3.2)
 		var crack := (air - y) * snap * exp(-t * 112.0)
-		b[i] = y2 * env * 2.15 + sin(ph) * env * 0.64 + crack
-	# Discrete returns from loose fittings trail the sharp front.
-	_contact(b, CONTACTS[take], snap)
-	for hit in 5:
-		var wait := (0.041 + hit * 0.066 + rng.randf_range(-0.015, 0.022)) * size
-		var pcm: PackedByteArray = CONTACTS[rng.randi_range(0, 2)].data
-		_fragment(b, pcm, wait, 0.008, 0.17 * size, rng.randf_range(0.42, 1.12), 0.38 * exp(-wait * 5.0))
+		b[i] = y2 * env * 2.28 + sin(ph) * env * 0.46 + crack
+	_fragment(b, CONTACTS[take].data, 0.0, 0.0, 0.35 * size, 1.0, snap)
 	return b
 
 
@@ -1631,10 +1685,9 @@ static func _gen_rail_pen(take: int) -> PackedFloat32Array:
 		body += (0.028 / size) * (low - body)
 		phase += TAU * (34.0 + 48.0 * exp(-t * 16.0)) / (RATE * size)
 		var thump := sin(phase) * (1.0 - exp(-t * 450.0)) + low * 1.83 + 3.4 * body
-		var rasp := (w - high) * exp(-t * 55.0) + (high - low) * exp(-t * 10.5)
-		b[i] = tanh(thump * exp(-t * 4.5) + rasp)
-	_contact(b, CONTACTS[2 - take], 1.31)
-	_contact(b, STRAIN, 0.61 if take == 0 else 0.18)
+		var rasp := (w - high) * exp(-t * 92.0) + (high - low) * exp(-t * 16.0)
+		b[i] = tanh(thump * exp(-t * 6.1) + rasp)
+	_fragment(b, CONTACTS[2 - take].data, 0.0, 0.0, 0.43 * size, 1.0 / size, 1.58)
 	return b
 
 

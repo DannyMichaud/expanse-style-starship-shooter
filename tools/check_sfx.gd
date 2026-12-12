@@ -86,6 +86,37 @@ func _check_steps(steps: Array) -> void:
 	_check(earliest < 0.04 and latest > 0.065, "Missing heel or sole emphasis for " + steps[0])
 
 
+# The first pressure front belongs to the source. Secondary contacts
+# should widen after it, but retain a strong centre when folded to mono.
+func _check_impact(kind: String, bytes: PackedByteArray) -> void:
+	var centre := 0.0
+	var sides := 0.0
+	var front := 0
+	for i in range(0, bytes.size(), 4):
+		var left := bytes.decode_s16(i)
+		var right := bytes.decode_s16(i + 2)
+		if i < mix.RATE * 4 * 0.006:
+			front = maxi(front, absi(left - right))
+		centre += (left + right) * (left + right)
+		sides += (left - right) * (left - right)
+	_check(front == 0, "Scatter precedes impact " + kind)
+	_check(sides > 0.001 * centre and sides < 0.65 * centre, "Missing width or weak mono impact " + kind)
+
+
+func _check_busy_pool() -> void:
+	mix.stop_all()
+	mix._rr = 0
+	for i in mix.POOL_SIZE:
+		var player: AudioStreamPlayer = mix._pool[i]
+		player.stream = mix.stream("hull_hit")
+		player.bus = mix.SUIT_BUS if i == 1 else mix._channels[i]
+		player.volume_db = -52.0 if i == 1 else (-31.0 if i == 2 else -5.0)
+		player.play()
+	_check(mix._voice(mix.SPACE_BUS, -41.0) == -1, "Distant return stole foreground voice")
+	_check(mix._voice(mix.SPACE_BUS, -7.0) == 2, "Impact interrupted loud attack or suit cue")
+	mix.stop_all()
+
+
 # Compare the working surface with the vibration transmitted through
 # the mount, after taking off the highs lost inside the cabin.
 func _surface_ratio(kind: String) -> float:
@@ -182,7 +213,7 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace",
-				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop"]
+				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop", "explosion_large"]
 		kinds.append_array(mix.SHORT_BREATHS)
 		kinds.append_array(mix.HALF_PULLS)
 		kinds.append_array(mix.JACK_LONG + mix.JACK_SHORT)
@@ -190,8 +221,11 @@ func _process(_dt: float) -> bool:
 			kinds.append_array(family)
 		for kind in kinds:
 			var stream: AudioStreamWAV = mix.stream(kind)
-			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and not stream.stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
+			var stereo: bool = kind in mix.BURSTS or kind in mix.PUNCHES or kind == "explosion_large"
+			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and stream.stereo == stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
+			if stereo and stream.stereo:
+				_check_impact(kind, bytes)
 			var peak := 0
 			for i in range(0, bytes.size(), 2):
 				peak = maxi(peak, absi(bytes.decode_s16(i)))
@@ -438,6 +472,10 @@ func _process(_dt: float) -> bool:
 		_check(mix.chest_lift() < 0.0, "Suit did not relax with the exhale")
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
 		_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
+		var state: int = mix._variation.state
+		mix.play_at("explosion_small", Vector3.LEFT * 45, Vector3.ZERO)
+		mix.play("rail_pen")
+		_check(mix._space_gain == 0 and mix._variation.state == state, "Remote impacts changed the isolated suit")
 		mix.set_vent(0.0)
 		mix.set_drive(0.0)
 		mix.set_crew_listener(false)
@@ -464,6 +502,7 @@ func _process(_dt: float) -> bool:
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
 		_check_tracking()
+		_check_busy_pool()
 	if frames == 225:
 		_finish()
 	return false
