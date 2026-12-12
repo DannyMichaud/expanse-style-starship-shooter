@@ -1556,7 +1556,9 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	var capacity := MAX_DEBRIS_PER_LIVERY / 12
 	if shape <= Scrap.DUCT:
 		capacity = MAX_DEBRIS_PER_LIVERY * 3 / (8 if shape == Scrap.PLATE else 16)
-	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity, false, shape >= Scrap.SHROUD)
+	# Small cable trays and torn plates also carry the uneven heat stain.
+	# Like the large fittings, their tint is set once at release.
+	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity, false, true)
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = "Debris_" + key
 	mmi.multimesh = mm
@@ -1608,8 +1610,7 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 	var mm: MultiMesh = pool.mm
 	mm.visible_instance_count = pool.count
 	mm.set_instance_transform(idx, Transform3D(rot.scaled_local(scl), p))
-	if mm.use_colors:
-		mm.set_instance_color(idx, _scorch(pool.dur[idx]))
+	mm.set_instance_color(idx, _scorch(pool.dur[idx]))
 	var mmi: MultiMeshInstance3D = pool.mmi
 	if not mmi.visible:
 		mmi.visible = true
@@ -1660,6 +1661,14 @@ func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, livery: St
 		var normal := outward if outward != Vector3.ZERO else direction
 		var rot := Basis(normal, _vfx_rng.randf_range(0.0, TAU)) * Basis(Quaternion(Vector3.UP, normal))
 		var w := axis * _vfx_rng.randf_range(1.4, 5.5) / sqrt(maxf(0.26, s))
+		# Separate the visible outline from the impulse and tumble.
+		# Narrow flakes split off the ends of panels, while a few long
+		# sections of web and cable tray survive almost intact.
+		var strip := sin(roll * 69.7)
+		var width := 0.37 + 0.83 * fraction
+		scl.x *= width * (0.89 + 0.44 * strip)
+		scl.y *= width * (0.73 - 0.34 * strip)
+		scl.z *= 0.43 + 0.79 * fraction + 0.25 * absf(strip)
 		_add_debris_piece(pool, pos, v, rot, w, scl, _vfx_rng.randf_range(8.0, 20.0))
 
 
@@ -1703,13 +1712,16 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 		var size := minf(damage_size, origin.distance_to(point) * 1.15)
 		# An enclosed failure has no path to eject scrap into space.
 		_shed(ship, point, normal, 6, clampf(size * 0.15, 0.18, 3.0))
-		hull_scar(ship, point, normal, size, 0.8)
+		# Pressure from inside rolls the lip outward. The secondary
+		# strikes strip coating downrange along each traced facet.
+		hull_scar(ship, point, normal, size * 1.29, -0.8)
 		for i in 6:
 			var scatter := Vector3(_vfx_rng.randf_range(-0.38, 0.38), _vfx_rng.randf_range(-0.38, 0.38),
 				_vfx_rng.randf_range(-0.78, 0.78)) * size
 			var facet := _mesh_hit(ship, point + scatter + normal * size, point + scatter - normal * size)
 			if not facet.is_empty():
-				hull_scar(ship, facet[0], facet[1], size * _vfx_rng.randf_range(0.22, 0.72), 0.27 if i < 2 else 0.0)
+				hull_scar(ship, facet[0], facet[1], size * _vfx_rng.randf_range(0.52, 1.14),
+					-0.27 if i < 2 else 0.0, AABB(), scatter)
 
 
 func _step_debris(dt: float) -> void:
@@ -1739,8 +1751,7 @@ func _step_debris(dt: float) -> void:
 					scl_arr[i] = scl_arr[cnt]
 					age_arr[i] = age_arr[cnt]
 					dur_arr[i] = dur_arr[cnt]
-					if mm.use_colors:
-						mm.set_instance_color(i, _scorch(dur_arr[i]))
+					mm.set_instance_color(i, _scorch(dur_arr[i]))
 				continue
 			age_arr[i] = a
 			var p := pos_arr[i] + vel_arr[i] * dt

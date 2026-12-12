@@ -37,6 +37,12 @@ void vertex() {
 	// Compress the bore and lip of glancing hits without shrinking the soot.
 	float relief = 1.0 - smoothstep(0.39, 0.83, r);
 	VERTEX.xy *= 1.0 + relief * (mix(0.42, 1.0 + shear, size) - 1.0);
+	// Blowback strips paint well beyond the deformed metal, especially
+	// at exits. Only stretch the outer skirt. Leave the bore registered
+	// to the real aperture and keep a short edge on the upstream side.
+	float fan = 0.47 + 0.24*cos(a) + 0.12*sin(3.0*a + seed) + 0.13*tooth;
+	float blown = custom.z < 0.0 ? 1.18 : 0.42;
+	VERTEX.xy *= 1.0 + fan * blown * smoothstep(0.332,1.0,r);
 	rise = mix(0.011,exit_scale * (0.018 + 0.079 * fold + 0.010 * tooth),size) * (1.0 + 0.22 * cos(a));
 	VERTEX.z += wall * rise;
 	torn = vec3(0.0);
@@ -132,9 +138,28 @@ void fragment() {
 	float metal = max(max(skin, glint), chip) * (1.0-crack);
 	// Ragged coating, a narrow oxide film on the exposed stock, then
 	// polished folds. The steel stays visible between glowing edges.
-	float ash = length(mix(p,sheet,size) - vec2(0.043,0.0)) + 0.13*patchwork + 0.045*flake + 0.018*grain;
-	ash += 0.04*grit*detail;
-	float soot = 1.0 - smoothstep(0.40, 0.82, ash);
+	// A broad stain follows the skirt, with narrow streaks through the
+	// oxide where spall swept past. Sample along the projected hit axis
+	// and fade high frequencies with the same footprint as the cracks.
+	// Spall spreads around a straight-on strike. Glancing strikes drag
+	// it into a fan along the flight path instead.
+	vec2 radial_uv = p * (0.25 + 0.69 / max(0.31, r));
+	vec2 swept_uv = vec2(p.x*0.47, p.y*1.43 / (0.82 + 0.39*p.x));
+	vec2 streak_uv = mix(radial_uv, swept_uv, smoothstep(1.01,1.67,aspect));
+	streak_uv += seed + patchwork*0.023 + flake*0.011;
+	float drag = (texture(damage_noise,streak_uv).r - 0.5) * 2.0;
+	float ash = length(p - vec2(0.063,0.0)) + 0.16*patchwork + 0.058*flake + 0.024*grain;
+	ash += detail * (0.034*grit - 0.11*drag);
+	float outer = 1.0 - smoothstep(0.79,0.976,r);
+	float soot = (1.0 - smoothstep(0.38, 0.96, ash)) * outer;
+	float abrasion = smoothstep(0.37,0.77,drag + 0.24*grain + 0.16*flake);
+	abrasion *= smoothstep(0.31,0.42,r) * (1.0 - smoothstep(0.42,0.89,ash)) * detail * outer;
+	// Small nearby grazes expose intermittent flecks and gouges. An
+	// intact coating never acquires the continuous lip of a bore.
+	float intact = 1.0 - smoothstep(0.12,0.42,size);
+	float islands = smoothstep(-0.12,0.57,0.57*patchwork + flake - 0.32*grain);
+	metal *= 1.0 - intact * (1.0 - islands);
+	metal = max(metal, abrasion * (1.0 - crack) * (0.86 - 0.48*size));
 	float oxide = smoothstep(0.253, 0.336, bare);
 	float shine = smoothstep(-0.47,0.64,flake + 0.58*grain - 0.28*patchwork);
 	vec3 steel = mix(vec3(0.076,0.082,0.093), vec3(0.34,0.36,0.38), shine);
@@ -146,7 +171,7 @@ void fragment() {
 	float bead = filament(edge-0.279 + 0.012*patchwork, 0.008, pixel);
 	bead *= 0.55 + 0.52*shine + 0.23*grit;
 	float glow = molten * (bead * (0.68 + 2.37*molten) + root*root * (0.009 + 0.28*molten));
-	glow *= 1.0 - 0.88*crack;
+	glow *= (1.0 - 0.88*crack) * (1.0 - intact * (1.0 - islands));
 	// Clip the mark where its supporting opaque plate ends. Account for
 	// both the raised lip and the longer sight line at grazing angles.
 	float depth = texture(hull_depth, SCREEN_UV).r;
@@ -173,11 +198,13 @@ void fragment() {
 	float slope = rise*12.0*(inside*(1.0-inside)/0.138 - outside*(1.0-outside)/0.173);
 	vec3 rolled = normalize(plate - radial*slope);
 	NORMAL = normalize(mix(NORMAL,rolled,detail*0.64*(1.0-crack)) + 0.22*detail*root*curl);
-	vec3 charred = vec3(0.008,0.007,0.007) * (1.0 + 0.61*flake + 0.29*grain);
+	vec3 charred = mix(vec3(0.004,0.005,0.007),vec3(0.024,0.013,0.008),shine);
+	charred *= 0.78 + 0.35*flake + 0.19*grain;
 	ALBEDO = mix(charred, steel * (0.31 + 0.24*shine + 0.13*grit), metal) * (1.0-crack);
-	ROUGHNESS = mix(0.93, 0.72 - 0.27*shine, metal);
+	ROUGHNESS = mix(0.94, 0.72 - 0.27*shine, metal);
+	SPECULAR = mix(0.10, 0.50, metal);
 	METALLIC = metal * 0.84;
-	ALPHA = backed * clamp(soot * (0.92 + 0.11*grain) + hole + crack + 0.56*peel + metal, 0.0, 1.0);
+	ALPHA = backed * clamp(soot * (0.99 + 0.17*grain) + hole + crack + 0.56*peel + metal, 0.0, 1.0);
 	if (recessed) {
 		ALPHA = max(ALPHA, 1.0 - smoothstep(0.39, 0.49, r));
 	}

@@ -32,10 +32,17 @@ void vertex() {
 			axis = normalize(axis + spread * 1.33);
 			speed *= 1.73 + 1.19 * seed.y;
 			// Narrow torn straps, clipped corners and small flakes.
-			vec3 profile = UV.x < 1.5 ? vec3(0.18, 0.0, 0.91) :
-				(UV.x < 2.5 ? vec3(0.57, 0.0, 0.36) : vec3(0.41, 0.0, 0.52));
-			extent *= profile * (0.93 + seed.z);
+			vec3 profile = UV.x < 1.5 ? vec3(0.13, 0.0, 1.12) :
+				(UV.x < 2.5 ? vec3(0.76, 0.0, 0.28) : vec3(0.37, 0.0, 0.53));
+			extent *= profile * (0.84 + seed.z);
 		}
+		// Keep the ballistic origin and spin of each particle. Vary the
+		// surviving cross section from crumpled foil to a heavy lip.
+		float gauge = fract(phase * 5.83);
+		float stock = gauge * gauge;
+		float width = fract(phase * 16.17);
+		extent *= vec3(0.35 + 1.39 * width * width, 0.19 + 1.48 * stock,
+			0.55 + 0.78 * gauge + 0.31 * width);
 		float angle = age * speed + phase;
 		float co = cos(angle);
 		float si = sin(angle);
@@ -58,7 +65,7 @@ void vertex() {
 		vec3 world = origin + turn * (1.0 - smoothstep(0.79,1.0,u));
 		VERTEX = (VIEW_MATRIX * vec4(world,1.0)).xyz;
 		oxide = fract(phase * 4.3);
-		float heat = INSTANCE_CUSTOM.w * exp(-age * (3.7 + 6.0 * oxide));
+		float heat = INSTANCE_CUSTOM.w * exp(-age * (2.71 + 5.3 * oxide + 4.5 * (1.0 - stock)));
 		radiant = vec3(1.0, 0.068 + 0.64 * heat, 0.011 + 0.28 * heat * heat) * heat * heat * 14.0;
 	}
 }

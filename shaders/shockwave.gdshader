@@ -15,6 +15,7 @@ uniform vec3 secondary;
 varying vec3 tint;
 varying vec2 sample_offset;
 varying vec2 across_span;
+varying float thickness;
 
 void vertex() {
 	// Red and green weight each pocket toward a hull opening. Blue is
@@ -26,25 +27,32 @@ void vertex() {
 	float grain = COLOR.a;
 	float salt = fract(seed + COLOR.b * 5.41);
 	bool dust = UV2.x > 0.01;
+	// Most grains are thin, with occasional thicker, slower-cooling
+	// drops. Derive stock independently of the exposure length.
+	float stock = fract(salt * 8.79 + grain * 11.36);
+	thickness = stock * stock * stock;
 	// The plume stretches as its velocities diverge. A hot fleck leaves
 	// a short exposure trail, which does not lengthen with distance.
 	if (!dust) {
-		float exposure = 0.007 + 0.021 * grain * grain;
+		float exposure = 0.004 + 0.023 * grain * grain;
 		reach *= 1.0 - (1.0 - UV.y) * exposure / (progress + 0.061);
 	}
 	vec3 axis = mat3(MODELVIEW_MATRIX) * dir;
 	vec3 p = MODELVIEW_MATRIX[3].xyz + axis * reach;
 	vec3 side = cross(axis, -p);
-	float taper = mix(dust ? 0.39 : 0.58, 1.0, UV.y);
-	float width = length(axis) * UV2.x * taper * (dust ? 1.0 : 0.42 / (0.12 + progress));
+	float taper = mix(dust ? 0.39 : 0.32 + 0.54 * thickness, 1.0, UV.y);
+	float width = length(axis) * UV2.x * taper;
+	if (!dust) {
+		width *= (0.153 + 0.91*thickness) / (0.12 + progress);
+	}
 	// Conserve energy when a fine filament is narrower than a pixel.
 	float pixel = max(0.0, -p.z) * 2.0 / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
-	float span = max(width, pixel * 1.23);
+	float span = max(width, pixel * (0.98 + 0.27 * thickness));
 	// Interpolate physical distance across the tapered trail so the
 	// noise coordinates stay continuous across its shared diagonal.
 	across_span = vec2(span * (2.0 * UV.x - 1.0), span);
 	VERTEX = p + normalize(side + vec3(0.000001)) * across_span.x;
-	float cool = min(1.0, progress * (1.0 + (dust ? 0.74 : 0.26) * (1.0 - grain)));
+	float cool = min(1.0, progress * (1.0 + (dust ? 0.74 * (1.0 - grain) : 0.47 * (1.0 - stock))));
 	float falloff = (1.0 - cool) * (1.0 - cool);
 	vec3 vapor = mix(color,core_color,0.25 + UV2.y * 0.49);
 	vec3 metal = mix(vec3(1.0,0.21,0.051),vec3(1.0,0.78,0.55),salt);
@@ -72,8 +80,9 @@ void fragment() {
 		density = across*across * (0.007 + 0.68*plume*plume)
 			* smoothstep(0.0,0.47,y) * (1.0-smoothstep(0.53,1.0,y));
 	} else {
-		float cap = 1.0-smoothstep(0.79,1.0,y + 0.19*x*x);
-		density = across*across*y*y*cap * (1.3 + 11.0*y*y);
+		float cap = 1.0-smoothstep(0.79 - 0.13*thickness,1.0,y + 0.21*x*x);
+		float fleck = mix(y*y, smoothstep(0.35,0.70,y), thickness);
+		density = across*across*fleck*cap * (1.3 + 11.0*y*y);
 	}
 	ALBEDO = tint * density;
 	ALPHA = 1.0;
