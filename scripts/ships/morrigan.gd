@@ -98,6 +98,7 @@ static func build() -> Dictionary:
 	_dish(d, hull_point(deck, 30.0, "top", 0.5, 0.25), Vector3(0, 1, 0.3), 1.8)
 	# Drive: armored drum shroud over the bell
 	_bell(d, Vector3(0, -1, 0), [[49.0, 10.4], [51.0, 11.0], [58.0, 11.0], [59.5, 10.2]], "hull2", Basis.IDENTITY, 20)
+	_drum_jacket(d.parts[-1])
 	_ring(d, Vector3(0, -1, 0), [[52.5, 11.1], [54.0, 11.1]], "accent", Basis.IDENTITY, 20)
 	_bell(d, Vector3(0, -1, 0), [[56.0, 5.5], [58.0, 6.5], [61.0, 8.0], [63.0, 8.6]], "engine", Basis.IDENTITY, 20)
 	_drive(d, Vector3(0, -1, 63.0), 7.5)
@@ -168,3 +169,30 @@ static func _gallery(part: Dictionary, side: float) -> void:
 		var h := 4.2 - maxf(0, z + 7) * 0.15
 		_skin(part, [_sec(z, 0.48, h, y, 16.54 * side),
 			_sec(z + 0.78, 0.31, h, y, 17.46 * side), _sec(z + 0.96, 0.26, h, y, 17.42 * side)], "metal", 0.8)
+
+
+## A fluted drum of overlapping heat shields. Four long saddles stand
+## proud of the shorter petals and carry a rail over the inspection gap.
+static func _drum_jacket(drum: Dictionary) -> void:
+	for i in 20:
+		var frame: Transform3D = drum.xf * Transform3D(Basis(Vector3.BACK, (i + 0.5) * TAU / 20.0), Vector3.ZERO)
+		var raised := i % 5 == 2
+		var start: int = drum.get("skins", []).size()
+		var h := 12.6 if raised else 11.37
+		var end := 60.7 if raised else 59.1
+		_skin(drum, [_sec(50, 2.42, 0.54, 10.52), _sec(52.2, 3.12, 1.06, 11.16),
+			_sec(54.4, 3.13, h - 10.5, (h + 11.05) * 0.5), _sec(57.8, 3.21, h - 10.3, (h + 11.05) * 0.5),
+			_sec(end, 2.7, 0.65, 10.82)], "hull3" if raised else "hull", 0.43)
+		_skin(drum, [_sec(54.85, 2.45, 0.22, h + 0.22), _sec(57.65, 2.48, 0.25, h + 0.31)], "dark")
+		if raised:
+			for side: float in [-1.0, 1.0]:
+				_skin(drum, [_sec(52.1, 0.51, 0.62, 11.28, side), _sec(54.45, 0.56, 0.64, 13.08, side),
+					_sec(57.97, 0.58, 0.53, 13.24, side), _sec(60.56, 0.51, 0.67, 10.96, side)], "metal")
+		else:
+			_skin(drum, [_sec(52.51, 3.04, 0.17, 11.62),
+				_sec(53.93, 3.08, 0.17, 11.64)], "accent", 0.13)
+			for k in 3:
+				var z := 55.0 + 0.76 * k
+				_skin(drum, [_sec(z, 2.26, 0.17, 11.64), _sec(z + 0.41, 2.29, 0.19, 11.96)], "metal", 0.1)
+		for j in range(start, drum.skins.size()):
+			drum.skins[j].xf = frame

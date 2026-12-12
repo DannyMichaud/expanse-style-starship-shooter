@@ -217,6 +217,44 @@ static func _filaments(d: Dictionary, hull: Array, z0: float, z1: float, angle: 
 		_rib(d, hull, stem[start][0], stem[start + count][0], angle - 0.11 * side, angle - 0.53 * side, 4.2, 0.8, "alien2")
 
 
+# Run the luminous vein along the actual stations of the bent arch.
+# The old two independently sampled sweeps separated at the bend. Here
+# the vein sits halfway into the crown of a darker, much broader tendon.
+static func _arch_vein(d: Dictionary, lead: Array, xf: Transform3D, side: float, scale: float) -> void:
+	var roll := Basis(Vector3.BACK, side * PI * 0.5)
+	var inv := roll.transposed()
+	var mount := xf * Transform3D(roll, Vector3.ZERO)
+	var layers := [[], [], [], []]
+	for i in (lead.size() - 1) * 2:
+		var a: Array = lead[i / 2]
+		var b: Array = lead[i / 2 + 1]
+		var z: float = lerpf(a[0], b[0], 0.5 * (i % 2))
+		var t := z / (177.0 * scale)
+		var taper := maxf(0.04, sin(t * PI))
+		var k := pow(taper, 0.72) * (1.08 - 0.41 * t)
+		var pitch := 1.21 + 0.78 * smoothstep(0.07, 0.91, t) + 0.11 * sin(11.0 * t + side)
+		var at := inv * round_point(lead, z, side * pitch)
+		# Bury the first bend under the lateral channel. The two
+		# illuminated threads occupy separate creases where they cross.
+		var crest := at.x + 6.9 * k - 1.1 - 3.1 * (1.0 - smoothstep(0.23, 0.42, t))
+		var thickness := 10.3 * k
+		layers[0].append(_sec(z, thickness, 17.2 * k, at.y, crest - thickness * 0.5))
+		var vein := k * (1.21 + 0.17 * sin(t * 24.0 + side))
+		layers[1].append(_sec(z, vein, vein, at.y, crest))
+		# Both lips thicken at the fan, then diverge asymmetrically
+		# before they sweep in under the thread at the tip.
+		for j in 2:
+			var sign_y := 1.0 if j == 0 else -1.0
+			var flare := 0.5 + 0.5 * cos(10.4 * t - sign_y * 1.8 + side * 0.86)
+			var span := (6.5 + 4.5 * flare) * k
+			var y := at.y + sign_y * (span * 0.5 + 1.9 * k)
+			var x := crest - (4.8 - 1.65 * flare) * k
+			layers[2 + j].append(_sec(z, 7.2 * k, span, y, x))
+	var materials := ["cover_alien", "glow", "alien2", "alien"]
+	for i in 4:
+		_loft(d, layers[i], materials[i], mount, {"round": 4 if i == 1 else 8, "collide": false, "open": true})
+
+
 # Two roots grow together around an open fenestra, then sweep back into
 # one hooked tip. The three processes differ in length, rake and camber.
 # Local Z grows out from the axis, local X points toward the drive crown.
@@ -238,8 +276,7 @@ static func _vertebral_arch(d: Dictionary, axis: Vector3, root: Vector3, scale: 
 	_loft(d, lead, "alien2", xf, {"round": 14})
 	_loft(d, trailing, "alien2", xf, {"round": 12})
 	for side: float in [-1.0, 1.0]:
-		_rib(d, lead, 5.0, 158 * scale, side * 1.15, side * 1.94, 13, 1.2, "alien", xf)
-		_rib(d, lead, 14.0, 150 * scale, side * 1.15, side * 1.94, 1.6, 6.0, "glow", xf)
+		_arch_vein(d, lead, xf, side, scale)
 		_rib(d, lead, 3.0, 133 * scale, side * 2.3, side * 2.65, 9, 1.2, "alien2", xf)
 		_rib(d, trailing, 8.0, 116 * scale, side * 1.75, side * 1.02, 13, 2, "alien2", xf)
 		# The thick root contains a smaller fan of tapered tendon ridges.
@@ -323,6 +360,24 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 		_loft(d, _smooth(ridge,2), "alien2", xf, {"round": 6, "collide": false})
 
 
+# Wrap the flat end of each sponson and turn inward toward the narrow
+# waist. The shell and its tapered lips travel with the flank in a tear.
+static func _haunch(d: Dictionary, spon: Array, side: float) -> void:
+	var keys: Array = []
+	for p: Array in [[216, 21, 32, -1, -4], [235, 34, 33, -2, -2], [249, 30, 28, -1, -1],
+			[261, 24, 21, 0, 0], [271, 21, 15, 3, -6], [282, 18, 12, 7, -15],
+			[295, 9, 6, 9, -25], [300, 2, 2, 9, -32]]:
+		var e := hull_extent(spon, minf(p[0], 260.0))
+		keys.append(_sec(p[0], p[1], p[2], p[3], e[3] + side * p[4]))
+	var fold := _smooth(keys, 3)
+	_loft(d, fold, "alien2", Transform3D.IDENTITY, {"round": 16, "collide": false})
+	var angle := 0.0 if side > 0.0 else PI
+	for i in 3:
+		var offset := i - 1.0
+		_rib(d, fold, 221.0 + i * 4.0, 299, angle + side * (offset * 0.89 + 0.27),
+			angle + side * (0.34 * offset - 0.61), 7.0 - absf(offset), 1.1, "alien")
+
+
 # The sponson skin curls back over the edges of the pressure deck.
 # Leave the central escape hatches and the windows below the rim exposed.
 static func _deck_rim(d: Dictionary, hab: Array, side: float) -> void:
@@ -334,7 +389,8 @@ static func _deck_rim(d: Dictionary, hab: Array, side: float) -> void:
 		[70, 5, 13, 2, 6], [76, 3, 4, -1, 3]]
 	for dir: float in [-1.0, 1.0]:
 		var rim: Array = []
-		var clamp_rail: Array = []
+		var seam: Array = []
+		var chine: Array = []
 		for p: Array in profile:
 			var pt := hull_point(hab, p[0], "top")
 			# Outer lips turn in sooner, following the sweep of the fin.
@@ -342,10 +398,18 @@ static func _deck_rim(d: Dictionary, hab: Array, side: float) -> void:
 			var x: float = pt.x + dir * (p[1] + shift)
 			var y: float = pt.y + p[3] + shift * 0.7
 			rim.append(_sec(pt.z, p[2], p[4], y, x))
-			clamp_rail.append(_sec(pt.z, p[2] * 0.38, p[4] * 0.45,
-				y - p[4] * 0.43, x + dir * p[2] * 0.34))
+			seam.append(_sec(pt.z, p[2] * 0.40, p[4] * 0.54,
+				y - p[4] * 0.39, x + dir * p[2] * 0.31))
+			# The outer shell reaches down and wraps the corners of
+			# the gallery. Leave a narrow shelf over the centre bays.
+			var end := smoothstep(34.0, 53.0, absf(pt.z - 10.0))
+			var depth: float = 0.58 * p[4] + 5.8 * end
+			var reach: float = 0.26 * p[2] + 5.6 * end
+			var dx: float = 0.43 * p[2] + 0.29 * reach
+			chine.append(_sec(pt.z, reach, depth, y - depth * 0.53, x + dir * dx))
 		_loft(d, _smooth(rim, 2), "alien", Transform3D.IDENTITY, {"round": 10, "collide": false})
-		_loft(d, _smooth(clamp_rail, 2), "metal", Transform3D.IDENTITY, {"chamfer": 0.38, "collide": false})
+		_loft(d, _smooth(seam, 2), "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
+		_loft(d, _smooth(chine, 3), "alien2", Transform3D.IDENTITY, {"round": 8, "collide": false})
 
 
 # Narrow pressure windows set back under a continuous brow. Sills and
@@ -399,6 +463,20 @@ static func _canopy(d: Dictionary, hull: Array) -> void:
 		_loft(d, lip, "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 		_loft(d, inset, "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 		_loft(d, filament, "glow", Transform3D.IDENTITY, {"round": 4, "collide": false})
+		# The broad, sloping shoulder of the human deck forms the
+		# seat of a thinner, swept sill below the upper gallery.
+		var sill: Array = []
+		var gasket: Array = []
+		for key: Array in [[144, 6, 8, 16, 7], [151, 14, 13, 20, 7],
+				[161, 16, 10, 19, 3.7], [173, 16, 10, 18, 3.4],
+				[181, 17, 11, 17, 5.2], [188, 18, 14, 14, 13],
+				[198, 14, 13, 8, 10], [210, 9, 2, 2, 1]]:
+			var pt := round_point(hull, key[0], PI * 0.5)
+			sill.append(_sec(pt.z, key[2], key[4], pt.y + key[3], pt.x + side * key[1]))
+			gasket.append(_sec(pt.z, key[2] * 0.28, key[4] * 0.31, pt.y + key[3] - key[4] * 0.34,
+					pt.x + side * (key[1] + key[2] * 0.34)))
+		_loft(d, _smooth(sill, 3), "alien2", Transform3D.IDENTITY, {"round": 10, "collide": false})
+		_loft(d, _smooth(gasket, 3), "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 
 
 # A swept roll follows the waist into the drive crown. Its root
@@ -627,6 +705,7 @@ static func build() -> Dictionary:
 		# Stagger both rows around a sinuous lateral line. The two sides
 		# have different rhythms but share the same underlying pressure hull.
 		_lateral_fold(d, spon, sx)
+		_haunch(d, spon, sx)
 		# Short folds span the gaps between neighbouring scales. On the
 		# underside they turn forward, under the upper row's trailing tips.
 		for j in 7:

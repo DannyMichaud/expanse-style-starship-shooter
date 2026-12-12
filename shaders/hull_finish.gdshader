@@ -4,6 +4,7 @@ shader_type spatial;
 // relief. Separate scales keep finish, wear and individual scratches apart.
 uniform sampler2D plates : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D relief : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D strakes : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D grain : filter_linear_mipmap, repeat_enable;
 uniform sampler2D abrasion : filter_linear_mipmap_anisotropic, repeat_enable;
 // All three scans are sampled as data. The red channel carries most of
@@ -85,16 +86,21 @@ void fragment() {
 	vec3 paint = vertex_paint ? COLOR.rgb : base.rgb;
 	vec4 atlas = textureGrad(plates, uv, dx, dy);
 	vec3 panel = atlas.rgb;
-	vec2 bump = textureGrad(relief, uv, dx, dy).xy * 2.0 - 1.0;
+	// The generated relief stores forward differences. Its downwards
+	// image axis runs opposite the positive second tangent of the hull.
+	// Center the slopes on the lip rather than the preceding texel.
+	vec2 relief_uv = uv - vec2(0.5 / 1024.0);
+	vec2 bump = (textureGrad(relief, relief_uv, dx, dy).xy - 0.5) * vec2(2.0, -2.0);
 	// Keep the lip fixed while looking into a narrow recess. Bound the
 	// offset at grazing angles so the opposite wall closes off the slot.
 	float close = 1.0 - smoothstep(0.36, 1.35, pixel);
 	if (close > 0.0 && plating > 0.6) {
 		vec2 sight = vec2(dot(VIEW, TANGENT), dot(VIEW, BINORMAL)) / max(dot(VIEW, NORMAL), 0.45);
 		float valley = 1.0 - smoothstep(0.11, 0.59, panel.r);
-		vec2 floor_uv = uv - (orient * sight) * (0.65 / 1024.0) * valley;
+		vec2 offset = (orient * sight) * (1.06 / 1024.0) * valley;
+		vec2 floor_uv = uv - offset;
 		vec3 floor_panel = textureGrad(plates, floor_uv, dx, dy).rgb;
-		vec2 wall = textureGrad(relief, floor_uv, dx, dy).xy * 2.0 - 1.0;
+		vec2 wall = (textureGrad(relief, relief_uv - offset, dx, dy).xy - 0.5) * vec2(2.0, -2.0);
 		panel = mix(panel, floor_panel, close * valley * 0.63);
 		bump = mix(bump, wall, close * valley * 0.74);
 		// The single bright texel in a countersink is the fastener centre.
@@ -150,17 +156,29 @@ void fragment() {
 	float distance_fade = smoothstep(1.8, 7.0, pixel);
 	panel.r = mix(panel.r, 0.85, 0.56 * distance_fade * plating);
 	panel.g = mix(panel.g, 0.6, 0.35 * distance_fade * plating);
-	// Larger pressure-hull plates remain readable after the individual
-	// access covers disappear. Discard fine fasteners on this scale.
-	float bay_weight = plating * smoothstep(12.0, 40.0, abs(dot(point, face_normal)))
-		* smoothstep(0.7, 8.0, pixel) * (1.0 - smoothstep(39.0, 90.0, pixel));
+	// Register the outer armor to the ship axes, including across the
+	// stenciled legends. Keep this layer stationary as fine seams fade.
+	float bay_weight = plating * smoothstep(10.0, 31.0, abs(dot(point, face_normal)))
+		* (1.0 - smoothstep(44.0, 90.0, pixel));
+	float bay_gloss = 0.0;
+	vec2 bay_slope = vec2(0.0);
 	if (bay_weight > 0.0) {
-		vec2 bay = side / vec2(51.0, 119.0) + depth * vec2(0.029, -0.021);
-		vec3 stock = textureLod(plates, bay, log2(max(0.2 * pixel, 5.0))).rgb;
-		float tone = 0.58 * (stock.r - 0.84) + 0.12 * (smoothstep(0.74, 0.96, stock.r) - 0.55);
-		float refinished = smoothstep(0.18, 0.68, texture(grain, bay * vec2(0.18, 0.23)).r);
-		panel.r *= 1.0 + bay_weight * tone * refinished * (OUTPUT_IS_SRGB ? 0.52 : 1.0);
-		panel.g += bay_weight * 0.72 * (stock.g - 0.6);
+		vec2 span = vec2(64.0, 96.0);
+		vec2 bay = side / span + (depth < 0.0 ? vec2(0.26, 0.57) : vec2(0.74, 0.11));
+		mat2 to_bay = transpose(orient) * finish.z;
+		vec4 stock = textureGrad(strakes, bay, (to_bay * dx) / span, (to_bay * dy) / span);
+		bay_gloss = bay_weight * (stock.a - 0.47);
+		bay_slope = bay_weight * (stock.rg * 2.0 - 1.0);
+		// Let the coarse seams replace the fine ones as soon as the
+		// latter start to alias, especially on newly installed sheets.
+		float united = bay_weight * mix(0.41, 0.81, stock.a) * smoothstep(1.0, 5.0, pixel);
+		panel.r = mix(panel.r, 0.85, united);
+		bump *= 1.0 - united;
+		// Hold a fine line below the rolled edge of each overlap.
+		float step_off = 1.0 - smoothstep(0.2, 0.61, stock.b);
+		float tone = (stock.b - 0.73) * (0.89 + 0.28 * dust) - 0.15 * step_off;
+		panel.r *= 1.0 + bay_weight * tone * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
+		handling += 0.76 * length(bay_slope);
 	}
 	// The housings come from a finer stock than the armor sheets.
 	// Keep the coordinates independent of mip-filtered plate values.
@@ -169,9 +187,9 @@ void fragment() {
 	vec3 sheet = texture(coating, mill).rgb;
 	// Resolve corrosion at arm's length. At fleet scale only long, uneven
 	// runs of paint and residue remain visible.
-	vec3 wash = texture(coating, stock_uv * vec2(0.013, 0.011) + vec2(0.52, 0.11)).rgb;
+	vec3 wash = texture(coating, stock_uv * vec2(0.011, 0.059) + vec2(0.52, 0.11)).rgb;
 	float sheen = texture(scuff, mill).r - 0.284;
-	vec2 tooth = texture(rolled, mill).xy * 2.0 - 1.0;
+	vec2 tooth = (texture(rolled, mill).xy - 0.5) * vec2(2.0, -2.0);
 	float chips = smoothstep(0.20, 0.52, sheet.r + 0.055 * (dust - 0.5));
 	float wear = smoothstep(0.42, 0.76, pits + 0.44 * (dust - 0.5));
 	// Wide rub marks and clusters of small surface defects. Keep them
@@ -238,8 +256,8 @@ void fragment() {
 	// Move most scanned variation to gloss and slope. Separate stock lots
 	// by panel, keeping the face of each sheet relatively even in sunlight.
 	float patina = 1.0 - 0.10 * enamel - 0.28 * ceramic - 0.18 * alloy;
-	float chalking = mix(0.63, 1.89, relief_scale) * (sheet.g - 0.244);
-	chalking += clamp(1.29 * (wash.g - 0.244), -0.084, 0.085) + 0.24 * (age - 0.5);
+	float chalking = mix(0.28, 0.87, relief_scale) * (sheet.g - 0.244);
+	chalking += clamp(0.66 * (wash.g - 0.244), -0.055, 0.055) + 0.14 * (age - 0.5);
 	float value = 1.0 + patina * clamp(1.28 * chalking, -0.29, 0.24);
 	value *= 1.0 + 0.081 * (rub_zone - 0.5) * patina;
 	// Uneven powdering near the edges of previously refinished panels.
@@ -262,10 +280,11 @@ void fragment() {
 	// retain a narrower specular lobe. Small variations in sheet camber
 	// break up long mirrors under low, grazing sunlight.
 	float coated = smoothstep(0.04, 0.45, panel_depth) * (1.0 - bare) * (1.0 - alloy);
-	float satin = mix(finish.x * 0.88, 0.51, enamel);
+	float satin = mix(finish.x * 0.88, 0.49, enamel);
 	satin = mix(satin, 0.83, ceramic);
 	satin = mix(satin, 0.44 + 0.23 * mill_line, alloy);
-	float rough = satin * (0.72 + panel.g * 0.40) + (0.56 * sheen + 0.23 * (0.5 - polish)) * patina;
+	float rough = satin * (0.48 + panel.g * 0.80) + (0.69 * sheen + 0.23 * (0.5 - polish)) * patina;
+	rough -= bay_gloss * (0.55 - 0.27 * ceramic);
 	rough += (1.0 - alloy) * detail * (0.16 * mill_line - 0.24 * scratch);
 	// Rolled panels have shallow waves between the ribs. Resolve the
 	// slopes up close and broaden their reflection at grazing incidence.
@@ -278,7 +297,8 @@ void fragment() {
 	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge) * shelter * shelter;
 	AO_LIGHT_AFFECT = 0.78;
 	vec2 camber = 0.098 * vec2(panel.g - 0.6, panel.r - 0.85) + 0.064 * (vec2(polish, dust) - 0.5);
-	vec2 normal = bump * (0.48 + 0.36 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth + camber;
+	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth + camber;
+	normal += 0.83 * bay_slope;
 	normal.x += 0.12 * alloy * mill_line;
 	normal += vec2(mill_line, pits - 0.5) * detail * (1.0 - alloy) * (0.045 + 0.16 * scoured);
 	// The real hexagonal fittings have a recessed drive and a polished

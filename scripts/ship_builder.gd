@@ -1917,6 +1917,28 @@ static func mount_basis(normal: Vector3) -> Basis:
 	return Basis(x, y, z)
 
 
+## Carry the scalloped profile of the Laconian shell over its moving
+## exterior fittings. Both halves share the shell material.
+static func _enamel(surfaces: Dictionary, rings: Array, material_key: String) -> void:
+	_emit_loft(surfaces, {"sections": rings, "xf": Transform3D.IDENTITY,
+		"mat": material_key, "chamfer": 0.0, "round": 16, "smooth_sweep": true}, true)
+
+
+static func _grown_fairings(lower: Dictionary, upper: Dictionary) -> void:
+	_enamel(lower, [[-0.81, 0.34, 0.16, 0.13, 0], [-0.62, 0.92, 0.43, 0.21, 0],
+		[-0.21, 1.21, 0.63, 0.27, 0], [0.24, 1.28, 0.69, 0.27, 0],
+		[0.61, 1.09, 0.53, 0.24, 0], [0.88, 0.44, 0.22, 0.16, 0]], "hull2")
+	_enamel(upper, [[-0.72, 0.44, 0.31, 0, 0], [-0.46, 0.71, 0.42, 0, 0],
+		[-0.13, 0.89, 0.53, 0, 0], [0.27, 0.91, 0.62, 0.025, 0],
+		[0.61, 0.65, 0.46, 0.03, 0], [0.92, 0.17, 0.11, -0.04, 0]], "hull")
+	for side: float in [-1, 1]:
+		_enamel(upper, [[-3.55, 0.07, 0.13, 0.0, side * 0.18],
+			[-3.29, 0.13, 0.24, 0.025, side * 0.18], [-2.71, 0.15, 0.29, 0.05, side * 0.18],
+			[-1.52, 0.21, 0.34, 0.055, side * 0.19], [-0.58, 0.23, 0.37, 0.02, side * 0.245],
+			[-0.23, 0.22, 0.32, -0.02, side * 0.36], [0.19, 0.24, 0.27, -0.04, side * 0.395],
+			[0.64, 0.08, 0.09, 0, side * 0.28]], "hull")
+
+
 ## [carriage mesh, barrel mesh] for a TurretRig, shared by every gun of a kind and livery.
 static func turret_meshes(kind: String, livery: String) -> Array:
 	var ck := kind + ":" + livery
@@ -1930,6 +1952,8 @@ static func turret_meshes(kind: String, livery: String) -> Array:
 		_emit_loft(barrel_s, {"sections": [[-0.4, 0.5, 0.5, 0.0, 0.0], [-0.1, 0.8, 0.8, 0.0, 0.0], [0.25, 0.7, 0.7, 0.0, 0.0]],
 			"xf": Transform3D.IDENTITY, "mat": "metal", "chamfer": 0.3, "round": 0, "collide": false})
 		_emit_box(barrel_s, "metal", Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.9)), Vector3(0.18, 0.18, 1.2))
+	elif livery == "LACONIA":
+		_grown_fairings(base_s, barrel_s)
 	else:
 		_emit_loft(base_s, {"sections": [[-0.7, 1.0, 0.5, 0.25, 0.0], [0.7, 1.1, 0.55, 0.27, 0.0]], "xf": Transform3D.IDENTITY,
 			"mat": "hull2", "chamfer": 0.3, "round": 0, "collide": false})
@@ -1949,7 +1973,8 @@ static func turret_meshes(kind: String, livery: String) -> Array:
 			arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(s[key][0])
 			arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(s[key][1])
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-			mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, key))
+			var finish: String = "_alien" if livery == "LACONIA" and kind != "pdc" else key
+			mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, finish))
 		out.append(mesh)
 	_turret_cache[ck] = out
 	return out

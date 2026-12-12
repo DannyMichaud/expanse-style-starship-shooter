@@ -7,6 +7,7 @@ static var _surface: ImageTexture
 static var _relief: ImageTexture
 static var _noise: ImageTexture
 static var _abrasion: ImageTexture
+static var _strakes: ImageTexture
 
 var _rng := RandomNumberGenerator.new()
 var _map := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
@@ -86,11 +87,71 @@ func _abrasions() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+# Capital ships carry long runs of armor above the pressure shell. The
+# fine atlas would disappear into its mip chain long before these joints
+# became subpixel. Store two slopes, reflectance and gloss in one sample.
+static func _rolled_edge(img: Image, r: Rect2i, slope: float, value: float) -> void:
+	var x := r.position.x
+	var y := r.position.y
+	img.fill_rect(Rect2i(x, y, 1, r.size.y), Color(0.5 - slope, 0.5, value, 0.76))
+	img.fill_rect(Rect2i(r.end.x - 1, y, 1, r.size.y), Color(0.5 + slope, 0.5, value, 0.76))
+	img.fill_rect(Rect2i(x, y, r.size.x, 1), Color(0.5, 0.5 - slope, value, 0.76))
+	img.fill_rect(Rect2i(x, r.end.y - 1, r.size.x, 1), Color(0.5, 0.5 + slope, value, 0.76))
+
+
+static func _strake_map() -> ImageTexture:
+	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 85274
+	var gasket := Color(0.5, 0.5, 0.09, 0.10)
+	img.fill(gasket)
+	var x := 0
+	while x < SIZE:
+		var w := rng.randi_range(64, 127)
+		if SIZE - x - w < 54:
+			w = SIZE - x
+		var y := 0
+		while y < SIZE:
+			var h := rng.randi_range(91, 208)
+			if SIZE - y - h < 68:
+				h = SIZE - y
+			var bay := Rect2i(x, y, w, h)
+			# A replacement sheet sits slightly proud with a smoother
+			# top coat. Vary the tilt between adjacent sheets.
+			var replacement := rng.randf() < 0.19
+			var gloss := rng.randf_range(0.72, 0.95) if replacement else rng.randf_range(0.16, 0.63)
+			var value := rng.randf_range(0.65, 0.89)
+			var camber := rng.randf_range(-0.017, 0.017)
+			img.fill_rect(bay.grow(-1), Color(0.5 + camber, 0.5, value, gloss))
+			_rolled_edge(img, bay.grow(-1), 0.36 if replacement else 0.23, value * 0.83)
+			_rolled_edge(img, bay.grow(-2), 0.085, value * 1.1)
+			# Recessed tie-downs at the two short ends of a removable
+			# panel. A few seal strips extend along the longitudinal lap.
+			if rng.randf() < 0.55:
+				for py in [y + 7, y + h - 12]:
+					for px in [x + 7, x + w - 19]:
+						var latch := Rect2i(px, py, 12, 5)
+						img.fill_rect(latch, gasket)
+						_rolled_edge(img, latch, -0.28, value * 0.82)
+						img.fill_rect(latch.grow(-2), Color(0.5, 0.5, 0.64, 0.91))
+			if rng.randf() < 0.32:
+				var lip := Rect2i(x + 4, y + 17, 4, h - 34)
+				img.fill_rect(lip, Color(0.5, 0.5, value * 0.61, 0.58))
+				_rolled_edge(img, lip, 0.27, value)
+				for py in range(y + 19, y + h - 19, 8):
+					img.fill_rect(Rect2i(x + 5, py, 2, 2), gasket)
+			y += h
+		x += w
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func material(base: Color, roughness: float, metal: float, vertex_paint: bool, scale_m: float) -> ShaderMaterial:
 	if _surface == null:
 		_rng.seed = 1337
 		_split(Rect2i(0, 0, SIZE, SIZE))
 		_abrasion = _abrasions()
+		_strakes = _strake_map()
 		_height.bump_map_to_normal_map(1.8)
 		_height.generate_mipmaps()
 		_map.generate_mipmaps()
@@ -102,6 +163,7 @@ func material(base: Color, roughness: float, metal: float, vertex_paint: bool, s
 	m.set_shader_parameter(&"scuff", preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
 	m.set_shader_parameter(&"rolled", preload("res://assets/finishes/blue_metal_plate_nor_gl_1k.jpg"))
 	m.set_shader_parameter(&"plates", _surface)
+	m.set_shader_parameter(&"strakes", _strakes)
 	m.set_shader_parameter(&"relief", _relief)
 	m.set_shader_parameter(&"grain", noise_map())
 	m.set_shader_parameter(&"abrasion", _abrasion)

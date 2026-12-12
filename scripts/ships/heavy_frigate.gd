@@ -46,6 +46,25 @@ static func build() -> Dictionary:
 		_skin(d.parts[-1], [_sec(-6, 3.4, 1.5, 6.6, side * 8.78), _sec(-3, 5.1, 5.4, 6.9, side * 8.08),
 			_sec(2, 4.2, 3.8, 7.5, side * 7.6), _sec(10, 1.4, 1.8, 8.2, side * 5.85)], "hull2", 0.73)
 	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16, "section": "aft"})
+	# Paired swept shoulders straddle the dorsal access run. Stand the
+	# upper rails off the housing on two feet so the sky shows through.
+	for side: float in [-1.0, 1.0]:
+		_skin(d.parts[-1], [_sec(17, 2.1, 1.7, 9.1, side * 4.9), _sec(23, 4.8, 4.7, 11.4, side * 7.0),
+			_sec(28, 4.1, 6.1, 12.7, side * 7.8), _sec(30, 3.5, 4.3, 11.8, side * 8.1)], "hull2", 0.55)
+		_skin(d.parts[-1], [_sec(34, 3.3, 4.6, 11.9, side * 8.4), _sec(36, 3.8, 6.6, 13.0, side * 8.25),
+			_sec(39, 3.7, 4.2, 11.9, side * 7.8), _sec(42, 2.8, 2.4, 10.0, side * 6.6)], "hull2", 0.55)
+		_skin(d.parts[-1], [_sec(22, 2.6, 1.1, 12.4, side * 6.6), _sec(28, 3.2, 2.2, 15.3, side * 7.8),
+			_sec(36.25, 3.1, 2.9, 16.2, side * 8.25), _sec(41, 2.9, 1.8, 14.7, side * 8.3),
+			_sec(44, 2.3, 0.95, 13.0, side * 8.3)], "hull3", 0.63)
+		_skin(d.parts[-1], [_sec(26, 0.4, 0.35, 14.65, side * 8.9),
+			_sec(29, 0.5, 0.63, 15.52, side * 9.37), _sec(36, 0.52, 0.75, 16.15, side * 9.78),
+			_sec(42.6, 0.43, 0.32, 13.85, side * 9.54)], "accent")
+		for i in 6:
+			var z := 29.2 + 1.08 * i
+			var y := 16.52 + 0.163 * i
+			var x := side * (7.86 + i * 0.06)
+			_skin(d.parts[-1], [_sec(z, 1.65, 0.35, y, x),
+				_sec(z + 0.65, 1.71, 0.43, y + 0.26, x)], "metal")
 	# Livery: pale roof plates rimmed in orange, orange keel chamfers, black flanks
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
