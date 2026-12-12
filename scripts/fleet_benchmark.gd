@@ -40,7 +40,10 @@ func frame(battle: Node, interval_us: int) -> void:
 		return
 	_wall.append(interval_us * 0.001)
 	_gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp.get_viewport_rid()))
-	_end = battle.time
+	# The CSV records microseconds. Apply the same precision to the
+	# window boundary so repeated 1/60 steps cannot move a sample to
+	# the preceding window in the console alone.
+	_end = roundf(battle.time * 1_000_000.0) / 1_000_000.0
 	_windows.append(floori(_end / WINDOW))
 	if not _csv_path.is_empty():
 		_sample_times.append(_end)

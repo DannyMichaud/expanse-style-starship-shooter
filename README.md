@@ -121,6 +121,14 @@ Run a 72-second battle through the close pass, with the director camera and HUD.
 
 For a release measurement, replace `./run.sh` with the exported game. Check the first `FLEET` line for 200 ships, 3840×2160 actual output and 1.0 render scale. The window manager may choose a smaller size. Each numbered line covers a ten-second interval starting at that simulation time, shortened at the beginning and end of the run. Durations are in milliseconds. `over_budget` is the percentage of intervals longer than 1/60 second. FPS uses frames divided by elapsed wall time. The fixed step makes each frame simulate one tick even if the machine falls behind. Omit `--fixed-fps 60` to check real-time pacing. Record screenshots separately since they stall rendering.
 
+Add `--bench-frames=run.csv` after `--` to save timings. To compare the close pass over the same 40 seconds of two runs, use
+
+```sh
+python3 tools/report_fleet.py before.csv after.csv --start 30 --end 70 --bucket 10
+```
+
+Intervals include the start time and exclude the end time. Use `--pool` to combine repeated runs of the same build and settings.
+
 ## Fleet demo
 
 To watch 50 ships on each side with sound, run
