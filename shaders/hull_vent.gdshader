@@ -34,10 +34,10 @@ void vertex() {
 		float reach = length(jet)*time;
 		// Free expansion in vacuum. Width grows with distance from
 		// the breach, even for packets released at different speeds.
-		float extent = scale*0.98 + reach*0.17;
+		float extent = scale*0.89 + reach*mix(0.115,0.18,INSTANCE_CUSTOM.a);
 		float back = min(reach, extent);
 		float f = VERTEX.x + 0.5;
-		float base_width = scale*0.29 + reach*0.285;
+		float base_width = scale*0.32 + reach*mix(0.24,0.37,INSTANCE_CUSTOM.a);
 		float taper = mix(mix(0.24,1.0,1.0-stretch),1.0,smoothstep(0.0,extent,reach-back));
 		float width = base_width*mix(taper,1.0,f);
 		vec3 offset = mix(-back,extent,f) * axis + (along*VERTEX.x + side*VERTEX.y)*width;
@@ -75,9 +75,14 @@ void fragment() {
 	// individual clumps into flat streaks.
 	float along = dot(q, jet_axis);
 	vec3 rim = q - jet_axis * along;
-	float squeeze = mix(0.39, 1.04, smoothstep(0.0, 0.24, plume.x));
+	float squeeze = mix(0.53, 1.04, smoothstep(0.0, 0.14, plume.x));
 	mat3 to_world = mat3(INV_VIEW_MATRIX);
+	// Gas expands unevenly at a torn lip. Carry a coherent ripple
+	// through each packet, opening up into thinner filaments downstream.
 	vec3 flow = to_world * (rim + jet_axis * (along * squeeze));
+	vec2 eddy = flow.xy*0.29 + flow.z * vec2(0.17, -0.19) + plume.y;
+	float swirl = texture(vapor,eddy).r - 0.5;
+	flow += swirl * vec3(-0.41,0.32,0.18);
 	// q lies in a plane normal to ray. Apply the inverse transpose
 	// of the above stretch to that normal.
 	vec3 face = ray + jet_axis * (dot(ray,jet_axis) * (1.0/squeeze - 1.0));
@@ -90,12 +95,12 @@ void fragment() {
 	// In the first few centimetres adjacent jets overlap and the spray
 	// is nearly continuous. Resolve the clumps as they separate.
 	float detail = smoothstep(0.015, 0.12, plume.x);
-	float folds = mix(0.31, smoothstep(0.37, 0.74, ice), 0.35 + 0.65*detail);
+	float folds = mix(0.31, smoothstep(0.41, 0.74, ice + swirl * 0.24), 0.42 + 0.58*detail);
 	float core = exp(-12.0 * dot(rim,rim)) * (1.0 - smoothstep(0.0,0.24,plume.x));
 	ALBEDO = mix(vec3(0.72,0.88,1.0),vec3(0.54,0.72,0.89),plume.x);
 	EMISSION = ALBEDO * vec3(0.043,0.065,0.10);
 	float column = density * fade * volume * volume * plume.w * smoothstep(0.0, 0.021, plume.x)
-		* (0.019 + 0.23 * folds + 0.12 * core) * (0.39 + ice * 1.11);
+		* (0.014 + 0.32 * folds + 0.088 * core) * (0.39 + ice * 1.11);
 	column *= min(path,1.6)*(0.57+0.43*plume.z)*(1.0-smoothstep(0.03,0.68,plume.x));
 	ALPHA = 1.0 - exp(-column);
 }

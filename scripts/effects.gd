@@ -61,7 +61,7 @@ const MAX_TEAR_FX := 64
 var battle: Node
 var _items: Array = []           # [node, age, duration, kind, data]
 var _sphere: SphereMesh
-var _shockwave_sphere: SphereMesh
+var _shockwave_mesh: ArrayMesh
 var _debris_pools: Dictionary = {}  # (livery, shape) -> MultiMesh + packed arrays
 var _trail_mesh: ImmediateMesh
 var _trail_open := false         # _trail_mesh has a surface begun this frame
@@ -156,11 +156,8 @@ func _ready() -> void:
 	_sphere.height = 2.0
 	_sphere.radial_segments = 14
 	_sphere.rings = 7
-	_shockwave_sphere = SphereMesh.new()
-	_shockwave_sphere.radius = 1.0
-	_shockwave_sphere.height = 2.0
-	_shockwave_sphere.radial_segments = 20
-	_shockwave_sphere.rings = 10
+	if DisplayServer.get_name() != "headless":
+		_shockwave_mesh = _burst_mesh()
 	_trail_mesh = ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _trail_mesh
@@ -232,6 +229,7 @@ func _ready() -> void:
 	_ignitions = GpuPool.new(self, ign_mesh, n_puffs)
 	var flash_mat := ShaderMaterial.new()
 	flash_mat.shader = FLASH_SHADER
+	flash_mat.render_priority = 2 # Apply the flash over soot and escaping mist.
 	flash_mat.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
 	var flash_mesh := QuadMesh.new()
 	flash_mesh.size = Vector2.ONE
@@ -344,10 +342,13 @@ func _exit_tree() -> void:
 	_dead_keys.clear()
 
 
-func _spawn_flash(pos: Vector3, vel: Vector3, w: float, h: float, color: Color, duration: float, peak := 4.0, fade_pow := 1.0) -> void:
+func _spawn_flash(pos: Vector3, vel: Vector3, w: float, h: float, color: Color, duration: float, peak := 4.0, fade_pow := 1.0, radius := 0.0) -> void:
+	# Battle time can trail physics by one tick. Align the onset of a
+	# volume flash with the first visible frame of the breach or ejecta.
+	var lag := 1.0 / Engine.physics_ticks_per_second if radius > 0.0 else 0.0
 	_flashes.cycle(
-		Transform3D(Basis(vel, Vector3(color.r, color.g, color.b), Vector3(w, h, 0.0)), pos),
-		Color(battle.time, duration, peak, fade_pow))
+		Transform3D(Basis(vel, Vector3(color.r, color.g, color.b), Vector3(w, h, radius)), pos - vel * lag),
+		Color(battle.time - lag, duration, peak, fade_pow))
 
 
 func _add_light(pos: Vector3, color: Color, light_range: float, energy: float, duration: float,
@@ -492,7 +493,7 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 			scale *= 1.04
 			spin *= 0.72 / sqrt(0.76 + scale.z)
 		else:
-			scale *= 0.49
+			scale *= 0.31
 		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(battle.time, span, angle, heat))
 
 
@@ -502,14 +503,11 @@ func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced:
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
 	var light := Color(1.0, 0.67, 0.39) if pierced else Color(1.0, 0.77, 0.51)
 	_add_light(pos, light, diameter * 3.4, diameter * diameter * 3.2, 0.28, 2.65, ship, local)
-	# The hull cut is immediate while battle_now trails physics by up
-	# to a tick. Rewind the light with the hull for that first frame.
-	var lag := 1.0 / Engine.physics_ticks_per_second
-	_flashes.cycle(Transform3D(Basis(drift, Vector3(1.0, 0.86, 0.67), Vector3(1.43, 1.26, 0) * diameter),
-		pos - drift * lag), Color(battle.time - lag, 0.112, 4.6, 2.9))
+	var axis := ship.global_basis * n
+	_spawn_flash(pos - axis * diameter * 0.18, drift, diameter * 2.12, diameter * 1.92,
+		Color(1.0, 0.86, 0.67), 0.112, 4.6, 2.9, diameter * 0.51)
 	_spray(ship, p, n, diameter, 32 if pierced else 12, 64.0 if pierced else 38.0)
 	if pierced and _items.size() < MAX_ACTIVE and _nearby(pos):
-		var axis := ship.global_basis * n
 		_cloud(pos, diameter * 1.98, Color(1.0, 0.63, 0.24), 0.30, drift + axis * 16.0, axis)
 
 
@@ -566,7 +564,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		var amber := _vfx_rng.randf_range(0.55, 0.78)
 		var warmth := inverse_lerp(0.55, 0.78, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
-		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.14, scale * 4.7,
+		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.055, scale * 3.2,
 			0.00049, _vfx_rng.randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
 	for k in (14 if not ex.is_empty() else 0):
 		var ej_dir := (w_dir + _gaussian_vector() * 0.32).normalized()
@@ -574,7 +572,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		var amber := _vfx_rng.randf_range(0.48, 0.72)
 		var warmth := inverse_lerp(0.48, 0.72, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
-		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.16, scale * 6.6,
+		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.065, scale * 4.3,
 			0.00056, _vfx_rng.randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
@@ -1389,10 +1387,10 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	if battle != null and size >= 6.0:
 		battle.play_sound("explosion_large" if size > 60.0 else "explosion_small", pos)
 	# Bright core flash & pooled OmniLight3D (0 scene nodes!).
-	_spawn_flash(pos, drift, size * 3.8, size * 3.8, Color(1.0, 0.9, 0.8), duration * 0.2, 2.6, 2.0)
+	_spawn_flash(pos, drift, size * 3.8, size * 3.8, Color(1.0, 0.9, 0.8), duration * 0.2, 2.6, 2.0, size * 0.34)
 	if light:
 		_add_light(pos, color, size * 12.0, clampf(size * size * 0.23, 8.0, 60000.0), duration, 2.0, null, Vector3.ZERO, drift)
-	# Major reactor / capital explosions get an expanding shockwave shell and anamorphic streaks.
+	# Large explosions shed broad jets of dust and incandescent particles.
 	if size >= 50.0:
 		var is_reactor := color.b > 0.7
 		var sw_col := Color(0.45, 0.8, 1.0) if is_reactor else Color(1.0, 0.68, 0.32)
@@ -1423,12 +1421,53 @@ func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vec
 	return ball
 
 
-## Expanding ionized plasma shockwave shell (nuclear warheads & reactor breaches).
+## Build a single shared burst. Each pocket of hot gas carries a spray of fine
+## particles in the same direction. Scatter their velocities and cool at
+## different rates so an expanding sphere never outlines the blast in vacuum.
+func _burst_mesh() -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 71945
+	var pos := PackedVector3Array()
+	var uv := PackedVector2Array()
+	var profile := PackedVector2Array()
+	var index := PackedInt32Array()
+	for pocket in 86:
+		var axis := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		var reach := rng.randf_range(0.28, 0.93)
+		var spread := rng.randf_range(0.013, 0.095)
+		var heat := rng.randf_range(0.16, 1.0)
+		for i in 9:
+			var dust := i < 2
+			var scatter := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * spread
+			var head := (axis + scatter).normalized() * reach * rng.randf_range(0.51, 1.21)
+			var tail := head * (rng.randf_range(0.05, 0.49) if dust else rng.randf_range(0.81, 0.99))
+			var width := rng.randf_range(0.035, 0.17) if dust else rng.randf_range(0.00085, 0.0028)
+			var power := heat * rng.randf_range(0.18, 1.0)
+			var first := pos.size()
+			for corner in [Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]:
+				pos.append(tail if corner.y == 0.0 else head)
+				uv.append(corner)
+				profile.append(Vector2(width, power))
+			for j in [0, 1, 2, 0, 2, 3]:
+				index.append(first + j)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = pos
+	arrays[Mesh.ARRAY_TEX_UV] = uv
+	arrays[Mesh.ARRAY_TEX_UV2] = profile
+	arrays[Mesh.ARRAY_INDEX] = index
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.custom_aabb = AABB(Vector3.ONE * -1.3, Vector3.ONE * 2.6)
+	return mesh
+
+
+## An expanding spray of ablated material carries the energy of the blast.
 func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color, duration: float, energy := 4.0, drift := Vector3.ZERO) -> void:
 	if _items.size() > MAX_ACTIVE:
 		return
 	var mi := MeshInstance3D.new()
-	mi.mesh = _shockwave_sphere
+	mi.mesh = _shockwave_mesh
 	var sm := ShaderMaterial.new()
 	sm.shader = SHOCKWAVE_SHADER
 	sm.set_shader_parameter(&"color", col)
@@ -1436,7 +1475,9 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 	sm.set_shader_parameter(&"core_color", core_col)
 	sm.set_shader_parameter(&"progress", 0.0)
 	sm.set_shader_parameter(&"energy", energy)
-	sm.set_shader_parameter(&"seed", _vfx_rng.randf() * 10.0)
+	var phase := _vfx_rng.randf() * TAU
+	sm.set_shader_parameter(&"seed", phase)
+	mi.basis = Basis.from_euler(Vector3(phase * 1.9, phase, phase * 0.79))
 	mi.material_override = sm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = pos
@@ -1445,22 +1486,20 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 	_items.append([mi, 0.0, duration, "shockwave", {"mat": sm, "r0": r0, "r1": r1, "drift": drift}])
 
 
-## A torpedo warhead going off, as on the show: multi-layered Expanse nuclear
-## detonation — blinding blue-white core, expanding ionized plasma shockwave
-## shell, strong horizontal anamorphic lens streak, and bright hull wash light.
+## A brief white core, cooler ejecta, lens streaks and a wash of reflected light.
 func warhead(pos: Vector3, drift: Vector3) -> void:
 	if battle != null:
 		battle.play_sound("explosion_small", pos)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 2.2, WARHEAD_SIZE * 2.2, Color(0.92, 0.97, 1.0), 0.62, 3.2, 1.8)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 6.0, WARHEAD_SIZE * 6.0, Color(0.14, 0.34, 0.85), 1.0, 1.45, 1.8)
+	_spawn_flash(pos, drift, WARHEAD_SIZE * 1.49, WARHEAD_SIZE * 1.49, Color(0.98, 0.99, 1.0), 0.39, 4.1, 2.08, WARHEAD_SIZE * 0.16)
+	_spawn_flash(pos, drift, WARHEAD_SIZE * 5.4, WARHEAD_SIZE * 5.4, Color(0.43, 0.58, 0.82), 0.78, 0.86, 2.0, WARHEAD_SIZE * 0.25)
 	_add_light(pos, WARHEAD_COLOR, 1100.0, 1300.0, 0.84, 2.4, null, Vector3.ZERO, drift)
-	_shockwave(pos, WARHEAD_SIZE * 0.2, WARHEAD_SIZE * 3.3, Color(0.28, 0.64, 1.0), Color(0.92, 0.98, 1.0), 0.72, 2.2, drift)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 10.0, WARHEAD_SIZE * 0.09, WARHEAD_COLOR, 0.65, 2.2, 1.6)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 6.0, WARHEAD_SIZE * 0.04, Color(0.92, 0.98, 1.0), 0.35, 2.6, 1.6)
+	_shockwave(pos, WARHEAD_SIZE * 0.2, WARHEAD_SIZE * 3.3, Color(0.54, 0.71, 1.0), Color(0.92, 0.98, 1.0), 0.72, 2.2, drift)
+	_spawn_flash(pos, drift, WARHEAD_SIZE * 7.8, WARHEAD_SIZE * 0.032, WARHEAD_COLOR, 0.46, 1.45, 1.8)
+	_spawn_flash(pos, drift, WARHEAD_SIZE * 3.4, WARHEAD_SIZE * 0.021, Color(0.92, 0.98, 1.0), 0.26, 2.3, 1.6)
 	for k in 14:
 		var d := _gaussian_vector().normalized()
 		_spawn_streak(pos, drift + d * _vfx_rng.randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
-			0.75, 16.0, 0.0011, _vfx_rng.randf_range(0.32, 0.65), 5.5, 0.25, d)
+			0.28, 6.0 + 6.0 * absf(d.y), 0.00064, _vfx_rng.randf_range(0.32, 0.65), 4.1, 0.25, d)
 
 
 ## Dispersing fuel after an interception retains the craft's velocity.
@@ -1733,7 +1772,7 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			v.deflection = v.deflection * 0.77 + offset * 0.64
 			v.stream_speed = lerpf(v.stream_speed, seed, 0.42)
 			var lateral := node.global_basis * v.deflection.slide(v.normal).limit_length(2.2)
-			var axis := normal + lateral * (0.024 + 0.034 * surge)
+			var axis := normal + lateral * (0.032 + 0.038 * surge)
 			var jet := axis * (v.size * lerpf(18.2, 12.9, v.stream_speed) * (0.86 + 0.14 * flow + 0.38 * surge))
 			var size := v.size * _mist_rng.randf_range(0.84, 1.14)
 			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
@@ -2018,7 +2057,8 @@ func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
 		if w_entry.distance_squared_to(cp) > max_d * max_d:
 			continue
 		var fade := 1.0 - float(ha[3]) / float(ha[4])
-		var span := clampf(ship.length * 0.055, 2.2, 12.0)
+		# Short discharges stay within the torn aperture and its rim.
+		var span := clampf(ship.length * 0.03, 2.0, 9.0) * 0.27
 		var w := clampf(ship.length * 0.0008, 0.025, 0.18) * fade
 		w *= lerpf(0.13, 1.0, smoothstep(30.0, 420.0, minf(cp.distance_to(w_entry),cp.distance_to(w_exit))))
 		for p: Vector3 in [w_entry, w_exit]:
@@ -2407,7 +2447,7 @@ func step(dt: float) -> void:
 				var m: ShaderMaterial = data.mat
 				m.set_shader_parameter(&"progress", t)
 			"shockwave":
-				var r := lerpf(float(data.r0), float(data.r1), pow(t, 0.58))
+				var r := lerpf(float(data.r0), float(data.r1), t * (1.45 - 0.45 * t))
 				node.scale = Vector3.ONE * r
 				node.position += (data.drift as Vector3) * dt
 				var sm: ShaderMaterial = data.mat

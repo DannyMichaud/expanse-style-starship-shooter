@@ -1,31 +1,56 @@
 shader_type spatial;
-// Expanding ionized plasma shockwave shell for nuclear warhead & reactor detonations.
-render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
+// Expanding ejecta in vacuum. The mesh encodes the front and back of
+// each particle trail in 3D. Only its width is projected toward the eye.
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled, skip_vertex_transform;
 
-uniform vec3 color : source_color = vec3(0.32, 0.66, 1.0);
+uniform vec3 color : source_color = vec3(0.54, 0.71, 1.0);
 uniform vec3 core_color : source_color = vec3(0.90, 0.97, 1.0);
 uniform float progress : hint_range(0.0, 1.0) = 0.0;
 uniform float energy = 4.0;
 uniform sampler2D turbulence : repeat_enable, filter_linear_mipmap;
-uniform float seed = 0.0;
+uniform float seed;
 
-varying vec3 local_dir;
+varying vec3 tint;
+varying vec2 sample_offset;
+varying vec2 across_span;
 
 void vertex() {
-	local_dir = normalize(VERTEX);
+	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX,1.0)).xyz;
+	vec3 axis = normalize(mat3(MODELVIEW_MATRIX) * VERTEX);
+	vec3 side = cross(axis, -p);
+	bool dust = UV2.x > 0.01;
+	float taper = mix(dust ? 0.28 : 0.55, 1.0, UV.y);
+	float width = length(MODELVIEW_MATRIX[0].xyz) * UV2.x * taper;
+	// Conserve energy when a fine filament is narrower than a pixel.
+	float pixel = max(0.0, -p.z) * 2.0 / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
+	float span = max(width, pixel * 1.7);
+	// Interpolate physical distance across the tapered trail so the
+	// noise coordinates stay continuous across its shared diagonal.
+	across_span = vec2(span * (2.0 * UV.x - 1.0), span);
+	VERTEX = p + normalize(side + vec3(0.000001)) * across_span.x;
+	float cool = clamp(progress * (1.64 - UV2.y * 0.69), 0.0, 1.0);
+	float falloff = (1.0 - cool) * (1.0 - cool);
+	tint = mix(color,core_color,(1.0-cool) * UV2.y) * (width/span) * UV2.y * energy * falloff;
+	sample_offset = vec2(UV2.y, UV2.x) * vec2(6.5, 12.7) + seed;
 }
 
 void fragment() {
-	float ndv = clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0);
-	// Discontinuous sheets and filaments of ejecta, thinning into vacuum.
-	vec3 d = normalize(local_dir);
-	vec2 uv = d.xy * 0.36 + d.z * vec2(0.19, 0.47) + seed;
-	float n = texture(turbulence, uv + progress * 0.05).r;
-	float detail = texture(turbulence, uv.yx * 3.5 + n * 0.23 - progress * 0.12).r;
-	float plasma = smoothstep(0.39, 0.81, n * 0.72 + detail * 0.28);
-	float rim = pow(1.0 - ndv, 2.6);
-	float fade = pow(max(1.0 - progress, 0.0), 2.6);
-	vec3 col = mix(color, core_color, plasma * (1.0 - progress));
-	ALBEDO = col * (rim + 0.08) * (0.07 + plasma) * fade * energy;
+	float x = across_span.x / max(0.000001, across_span.y);
+	float y = UV.y;
+	float across = max(0.0, 1.0 - x*x);
+	float density;
+	if (UV2.x > 0.01) {
+		// Shear the hot vapour along its direction of travel.
+		vec2 uv = vec2(x * (0.17 + y*0.092), y*0.19 - progress*0.035) + sample_offset;
+		float body = texture(turbulence,uv).r;
+		float filaments = texture(turbulence, uv * vec2(4.7, 2.3) + body*0.087).r;
+		float plume = smoothstep(0.37,0.82,body*0.69 + filaments*0.31);
+		density = across*across * (0.013 + 0.58*plume*plume)
+			* smoothstep(0.0,0.31,y) * (1.0-smoothstep(0.37,1.0,y));
+	} else {
+		float cap = 1.0-smoothstep(0.85,1.0,y);
+		density = across*across*y*y*cap * (1.3 + 3.5*y*y);
+	}
+	ALBEDO = tint * density;
 	ALPHA = 1.0;
 }
