@@ -3,6 +3,7 @@ extends "res://scripts/close_mesh.gd"
 ## centres with the glove targets. All dimensions in metres.
 const GRIP := 0.153
 const STROKE := 0.096
+const FERRULE := Vector3(-0.014,-0.142,0)
 const CASE := Color("5e6467")
 const BOOT := Color("151920")
 const ALLOY := Color("b6b4aa")
@@ -30,6 +31,11 @@ func housing() -> ArrayMesh:
 	_handle(-1.0)
 	box(Vector3(-0.014,0,0), Vector3(0.163,0.17,0.079), BOOT, RUBBER, 0.017)
 	box(Vector3(-0.014,0,0.021), Vector3(0.157,0.161,0.052), CASE, PAINT, 0.014)
+	# The hex union seats flush against the spring-loaded service port.
+	pipe(FERRULE + Vector3.UP*0.064, FERRULE, 0.027, ALLOY, STEEL, 24, true)
+	pipe(FERRULE + Vector3.UP*0.061, FERRULE + Vector3.UP*0.045, 0.037, BOOT, RUBBER, 20, true)
+	pipe(FERRULE + Vector3.UP*0.034, FERRULE + Vector3.UP*0.01, 0.04, SAFETY, PAINT, 8, true)
+	pipe(FERRULE + Vector3.UP*0.009, FERRULE, 0.036, ALLOY, STEEL, 24, true)
 	# Operator's display, then the service side with a removable filter,
 	# recessed catches and a pair of status lamps.
 	var back := Basis(Vector3.UP, PI)

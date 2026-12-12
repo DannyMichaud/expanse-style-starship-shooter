@@ -479,7 +479,7 @@ func _process(dt: float) -> void:
 			"seal", "repair", "triage", "patch_suit":
 				effort += 0.13
 	var pulse := 1.0 if _focus.unconscious else clampf((_focus.g_stress - 3.2) / (CrewMember.BLACKOUT_STRESS - 3.2), 0.0, 1.0)
-	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead(), _subject.power(), pulse)
+	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead(), _subject.power(), pulse, _span)
 	var chest: float = _battle.sfx.chest_lift()
 	if body != null and is_instance_valid(body._rig):
 		body._rig.chest_lift = chest
@@ -559,6 +559,10 @@ func _process(dt: float) -> void:
 		if crossing:
 			effort_focus *= 1.0 - smoothstep(0.0, 0.24, body.age)
 		focus -= person.basis.y * (0.29 * portrait * effort_focus)
+		if person._job == "repair":
+			# Centre the portrait between helmet and manifold. Shifting
+			# the lens forward keeps both planes within the close framing.
+			focus += (person.basis.z * 0.37 - person.basis.y * 0.052) * (portrait * effort_focus)
 		focus += person.partner_offset * (0.42 * effort_focus)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)

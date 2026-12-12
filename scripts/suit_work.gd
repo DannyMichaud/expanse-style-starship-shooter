@@ -16,6 +16,8 @@ const RADIUS := 0.031
 const KEY := Vector3(0.063,0.083,-0.012)
 const CLASP := Vector3(0,-0.043,0.088)
 const BAIL := Vector3(0,0.045,0.056)
+const PORT := Vector3(-0.044,0.244,0.524)
+const GAUGE := Vector3(-0.193,-0.103,0.121)
 static var _cache := {}
 var _moving := MeshInstance3D.new()
 var _detail := MeshInstance3D.new()
@@ -32,6 +34,7 @@ var shoulder_r := Vector2.ZERO
 var contact := ""
 var presenting := 0.0
 var pointing := 1.0
+var port := Vector3.ZERO
 
 
 func _init(finish: Material) -> void:
@@ -48,19 +51,84 @@ func _equip(task: String) -> void:
 		var moving := Parts.new()
 		var detail := Parts.new()
 		match task:
+			"repair": _manifold(shell,moving,detail)
 			"brace_joint": _jack(shell,moving)
 			"seal": _roller(shell,moving,detail)
 			"triage": _slate(shell,moving,detail)
 			"patch_suit", "transfer": _wrap(shell,moving,task == "transfer")
-		_cache[task] = [shell.build(), moving.build(), detail.build() if task in ["seal","triage"] else null]
+		_cache[task] = [shell.build(), moving.build(), detail.build() if task in ["repair","seal","triage"] else null]
 	mesh = _cache[task][0]
 	_moving.mesh = _cache[task][1]
 	_detail.mesh = _cache[task][2]
+	_detail.transform = Transform3D.IDENTITY
 	_kind = task
 
 
 static func stroke(t: float, a: float, b: float, c: float, d: float) -> float:
 	return smoothstep(a,b,t) - smoothstep(c,d,t)
+
+
+# The head telescopes out of the deck. Only the sprung socket follows the
+# applied load. Keep the gauge spindle fixed to the manifold casting.
+func test_station(deck: Transform3D, deploy: float, compression: float, pressure: float) -> void:
+	if _kind != "repair":
+		_equip("repair")
+	show()
+	transform = deck.translated_local(PORT - Vector3.UP * 1.2 * (1.0-deploy))
+	_moving.transform = Transform3D(Basis.IDENTITY, Vector3.DOWN * compression)
+	port = deck * (PORT + _moving.position)
+	_detail.transform = Transform3D(Basis(Vector3.BACK,2.04-3.68*pressure), GAUGE-_moving.position)
+
+
+func _manifold(shell: Parts, socket: Parts, needle: Parts) -> void:
+	# Two pressure lines inside a reinforced riser, with bolted end flanges.
+	var foot := Vector3(0.01,-0.94-PORT.y,0)
+	shell.box(foot+Vector3.UP*0.022,Vector3(0.48,0.044,0.247),CASE,Parts.STEEL,0.014)
+	shell.box(foot+Vector3.UP*0.49,Vector3(0.155,0.98,0.165),BOOT,Parts.RUBBER,0.021)
+	for side: float in [-1.0,1.0]:
+		var a := foot + Vector3(side*0.132,0.043,0)
+		shell.pipe(a,a+Vector3.UP*0.99,0.042,STEEL,Parts.STEEL,20)
+		for height: float in [0.0,0.09,0.69,0.78,0.891]:
+			var p := a + Vector3.UP*height
+			shell.pipe(p,p+Vector3.UP*0.054,0.055,CASE,Parts.PAINT,12,true)
+			shell.pipe(p+Vector3.UP*0.013,p+Vector3.UP*0.028,0.056,LOCK,Parts.PAINT,16)
+	shell.box(Vector3(0.017,-0.156,0),Vector3(0.584,0.153,0.178),Color("516876"),Parts.PAINT,0.026)
+	shell.box(Vector3(0.017,-0.154,0.089),Vector3(0.54,0.111,0.018),BOOT,Parts.RUBBER,0.014)
+	shell.box(Vector3(0.078,-0.154,0.099),Vector3(0.334,0.093,0.008),CASE,Parts.PAINT,0.01)
+	shell.box(Vector3(0.078,-0.154,0.104),Vector3(0.218,0.047,0.006),PALE,Parts.HAZARD,0.003)
+	for side: float in [-1.0,1.0]:
+		var end := Vector3(0.017+side*0.274,-0.149,0)
+		shell.box(end,Vector3(0.042,0.19,0.21),STEEL,Parts.STEEL,0.013)
+		shell.box(end+Vector3.BACK*0.101,Vector3(0.026,0.12,0.015),LOCK,Parts.PAINT)
+		for h: float in [-1.0,1.0]:
+			var stud := Vector3(0.078+side*0.148,-0.154+h*0.028,0.102)
+			shell.pipe(stud, stud+Vector3.BACK*0.004,0.009,BOOT,Parts.RUBBER,12,true)
+			shell.pipe(stud, stud+Vector3.BACK*0.005,0.006,STEEL,Parts.STEEL,6,true)
+			var bolt := end + Vector3(0,h*0.071,0.1)
+			shell.pipe(bolt,bolt+Vector3.BACK*0.011,0.01,BOOT,Parts.STEEL,6,true)
+	# A polished piston sinks into a fixed gland. The orange locking ears
+	# travel with its black sealing face, revealing the stroke of the ram.
+	shell.pipe(Vector3.DOWN*0.09,Vector3.DOWN*0.057,0.089,STEEL,Parts.STEEL,12,true)
+	shell.pipe(Vector3.DOWN*0.057,Vector3.DOWN*0.052,0.057,BOOT,Parts.RUBBER,24,true)
+	socket.pipe(Vector3.DOWN*0.074,Vector3.DOWN*0.011,0.047,PALE,Parts.STEEL,32)
+	socket.pipe(Vector3.DOWN*0.018,Vector3.DOWN*0.003,0.065,LOCK,Parts.PAINT,24,true)
+	socket.pipe(Vector3.DOWN*0.006,Vector3.ZERO,0.048,BOOT,Parts.RUBBER,32,true)
+	for side: float in [-1.0,1.0]:
+		var ear := Vector3(0.063*side,-0.004,0)
+		socket.box(ear,Vector3(0.023,0.033,0.051),LOCK,Parts.PAINT)
+		socket.box(ear+Vector3.BACK*0.026,Vector3(0.013,0.012,0.002),PALE,Parts.STEEL)
+	# The dial can be read from the service aisle as well as from above.
+	var z := Vector3.BACK
+	shell.pipe(GAUGE-z*0.085,GAUGE-z*0.009,0.077,BOOT,Parts.RUBBER,40,true)
+	shell.pipe(GAUGE-z*0.018,GAUGE-z*0.006,0.074,STEEL,Parts.STEEL,40,true)
+	shell.pipe(GAUGE-z*0.006,GAUGE-z*0.004,0.066,BOOT,Parts.PAINT,40,true)
+	for i in 29:
+		var rot := Basis(z,2.16-i*4.32/28.0)
+		var major := i%4 == 0
+		var ink := Color("ff6a31") if i >= 24 else Color("afd8d9")
+		shell.box(GAUGE+rot.y*0.053-z*0.003,Vector3(0.004,0.016 if major else 0.007,0.001),ink,Parts.LIGHT,0.0,rot)
+	needle.box(Vector3(0,0.019,0),Vector3(0.006,0.068,0.003),Color("ff7739"),Parts.LIGHT,0.002)
+	needle.pipe(-z*0.005,z*0.005,0.011,PALE,Parts.STEEL,16,true)
 
 
 func _grip(frame: Transform3D, at: Vector3, side: float, roll := 0.0) -> Transform3D:
@@ -161,6 +229,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
 			_throw = stroke(t,0.24,0.95,2.12,2.73)
+			if _throw >= 0.975:
+				contact = "cuff_press"
 			var twist := 0.16*drift-0.21*_throw
 			var palm := Basis(Vector3.BACK,1.77+twist)*Basis(Vector3.UP,PI-0.32)
 			left = Transform3D(palm,Vector3(0.021+0.019*check,0.264+0.078*_throw,0.373+0.017*drift))
