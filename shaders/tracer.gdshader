@@ -18,43 +18,60 @@ uniform float width_per_m = 0.0011;
 uniform float min_length = 18.0;
 uniform float length_per_m = 0.012;
 
-varying vec3 local_p;
+// One quad covers the line and its two caps. Distances in the fragment
+// shader are in apparent radii, so a head-on view resolves to a round spot.
+varying vec2 q;
+varying vec2 profile;
 
 void vertex() {
 	vec3 v = MODEL_MATRIX[0].xyz;
-	float sp = length(v);
-	if (INSTANCE_CUSTOM.g < 0.5 || sp < 1.0) {
-		VERTEX = vec3(0.0, 0.0, 1.0);   // behind the camera: clipped
-		local_p = vec3(0.0);
+	if (INSTANCE_CUSTOM.g < 0.5 || dot(v, v) < 1.0) {
+		VERTEX = vec3(0.0, 0.0, 1.0);
+		q = vec2(0.0);
+		profile = vec2(0.0);
 	} else {
 		vec3 p = MODEL_MATRIX[3].xyz + v * (battle_now - INSTANCE_CUSTOM.r);
-		vec3 cam = INV_VIEW_MATRIX[3].xyz;
-		float d = length(p - cam);
-		float w = max(min_width, d * width_per_m);
-		float l = max(min_length, d * length_per_m);
+		vec3 c = (VIEW_MATRIX * vec4(p, 1.0)).xyz;
+		float d = length(c);
+		vec3 eye = d > 0.001 ? c / d : vec3(0.0, 0.0, -1.0);
 		vec3 u = MODEL_MATRIX[1].xyz;
-		float su = length(u);
-		vec3 dir = su > 1.0 ? u / su : v / sp;
-		vec3 up = abs(dir.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-		vec3 x = normalize(cross(up, dir));
-		vec3 y = cross(dir, x);
-		local_p = VERTEX;
-		// The unit box spans z in [-0.5, 0.5]: head at the round, tail behind.
-		vec3 world = p + x * (VERTEX.x * w) + y * (VERTEX.y * w) + dir * ((VERTEX.z - 0.5) * l);
-		VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
+		vec3 dir = mat3(VIEW_MATRIX) * normalize(dot(u, u) > 1.0 ? u : v);
+		vec3 side = cross(eye, dir);
+		float projected = length(side);
+		if (projected > 0.0001) {
+			side /= projected;
+		} else {
+			vec3 up = abs(eye.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+			side = normalize(cross(eye, up));
+		}
+		// A small, stable spread in exposure breaks up repeated dashes
+		// in crossfire. No frame noise and no new per-instance uploads.
+		vec3 seed = fract(vec3(float(INSTANCE_ID), INSTANCE_CUSTOM.r, float(INSTANCE_ID)) * vec3(0.1031, 0.11369, 0.13787));
+		seed += dot(seed, seed.yzx + 19.19);
+		vec3 variation = fract((seed.xxy + seed.yzz) * seed.zyx);
+		float heat = variation.x * variation.x;
+		float r = max(min_width, d * width_per_m) * (0.65 + 0.31 * variation.y + 0.17 * heat);
+		float l = max(min_length, d * length_per_m) * mix(0.68, 1.90, variation.z);
+		vec2 corner = VERTEX.xy * 2.0;
+		float offset = (VERTEX.y - 0.5) * l;
+		q = vec2(corner.x, corner.y + offset * projected / r);
+		profile = vec2(l * projected / r, 0.017 + 1.32 * heat * heat);
+		VERTEX = c + dir * offset + (side * corner.x + cross(side, eye) * corner.y) * r;
 	}
 }
 
 void fragment() {
-	// Incandescent Expanse PDC tracer: blinding white-gold nose tapering cleanly to fiery amber tail.
-	float along = clamp(local_p.z + 0.5, 0.0, 1.0);   // 1 at head, 0 at tail
-	float radial = clamp(1.0 - length(local_p.xy) * 1.4, 0.0, 1.0);
-	float tail_fade = pow(along, 1.35);
-	float a2 = along * along;
-	float core_tip = a2 * a2 * sqrt(along) * (0.45 + 0.55 * radial);
-	vec3 tail_col = color.rgb * vec3(1.0, 0.62, 0.26);
-	vec3 head_col = vec3(1.0, 0.96, 0.84) * 2.1;
-	vec3 col = mix(tail_col, color.rgb * 1.35, along) * (0.35 + 0.95 * radial) * tail_fade + head_col * core_tip;
-	ALBEDO = col;
-	ALPHA = color.a;
+	float along = clamp(1.0 + min(q.y, 0.0) / max(1.0, profile.x), 0.0, 1.0);
+	float cap = max(0.0, max(q.y, -q.y - profile.x));
+	float r2 = q.x * q.x + cap * cap;
+	float footprint = fwidth(q.x);
+	float blur = 0.055 + 0.09 * footprint * footprint;
+	float filament = exp2(-r2 / blur) * sqrt(0.055 / blur);
+	float glow = exp2(-4.8 * r2);
+	float nose = exp2(-9.0 * q.x * q.x - 5.0 * q.y * q.y);
+	float fade = along * (0.46 + 0.54 * along);
+	vec3 amber = color.rgb * mix(vec3(1.0, 0.58, 0.21), vec3(1.0), along);
+	ALBEDO = (amber * (1.95 * filament + 0.42 * glow) * fade
+			+ vec3(2.92, 2.64, 2.18) * (0.12 + 0.88 * profile.y) * nose) * profile.y;
+	ALPHA = color.a * (1.0 - smoothstep(0.63, 1.0, r2));
 }

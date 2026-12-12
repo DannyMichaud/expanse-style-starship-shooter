@@ -156,7 +156,7 @@ func setup(p_battle: Node) -> void:
 	_tracers[KIND_RAIL] = GpuPool.new(self, slug_mesh, rail_vis)
 
 
-## Unit box drawn as a tracer streak by shaders/tracer.gdshader.
+## A single camera-facing streak per live slot, including the end-on glow.
 static func _tracer_mesh(color: Color, energy: float, min_w: float, w_per_m: float, min_l: float, l_per_m: float) -> Mesh:
 	var material := ShaderMaterial.new()
 	material.shader = preload("res://shaders/tracer.gdshader")
@@ -165,10 +165,10 @@ static func _tracer_mesh(color: Color, energy: float, min_w: float, w_per_m: flo
 	material.set_shader_parameter(&"width_per_m", w_per_m)
 	material.set_shader_parameter(&"min_length", min_l)
 	material.set_shader_parameter(&"length_per_m", l_per_m)
-	var bm := BoxMesh.new()
-	bm.size = Vector3.ONE
-	bm.material = material
-	return bm
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
+	quad.material = material
+	return quad
 
 
 func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:

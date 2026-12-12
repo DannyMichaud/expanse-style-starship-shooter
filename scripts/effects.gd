@@ -69,6 +69,7 @@ var _debris_dt := 0.0
 var _trail_mesh: ArrayMesh
 var _strip_pos := PackedVector3Array()
 var _strip_uv := PackedVector2Array()
+var _strip_clock := PackedVector2Array()
 var _strip_color := PackedColorArray()
 var _strip_indices := PackedInt32Array()
 var _vertices := 0
@@ -2095,12 +2096,19 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 				continue
 			if not draw or tr[0].distance_squared_to(tr[1]) < 1.0:
 				continue
+			# The beam geometry is built at the end of a physics step. Its
+			# bright head is rendered at battle_now, between the last two
+			# steps. Give the shader the time the head passed each edge.
+			# A completed trail ends exactly at the recorded contact.
+			var flight := Vector3.ZERO
+			if not tr[3]:
+				flight = Vector3(0.0, tr[2], battle.time - tr[2])
 			if is_mag:
 				var wake := Color(0.42, 0.32, 1.0, 1.0 - t)
-				_ribbon(tr[0], tr[1], cp, lerpf(0.006, 0.017, t), lerpf(20.0, 54.0, t), wake, wake, 0, 0.0)
+				_ribbon(tr[0], tr[1], cp, lerpf(0.006, 0.017, t), lerpf(20.0, 54.0, t), wake, wake, 0, 0.0, flight)
 			else:
 				var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
-				_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
+				_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c, 0, -1.0, flight)
 		for id in _dead_keys:
 			_rail_trails.erase(id)
 	_draw_rail_guns(dt, cp, draw)
@@ -2112,6 +2120,7 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = _strip_pos.slice(0, _vertices)
 		arrays[Mesh.ARRAY_TEX_UV] = _strip_uv.slice(0, _vertices)
+		arrays[Mesh.ARRAY_TEX_UV2] = _strip_clock.slice(0, _vertices)
 		arrays[Mesh.ARRAY_COLOR] = _strip_color.slice(0, _vertices)
 		arrays[Mesh.ARRAY_INDEX] = _strip_indices.slice(0, _indices)
 		_trail_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -2385,7 +2394,7 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 ## A nonnegative offset tracks metres from the beginning of the broad wake.
 ## Preserve that coordinate across splits so the frayed edges cannot slide.
 func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float,
-		ca: Color, cb: Color, depth := 0, offset := -1.0) -> void:
+		ca: Color, cb: Color, depth := 0, offset := -1.0, flight := Vector3.ZERO) -> void:
 	if depth == 0:
 		if _cam_fwd.dot(a - cp) < 0.0 and _cam_fwd.dot(b - cp) < 0.0:
 			return
@@ -2405,9 +2414,10 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 		if seg_len_sq > maxf(near_sq, 625.0) * 1.21:
 			var m := (a + b) * 0.5
 			var cm := ca.lerp(cb, 0.5)
-			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1, offset)
+			var mid_time := (flight.x + flight.y) * 0.5
+			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1, offset, Vector3(flight.x, mid_time, flight.z))
 			var mid_offset := offset + 0.5 * sqrt(seg_len_sq) if offset >= 0.0 else offset
-			_ribbon(m, b, cp, width_per_m, min_w, cm, cb, depth + 1, mid_offset)
+			_ribbon(m, b, cp, width_per_m, min_w, cm, cb, depth + 1, mid_offset, Vector3(mid_time, flight.y, flight.z))
 			return
 	var mid := (a + b) * 0.5
 	var side := seg.cross(mid - cp)
@@ -2421,25 +2431,34 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	var b0 := b - side * wb
 	var b1 := b + side * wb
 	var end := offset + sqrt(seg_len_sq) if offset >= 0.0 else offset
-	_strip_edge(a0, a1, offset, ca)
-	_strip_edge(b0, b1, end, cb)
+	# Keep the launch clock separate from the short travel time to each
+	# edge. Even late in a battle it then rounds exactly as the head does.
+	if flight.y > 0.0:
+		_strip_edge(a0, a1, offset, ca, Vector2(flight.x, flight.z))
+		_strip_edge(b0, b1, end, cb, Vector2(flight.y, flight.z))
+	else:
+		_strip_edge(a0, a1, offset, ca)
+		_strip_edge(b0, b1, end, cb)
 	_strip_quad()
 
 
 # A connected arc shares both vertices of each interior cross section.
 # Reuse the staging buffers between frames and submit one indexed surface.
-func _strip_edge(left: Vector3, right: Vector3, along: float, color: Color) -> void:
+func _strip_edge(left: Vector3, right: Vector3, along: float, color: Color, clock := Vector2(-1.0, 0.0)) -> void:
 	if _vertices >= _strip_pos.size():
 		var size := maxi(256, 2 * _vertices)
 		_strip_pos.resize(size)
 		_strip_uv.resize(size)
+		_strip_clock.resize(size)
 		_strip_color.resize(size)
 		_strip_indices.resize(size * 3)
 	_strip_pos[_vertices] = left
 	_strip_uv[_vertices] = Vector2(-1.0, along)
+	_strip_clock[_vertices] = clock
 	_strip_color[_vertices] = color
 	_strip_pos[_vertices + 1] = right
 	_strip_uv[_vertices + 1] = Vector2(1.0, along)
+	_strip_clock[_vertices + 1] = clock
 	_strip_color[_vertices + 1] = color
 	_vertices += 2
 

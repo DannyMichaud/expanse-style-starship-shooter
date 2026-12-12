@@ -299,10 +299,9 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			# PDC tracer MultiMesh shader.
 			var tm := ShaderMaterial.new()
 			tm.shader = preload("res://shaders/tracer.gdshader")
-			var bm := BoxMesh.new()
-			bm.size = Vector3.ONE
-			bm.material = tm
-			root.add_child(_mm_node(bm, null, true))
+			var quad := QuadMesh.new()
+			quad.size = Vector2.ONE
+			root.add_child(_mm_node(quad, tm, true))
 		5:
 			# Railgun slug MultiMesh shader.
 			var sm := ShaderMaterial.new()
@@ -368,22 +367,20 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			dg.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
 			root.add_child(_mm_node(ShipBuilder.unit_quad(), dg, true))
 		12:
-			# Additive ImmediateMesh (rail trails/arcs), additive SphereMesh (explosions),
-			# Vent MultiMesh, debris MultiMesh, and 2D vignette shader.
+			# Use the live trail shader and both sets of ribbon coordinates.
 			var im := ImmediateMesh.new()
 			im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 			im.surface_set_color(Color.WHITE)
+			im.surface_set_uv(Vector2(-1, -1))
+			im.surface_set_uv2(Vector2(-1, 0))
 			im.surface_add_vertex(Vector3(-0.2, -0.2, 0))
+			im.surface_set_uv(Vector2(1, -1))
 			im.surface_add_vertex(Vector3(0.2, -0.2, 0))
+			im.surface_set_uv(Vector2(0, -1))
 			im.surface_add_vertex(Vector3(0.0, 0.2, 0))
 			im.surface_end()
-			var imm := StandardMaterial3D.new()
-			imm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			imm.vertex_color_use_as_albedo = true
-			imm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			imm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-			imm.cull_mode = BaseMaterial3D.CULL_DISABLED
-			imm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			var imm := ShaderMaterial.new()
+			imm.shader = preload("res://shaders/light_trail.gdshader")
 			var mi_im := MeshInstance3D.new()
 			mi_im.mesh = im
 			mi_im.material_override = imm

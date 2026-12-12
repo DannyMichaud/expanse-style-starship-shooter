@@ -1,6 +1,14 @@
 shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
 
+global uniform float battle_now;
+varying float wake_age;
+
+void vertex() {
+	// Subtract before interpolation to retain precision late in a battle.
+	wake_age = (battle_now - UV2.y) - UV2.x;
+}
+
 // Streaks use -1, arcs run from -2 to -3 and long wakes use metres.
 void fragment() {
 	float x = UV.x;
@@ -40,6 +48,13 @@ void fragment() {
 		energy *= heat;
 	} else {
 		energy *= 1.0 - smoothstep(0.14, 1.0, abs(x));
+	}
+	// A live ribbon stops beneath the moving core even on frames between
+	// ticks. Feather the last half-width, with a one-pixel minimum. Arcs,
+	// barrel heat and stationary impact endpoints carry a negative time.
+	if (UV2.x >= 0.0) {
+		float feather = fwidth(wake_age) / min(width, 1.0);
+		energy *= smoothstep(0.0, max(feather, 1e-7), wake_age);
 	}
 	ALBEDO = light;
 	ALPHA = energy;
