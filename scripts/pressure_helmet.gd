@@ -20,12 +20,18 @@ const FILTER := {
 #   Half eye spacing, bridge width, socket depth, cheek projection
 #   Brow height and thickness, upper lid height, outer corner slope
 #   Skin pigment, undertone, iris lightness, expression line strength
+#   Half eye width, lower lid depth, fold height, brow angle
 const WEARER := {
-	"captain": [Vector4(31.0,8.2,13.0,6.5), Vector4(14.5,3.5,4.0,0.045), Vector4(0.36,0.6,0.35,0.91)],
-	"pilot": [Vector4(30.4,7.5,11.0,5.5), Vector4(17.0,2.6,5.2,-0.018), Vector4(0.07,0.1,0.93,0.32)],
-	"gunner": [Vector4(34.1,11.5,12.0,8.5), Vector4(13.5,3.1,4.8,0.105), Vector4(0.89,0.4,0.06,0.44)],
-	"engineer": [Vector4(32.6,9.7,9.0,8.0), Vector4(12.8,3.8,3.2,0.145), Vector4(0.27,0.9,0.11,0.74)],
-	"crew": [Vector4(32.1,8.5,14.0,5.0), Vector4(15.0,4.3,4.4,0.062), Vector4(0.49,0.7,0.26,0.52)]
+	"captain": [Vector4(31.0,8.2,13.0,6.5), Vector4(14.5,3.5,4.0,0.045), Vector4(0.36,0.6,0.35,0.91),
+		Vector4(14.2,3.5,3.6,0.063)],
+	"pilot": [Vector4(30.4,7.5,11.0,5.5), Vector4(17.0,2.6,5.2,-0.018), Vector4(0.07,0.1,0.93,0.32),
+		Vector4(14.8,4.4,3.5,0.17)],
+	"gunner": [Vector4(34.1,11.5,12.0,8.5), Vector4(13.5,3.1,4.8,0.105), Vector4(0.89,0.4,0.06,0.44),
+		Vector4(15.9,4.1,2.0,0.04)],
+	"engineer": [Vector4(32.6,9.7,9.0,8.0), Vector4(12.8,3.8,3.2,0.145), Vector4(0.27,0.9,0.11,0.74),
+		Vector4(14.1,3.9,1.5,0.085)],
+	"crew": [Vector4(32.1,8.5,14.0,5.0), Vector4(15.0,4.3,4.4,0.062), Vector4(0.49,0.7,0.26,0.52),
+		Vector4(15.2,3.6,2.8,0.19)]
 }
 static var _models := {}
 
@@ -52,9 +58,20 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	material.set_shader_parameter(&"mask_fit", Vector2(
 		1.0 if role in ["engineer","crew"] else 0.0, 1.0 if sin(offset)>=0.0 else -1.0))
 	var wearer: Array = WEARER.get(role, WEARER.crew)
-	material.set_shader_parameter(&"facial_bones", wearer[0])
-	material.set_shader_parameter(&"lid_shape", wearer[1])
-	material.set_shader_parameter(&"complexion", wearer[2])
+	# Stable differences between crew sharing the same assignment.
+	var bridge := sin(offset*1.61)
+	var depth := cos(offset*1.19)
+	var tone := sin(offset*0.79)
+	var bones: Vector4 = wearer[0]
+	var lids: Vector4 = wearer[1]
+	var skin: Vector4 = wearer[2]
+	bones += Vector4(bridge,0.8*depth,-1.1*bridge,tone)
+	lids += Vector4(depth,0.4*tone,0.42*bridge,0.039*depth)
+	skin += Vector4(0.11*tone,0.10*depth,0.20*bridge,0.13*depth)
+	material.set_shader_parameter(&"facial_bones", bones)
+	material.set_shader_parameter(&"lid_shape", lids)
+	material.set_shader_parameter(&"complexion", skin.clamp(Vector4.ZERO,Vector4.ONE))
+	material.set_shader_parameter(&"orbit_shape", wearer[3])
 	return material
 
 
