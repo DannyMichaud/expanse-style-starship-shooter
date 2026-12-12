@@ -89,9 +89,11 @@ func _split(r: Rect2i) -> void:
 		return
 	var z := _rng.randf_range(0.52, 0.68)
 	var paint := Color(_rng.randf_range(0.77, 0.99), _rng.randf_range(0.38, 0.8), 0.0)
-	_stamp(r, Color(0.095, 0.94, 0), 0.18)
-	_stamp(r.grow(-1), Color(0.34, 0.54, 0.035), z - 0.14)
-	_stamp(r.grow(-2), paint, z)
+	_stamp(r, Color(0.14, 0.94, 0), 0.18)
+	_stamp(r.grow(-1), Color(0.48, 0.54, 0.035), z - 0.12)
+	# A slightly proud pressed shoulder catches light beyond the recess.
+	_stamp(r.grow(-2), Color(paint.r, 0.34, 0.09), z + 0.095)
+	_stamp(r.grow(-3), paint, z)
 	var x := r.position.x
 	var y := r.position.y
 	# Pressed corner gussets and narrow fastener strips are part of the
@@ -110,18 +112,32 @@ func _split(r: Rect2i) -> void:
 	var roll := _rng.randf()
 	var well := Color(0.075, 0.85, 0.0)
 	if roll < 0.15:
-		# Louver cassette with a metal lip and dark gaps between slats.
-		var width := mini(w - 22, 48)
-		var height := mini(h - 22, 52)
-		_stamp(Rect2i(x + 9, y + 9, width + 4, height + 4), Color(0.58, 0.4, 0.32), z + 0.1)
-		_stamp(Rect2i(x + 11, y + 11, width, height), well, 0.08)
-		for i in range(13, height + 9, 5):
-			_stamp(Rect2i(x + 12, y + i, width - 2, 2), Color(0.42, 0.5, 0.24), z)
+		# Place narrow louvres parallel to the longer plate edge. Leave
+		# some bays blank so a bank of vents reads as a distinct fitting.
+		if roll < 0.061 and mini(w, h) > 45:
+			var along := 0 if w > h else 1
+			var bank := r.grow(-12)
+			bank.size[along] = mini(bank.size[along], 41 + (w + h) % 58)
+			bank.size[1 - along] = mini(bank.size[1 - along], 13 + w % 11)
+			if h % 2 == 0:
+				bank.position[1 - along] = r.end[1 - along] - bank.size[1 - along] - 12
+			_stamp(bank.grow(2), Color(0.69, 0.4, 0.13), z + 0.055)
+			_stamp(bank, well, 0.12)
+			var vane := bank.grow(-1)
+			vane.size[along] = 2
+			for i in range(1, bank.size[along] - 2, 5):
+				vane.position[along] = bank.position[along] + i
+				_stamp(vane, Color(0.53, 0.43, 0.14), z)
 	elif roll < 0.39:
 		var hatch := r.grow(-_rng.randi_range(9, 13))
-		_stamp(hatch, well, 0.26)
-		_stamp(hatch.grow(-2), Color(paint.r * 0.75, 0.36, 0.04), z - 0.06)
-		_stamp(Rect2i(hatch.position + Vector2i(4, 4), Vector2i(4, 7)), well, z - 0.2)
+		if roll < 0.27:
+			var across := 0 if w < h else 1
+			hatch.size[across] = maxi(13, hatch.size[across] * (4 + h % 4) / 9)
+			if w % 2 == 0:
+				hatch.position[across] = r.end[across] - hatch.size[across] - 11
+			_stamp(hatch, Color(0.24, 0.66, 0.0), 0.30)
+			_stamp(hatch.grow(-2), Color(paint.r * 0.92, 0.39, 0.03), z - 0.06)
+			_stamp(Rect2i(hatch.position + Vector2i(4, 4), Vector2i(4, 7)), well, z - 0.2)
 	elif roll < 0.68:
 		# Inspection stencils, paired latch tabs and a recessed stringer.
 		_stamp(Rect2i(x + 10, y + 9, 4, 7), Color(0.87, 0.6, 0.33), z)

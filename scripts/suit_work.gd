@@ -27,6 +27,7 @@ var right := Transform3D.IDENTITY
 var attitude := Vector3.ZERO
 var look := Vector2.ZERO
 var contact := ""
+var presenting := 0.0
 var pointing := 1.0
 
 
@@ -64,12 +65,14 @@ func _grip(frame: Transform3D, at: Vector3, side: float, roll := 0.0) -> Transfo
 	return Transform3D(palm,frame*at - palm*Glove.GRIP - _shift)
 
 
-func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float, partner: Vector3) -> Vector3:
+func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float, partner: Vector3,
+		sleeve_at: Vector3, sleeve_weight: float) -> Vector3:
 	if task != _kind:
 		_equip(task)
 	show()
 	_shift = shift
 	contact = ""
+	presenting = 0.0
 	var age := elapsed*(1.0+0.073*sin(id))
 	var drift := sin(age*1.73 + id)
 	var check := sin(age*2.23 + id*0.8)
@@ -152,10 +155,24 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				var at := Vector3(-0.046,0.043,0.256).lerp(Vector3(-0.032,0.274+0.027*check,0.418),lift)
 				at.z += 0.072*sin(PI*lift)
 				if near:
-					var offer := _stroke(t,1.04,1.61,1.95,2.35)
+					var offer := _stroke(t,0.88,1.57,1.95,2.69)
 					look = look.lerp(Vector2(turn*0.8,0.02),offer)
 					attitude.y += 0.12*turn*offer
 					at += Vector3(0.057*turn,0.018,0.037)*offer
+					# Turn the closed clamp to the sleeve for a size check.
+					# Keep the grip and buckle in both hands throughout.
+					var side := signf(sleeve_at.x)
+					var reach := absf(sleeve_at.x)
+					presenting = lift * offer * smoothstep(0.0,1.0,sleeve_weight)
+					presenting *= smoothstep(0.39,0.48,reach) * (1.0-smoothstep(0.71,0.81,reach))
+					presenting *= 1.0 - smoothstep(0.102,0.21,absf(sleeve_at.z-0.27))
+					# The near cuff and handle project different distances from the clamp centre.
+					var gap := 0.292 if side > 0 else 0.311
+					var target := Vector3(clampf(side*(reach-gap),-0.38,0.42),clampf(sleeve_at.y,0.25,0.365),clampf(sleeve_at.z,0.21,0.34))
+					at = at.lerp(target-shift,presenting)
+					collar = Basis(Vector3.UP,0.53*side*presenting)*collar
+					attitude.y += (0.38*side-0.126)*presenting
+					attitude.z -= 0.21*side*presenting
 				transform = Transform3D(collar,at+shift)
 				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.22)
 				_latch()

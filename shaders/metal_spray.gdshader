@@ -22,11 +22,17 @@ void vertex() {
 		float co = cos(angle);
 		float si = sin(angle);
 		vec3 p = VERTEX * extent;
-		p.y += abs(VERTEX.z) * extent.z * 0.15;
-		p.x += VERTEX.z * extent.x * 0.27;
+		// Pinch opposite ends of the subdivided foil into sheared points.
+		// The same twist is applied to every duplicate vertex on an edge.
+		float skew = fract(INSTANCE_CUSTOM.z * 9.47) - 0.5;
+		float fold = 0.14 + 0.33 * skew;
+		float taper = 1.0 - abs(VERTEX.z) * (1.08 + skew * VERTEX.z);
+		p.y += abs(VERTEX.z) * extent.z * fold;
+		p.x = p.x * taper + VERTEX.z * extent.x * (0.4 + skew);
+		p.z += VERTEX.x * extent.x * (0.37 - skew);
 		vec3 turn = p * co + cross(axis,p) * si + axis * dot(axis,p) * (1.0 - co);
 		vec3 n = NORMAL;
-		n.z -= sign(VERTEX.z) * 0.15 * n.y;
+		n.z -= sign(VERTEX.z) * fold * n.y;
 		n = n * co + cross(axis,n) * si + axis * dot(axis,n) * (1.0 - co);
 		vec3 origin = MODEL_MATRIX[3].xyz + motion * age;
 		vec3 world = origin + turn * (1.0 - smoothstep(0.79,1.0,u));

@@ -399,8 +399,10 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 	for i in count:
 		var angle := _vfx_rng.randf_range(0.0, TAU)
 		var radial := forward * sin(angle) + lateral * cos(angle)
-		var width := _vfx_rng.randf_range(0.025, 0.105) * diameter
-		var scale := Vector3(width, width * 0.098, width * _vfx_rng.randf_range(1.35, 3.3))
+		# Most of the shed foil is fine swarf. Keep a few larger folds.
+		var scale_sample := _vfx_rng.randf_range(0.0, 1.0)
+		var width := (0.016 + 0.078 * scale_sample * scale_sample) * diameter
+		var scale := Vector3(width, width * 0.098, width * _vfx_rng.randf_range(1.8, 4.1))
 		var direction := (axis + radial * _vfx_rng.randf_range(0.15, 2.9)).normalized()
 		var velocity := drift + direction * speed * _vfx_rng.randf_range(0.15, 1.25)
 		var spin := (radial + axis * _vfx_rng.randf_range(-0.8, 0.8)) * _vfx_rng.randf_range(2.5, 21.0)
@@ -468,11 +470,19 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	for k in 10:
 		var sp_dir := (-w_dir * 0.55 + w_n * 0.45 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.55).normalized()
 		var v := ship.velocity + sp_dir * randf_range(45.0, 140.0)
-		_spawn_streak(w_entry, v, Vector3(1.0, randf_range(0.55, 0.78), 0.2), slag_scale * 0.45, slag_scale * 5.0, 0.0008, randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
+		var amber := randf_range(0.55, 0.78)
+		var warmth := inverse_lerp(0.55, 0.78, amber)
+		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
+		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.31, scale * 5.7,
+			0.00049, randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
 	for k in (14 if not ex.is_empty() else 0):
 		var ej_dir := (w_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.32).normalized()
 		var v := ship.velocity + ej_dir * randf_range(90.0, 260.0)
-		_spawn_streak(w_exit, v, Vector3(1.0, randf_range(0.48, 0.72), 0.16), slag_scale * 0.5, slag_scale * 7.5, 0.001, randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
+		var amber := randf_range(0.48, 0.72)
+		var warmth := inverse_lerp(0.48, 0.72, amber)
+		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
+		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.35, scale * 8.0,
+			0.00056, randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
 		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
@@ -895,8 +905,8 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 		# edge. Keep the source with the rotating section, even in shadow.
 		var span := clampf(minf(tf.hu, tf.hv), 1.0, 42.0)
 		var rim: Vector3 = c + n * span * 0.37 + tf.u * span * 0.46 - tf.v * span * 0.23
-		_add_light(node.global_transform * rim, Color(1.0,0.57,0.31), span * 1.48,
-			span * span * 0.18, 15.0, 2.0, node, rim)
+		_add_light(node.global_transform * rim, Color(1.0,0.57,0.31), span * 1.14,
+			span * span * 0.098, 3.4, 2.0, node, rim)
 		_tear_fx.append([node, c, n, tf.u, tf.v, tf.hu, tf.hv, TEAR_FX_TIME, 0.0])
 
 
@@ -1670,15 +1680,43 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 	var up := side.cross(seg).normalized()
 	var steps := 5 if a.distance_squared_to(cp) > 2250000.0 else 10
 	var inv_steps := 1.0 / float(steps)
+	# Keep each cross-section shared by its neighbours. A bright centre
+	# fading to transparent edges replaces two overlapping flat strips.
+	# Both layouts use twelve vertices per span.
+	if not _trail_open:
+		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_trail_open = true
+	var radius := minf(maxf(w * 1.42, a.distance_to(cp) * 0.00125), seg.length() * 0.076)
+	var edge := Color(glow_c, 0.0)
+	var spine := core_c.lerp(glow_c, 0.24)
 	var prev := a
+	var offset := Vector3.ZERO
+	var jitter := Vector3.ZERO
 	for k in range(1, steps + 1):
 		var f := float(k) * inv_steps
 		var p := a + seg * f
+		var profile := minf(1.0, minf(f, 1.0 - f) * 4.0)
 		if k < steps:
-			p += (side * randfn(0, 1) + up * randfn(0, 0.5)) * jag
-		_ribbon(prev, p, cp, 0.0006, w * 3.0, glow_c, glow_c, 6)
-		_ribbon(prev, p, cp, 0.0002, w * 0.7, core_c, core_c, 6)
+			var kick := side * randfn(0, 1) + up * randfn(0, 0.5)
+			jitter = jitter * 0.42 + kick * 0.72
+			p += jitter * jag * profile
+		var local_side := (p - prev).cross(p - cp).normalized()
+		if local_side.dot(side) < 0.0:
+			local_side = -local_side
+		var reach := side.lerp(local_side, 0.75).normalized() * radius * profile * (1.0 - f * 0.36)
+		for edge_index in 2:
+			var sign_x := 1.0 if edge_index else -1.0
+			_trail_mesh.surface_set_color(spine)
+			_trail_mesh.surface_add_vertex(prev)
+			_trail_mesh.surface_add_vertex(p)
+			_trail_mesh.surface_set_color(edge)
+			_trail_mesh.surface_add_vertex(p + reach * sign_x)
+			_trail_mesh.surface_add_vertex(p + reach * sign_x)
+			_trail_mesh.surface_add_vertex(prev + offset * sign_x)
+			_trail_mesh.surface_set_color(spine)
+			_trail_mesh.surface_add_vertex(prev)
 		prev = p
+		offset = reach
 
 
 func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color, depth := 0) -> void:

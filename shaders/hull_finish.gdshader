@@ -93,6 +93,9 @@ void fragment() {
 	panel = mix(vec3(0.85, 0.6, 0.0), panel, relief_scale);
 	bump *= relief_scale;
 	float edge = clamp(length(bump) * 1.12, 0.0, 1.0);
+	// Resolve the sloped shoulder on the lit side of a panel gap.
+	// Keep the floor dark and let the lip vanish below pixel scale.
+	float lip = edge * smoothstep(0.37, 0.80, panel.r) * detail;
 	// Map the stock continuously in hull space. A fitted part above the
 	// plating gets its own cut, as does the opposite side of the vessel.
 	// Keep the coordinates independent of the mip-filtered panel values
@@ -127,8 +130,13 @@ void fragment() {
 	vec2 tooth = texture(rolled, mill).xy * 2.0 - 1.0;
 	float chips = smoothstep(0.20, 0.52, sheet.r + 0.055 * (dust - 0.5));
 	float wear = smoothstep(0.42, 0.76, pits + 0.44 * (dust - 0.5));
+	// The bevels between axial faces lose paint and polish first.
+	// Vary in hull space so the highlights move only with the light.
+	float shoulder = (1.0 - smoothstep(0.84, 0.997, max(n.z, max(n.x, n.y))))
+		* smoothstep(0.35, 0.67, panel_depth) * (0.47 + 0.53 * wear);
 	float bare = clamp(chips * (0.30 + 0.52 * detail) * smoothstep(0.26, 0.53, dust)
-			+ (panel.b + edge * wear * 0.25 + scratch * 0.41) * detail, 0.0, 1.0);
+			+ (panel.b + edge * wear * 0.25 + scratch * 0.41) * detail
+			+ lip * 0.21 + shoulder * 0.082, 0.0, 1.0);
 	vec3 steel = OUTPUT_IS_SRGB ? vec3(0.59, 0.62, 0.65) : vec3(0.30, 0.34, 0.38);
 	float age = 0.52 * dust + 0.39 * polish + 0.09 * pits;
 	// Residue collects on the lips of deep seams. Keep the broader
@@ -159,12 +167,12 @@ void fragment() {
 	float facing = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float unresolved = (1.0 - facing) * (1.0 - facing) * (1.0 - 0.67 * detail);
 	ROUGHNESS = clamp(rough - 0.12 * bare + 0.12 * stain + 0.039 * (1.0 - detail)
-		+ 0.12 * unresolved, 0.26 + 0.15 * coated, 0.94);
-	SPECULAR = mix(0.5, 0.36, coated);
+		+ 0.12 * unresolved - 0.21 * lip - 0.14 * shoulder, 0.26 + 0.15 * coated, 0.94);
+	SPECULAR = mix(0.5, 0.36, coated) + 0.11 * shoulder;
 	METALLIC = mix(finish.y * (1.0 - 0.78 * coated), 0.83, bare);
 	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge);
 	AO_LIGHT_AFFECT = 0.78;
 	vec2 camber = 0.086 * vec2(panel.g - 0.6, panel.r - 0.85) + 0.171 * (vec2(polish, dust) - 0.5);
-	vec2 normal = bump * (0.48 + 0.36 * detail) + 1.62 * tooth + camber;
+	vec2 normal = bump * (0.48 + 0.36 * detail + 0.56 * lip) + 1.62 * tooth + camber;
 	NORMAL_MAP = vec3(0.5 + 0.5 * normal, 1.0);
 }

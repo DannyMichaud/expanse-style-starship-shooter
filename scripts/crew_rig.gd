@@ -35,6 +35,8 @@ var work_contact := ""
 var assisting := false
 var linked_oxygen := 1.0
 var partner_offset := Vector3.ZERO
+var _sleeve_at := Vector3.ZERO
+var _sleeve_weight := 0.0
 var _tester: MeshInstance3D
 var _pump: MeshInstance3D
 var _held_tool := Transform3D.IDENTITY
@@ -201,6 +203,26 @@ func _link(a: Vector3, b: Vector3, r: float, color: Color, curve := 0.67) -> voi
 	_part((a + b) * 0.5, Vector3(r, a.distance_to(b) * 0.5 + r * 0.22, r), color, rot, curve)
 
 
+# Only the operator and the actual adjacent crewmate wear the close rig.
+# Read the near upper sleeve from that pose, including slump and suit yaw.
+func _near_sleeve() -> Vector3:
+	if absf(partner_offset.y) < 0.69 or not is_inside_tree():
+		return Vector3.ZERO
+	for node in get_parent().get_children():
+		var other := node as CrewRig
+		if other == null or other == self or not other._close or not other.visible:
+			continue
+		if (position + partner_offset).distance_squared_to(other.position) > 0.007:
+			continue
+		var relative := transform.affine_inverse() * other.transform
+		var socket := 0 if relative.origin.dot(relative.basis.x) > 0.0 else 15
+		var p := other._palette
+		var shoulder := Vector3(p[socket].w,p[socket+1].w,p[socket+2].w)
+		var axis := p[socket+1]
+		return relative * (shoulder - Vector3(axis.x,axis.y,axis.z)*0.105)
+	return Vector3.ZERO
+
+
 func _pose_glove(wrist: Vector3, hand: Basis, side: float, grip: float, hold: float, seated: bool, point := 0.0) -> void:
 	var glove := _gloves[0 if side < 0.0 else 1]
 	glove.transform = Transform3D(hand,wrist + _shift)
@@ -266,6 +288,14 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		_testing_time = 0.0
 	elif _work >= 1.0 and g <= CrewMember.PIN_G:
 		_testing_time += dt * (1.0 if _job == "repair" else 1.0 - 0.19 * _effort)
+	# Release gradually if the other suit leaves reach mid-stroke.
+	if _close and _job == "transfer":
+		var sleeve := _near_sleeve()
+		if sleeve != Vector3.ZERO:
+			_sleeve_at = sleeve if _sleeve_weight == 0.0 else _sleeve_at.lerp(sleeve,1.0-exp(-24.0*dt))
+		_sleeve_weight = move_toward(_sleeve_weight, 0.0 if sleeve == Vector3.ZERO else 1.0, 3.8*dt)
+	else:
+		_sleeve_weight = 0.0
 	var strain := smoothstep(0.55, 3.0, g) if planted else 0.0
 	_effort = lerpf(_effort, strain, 1.0 - exp(-7.0 * dt)) if planted and not first else strain
 	pose(t, task, buckled, walk)
@@ -343,7 +373,7 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			_duty = Work.new(_controls.material_override)
 			add_child(_duty)
 		_shift = _duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen,
-			basis.inverse() * partner_offset)
+			basis.inverse() * partner_offset, _sleeve_at, _sleeve_weight)
 		lean += engagement * _duty.attitude.x
 		if _work >= 1.0:
 			work_contact = _duty.contact
@@ -535,6 +565,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 				guide = Vector3(1.56*side,-0.85,-0.3)
 				if _job == "brace_joint" and side < 0.0:
 					guide = Vector3(-1.5,-0.28,-0.31)
+				elif _job == "transfer":
+					guide = guide.lerp(Vector3(0.35*side,-1.0,-0.6),_duty.presenting)
 				elif _job == "triage" and side > 0.0:
 					guide = Vector3(1.0,0.15,-0.15)
 				elif _job == "patch_suit":
