@@ -167,31 +167,34 @@ void fragment() {
 			texture(flow, stream * 0.57 + vec2(0.24, 0.35)).r) - 0.5;
 	float pulse = smoothstep(0.21, 0.79, feed + 0.14 * pressure);
 
-	// A short, flared throat contracts to a coherent white waist. Beyond
-	// it, the collimated component loses energy to a few bright filaments.
-	float pinch = exp(-age * age * 0.093);
+	// Each bell focuses at a slightly different depth. The hot gas
+	// converges inside the liner, then fans out into the faster stream.
+	float focus = 1.72 + 0.93 * profile.y + 0.61 * pressure;
+	float neck = age / focus;
+	float pinch = exp(-neck * neck * 1.59);
 	float split = smoothstep(0.012, 0.22 + 0.14 * pressure, free_jet);
 	// A tightly collimated stream inside the more mobile mantle.
 	// Let pressure fronts pass along it without bending the whole jet.
 	vec2 centre = sway * (0.012 + split * (0.084 + 0.36 * spread));
-	float half_width = (0.048 + 0.097 * pinch + 0.063 * pulse + 0.016 * mixing)
-			* (0.72 + 0.31 * throttle) * profile.x;
-	float core_x = x - 0.23 * dot(centre, cross_dir);
+	float wake = smoothstep(0.51, 1.73, neck);
+	float half_width = (0.031 + 0.20 * pinch + 0.047 * pulse + 0.019 * wake)
+			* (0.63 + 0.36 * throttle) * profile.x;
+	float core_x = x - dot(0.23 * centre + sway * (0.12 * wake), cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
 	float decay = exp(-(3.65 + 2.4 * profile.x - 1.38 * pressure) * mix(a, free_jet, 0.77));
 	hot *= mix(1.0, 0.108 + 0.81 * pulse * pulse, split);
-	float frost = smoothstep(0.01, 0.18 + 0.09 * pressure, free_jet - 0.038 * pulse);
-	vec3 filament = mix(vec3(0.93, 0.94, 1.0), vec3(0.09, 0.43, 1.0), frost)
-			* hot * decay * (3.5 + 5.7 * pulse) * (0.49 + 0.63 * throttle) * tip_kill;
+	float frost = smoothstep(0.38, 2.12 + 0.62 * pressure, neck - 0.24 * pulse);
+	vec3 filament = mix(vec3(0.91, 0.94, 1.0), vec3(0.064, 0.34, 1.0), frost)
+			* hot * decay * (2.25 + 6.35 * pulse) * (0.47 + 0.63 * throttle) * tip_kill;
 	// At the mouth the white column is wrapped in a translucent skirt.
 	// Resolve its two tangent edges as the flow leaves the liner, then
 	// let them expand and dissolve into the faster-moving mantle.
-	float waist = (0.16 + 0.17 * pinch + 0.084 * feed) * profile.x;
-	float lip = abs(core_x - (sway.x - sway.y) * 0.085) - waist;
-	float spread2 = 0.0028 + 0.035 * split + 0.11 * footprint * footprint;
+	float waist = (0.066 + 0.35 * pinch + 0.084 * feed + 0.123 * wake) * profile.x;
+	float lip = abs(core_x - dot(sway, depth_dir) * 0.12) - waist;
+	float spread2 = 0.0011 + 0.019 * split + 0.11 * footprint * footprint;
 	float rim_light = exp(-lip * lip / spread2) * 0.053 * inversesqrt(spread2);
-	float skirt = rim_light * (0.31 + 0.81 * pulse) * throttle * exp(-0.28 * age);
+	float skirt = rim_light * (0.44 + 0.88 * pulse) * throttle * exp(-0.31 * age);
 	filament += vec3(0.24, 0.56, 1.0) * skirt * tip_kill;
 
 	// Sample the near and far sides of a sheared jet. The hot gas near
@@ -221,8 +224,8 @@ void fragment() {
 		fog += (0.41 * gas + 0.27 * sheet) * (0.033 + 1.37 * layer * layer);
 		light += gas * (0.23 + 0.53 * layer + 0.30 * streak);
 	}
-	vec3 throat_glow = mix(edge_color, core_color, 0.09 + 0.29 * pinch) * light
-			* exp(-age * 0.43) * (0.18 + 0.92 * throttle) * tip_kill;
+	vec3 throat_glow = mix(edge_color, core_color, 0.025 + 0.36 * pinch) * light
+			* exp(-age * 0.54) * (0.12 + 0.94 * throttle) * tip_kill;
 	// Longer, cooler sheets have gaps between lit parcels. Damp the
 	// transverse ripples near the end of a nearly axial view.
 	float scatter = mix(0.23, 1.0, axis_fade) * (0.22 + 0.86 * throttle);
