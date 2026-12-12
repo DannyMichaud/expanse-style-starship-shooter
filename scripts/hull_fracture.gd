@@ -218,7 +218,7 @@ func _init(def: Dictionary, sec_surf: Array, lay: Dictionary, mask: int, detail 
 		var side: int = jd.a if mask & (1 << jd.a) != 0 else jd.b
 		if not _cuts.has(side):
 			_cuts[side] = []
-		_cuts[side].append(_make_cut(def, lay, jd, ji, side, detail))
+		_cuts[side].append(visual_cut(def, lay, jd, ji, side, detail))
 		_frames_left = maxi(_frames_left, mini(416, int(_cuts[side].back().L * 5)))
 	for si: int in _cuts:
 		_setup_section(si)
@@ -289,7 +289,7 @@ static func breach_frame(def: Dictionary, lay: Dictionary, jd: Dictionary, side:
 	return cut
 
 
-func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: int, detail: float) -> Dictionary:
+static func visual_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: int, detail := 1.0) -> Dictionary:
 	var cut := breach_frame(def, lay, jd, side)
 	var hu: float = cut.hu
 	var hv: float = cut.hv
@@ -315,8 +315,9 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 		# Leave a spine of intact structure on short, broad sections.
 		var box: AABB = lay.sec_boxes[side]
 		var span := absf(cut.c.z - (box.position.z if cut.n.z > 0.0 else box.end.z))
-		cut.d0 = minf(span * 0.31, maxf(cut.d0, L * 0.185))
-		cut.amp = minf(span * 0.38, L * 0.245)
+		var recession := 0.211 + 0.069 * _h(cut.seed, 0, 0, 251)
+		cut.d0 = minf(span * 0.30, maxf(cut.d0, L * recession))
+		cut.amp = minf(span * 0.38, L * 0.338)
 		if not hab:
 			cut.depth = clampf(L * 0.22, 3.0, 14.0)
 	cut["t"] = clampf(L * 0.012, 0.25, 1.0)
@@ -328,7 +329,13 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	# pristine floor when the seam is almost parallel to that deck.
 	var angle := TAU * _h(ji, side, 0, 61)
 	cut["rake"] = Vector2(cos(angle) / hu, sin(angle) / hv) * float(cut.pitch) * 0.54
-	cut["slope"] = Vector2(cos(angle) / hu, sin(angle) / hv) * 0.47
+	if cut.transverse:
+		# Both faces open toward the same failed flank. Their local u
+		# axes point opposite ways. Allow each half to twist as it tears.
+		var bearing := TAU * _h(hash(def.id), ji, 0, 256)
+		var twist := (_h(cut.seed, 0, 0, 257) - 0.5) * 1.19
+		var axis := Vector2(cos(bearing + twist) * signf(cut.n.z) / hu, sin(bearing + twist) / hv)
+		cut["slope"] = axis * (0.72 + 0.36 * _h(cut.seed, 0, 0, 258))
 	var pos_ext: float = cut.hn + cut.amp + cut.margin * 2.0 + 2.0
 	cut["big"] = cut.d0 + cut.amp + pos_ext + 6.0
 	var nz := FastNoiseLite.new()
@@ -390,7 +397,9 @@ static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
 		var setback := 0.11 if smooth else 0.16
 		if smooth and cut.hab:
 			setback += 0.33 * smoothstep(2.0, 13.0, float(cut.amp))
-		j = clampf(rake + 1.13 * j + setback, -0.59, 0.97)
+		# Compress the extremes without levelling them into a flat face.
+		var bend := rake + 1.06 * j + setback
+		j = 0.18 + 0.78 * bend / sqrt(0.51 + bend * bend)
 		var s := q.dot(cut.n) + float(cut.d0) + float(cut.amp) * j
 		if smooth and cut.hab:
 			s += maxf(0.0, float(cut.pitch) * 0.26 + (cut.rake as Vector2).dot(Vector2(a, b)))
@@ -406,6 +415,14 @@ static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
 	if e > 1.0:
 		s -= minf((e - 1.0) / 0.12, 1.0) * float(cut.big)
 	return s
+
+
+## Project a source onto the broken face. On a transverse cut the
+## field changes one-for-one with axial distance, on both layers.
+static func release_point(cut: Dictionary, p: Vector3, deck := false) -> Vector3:
+	if not cut.transverse:
+		return p
+	return p - (cut.n as Vector3) * _field(cut, p, deck)
 
 
 ## The tear field of section `si` at `p`: the worst of its tears.

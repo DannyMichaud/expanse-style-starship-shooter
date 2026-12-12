@@ -97,12 +97,23 @@ const WRECK_CELL := 1000.0                  # coarse grid torpedoes look wreckag
 const WRECK_PAD := 300.0                    # covers a torpedo's step and the piece's own
 const _NO_WRECK: Array[ShipFragment] = []
 var _wreck_cells := {}                      # Vector3i -> Array[ShipFragment], rebuilt each tick
-var _tear_fx: Array = []           # [node, local centre, n, u, v, hu, hv, time left, cooldown]
+var _tear_fx: Array[TearFx] = []
 var _light_pool: Array[OmniLight3D] = []
 var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range, base_energy, age, dur, fade_pow]
 var _light_scored: Array = []      # reused scratch array for sorting active lights
 var _dead_keys: Array = []         # reused scratch array for dict erasures
 var _vfx_rng := RandomNumberGenerator.new()
+
+
+## The opening follows its section until the last broken cables go dark.
+class TearFx:
+	var source: Node3D
+	var point: Vector3
+	var cut: Dictionary
+	var remaining := TEAR_FX_TIME
+	var cooldown := 0.0
+	var shed_at: float
+	var held := 2
 
 
 ## Only the opening follows the hull. Material that has already left it
@@ -971,7 +982,8 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	# broken joint. Keep the large spherical flash for a reactor event.
 	var layout := ship.structure.layout
 	var joint: Dictionary = layout.joints[j.index]
-	var tf := HullFracture.breach_frame(ship.def, layout, joint, j.a)
+	var tf := HullFracture.visual_cut(ship.def, layout, joint, j.index, j.a)
+	var other := HullFracture.visual_cut(ship.def, layout, joint, j.index, j.b)
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * c)
 	var near := _nearby(wp)
 	# Wider joints release over a longer interval. A crew member aboard
@@ -989,6 +1001,7 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		var radial: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var out := (radial + (tf.n as Vector3) * _vfx_rng.randf_range(-0.95, 0.95)).normalized()
 		var edge: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * 0.89
+		edge = HullFracture.release_point(tf if k % 2 == 0 else other, edge)
 		var burst := ship.global_transform * edge
 		var axis := ship.global_basis * out
 		var local_drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * edge)
@@ -1007,24 +1020,27 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 				var spray := (axis + ship.global_basis * radial * (seed - 0.5)) * size * (0.83 + 0.71 * layer)
 				var scale := size * (0.24 + 0.22 * seed)
 				var xf := Transform3D(Basis(local_drift + spray, spray, Vector3.BACK * scale), burst)
-				_vapor.cycle(xf, Color(battle.time, VAPOR_LIFE, hot * 0.69, seed))
+				_vapor.cycle(xf, Color(battle.time, VAPOR_LIFE * (0.54 + seed * 0.23), hot * 0.69, seed))
 			_vapor_left = VAPOR_LIFE
 		if (k == 0 or hot > 0.74) and _items.size() < MAX_ACTIVE:
 			var jet := local_drift + axis * (size * (0.67 + 0.45 * hot))
 			_cloud(burst, span * 1.64, Color(1.0, 0.58, 0.23), 0.24 + 0.21 * hot, jet, axis)
 	# Release strips from the perimeter of the torn joint. Even a large
 	# piece starts with the local motion of the hull at its old location.
-	for i in 16:
-		var theta := phase + i * (TAU / 16.0) + _vfx_rng.randf_range(-0.12, 0.12)
+	# Hold two chips on either lip for the first turn of the
+	# separated sections. The same sixteen slots cover both releases.
+	for i in 12:
+		var theta := phase + i * (TAU / 12.0) + _vfx_rng.randf_range(-0.12, 0.12)
 		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var local: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * _vfx_rng.randf_range(0.81, 0.98)
-		var jet: Vector3 = out + tf.n * _vfx_rng.randf_range(-1.35, 1.35)
+		var face := tf if i % 2 == 0 else other
+		local = HullFracture.release_point(face, local)
+		var jet: Vector3 = out + face.n * _vfx_rng.randf_range(-0.41, 1.92)
 		_shed(ship, local, jet, 1, clampf(size * 0.072, 0.59, 5.0))
 	if near:
-		_strip_laminate(ship, tf, phase)
-		var other := HullFracture.breach_frame(ship.def, layout, joint, j.b)
+		_strip_laminate(ship, tf, other, phase)
 		var tank_bay: bool = (tf.transverse and not tf.hab) or (other.transverse and not other.hab)
-		_shed_fittings(ship, tf, phase, tank_bay)
+		_shed_fittings(ship, tf, other, phase, tank_bay)
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
 		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
@@ -1033,20 +1049,22 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 # A handful of plates delaminate in fans. Flakes from the same fold
 # share one impulse, with lighter ones spinning and travelling faster.
 # The spray pool carries them ballistically without physics bodies.
-func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
+func _strip_laminate(ship: Ship, tf: Dictionary, other: Dictionary, phase: float) -> void:
 	var span := minf(tf.hu, tf.hv)
 	var u: Vector3 = tf.u
 	var v: Vector3 = tf.v
 	var normal: Vector3 = ship.global_basis * tf.n
 	var size := clampf(span * 0.059, 0.071, 2.92)
-	var speed := 2.9 + 4.47 * sqrt(span)
+	var speed := 3.6 + 5.37 * sqrt(span)
 	var fans := clampi(3 + int(sqrt(span)), 4, 9)
 	for i in fans:
 		var angle := phase + (i + _vfx_rng.randf_range(-0.31, 0.31)) * TAU / fans
 		var edge: Vector3 = tf.c + (u * cos(angle) * float(tf.hu) + v * sin(angle) * float(tf.hv)) * 0.93
+		var face := tf if i % 2 == 0 else other
+		edge = HullFracture.release_point(face, edge)
 		var radial := ship.global_basis * (u * cos(angle) + v * sin(angle))
 		var side := radial.cross(normal)
-		var jet := radial + normal * _vfx_rng.randf_range(-1.17, 1.17) + side * _vfx_rng.randf_range(-0.48, 0.48)
+		var jet := radial + ship.global_basis * (face.n as Vector3) * _vfx_rng.randf_range(-0.62, 1.54) + side * _vfx_rng.randf_range(-0.87, 0.87)
 		var impulse := speed * _vfx_rng.randf_range(0.56, 1.24)
 		for k in _vfx_rng.randi_range(7, 15):
 			var origin := ship.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
@@ -1065,12 +1083,13 @@ func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
 # Secondary structural scrap starts at the failed seam with the
 # motion of the hull there. These are visual instances in the existing
 # pool. Only ShipStructure releases a separate, hittable section.
-func _shed_fittings(ship: Ship, tf: Dictionary, phase: float, tank_bay: bool) -> void:
+func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float, tank_bay: bool) -> void:
 	var span := minf(tf.hu, tf.hv)
 	var size := minf(10.0, span * 0.22)
 	var count := clampi(int(sqrt(span) * 1.43), 1, 10)
 	var axial: Vector3 = ship.global_basis * tf.n
 	var bottles := 2 if tank_bay else 0
+	var previous := -1
 	for i in count:
 		# The failing side of the joint sheds most of its contents.
 		# Torn braces and their cladding start near one another.
@@ -1080,19 +1099,31 @@ func _shed_fittings(ship: Ship, tf: Dictionary, phase: float, tank_bay: bool) ->
 		var edge: Vector3 = tf.u * (cos(theta) * float(tf.hu)) + tf.v * (sin(theta) * float(tf.hv))
 		var pick := _vfx_rng.randf()
 		var shape := Scrap.SHROUD if pick < 0.53 else Scrap.TRUSS
-		if bottles > 0 and pick >= 0.71:
+		if bottles > 0 and pick >= 0.71 and previous != Scrap.VESSEL:
 			shape = Scrap.VESSEL
 			bottles -= 1
+		elif previous == shape:
+			# A bent cover usually brings away a length of its support.
+			shape = Scrap.TRUSS if shape == Scrap.SHROUD else Scrap.SHROUD
+		previous = shape
 		var panel := shape == Scrap.SHROUD
-		var arm: Vector3 = ship.global_basis * (tf.c + edge * (0.98 if panel else 0.81))
+		# Bottles come from the exposed tank bay. Struts and covers
+		# follow the two different lips of the opening.
+		var face := tf if i % 2 == 0 else other
+		if shape == Scrap.VESSEL:
+			face = tf if tf.transverse and not tf.hab else other
+		var point: Vector3 = tf.c + edge * (0.98 if panel else 0.68)
+		var arm := ship.global_basis * HullFracture.release_point(face, point, not panel)
 		var drift := ship.velocity + ship.ang_vel.cross(arm)
 		var outward := ship.global_basis * ray
 		var lateral := outward.cross(axial)
-		var dir := (outward + axial * _vfx_rng.randf_range(-1.18, 1.18) + lateral * _vfx_rng.randf_range(-0.84, 0.84)).normalized()
+		var escape: Vector3 = ship.global_basis * face.n
+		var dir := (outward + escape * _vfx_rng.randf_range(-0.36, 1.48) + lateral * _vfx_rng.randf_range(-0.94, 0.94)).normalized()
 		var scale := size * _vfx_rng.randf_range(0.59, 1.35)
 		var extent := Vector3(_vfx_rng.randf_range(0.8, 1.12), 1.0, _vfx_rng.randf_range(0.81, 1.29)) * scale
-		var kick := (1.7 + 3.2 * sqrt(span)) * _vfx_rng.randf_range(0.51, 1.36) * sqrt(size / scale)
+		var kick := (1.8 + 4.17 * sqrt(span)) * _vfx_rng.randf_range(0.52, 1.64) * sqrt(size / scale)
 		var rot := Basis(lateral, outward, axial).rotated(outward, _vfx_rng.randf_range(-0.63, 0.63))
+		rot = rot.rotated(lateral, 0.87 * dir.dot(escape))
 		var spin := ship.ang_vel + _random_direction() * _vfx_rng.randf_range(0.74, 2.7) / sqrt(maxf(scale, 0.44))
 		_add_debris_piece(_get_debris_pool(ship.def.livery, shape), ship.global_position + arm,
 			drift + dir * kick, rot, spin, extent, _vfx_rng.randf_range(12.0, 21.0))
@@ -1103,12 +1134,15 @@ func _shed_fittings(ship: Ship, tf: Dictionary, phase: float, tank_bay: bool) ->
 ## across the break for a while, and air vents out of it if it was crewed.
 func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 	var lay := ship.structure.layout
-	var tf := HullFracture.tear_frame(ship.def, lay, lay.joints[j.index], side)
+	var tf := HullFracture.visual_cut(ship.def, lay, lay.joints[j.index], j.index, side)
 	var n: Vector3 = tf.n
 	var depth := minf(float(tf.hu), float(tf.hv)) * 0.15
-	var c: Vector3 = tf.c - n * depth
+	var c := HullFracture.release_point(tf, tf.c - n * depth, true)
 	if tf.hab:
-		_add_vent(node, ship.length, c, n, 30.0, side)
+		var rake: Vector2 = tf.rake
+		var split: Vector3 = tf.u * rake.x + tf.v * rake.y
+		var origin := HullFracture.release_point(tf, c + split.normalized() * depth * 1.54, true)
+		_add_vent(node, ship.length, origin, (n + split.normalized() * 0.27).normalized(), 30.0, side)
 	if _tear_fx.size() < MAX_TEAR_FX:
 		# Reflected light from one side of the opening cools with the torn
 		# edge. Keep the source with the rotating section, even in shadow.
@@ -1116,32 +1150,37 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 		var rim: Vector3 = c + n * span * 0.37 + tf.u * span * 0.46 - tf.v * span * 0.23
 		_add_light(node.global_transform * rim, Color(1.0,0.57,0.31), span * 1.14,
 			span * span * 0.098, 3.4, 2.0, node, rim)
-		_tear_fx.append([node, c, n, tf.u, tf.v, tf.hu, tf.hv, TEAR_FX_TIME, 0.0])
+		var fx := TearFx.new()
+		fx.source = node
+		fx.point = c
+		fx.cut = tf
+		fx.shed_at = 0.19 + 0.37 * float(int(tf.seed) % 1009) / 1009.0
+		_tear_fx.append(fx)
 
 
 ## Sparks and molten drips off severed cabling across fresh tears.
 func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 	var i := 0
 	while i < _tear_fx.size():
-		var t: Array = _tear_fx[i]
-		var node: Node3D = t[0] if is_instance_valid(t[0]) else null
-		t[7] -= dt
-		if node == null or t[7] <= 0.0:
+		var fx := _tear_fx[i]
+		fx.remaining -= dt
+		if not is_instance_valid(fx.source) or fx.remaining <= 0.0:
 			_tear_fx.remove_at(i)
 			continue
 		i += 1
-		t[8] -= dt
-		if t[8] > 0.0 or not draw or not node.is_visible_in_tree():
+		var node := fx.source
+		fx.cooldown -= dt
+		if fx.cooldown > 0.0 or not draw or not node.is_visible_in_tree():
 			continue
-		var wp: Vector3 = node.global_transform * t[1]
+		var wp := node.global_transform * fx.point
 		if wp.distance_squared_to(cp) > VENT_CULL_RANGE * VENT_CULL_RANGE:
 			continue
 		# Fading with the heat: frequent at first, now and then later.
-		var life: float = t[7] / TEAR_FX_TIME
-		t[8] = _vfx_rng.randf_range(0.04, 0.3) / maxf(life, 0.15)
-		var u: Vector3 = t[3]
-		var v: Vector3 = t[4]
-		var lp: Vector3 = t[1] + u * _vfx_rng.randf_range(-0.85, 0.85) * float(t[5]) + v * _vfx_rng.randf_range(-0.85, 0.85) * float(t[6])
+		var life := fx.remaining / TEAR_FX_TIME
+		fx.cooldown = _vfx_rng.randf_range(0.04, 0.3) / maxf(life, 0.15)
+		var offset: Vector3 = fx.cut.u * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hu) \
+			+ fx.cut.v * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hv)
+		var lp := HullFracture.release_point(fx.cut, fx.point + offset, true)
 		var p := node.global_transform * lp
 		# The piece's origin is its own centre of mass. Material at the
 		# rim leaves with the local tangential velocity as well as drift.
@@ -1157,16 +1196,20 @@ func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 				continue
 			drift = piece.velocity + piece.ang_vel.cross(piece.global_basis * (node.transform * lp))
 			livery = piece.livery
-		var nw := node.global_basis * (t[2] as Vector3)
-		var span := clampf(minf(t[5], t[6]) * 0.024, 0.10, 0.46)
+		var nw: Vector3 = node.global_basis * fx.cut.n
+		var radius := minf(fx.cut.hu, fx.cut.hv)
+		var span := clampf(radius * 0.024, 0.10, 0.46)
 		_spawn_flash(p, drift, span * 2.2, span * 1.5, Color(1.0,0.66,0.31), 0.068, 3.1, 2.0)
 		for k in (3 if life > 0.75 else 1):
 			var dir := (nw + _random_direction() * 0.93).normalized()
 			var speed := _vfx_rng.randf_range(4.0,18.0)
 			_spawn_streak(p, drift + dir * speed, Vector3(1.0,0.48,0.13), span * 0.29, speed * 0.034,
 				0.00019, _vfx_rng.randf_range(0.15,0.46), 3.7, 0.4, dir)
-		if life > 0.89 and _vfx_rng.randf() < 0.14:
-			debris(p, drift, 1, span * 2.4, livery, nw)
+		if fx.held > 0 and TEAR_FX_TIME - fx.remaining >= fx.shed_at and life > 0.89:
+			var outward := (nw + node.global_basis * offset.normalized() * 0.71).normalized()
+			debris(p, drift, 1, clampf(radius * 0.092, 0.34, 3.0), livery, outward)
+			fx.held -= 1
+			fx.shed_at += 0.62 + 0.53 * fx.shed_at
 
 
 ## Hull scars placed on `ship` so far (including ones the ring buffer recycled).
@@ -1518,8 +1561,8 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			# The first released gas travels fastest. A narrower stream
 			# persists at lower pressure and feeds the expanding front.
 			var surge := exp(-v.elapsed * 4.1)
-			var lateral := offset.slide(normal).limit_length(2.2) * (0.047 + 0.041 * surge)
-			var jet := (normal + lateral) * (v.size * lerpf(9.5, 7.25, seed) * (0.76 + 0.24 * flow + 0.51 * surge))
+			var lateral := offset.slide(normal).limit_length(2.2) * (0.028 + 0.035 * surge)
+			var jet := (normal + lateral) * (v.size * lerpf(17.8, 13.3, seed) * (0.86 + 0.14 * flow + 0.38 * surge))
 			var size := v.size * _mist_rng.randf_range(0.73, 1.15)
 			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
 			_vapor.cycle(xf, Color(battle.time - late, VAPOR_LIFE, flow, seed))
@@ -1528,7 +1571,7 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 		if v.ice_cd <= 0.0:
 			v.ice_cd = _vfx_rng.randf_range(0.08, 0.18) / maxf(0.2, flow)
 			var scatter := Vector3(_vfx_rng.randfn(0, 0.13), _vfx_rng.randfn(0, 0.13), _vfx_rng.randfn(0, 0.13))
-			var vel := drift + (normal + scatter) * (v.size * _vfx_rng.randf_range(5.4, 8.9))
+			var vel := drift + (normal + scatter) * (v.size * _vfx_rng.randf_range(8.1, 14.7))
 			var size := clampf(v.size * _vfx_rng.randf_range(0.029, 0.073), 0.05, 0.45) * flow
 			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * size, vel, Vector3.BACK), point),
 				Color(battle.time, _vfx_rng.randf_range(0.24, 0.61), 0.0, 0.0))
