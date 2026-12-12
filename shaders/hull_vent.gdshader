@@ -32,10 +32,10 @@ void vertex() {
 		// taper its tail to the release point so a flat near edge cannot
 		// slice through the hot rim at an oblique viewing angle.
 		float reach = length(jet)*time;
-		float extent = scale*(0.65 + 1.2*age);
+		float extent = scale*(0.62 + 0.90*age);
 		float back = min(reach, extent);
 		float f = VERTEX.x + 0.5;
-		float base_width = scale*(0.17 + 1.26*sqrt(age) + 0.23*age);
+		float base_width = scale*(0.235 + 0.86*sqrt(age) + 1.3*age);
 		float taper = mix(mix(0.24,1.0,1.0-stretch),1.0,smoothstep(0.0,extent,reach-back));
 		float width = base_width*mix(taper,1.0,f);
 		vec3 offset = mix(-back,extent,f) * axis + (along*VERTEX.x + side*VERTEX.y)*width;
@@ -50,7 +50,7 @@ void vertex() {
 		packet = vec4(center/radius, radius/max(0.0001,0.5*(extent+back)));
 		plume = vec4(age,INSTANCE_CUSTOM.a,stretch,smoothstep(0.17,1.4,-p.z/scale));
 		// The column thins rapidly as the packet expands past the throat.
-		density = INSTANCE_CUSTOM.b * 1.32 / (1.0 + 5.6*age);
+		density = INSTANCE_CUSTOM.b * 1.62 / (1.0 + age * (9.0 + 15.0*age));
 	}
 }
 
@@ -66,24 +66,31 @@ void fragment() {
 	float volume = max(0.0,1.0-dot(q,q));
 	vec2 card = UV*2.0-1.0;
 	float fade = 1.0-smoothstep(0.38,1.0,dot(card,card));
-	// Undo the ellipsoid's axial compression, leaving the turbulence
-	// roughly twice as long as wide. Use two oblique slices anchored in
-	// world space because one can be edge-on to the camera.
+	// Map the three slices in the packet's expanding frame. Profiles
+	// along the jet are slightly longer than across it. Weight each
+	// slice by its projected area so a grazing view cannot stretch
+	// individual clumps into flat streaks.
 	float along = dot(q, jet_axis);
 	vec3 rim = q - jet_axis * along;
-	vec3 flow = mat3(INV_VIEW_MATRIX) * (rim + jet_axis * (along * 0.48 / packet.w));
+	float squeeze = 0.84 / packet.w;
+	mat3 to_world = mat3(INV_VIEW_MATRIX);
+	vec3 flow = to_world * (rim + jet_axis * (along * squeeze));
+	// q lies in a plane normal to ray. Apply the inverse transpose
+	// of the above stretch to that normal.
+	vec3 face = ray + jet_axis * (dot(ray,jet_axis) * (1.0/squeeze - 1.0));
+	vec3 area = abs(to_world * normalize(face));
 	vec2 seed = vec2(plume.y, plume.y * 2.37);
-	vec2 uv = flow.xy + flow.z * vec2(-0.51, 0.81);
-	vec2 across = flow.yz + flow.x * vec2(0.57, 0.87);
-	float curl = texture(vapor, uv * 0.14 + seed).r - 0.5;
-	float eddy = texture(vapor, across * 0.25 + seed + vec2(curl, -curl)*0.047).r - 0.5;
-	float ice = texture(vapor, (uv - 0.65 * across) * 0.71 + seed + 0.05 * eddy).r;
-	float folds = smoothstep(-0.24, 0.29, curl + eddy + 0.61 * (ice - 0.5));
+	float curl = texture(vapor, flow.xy * 0.135 + seed).r - 0.5;
+	float eddy = texture(vapor, flow.yz * 0.158 + seed.yx).r - 0.5;
+	float vein = texture(vapor, flow.zx * 0.19 + seed + vec2(curl,eddy) * 0.08).r - 0.5;
+	vec2 swirl = flow.xz + flow.y * vec2(-0.56, 0.72) + vec2(eddy, vein) * 0.33;
+	float ice = texture(vapor, swirl * 0.55 + seed).r;
+	float folds = smoothstep(-0.245, 0.27, dot(area, vec3(eddy, vein, curl)) + 0.47 * (ice - 0.5));
 	float core = exp(-6.0 * dot(rim,rim)) * (1.0 - smoothstep(0.0,0.24,plume.x));
 	ALBEDO = mix(vec3(0.72,0.88,1.0),vec3(0.54,0.72,0.89),plume.x);
 	EMISSION = ALBEDO * vec3(0.043,0.065,0.10);
 	float column = density * fade * volume * volume * plume.w
-		* (0.065 + 0.35 * folds + 0.18 * core) * (0.69 + ice * 0.61);
+		* (0.084 + 0.35 * folds + 0.21 * core) * (0.76 + ice * 0.48);
 	column *= min(path,1.6)*(0.57+0.43*plume.z)*(1.0-smoothstep(0.07,1.0,plume.x));
 	ALPHA = 1.0 - exp(-column);
 }

@@ -24,7 +24,7 @@ func _process(_delta: float) -> bool:
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
 	if _check_director(current_scene) and _check_shadows() and _check_folds() and _check_classes() \
-			and _check_damage(current_scene) and _check_failures(current_scene) \
+			and _check_drive_lights(current_scene) and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
 			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
@@ -204,6 +204,28 @@ func _check_framing(id: String, box: AABB) -> bool:
 					_check(false, id + " lost framing margin at aspect %s, FOV %s" % [aspect, lens])
 					return false
 	return true
+
+
+func _check_drive_lights(battle: Node) -> bool:
+	var ship = _fresh_ship(battle, "light_cruiser")
+	_check(ship._plumes.size() == 4, "Expected four illuminated bells")
+	for throttle: float in [1.0, 0.25, 0.0]:
+		ship._throttle_vis = throttle
+		ship._update_visuals(0.0)
+		for enabled: bool in [true, false, true]:
+			ship.set_lod(true, enabled)
+			for plume in ship._plumes:
+				var lamp: OmniLight3D = plume[7]
+				var radius: float = plume[2]
+				var offset: Vector3 = lamp.position - plume[3]
+				_check(lamp.visible == (enabled and throttle > 0.0), "Drive light outlived its plume")
+				_check(offset.x == 0.0 and offset.y == 0.0 and offset.z > 0.0 and offset.z < radius,
+					"Drive light off its nozzle axis")
+				if lamp.visible:
+					_check(is_equal_approx(lamp.light_energy / (radius * radius), 21.0 * throttle),
+						"Drive light did not recover its throttle after LOD change")
+	ship.queue_free()
+	return not _failed
 
 
 func _check_damage(battle: Node) -> bool:

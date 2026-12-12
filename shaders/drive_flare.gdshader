@@ -62,7 +62,7 @@ void fragment() {
 		// Looking up the column, its light fills the throat and makes
 		// the hot core broader than when seen from the side.
 		float r2 = dot(p, p);
-		float core = exp(-r2 * 79.0);
+		float core = exp(-r2 * 117.0);
 		float scatter = texture(glow, UV).a;
 		float halo = scatter * (0.22 + 0.41 * scatter);
 		light = vec3(0.44, 0.72, 1.0) * halo
@@ -71,17 +71,17 @@ void fragment() {
 			// Carry the turbulent edge of the plume across the end view.
 			// Shear the two layers independently to avoid fixed sunbursts.
 			float detail = 1.0 - smoothstep(0.009, 0.040, fwidth(p.x));
-			vec2 path = p * inversesqrt(0.06 + r2);
+			vec2 path = p * inversesqrt(0.24 + 0.62 * r2);
 			float drift = texture(flow, path * 0.27 + battle_now * vec2(0.16, -0.10)).r - 0.5;
 			float wisp = texture(flow, path * 0.83 + 0.11 * drift - battle_now * vec2(0.19, 0.12)).r - 0.5;
-			float column = exp(-r2 * (12.1 + detail * (5.8 * drift + 3.1 * wisp)));
+			float column = exp(-r2 * (16.9 + detail * (4.7 * drift + 4.1 * wisp)));
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
 					dot(p, vec2(0.67, -0.74)));
 			vec3 rays = exp(-cross_distance * cross_distance * 970.0);
-			float glints = dot(rays, vec3(0.22, 0.12, 0.10)) * detail * exp(-r2 * 6.1)
+			float glints = dot(rays, vec3(0.12, 0.065, 0.045)) * detail * exp(-r2 * 6.1)
 					* (1.0 - smoothstep(0.69, 0.98, r2));
-			light += aperture * (vec3(1.04, 1.22, 1.91) * column + vec3(0.31, 0.61, 1.0) * glints);
+			light += aperture * (vec3(1.57, 1.73, 2.32) * column + vec3(0.31, 0.61, 1.0) * glints);
 		}
 	}
 	// Compatibility blends in sRGB without a subsequent HDR shoulder.

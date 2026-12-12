@@ -28,6 +28,7 @@ varying flat float flow_time;
 varying flat float pressure;
 varying flat float spread;
 varying flat float length_in_radii;
+varying flat vec3 jet_basis;
 #else
 varying vec3 radial_view;
 varying vec3 axis_view;
@@ -70,6 +71,7 @@ void vertex() {
 	across /= max(off_axis, 0.001);
 	vec2 lateral = vec2(dot(across, normalize(MODELVIEW_MATRIX[0].xyz)),
 			dot(across, normalize(MODELVIEW_MATRIX[2].xyz)));
+	jet_basis = vec3(lateral, clamp(dot(bell, axis) / max(off_axis, 0.001), -2.8, 2.8));
 	float envelope = 1.0 + along * (0.62 + 1.29 * spread);
 	float jitter = 1.0 + damage * 0.14 * sin(battle_now * 63.0 + along * 14.0 + seed * 11.0)
 			* sin(battle_now * 29.0 + seed * 5.0);
@@ -132,73 +134,65 @@ void fragment() {
 	}
 
 #ifdef INSTANCED_TORCH
-	// Approximate the projected column with layers moving at different
-	// speeds. Large eddies deform the faster hot streams and their
-	// slower, partially detached boundary layer.
+	// In nozzle radii, integrate across the line of sight through the jet.
+	// The sampling basis turns with the observer, while the eddies remain
+	// in the bell's frame and advect down the column. Keep a narrow, smooth
+	// core separate so it can be resolved even between integration samples.
 	float d = a * length_in_radii;
-	float mixing = smoothstep(0.012, 0.31, a);
-	float bell = fract(seed * 3.793 + 0.42);
-	// Keep the eddies elongated when the jet shortens at low throttle.
-	float travel = a * (0.78 + 0.51 * bell) * min(1.0, 0.31 + throttle);
-	float pulse = texture(flow, vec2(travel * 1.14 - flow_time * 0.48, seed * 0.71)).r;
-	float curl = texture(flow, vec2(travel * 0.67 - flow_time * 0.28, seed * 1.81)).r - 0.5;
-	float flux = smoothstep(0.19, 0.81, pulse + 0.21 * pressure);
-	float x = radial.x + curl * (0.018 + 0.31 * a);
-	// A pressure front broadens the brilliant inner gas locally.
-	float wake = x / (0.71 + 2.98 * spread * a + 0.06 * flux);
-	vec2 path = vec2(travel * 0.82 - flow_time * 0.36, seed + 0.147 * wake);
-	float coarse = texture(flow, path).r;
-	float fold = coarse - 0.5;
-	float fine = texture(flow, vec2(2.23 * travel - flow_time * 0.82 + 0.026 * fold,
-			seed * 1.47 + 0.43 * wake + 0.044 * fold)).r;
-	float wisps = texture(flow, vec2(1.32 * travel - flow_time * 0.33,
-			seed + 1.17 * wake + 0.13 * fold + 0.034 * fine)).r;
-	float veil = texture(flow, vec2(travel * 1.32 - flow_time * 0.59 + 0.06 * fold,
-			seed * 0.87 + wake * 0.26)).r;
-	float wind = texture(flow, vec2(0.51 * travel - flow_time * 0.19 + 0.018 * fine,
-			seed + 0.67 * wake + 0.049 * veil)).r;
-	float gas = smoothstep(0.22, 0.78, 0.43 * coarse + 0.36 * fine + 0.21 * veil);
-	float strands = smoothstep(0.27, 0.76, wisps + 0.23 * fold);
-	float feather = 1.0 - smoothstep(0.64, 0.98, abs(offset));
+	float mixing = smoothstep(0.025, 0.48, a);
+	float age = d / (0.84 + 0.38 * throttle);
+	float x = radial.x;
+	float feather = 1.0 - smoothstep(0.65, 0.97, abs(offset));
+	vec2 cross_dir = jet_basis.xy;
+	vec2 depth_dir = vec2(cross_dir.y, -cross_dir.x);
+	float footprint = max(fwidth(x), fwidth(d) * 0.16);
 
-	// The liner lights a broad, slightly hollow skirt. It converges
-	// just outside the nozzle and is rapidly stripped into filaments.
-	float neck = d / (1.17 + 0.97 * bell + 0.45 * pressure);
-	float funnel = exp(-neck * neck);
-	float skin = abs(x + 0.075 * fold) - (0.124 + (0.31 + 0.10 * flux) * funnel);
-	float shell = exp(-skin * skin * 92.0 - neck * 0.52);
-	vec3 throat_glow = mix(edge_color, core_color, 0.062 + 0.24 * funnel)
-			* (0.52 * funnel * exp(-x * x * 4.3) + 1.58 * shell)
-			* (0.29 + 0.58 * gas + 0.78 * strands) * (0.61 + 0.51 * throttle) * tip_kill;
+	// Compression near the exit, followed by gradual expansion. The
+	// centreline wanders with low-frequency fluctuations in mass flow.
+	vec2 stream = vec2(age * 0.046 - flow_time * 0.53, seed);
+	float feed = texture(flow, stream).r;
+	vec2 sway = vec2(texture(flow, stream * 0.73 + vec2(0.01, 0.08)).r,
+			texture(flow, stream * 0.67 + vec2(0.24, 0.35)).r) - 0.5;
+	float pulse = smoothstep(0.16, 0.86, feed + 0.2 * pressure);
+	vec2 centre = sway * (0.044 + mixing * 0.36);
+	float pinch = exp(-age * age * 0.20);
+	float half_width = 0.078 + 0.108 * pinch + 0.046 * pulse + 0.037 * mixing;
+	float core_x = x - dot(centre, cross_dir);
+	float variance = half_width * half_width + 0.11 * footprint * footprint;
+	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
+	float decay = exp(-(6.3 - 1.65 * pressure) * a);
+	float frost = smoothstep(0.015, 0.28, a - 0.04 * pulse);
+	vec3 filament = mix(vec3(0.72, 0.93, 1.0), vec3(0.074, 0.36, 1.0), frost)
+			* hot * decay * (2.1 + 5.7 * pulse) * (0.13 + 0.95 * throttle) * tip_kill;
 
-	// Local pressure controls the width and brightness of the hot
-	// column. Different cooling rates across the flow break the core
-	// into hot knots separated by pockets of transparent gas.
-	float centre = x + fold * (0.055 + 0.18 * a);
-	float width_hot = 0.032 + 0.13 * funnel + 0.15 * flux + 0.036 * gas;
-	float hot = exp(-centre * centre / (width_hot * width_hot));
-	float heat = clamp(0.063 + 0.68 * bell + 0.59 * pressure + 0.61 * flux, 0.0, 1.0);
-	float age = a * (1.43 - 0.43 * strands - 0.48 * gas + 0.68 * abs(centre));
-	float cooling = smoothstep(0.0, 0.082 + 0.24 * heat, age);
-	vec3 filament = mix(core_color, vec3(0.076, 0.40, 1.0), cooling)
-			* hot * exp(-age * (18.1 - 11.5 * heat))
-			* (2.6 + 2.7 * throttle) * (0.37 + 0.69 * gas + 0.33 * strands)
-			* (0.30 + 1.15 * flux) * tip_kill;
-
-	// Cooler gas expands outwards. Let the brightest strands retain
-	// their colour and momentum as the diffuse wake becomes transparent.
-	float shroud = wake + (veil - 0.5) * (0.08 + 0.30 * mixing);
-	float density = exp(-shroud * shroud * (6.4 - 2.6 * mixing) / spread);
-	float lace = gas * gas * (0.24 + 1.21 * strands) * (0.64 + 0.93 * flux);
-	float reach = clamp(0.58 + 0.31 * pressure + 0.17 * flux + 0.27 * strands
-			- 0.35 * abs(shroud), 0.42, 1.0);
-	fade *= 1.0 - smoothstep(0.17, reach, a);
-	float braid = smoothstep(0.48, 0.82, wind + 0.39 * fold + 0.27 * (wisps - 0.5));
-	vec3 cool = mix(vec3(0.097, 0.142, 0.68), vec3(0.036, 0.37, 0.97),
-			0.51 * gas + 0.24 * flux + 0.25 * heat);
-	vec3 sheath = mix(cool, core_color, 0.093 * strands * (1.0 - mixing) + 0.061 * braid)
-			* density * (0.027 + 0.22 * veil * veil + 0.57 * lace + (0.25 + 0.77 * lace) * braid * braid)
-			* (0.42 + 0.58 * throttle);
+	// Sample staggered projections of the same parcel on the near and
+	// far sides. The cooler envelope drifts more slowly. Its shear layer
+	// develops curls that vary across the depth as well as along the jet.
+	float radius = 0.42 + 0.31 * pinch + (0.18 + 1.05 * spread) * a;
+	float fog = 0.0;
+	float light = 0.0;
+	for (int i = 0; i < 5; i++) {
+		float z = float(i - 2) * 0.48 * radius;
+		vec2 p = (cross_dir * x + depth_dir * z - centre) / radius;
+		float s = max(0.0, d + z * jet_basis.z);
+		vec2 path = vec2(s * 0.046 - flow_time * 0.39, seed) + p * vec2(0.075, 0.14);
+		float fold = texture(flow, path).r - 0.5;
+		vec2 displaced = p + vec2(fold * (0.16 + 0.66 * mixing), -fold * 0.39);
+		float r2p = dot(displaced, displaced);
+		vec2 swirl = mat2(vec2(0.88, 0.47), vec2(-0.47, 0.88)) * displaced;
+		float billow = texture(flow, vec2(s * 0.113 - flow_time * 0.82, seed * 1.3)
+				+ swirl * vec2(0.14, 0.28) + 0.051 * fold).r;
+		float streak = texture(flow, vec2(s * 0.148 - flow_time * 1.17, seed * 0.81)
+				+ vec2(-0.062 * p.y, 0.42 * p.x) + 0.095 * billow + 0.085 * fold).r;
+		float layer = smoothstep(0.25, 0.83, 0.58 * billow + 0.42 * streak + 0.72 * fold);
+		float gas = exp(-r2p * (2.52 - 0.96 * mixing));
+		fog += gas * (0.045 + 1.16 * layer * layer) * (0.17 + 0.85 * billow);
+		light += gas * gas * (0.19 + 0.64 * layer + 0.37 * streak);
+	}
+	vec3 throat_glow = mix(edge_color, core_color, 0.085 + 0.25 * pinch) * light
+			* exp(-age * 0.26) * (0.20 + 0.64 * throttle) * tip_kill;
+	vec3 sheath = mix(vec3(0.104, 0.38, 1.0), vec3(0.55, 0.84, 1.0), 0.34 * pulse)
+			* fog * (0.30 + 0.97 * throttle) * (0.43 + 0.73 * pulse);
 #else
 	float th = a * 23.0;
 	float throat = exp(-th * th);

@@ -4,7 +4,7 @@ extends RefCounted
 ## Runs once per rendered frame (called from Battle._process, with a standalone
 ## fallback in Effects._process) and keeps full visual fidelity while slashing
 ## draw calls, active render objects, OmniLight3Ds and shadow-pass work:
-##   - Dynamic OmniLight3D budget: top 10 nearest burning ships within 3.5 km
+##   - Dynamic OmniLight3D budget: 10 nearest active bells within 3.5 km
 ##   - Hardware-instanced Epstein drive plumes, anamorphic flares & batched glows
 ##     (100% visible at ALL ranges; low-poly cone mesh past 4.5 km)
 ##   - Sub-pixel turret rig culling (PDCs past ~2.6-4.2 km, rail turrets past ~6-12 km)
@@ -23,7 +23,7 @@ const MAX_GLOW_INSTANCES := 1024
 static var _last_frame := -1
 static var _last_battle_id := 0
 # ship instance_id -> [manage_params, pdc_vis, rail_vis, rcs_vis, shadow_on, plume_lo,
-#                      last_t, last_dmg, seed_val, light_on, has_set_lod, last_lod_near]
+#                      last_t, last_dmg, seed_val, light_on, last_lod_near]
 static var _ship_st: Dictionary = {}
 static var _torp_init: Dictionary = {}
 static var _light_cands: Array = []
@@ -99,17 +99,10 @@ static func _init_ship_visuals(ship: Ship, st: Array, epstein_mat: ShaderMateria
 
 
 static func _apply_ship_lod(ship: Ship, st: Array, near: bool, light_on: bool) -> void:
-	if st[10]:
-		if near != st[11] or light_on != st[9]:
-			st[11] = near
-			st[9] = light_on
-			ship.set_lod(near, light_on)
-		elif ship._drive_light.visible != light_on:
-			ship._drive_light.visible = light_on
-	else:
+	if near != st[10] or light_on != st[9]:
+		st[10] = near
 		st[9] = light_on
-		if ship._drive_light.visible != light_on:
-			ship._drive_light.visible = light_on
+		ship.set_lod(near, light_on)
 
 
 ## The normal 75 m cascade is too coarse to resolve a centimeter-wide
@@ -183,7 +176,7 @@ static func update(battle: Node, _dt: float) -> void:
 	var glow_count := 0
 	_light_cands.clear()
 	var sun: DirectionalLight3D = battle.detail_sun
-	var lens := vp.get_camera_3d() if sun != null else null
+	var lens := vp.get_camera_3d() if vp != null else null
 	var eye := lens.global_position if lens != null else cp
 	var nearest := CLOSE_SHADOW_RANGE
 
@@ -193,7 +186,7 @@ static func update(battle: Node, _dt: float) -> void:
 		var st: Array = _ship_st.get(sid, [])
 		if st.is_empty():
 			var seed_val := float(hash(ship.ship_name) & 1023) * 0.017
-			st = [false, true, true, true, true, false, -2.0, -2.0, seed_val, true, ship.has_method(&"set_lod"), true]
+			st = [false, true, true, true, true, false, -2.0, -2.0, seed_val, true, true]
 			_ship_st[sid] = st
 			_init_ship_visuals(ship, st, epstein_mat, flare_mat)
 
@@ -311,8 +304,10 @@ static func update(battle: Node, _dt: float) -> void:
 
 		# 6. Collect OmniLight3D budget candidates (nearest burning ships within 3.5 km).
 		var lr := DRIVE_LIGHT_RANGE + rad
-		if ship.alive and ship.visible and ship._vis_lit and dist_sq <= lr * lr and dot_fwd > -rad * 2.5:
-			_light_cands.append([dist_sq, ship, st, ship_near])
+		var lamp_dist := eye.distance_squared_to(ship.position)
+		if ship.alive and ship.visible and ship._vis_lit and lamp_dist <= lr * lr and not ship._plumes.is_empty() \
+				and (lens != cam or dot_fwd > -rad * 2.5):
+			_light_cands.append([lamp_dist, ship, st, ship_near])
 		else:
 			_apply_ship_lod(ship, st, ship_near, false)
 
@@ -323,13 +318,18 @@ static func update(battle: Node, _dt: float) -> void:
 		_glow_mmi.visible = glow_count > 0
 
 	var nc := _light_cands.size()
-	if nc > MAX_DRIVE_LIGHTS:
+	if nc > 1:
 		_light_cands.sort_custom(func(a, b): return a[0] < b[0])
-	for k in nc:
-		var c: Array = _light_cands[k]
+	# Admit whole clusters. Never light just half of a visible stern.
+	var remaining := MAX_DRIVE_LIGHTS
+	for c: Array in _light_cands:
 		var c_ship: Ship = c[1]
 		var c_st: Array = c[2]
-		_apply_ship_lod(c_ship, c_st, bool(c[3]), k < MAX_DRIVE_LIGHTS)
+		var cost := c_ship._plumes.size()
+		var admit := cost <= remaining
+		if admit:
+			remaining -= cost
+		_apply_ship_lod(c_ship, c_st, bool(c[3]), admit)
 	_light_cands.clear()
 
 	Prof.end(&"frame.lod", t0)

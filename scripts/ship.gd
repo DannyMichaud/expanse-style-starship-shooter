@@ -175,9 +175,7 @@ var hidden := false               # set by ShipIndex each tick: no enemy can see
 # --- Visuals
 var hull_mesh: MeshInstance3D
 var _tear_glow: MeshInstance3D      # hot edges where the hull tore (break_away)
-var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section, MeshInstance3D flare, StandardMaterial3D flare_mat]
-var _drive_light: OmniLight3D
-var _drive_energy := 0.0
+var _plumes: Array = []          # [MeshInstance3D plume, Sprite3D glow, float radius, Vector3 nozzle, int section, MeshInstance3D flare, StandardMaterial3D flare_mat, OmniLight3D spill]
 var _plume_mat: ShaderMaterial
 var _rcs_fx: RcsFx
 var _throttle_vis := 0.0
@@ -399,14 +397,18 @@ func _build_drive_visuals() -> void:
 			flare.mesh = _flare_mesh
 			flare.material_override = flare_mat
 		add_child(flare)
-		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat])
-	_drive_light = OmniLight3D.new()
-	_drive_light.light_color = Color(0.53, 0.73, 1.0)
-	_drive_light.omni_attenuation = 2.0
-	_drive_light.light_energy = 0.0
-	_drive_light.shadow_enabled = false
-	_place_drive_light()
-	add_child(_drive_light)
+		# Illuminate each aperture from the bright column just outside its rim.
+		# A source at the cluster centroid lights the empty space between bells.
+		var spill := OmniLight3D.new()
+		spill.light_color = Color(0.41, 0.68, 1.0)
+		spill.omni_attenuation = 2.0
+		spill.omni_range = r * 4.4
+		spill.position = d.pos + Vector3.BACK * (0.72 * r)
+		spill.light_energy = 0.0
+		spill.visible = false
+		spill.shadow_enabled = false
+		add_child(spill)
+		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat, spill])
 	_rcs_fx = RcsFx.new(self)
 
 
@@ -1632,8 +1634,9 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 			pl[0].queue_free()
 			pl[1].queue_free()
 			pl[5].queue_free()
+			pl[7].hide()
+			pl[7].queue_free()
 	_plumes = kept_plumes
-	_place_drive_light()
 	_vis_throttle = -1.0
 	var hb: Array[AABB] = []
 	var aw := PackedFloat32Array()
@@ -1826,33 +1829,19 @@ func set_lod(near: bool, drive_light: bool) -> void:
 					r._rig.pose(r.aim_local)
 	if lod_drive_light != drive_light:
 		lod_drive_light = drive_light
-		var show_l := _vis_lit and drive_light
-		_drive_light.visible = show_l
-		if show_l:
-			var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
-			_drive_light.light_energy = _throttle_vis * _drive_energy * (1.0 - drive_dmg * 0.35)
+		_sync_drive_lights()
 
 
-## One inverse-square light per ship. Weight its position and flux by
-## active aperture area, so the liner is lit at any ship scale. Place the
-## effective source farther aft on a multi-bell cluster to soften hotspots.
-func _place_drive_light() -> void:
-	var centre := Vector3.ZERO
-	var area := 0.0
+func _sync_drive_lights() -> void:
+	var burning := lod_drive_light and _vis_lit and _vis_throttle > 0.01
+	var power := _vis_throttle * 21.0 * (1.0 - _vis_drive_dmg * 0.35)
 	for p in _plumes:
-		var r: float = p[2]
-		centre += (p[3] as Vector3) * r * r
-		area += r * r
-	_drive_energy = area * 6.25
-	if area <= 0.0:
-		_drive_light.light_energy = 0.0
-		return
-	centre /= area
-	var extent := 0.0
-	for p in _plumes:
-		extent = maxf(extent, centre.distance_to(p[3]) + float(p[2]))
-	_drive_light.position = centre + Vector3.BACK * (sqrt(area) * 0.71 + extent * 0.39)
-	_drive_light.omni_range = extent * 2.0 + sqrt(area) * 2.4
+		var light: OmniLight3D = p[7]
+		light.visible = burning
+		if burning:
+			# Scale flux by aperture area to compensate inverse-square falloff.
+			var radius: float = p[2]
+			light.light_energy = power * radius * radius
 
 
 ## Drive plumes, glows, anamorphic flare, light and cold-gas RCS plumes.
@@ -1885,7 +1874,8 @@ func _update_visuals(dt: float) -> void:
 				p[5].visible = false
 		if not lit:
 			_vis_flare = false
-		_drive_light.visible = lit and lod_drive_light
+	if lod_drive_light:
+		_sync_drive_lights()
 	if not lit:
 		return
 	var flare_t := clampf((t - 0.16) / 0.84, 0.0, 1.0)
@@ -1941,8 +1931,6 @@ func _update_visuals(dt: float) -> void:
 		_plume_mat.set_shader_parameter(&"intensity", intensity)
 		_plume_mat.set_shader_parameter(&"throttle", t)
 		_plume_mat.set_shader_parameter(&"damage", drive_dmg)
-	if lod_drive_light:
-		_drive_light.light_energy = t * _drive_energy * (1.0 - drive_dmg * 0.35)
 
 
 func _log(text: String, severity: int) -> void:

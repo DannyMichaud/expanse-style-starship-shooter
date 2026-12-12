@@ -1411,9 +1411,11 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			# ship can travel many times its length in a puff's lifetime.
 			var seed := _mist_rng.randf()
 			var offset := Vector3(_mist_rng.randfn(), _mist_rng.randfn(), _mist_rng.randfn())
-			var lateral := offset.slide(normal) * 0.12
-			var jet := (normal + lateral) * (v.size * lerpf(11.0, 5.0, seed))
-			var size := v.size * _mist_rng.randf_range(0.44, 1.25)
+			# Keep adjacent releases overlapping near the opening. The
+			# shader expands the mist as the packets fan out downstream.
+			var lateral := offset.slide(normal).limit_length(2.2) * 0.057
+			var jet := (normal + lateral) * (v.size * lerpf(9.5, 7.25, seed))
+			var size := v.size * _mist_rng.randf_range(0.73, 1.15)
 			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
 			_vapor.cycle(xf, Color(battle.time - late, VAPOR_LIFE, flow, seed))
 			_vapor_left = VAPOR_LIFE + dt
