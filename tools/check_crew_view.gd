@@ -121,11 +121,50 @@ func _process(_dt: float) -> bool:
 	return false
 
 
+## Differentiate a free flight in the release frame, independently of
+## limb response, to check both direction and magnitude of angular momentum.
+func _check_momentum(model, spin: Vector3) -> bool:
+	const DT := 0.01
+	var launch := Vector3(spin.x, model.ROLL_INERTIA * spin.y, spin.z)
+	var worst := 0.0
+	for i in 120:
+		var t := 0.15 * (i + 1)
+		var parent := Basis(spin.normalized(), t * spin.length())
+		var frame: Basis = parent * model._free_turn(spin, t)
+		var before: Basis = Basis(spin.normalized(), (t - DT) * spin.length()) * model._free_turn(spin, t - DT)
+		var after: Basis = Basis(spin.normalized(), (t + DT) * spin.length()) * model._free_turn(spin, t + DT)
+		var delta := (after * before.transposed()).get_rotation_quaternion()
+		var rate := Vector3(delta.x, delta.y, delta.z) / DT
+		var momentum: Vector3 = rate + frame.y * (model.ROLL_INERTIA - 1.0) * rate.dot(frame.y)
+		worst = maxf(worst, momentum.distance_to(launch))
+	print("Free flight peak angular momentum error %.6f" % worst)
+	return worst < 0.001
+
+
+## Reconstruct the weighted center from rendered joints in the ballistic
+## frame, including the displaced belt. Check that a reach or a kick does
+## not propel the suit after clearing the hull.
+func _suit_center(rig: CrewRig) -> Vector3:
+	var pose := rig.transform
+	var pack := rig._controls.transform * Vector3(0.0, 0.0, -0.08)
+	var center := (pose.origin + pose * pack) * 0.27 + (pose * rig._helmet.position) * 0.09
+	var bones := rig._palette
+	for side in 2:
+		center += (pose * rig._gloves[side].position) * 0.024
+		for joint: int in [1, 3, 4]:
+			var i := (5 * side + joint) * 3
+			var p := Vector3(bones[i].w, bones[i+1].w, bones[i+2].w)
+			var mass := 0.029 if joint == 1 else (0.068 if joint == 3 else 0.064)
+			center += (pose * p) * mass
+	return center
+
+
 ## Use a separate launch so the rendered handoff still closes while lit.
 func _check_free_balance(ship) -> bool:
 	var crew := CrewMember.new("Tester", "Engineer", Vector3.ZERO)
 	var spin := Vector3(0.63, 0.47, 1.31)
-	var drift = load("res://scripts/crew_drift.gd").new(crew, ship, {
+	var model = load("res://scripts/crew_drift.gd")
+	var drift = model.new(crew, ship, {
 		"start": Vector3.ZERO, "exit": Vector3.RIGHT, "rotation": Basis.IDENTITY,
 		"coast": Vector3.ZERO, "velocity": Vector3.RIGHT * 8.0, "spin": spin,
 	})
@@ -133,9 +172,12 @@ func _check_free_balance(ship) -> bool:
 	drift.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	current_scene.add_child(drift)
 	drift.follow(true)
+	var local_spin: Vector3 = model.UPRIGHT.transposed() * spin
 	var last := Quaternion.IDENTITY
 	var maximum := 0.0
-	var valid := true
+	var valid := _check_momentum(model, local_spin)
+	for axis: Vector3 in [Vector3.ZERO, Vector3.UP, Vector3.RIGHT]:
+		valid = valid and model._free_turn(axis, 4.5).is_equal_approx(Basis.IDENTITY)
 	var wrists := PackedVector3Array()
 	var late_reach := Vector2.ZERO
 	var held := 0
@@ -143,6 +185,7 @@ func _check_free_balance(ship) -> bool:
 	var last_hand := [Quaternion.IDENTITY, Quaternion.IDENTITY]
 	var peak_rate := 0.0
 	var low_rate := INF
+	var offset := 0.0
 	for i in 330:
 		drift.step(1.0 / 30, Vector3.ZERO)
 		# Sample in rig space: the overall tumble cannot count as a reach.
@@ -176,8 +219,12 @@ func _check_free_balance(ship) -> bool:
 			var rate := last_body.angle_to(trunk) * 30
 			peak_rate = maxf(rate,peak_rate)
 			low_rate = minf(rate,low_rate)
+			offset = maxf(offset, _suit_center(rig).length())
 		last_body = trunk
-		var rotation := visual.basis.get_rotation_quaternion()
+		# Bound the limb recoil relative to the torque-free rotation.
+		# The latter progressively departs from the fixed launch axis.
+		var free: Basis = model._free_turn(local_spin, drift.seconds_clear() - model.BOOTS_CLEAR)
+		var rotation := (free.transposed() * visual.basis).get_rotation_quaternion()
 		maximum = maxf(maximum, rotation.get_angle())
 		valid = valid and rotation.angle_to(last) < 0.10 and visual.origin.length() < 0.22
 		last = rotation
@@ -187,10 +234,20 @@ func _check_free_balance(ship) -> bool:
 			var expected: Basis = Basis(spin.normalized(), spin.length() * drift.age) * drift.UPRIGHT
 			valid = valid and drift.basis.is_equal_approx(expected)
 			valid = valid and drift.position.is_equal_approx(Vector3.RIGHT + drift.velocity * drift.seconds_clear())
+	# Dropping the close-up should release its balancing layer without
+	# resetting the tumble. Reacquiring the same instant restores it.
+	var tracked: Transform3D = drift._rig.transform
 	drift.follow(false)
-	drift.step(1.0 / 30, Vector3.ZERO)
-	valid = valid and drift._rig.transform.is_equal_approx(Transform3D.IDENTITY)
+	drift.step(0.0, Vector3.ZERO)
+	var coast: Basis = model._free_turn(local_spin, drift.seconds_clear() - model.BOOTS_CLEAR)
+	valid = valid and drift._rig.transform.is_equal_approx(Transform3D(coast, Vector3.ZERO))
+	drift.follow(true)
+	drift.step(0.0, Vector3.ZERO)
+	valid = valid and tracked.is_equal_approx(drift._rig.transform)
+	print("Free flight angular speed %.3f–%.3f rad/s, peak recoil %.3f rad" % [low_rate,peak_rate,maximum])
+	print("Free flight peak centroid offset %.5f mm" % (offset * 1000.0))
 	drift.free()
+	valid = valid and offset < 0.00001 and peak_rate < 3.0
 	valid = valid and held > 27 and peak_rate - low_rate > 0.40
 	return valid and maximum > 0.05 and maximum < 0.33 and minf(late_reach.x, late_reach.y) > 0.35
 
