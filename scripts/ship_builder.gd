@@ -226,8 +226,8 @@ static func section_mesh(def: Dictionary, mask: int) -> ArrayMesh:
 	return _mask_mesh(g, def.livery, mask)
 
 
-## The hot torn edges of section_mesh(def, mask), to draw with tear_material()
-## (empty until the torn hull is built, or if nothing in the mask is torn).
+## A sudden failure can expose the end plates before the detailed cut
+## is ready. The worker replaces these first folds in the same mesh.
 static func tear_mesh(def: Dictionary, mask: int) -> ArrayMesh:
 	var g := get_geometry(def)
 	if not g.tears.has(mask):
@@ -236,6 +236,8 @@ static func tear_mesh(def: Dictionary, mask: int) -> ArrayMesh:
 		var res: Variant = g.frac.get(mask)
 		if res is Dictionary:
 			_fill_tear_mesh(m, res)
+		elif res is bool and res:
+			_fill_tear_mesh(m, {"tear": HullFracture.first_folds(def, g.sec_surf, g.struct, mask)})
 	return g.tears[mask]
 
 

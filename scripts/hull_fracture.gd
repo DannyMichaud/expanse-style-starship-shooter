@@ -130,6 +130,74 @@ static func torn_joints(lay: Dictionary, mask: int) -> PackedInt32Array:
 	return out
 
 
+## While a cold cut is running, fold the large end plates facing the
+## failed joint. Follow real triangles rather than the joint box, which
+## can cover empty space between spars. No worker state or physics data
+## is modified. Skip small fittings and longitudinal mounting points.
+static func first_folds(def: Dictionary, surfaces: Array, lay: Dictionary, mask: int) -> Array:
+	var sheet := [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]
+	for ji in torn_joints(lay, mask):
+		var jd: Dictionary = lay.joints[ji]
+		var side: int = jd.a if mask & (1 << jd.a) != 0 else jd.b
+		var cut := breach_frame(def, lay, jd, side)
+		if not cut.transverse:
+			continue
+		var n: Vector3 = cut.n
+		var center: Vector3 = cut.c
+		var area: float = 4.0 * cut.hu * cut.hv
+		var seed := hash([def.id, ji, side])
+		for key in ["hull", "hull2", "hull3"]:
+			if not surfaces[side].has(key):
+				continue
+			var verts: PackedVector3Array = surfaces[side][key][0]
+			for i in range(0, verts.size(), 3):
+				var a := verts[i]
+				if absf(a.z-center.z) > cut.hn:
+					continue
+				var b := verts[i+1]
+				var c := verts[i+2]
+				if not is_equal_approx(a.z,b.z) or not is_equal_approx(a.z,c.z):
+					continue
+				if (c-a).cross(b-a).dot(n) < 0.006*area:
+					continue
+				var lift := n * clampf(0.0015*sqrt(area),0.03,0.18)
+				_fold_plate(sheet, a+lift, b+lift, c+lift, n, seed, area, 0)
+	return sheet
+
+
+static func _fold_plate(sheet: Array, a: Vector3, b: Vector3, c: Vector3,
+		n: Vector3, seed: int, area: float, level: int) -> void:
+	var span := (b-a).cross(c-a).length()
+	if span > 0.036*area and level < 4:
+		# Split along the longest side. Edges shared with another
+		# triangle stay on the same plane even if it subdivides further.
+		var ab := a.distance_squared_to(b)
+		var bc := b.distance_squared_to(c)
+		var ca := c.distance_squared_to(a)
+		if bc >= ab and bc >= ca:
+			var old_a := a
+			a = b
+			b = c
+			c = old_a
+		elif ca >= ab:
+			var old_c := c
+			c = b
+			b = a
+			a = old_c
+		var split := a.lerp(b,0.31+0.38*_hp(a+b,seed))
+		_fold_plate(sheet, a, split, c, n, seed, area, level+1)
+		_fold_plate(sheet, split, b, c, n, seed, area, level+1)
+		return
+	var depth := minf(sqrt(span),9.0)
+	var p := a.lerp(b,0.12+0.73*_hp(b+c,seed)).lerp(c,0.08+0.63*_hp(a+c,seed))
+	p += n * depth * (0.075+0.51*_hp(p,seed))
+	var root := Color(0.18,0.83,0.95)
+	var ridge := Color(0.27+0.56*_hp(p,seed+1),0.28,0.06)
+	_tri_put(sheet,a,b,p,(p-a).cross(b-a).normalized(),root,root,ridge)
+	_tri_put(sheet,b,c,p,(p-b).cross(c-b).normalized(),root,root,ridge)
+	_tri_put(sheet,c,a,p,(p-c).cross(a-c).normalized(),root,root,ridge)
+
+
 ## Where and how joint `jd` tears on section `side`'s side of it, in ship
 ## space: centre `c`, `n` out of the piece toward where the other side was,
 ## `u`, `v` across the break with half-extents `hu`, `hv`, `hn` the joint's

@@ -140,6 +140,7 @@ func _check_classes() -> bool:
 	var defs := load("res://scripts/ship_defs.gd")
 	var builder := load("res://scripts/ship_builder.gd")
 	var cutaway := load("res://scripts/ship_cutaway.gd")
+	var fracture := load("res://scripts/hull_fracture.gd")
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
@@ -162,6 +163,18 @@ func _check_classes() -> bool:
 		_check(n > 1 and geo.struct.joints.size() >= n - 1, id + " has no complete joint tree")
 		for i in n:
 			_check(geo.struct.sec_has[i] and not geo.armor_faces[i].is_empty(), id + " has a section without plating")
+			# A single isolated section exercises its side of each seam.
+			var folds: Array = fracture.first_folds(spec, geo.sec_surf, geo.struct, 1 << i)
+			var points: PackedVector3Array = folds[0]
+			var normals: PackedVector3Array = folds[1]
+			if id == "donnager" and i == 1:
+				_check(not points.is_empty(), "Missing initial folds on the Donnager spine")
+			_check(points.size() == normals.size() and points.size() == folds[2].size()
+				and points.size() % 3 == 0, id + " has incomplete initial tear geometry")
+			for k in range(0, points.size(), 3):
+				var normal := (points[k+2]-points[k]).cross(points[k+1]-points[k])
+				_check(normal.is_finite() and normal.dot(normals[k]) > 0.0,
+					id + " has a collapsed or inverted initial tear face")
 		var plates: TriangleMesh = builder.armor_mesh(spec, (1 << n) - 1)
 		_check(not plates.get_faces().is_empty(), id + " has no plating")
 		var job = cutaway.new(spec, geo)
