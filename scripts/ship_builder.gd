@@ -598,7 +598,11 @@ static func _mask_mesh(g: Dictionary, def: Dictionary, mask: int, previous: int)
 				sheet[i].append_array(frac.tear[i])
 			if not g.tears.has(mask):
 				g.tears[mask] = ArrayMesh.new()
-			_fill_tear_mesh(g.tears[mask], {"tear": sheet})
+			# The previous tear can contain an entire exposed deck.
+			# Repack that sheet at the same cost as the provisional hull.
+			var edge := _pack_surface(sheet, "") if _can_pack(g.mesh) else {}
+			if edge.is_empty() or not _publish(g.tears[mask], def.livery, [edge]):
+				_fill_tear_mesh(g.tears[mask], {"tear": sheet})
 	# A sudden failure can beat the worker. Show the correct surviving
 	# geometry on this tick, using the same packing as the final cut.
 	var merged := _merged(g.sec_surf, def.livery, mask, frac if frac is Dictionary else {})

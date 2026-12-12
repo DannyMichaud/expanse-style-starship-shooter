@@ -191,6 +191,7 @@ func _ready() -> void:
 	_vapor.clear_cycle()
 	_scar_mesh = _scar_disc()
 	if DisplayServer.get_name() != "headless":
+		CrewRig.prepare_mesh()
 		_pierced_shader = Shader.new()
 		_pierced_shader.code = "#define PIERCED_HULL\n" + NOISE.SHADER.code
 		# Compile the variant during load so the first hit does not stall.

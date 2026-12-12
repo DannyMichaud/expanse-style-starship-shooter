@@ -197,19 +197,28 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		multimesh.mesh = mesh
 
 
+## Build the shared suit mesh, markings and shader during battle loading.
+## An ejection may be the first time a crew member appears in the scene.
+static func prepare_mesh() -> void:
+	if _shape != null:
+		return
+	_shape = SphereMesh.new()
+	_shape.radius = 1.0
+	_shape.height = 2.0
+	_shape.radial_segments = 16
+	_shape.rings = 10
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/pressure_suit.gdshader")
+	mat.set_shader_parameter(&"twill", preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
+	mat.set_shader_parameter(&"tapes", _id_tapes())
+	mat.set_shader_parameter(&"textile", FINISH.noise_map())
+	_shape.material = mat
+	mat.shader.get_rid()
+	_shape.get_rid()
+
+
 func _init(role: String, index: int, faction: String) -> void:
-	if _shape == null:
-		_shape = SphereMesh.new()
-		_shape.radius = 1.0
-		_shape.height = 2.0
-		_shape.radial_segments = 16
-		_shape.rings = 10
-		var mat := ShaderMaterial.new()
-		mat.shader = preload("res://shaders/pressure_suit.gdshader")
-		mat.set_shader_parameter(&"twill", preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
-		mat.set_shader_parameter(&"tapes", _id_tapes())
-		mat.set_shader_parameter(&"textile", FINISH.noise_map())
-		_shape.material = mat
+	prepare_mesh()
 	_branch = maxi(BRANCHES.keys().find(faction), 0)
 	var uniform: Array = UNIFORMS.get(faction, UNIFORMS.UNN)
 	_plate = uniform[0]
