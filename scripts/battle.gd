@@ -292,7 +292,7 @@ func _build_environment() -> void:
 		# after shading, without dragging history across spectator cuts.
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 		we.compositor = Compositor.new()
-		we.compositor.compositor_effects = [preload("res://scripts/orbital_lens.gd").new()]
+		we.compositor.compositor_effects = [preload("res://scripts/orbital_lens.gd").new(SUN_DIR)]
 	add_child(we)
 	var sun := DirectionalLight3D.new()
 	sun.light_energy = 5.68

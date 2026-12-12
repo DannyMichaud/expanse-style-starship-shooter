@@ -9,11 +9,13 @@ var _shader := RID()
 var _pipeline := RID()
 var _sampler := RID()
 var _point := RID()
+var _sun: Vector3
 # Main and free-drift cameras share a world and its compositor.
 var _previous: Dictionary[RID, Transform3D] = {}
 
 
-func _init() -> void:
+func _init(sun := Vector3.ZERO) -> void:
+	_sun = sun.normalized()
 	effect_callback_type = EFFECT_CALLBACK_TYPE_POST_TRANSPARENT
 	access_resolved_color = true
 	access_resolved_depth = true
@@ -76,6 +78,7 @@ func _render_callback(_type: int, data: RenderData) -> void:
 	if not color.is_valid() or not motion.is_valid():
 		return
 	var xf := data.get_render_scene_data().get_cam_transform()
+	var sun := xf.basis.transposed() * _sun
 	var proj := data.get_render_scene_data().get_cam_projection()
 	var focal := 0.0 if proj.is_orthogonal() else 0.5 * size.y * absf(proj.y.y)
 	var key := buffers.get_render_target()
@@ -96,7 +99,8 @@ func _render_callback(_type: int, data: RenderData) -> void:
 		var source := color if pass_id == 0 else interim
 		var target := interim if pass_id == 0 else color
 		var set_id := UniformSetCacheRD.get_cache(_shader, 0, [_binding(0, source, _sampler), velocity, _binding(2, target), depth])
-		var params := PackedFloat32Array([float(pass_id), 0.0 if cut else 0.235, size.x, size.y, focal, 0.0, 0.0, 0.0]).to_byte_array()
+		var params := PackedFloat32Array([float(pass_id), 0.0 if cut else 0.235, size.x, size.y,
+				focal, sun.x, -sun.y, sun.z]).to_byte_array()
 		_rd.compute_list_bind_compute_pipeline(cmd, _pipeline)
 		_rd.compute_list_bind_uniform_set(cmd, set_id, 0)
 		_rd.compute_list_set_push_constant(cmd, params, params.size())
@@ -118,7 +122,7 @@ layout(push_constant, std430) uniform Params {
 	float shutter;
 	vec2 size;
 	float focal;
-	float pad0, pad1, pad2;
+	float sun_x, sun_y, sun_z;
 } p;
 
 // Measure the angle blocked by adjacent fittings. The slopes on
@@ -143,6 +147,44 @@ float cavity(ivec2 at, float z) {
 	float mid = obstruction(at, ivec2(2,2), z, scale) + obstruction(at, ivec2(-2,2), z, scale);
 	float outer = obstruction(at, ivec2(5,1), z, scale) + obstruction(at, ivec2(-1,5), z, scale);
 	return min(0.74, inner * 0.21 + mid * 0.19 + outer * 0.11);
+}
+
+// At a depth discontinuity take the derivative on the receiving plate.
+float slope_at(ivec2 at, ivec2 dir, float z) {
+	ivec2 limit = ivec2(p.size) - 1;
+	float a = texelFetch(depth_map, clamp(at+dir, ivec2(0), limit), 0).r - z;
+	float b = z - texelFetch(depth_map, clamp(at-dir, ivec2(0), limit), 0).r;
+	return abs(a) < abs(b) ? a : b;
+}
+
+// Recover short shadows under lips too small for the directional map.
+// Follow the projected sunlight, including its change in depth. Along
+// a line in screen space, reciprocal eye depth is linear in pixels.
+float contact(ivec2 at, float z) {
+	if (z <= 0.0 || p.focal <= 0.0) return 0.0;
+	vec2 offset = vec2(at) + 0.5 - 0.5 * p.size;
+	vec2 dir = vec2(p.sun_x, p.sun_y) + offset * (p.sun_z / p.focal);
+	float width = length(dir);
+	if (width < 0.14) return 0.0;
+	dir /= width;
+	float slope = p.sun_z / width;
+	float scale = p.focal / z;
+	vec2 grad = vec2(slope_at(at, ivec2(1,0), z), slope_at(at, ivec2(0,1), z)) * scale;
+	float incidence = slope - dot(grad, dir);
+	if (incidence <= 0.0) return 0.0;
+	float shadow = 0.0;
+	for (int i = 1; i <= 8; ++i) {
+		float d = float(i) * (0.84 + 0.076 * float(i));
+		ivec2 step_px = ivec2(round(dir*d));
+		ivec2 pos = at + step_px;
+		if (any(lessThan(pos,ivec2(0))) || any(greaterThanEqual(pos,ivec2(p.size)))) break;
+		float h = texelFetch(depth_map, pos, 0).r;
+		float height = (h-z) * scale - dot(vec2(step_px), grad) - d * incidence;
+		// Ignore the receiving face and distant foreground silhouettes.
+		float block = smoothstep(0.68, 1.76, height) * (1.0 - smoothstep(3.2, 7.2, height));
+		shadow = max(shadow, block * (1.0 - smoothstep(2.4, 12.0, d)));
+	}
+	return shadow * smoothstep(0.14, 0.39, width) * smoothstep(0.0, 0.13, incidence);
 }
 
 vec3 expose(vec2 uv, vec3 center) {
@@ -183,6 +225,7 @@ vec3 develop(vec2 uv, vec3 center) {
 	ivec2 at = ivec2(uv*p.size);
 	float z = texelFetch(depth_map, at, 0).r;
 	float shade = cavity(at, z);
+	shade += (1.0 - shade) * 0.42 * contact(at, z);
 	// Keep self-luminous exhaust and impact flashes bright where they
 	// cross a dark occluded patch of metal.
 	vec3 diffuse = min(center, vec3(1.6));

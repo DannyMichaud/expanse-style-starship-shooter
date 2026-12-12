@@ -24,7 +24,7 @@ func _initialize() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.BLACK
 	vp.world_3d.environment = env
-	var lens := preload("res://scripts/orbital_lens.gd").new()
+	var lens := preload("res://scripts/orbital_lens.gd").new(Vector3(1.0, 0.0, 0.15))
 	var optics := Compositor.new()
 	optics.compositor_effects = [lens]
 	cam = Camera3D.new()
@@ -84,7 +84,7 @@ func _step_fixture() -> void:
 	var paint := subject.material_override.duplicate() as StandardMaterial3D
 	paint.albedo_texture = null
 	lip.material_override = paint
-	lip.position = Vector3(0.2, 0.0, -2.98)
+	lip.position = Vector3(0.0, 0.0, -2.98)
 	vp.add_child(lip)
 
 
@@ -110,11 +110,15 @@ func _process(_dt: float) -> bool:
 			_step_fixture()
 		23:
 			var img := vp.get_texture().get_image()
-			var contact := img.get_pixel(319,180).r
-			var open := img.get_pixel(303,180).r
+			var contact := img.get_pixel(299,180).r
+			var open := img.get_pixel(282,180).r
 			var raised := img.get_pixel(330,180).r
-			print("Step contact ",contact," open ",open," raised ",raised)
-			ok = open - contact > 0.04 and absf(raised - open) < 0.03
+			# Compare equal distances from the two edges. Cavity shading
+			# should be symmetric, but only the left side is out of the sun.
+			var shaded := img.get_pixel(296,180).r
+			var lit := img.get_pixel(343,180).r
+			print("Step contact ",contact," open ",open," raised ",raised," shaded ",shaded," lit ",lit)
+			ok = open - contact > 0.04 and absf(raised - open) < 0.03 and lit - shaded > 0.04
 			if ok:
 				print("Shutter, stationary edges, cut, HUD, resize and contact passed.")
 				quit()
