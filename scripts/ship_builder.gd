@@ -331,6 +331,37 @@ static func _start_fracture(def: Dictionary, g: Dictionary, mask: int) -> void:
 	_frac_jobs.append(job)
 
 
+## A second failure can leave an entire exposed interior and its curled
+## edge unchanged. Retain their upload streams instead of repacking on
+## the physics tick. Positions are already lossless in vertex_data. Keep
+## the other source arrays compressed for new folds and engine fallback.
+class CarriedSurface:
+	var surface: Dictionary
+	var normals: PackedByteArray
+	var colors: PackedByteArray
+
+	static func make(src: Array, packed: Dictionary) -> CarriedSurface:
+		if packed.vertex_count != src[0].size() or packed.format != (FRAME_FORMAT | Mesh.ARRAY_FORMAT_COLOR):
+			return null
+		var saved := CarriedSurface.new()
+		saved.normals = src[1].to_byte_array().compress()
+		saved.colors = src[2].to_byte_array().compress()
+		if saved.normals.is_empty() or saved.colors.is_empty():
+			return null
+		# Never exceed the source's 40 bytes/vertex. Packed positions,
+		# tangent frames and color total 24 bytes/vertex.
+		if saved.normals.size() + saved.colors.size() >= 16 * packed.vertex_count:
+			return null
+		saved.surface = packed.duplicate()
+		return saved
+
+	func unpack() -> Array:
+		var count: int = surface.vertex_count
+		return [surface.vertex_data.slice(0, count * 12).to_vector3_array(),
+			normals.decompress(count * 12).to_vector3_array(),
+			colors.decompress(count * 16).to_color_array()]
+
+
 ## The private builder owns large temporary edge maps and bound tasks.
 ## Let the worker reclaim these as well. Only the result and upload data
 ## survive. No resource lookups, materials, meshes or RIDs on the worker.
@@ -340,13 +371,20 @@ static func _build_cut(def: Dictionary, sections: Array, layout: Dictionary, mas
 	var merged := _merged(sections, def.livery, mask, hf.result)
 	var surfaces := []
 	var tear := []
+	var deck: CarriedSurface
+	var sheet: CarriedSurface
 	if pack:
 		surfaces = _pack_surfaces(merged)
+		for surface: Dictionary in surfaces:
+			if surface.material == HullFracture.INTERIOR and hf.result.extra.has(HullFracture.INTERIOR):
+				deck = CarriedSurface.make(hf.result.extra[HullFracture.INTERIOR], surface)
 		if not hf.result.tear[0].is_empty():
 			var edge := _pack_surface(hf.result.tear, "")
 			if not edge.is_empty():
 				tear.append(edge)
-	return {"cut": hf.result, "merged": merged if surfaces.is_empty() else {}, "surfaces": surfaces, "tear": tear}
+				sheet = CarriedSurface.make(hf.result.tear, edge)
+	return {"cut": hf.result, "merged": merged if surfaces.is_empty() else {},
+		"surfaces": surfaces, "tear": tear, "deck": deck, "sheet": sheet}
 
 
 ## Match the single-precision Godot 4.7 ArrayMesh serialization format.
@@ -378,6 +416,9 @@ static func _can_pack(mesh: ArrayMesh) -> bool:
 static func _pack_surfaces(merged: Dictionary) -> Array:
 	var surfaces := []
 	for key: String in merged:
+		if merged[key] is CarriedSurface:
+			surfaces.append(merged[key].surface.duplicate())
+			continue
 		var part: Array = merged[key]
 		if part[0].is_empty():
 			continue
@@ -456,13 +497,19 @@ static func pump_fractures(budget_usec := 3000) -> void:
 			g.masks[mask] = ArrayMesh.new()
 		if g.masks.has(mask):
 			var packed: bool = ready != null and not ready.surfaces.is_empty()
-			if not packed or not _publish(g.masks[mask], job[1], ready.surfaces):
+			if packed and _publish(g.masks[mask], job[1], ready.surfaces):
+				if ready.deck != null:
+					cut.extra[HullFracture.INTERIOR] = ready.deck
+			else:
 				var merged: Dictionary = ready.merged if ready != null and not packed else _merged(g.sec_surf, job[1], mask, cut)
 				_set_surfaces(g.masks[mask], job[1], merged)
 		var edge: bool = ready != null and not ready.tear.is_empty()
 		if edge and not g.tears.has(mask):
 			g.tears[mask] = ArrayMesh.new()
-		if g.tears.has(mask) and (not edge or not _publish(g.tears[mask], job[1], ready.tear)):
+		if edge and _publish(g.tears[mask], job[1], ready.tear):
+			if ready.sheet != null:
+				cut.tear = ready.sheet
+		elif g.tears.has(mask):
 			_fill_tear_mesh(g.tears[mask], cut)
 		return   # one upload per frame
 
@@ -588,25 +635,28 @@ static func _mask_mesh(g: Dictionary, def: Dictionary, mask: int, previous: int)
 		return g.masks[mask]
 	var mesh := ArrayMesh.new()
 	var frac: Variant = g.frac.get(mask)
+	var native := _can_pack(g.mesh)
 	if frac is bool and frac:
 		frac = _surviving_cut(g, mask, previous)
 		if not frac.is_empty():
 			# Start only the new folds. Replaying the old folds would lay
 			# fresh end plates across an already open compartment.
 			var sheet := HullFracture.first_folds(def, g.sec_surf, g.struct, mask, previous)
-			for i in sheet.size():
-				sheet[i].append_array(frac.tear[i])
 			if not g.tears.has(mask):
 				g.tears[mask] = ArrayMesh.new()
-			# The previous tear can contain an entire exposed deck.
-			# Repack that sheet at the same cost as the provisional hull.
-			var edge := _pack_surface(sheet, "") if _can_pack(g.mesh) else {}
-			if edge.is_empty() or not _publish(g.tears[mask], def.livery, [edge]):
-				_fill_tear_mesh(g.tears[mask], {"tear": sheet})
+			var mesh_edge: ArrayMesh = g.tears[mask]
+			var reuse: bool = native and sheet[0].is_empty() and frac.tear is CarriedSurface
+			if not reuse or not _publish(mesh_edge, def.livery, [frac.tear.surface]):
+				var old: Array = frac.tear.unpack() if frac.tear is CarriedSurface else frac.tear
+				for i in sheet.size():
+					sheet[i].append_array(old[i])
+				var edge := _pack_surface(sheet, "") if native and not sheet[0].is_empty() else {}
+				if edge.is_empty() or not _publish(mesh_edge, def.livery, [edge]):
+					_fill_tear_mesh(mesh_edge, {"tear": sheet})
 	# A sudden failure can beat the worker. Show the correct surviving
 	# geometry on this tick, using the same packing as the final cut.
 	var merged := _merged(g.sec_surf, def.livery, mask, frac if frac is Dictionary else {})
-	var packed := _pack_surfaces(merged) if _can_pack(g.mesh) else []
+	var packed := _pack_surfaces(merged) if native else []
 	if packed.is_empty() or not _publish(mesh, def.livery, packed):
 		_set_surfaces(mesh, def.livery, merged)
 	g.masks[mask] = mesh
@@ -628,8 +678,8 @@ static func _surviving_cut(g: Dictionary, mask: int, previous: int) -> Dictionar
 
 ## The surfaces of the sections in `mask` (per section `sec_surf`), torn
 ## open as HullFracture result `frac` has them if given: bucket key ->
-## [verts, normals, colours or null, optional edge profiles]. Plain arrays
-## only (runs on workers).
+## [verts, normals, colours or null, optional edge profiles]. A previous
+## cut may supply the interior as a CarriedSurface on the main thread.
 static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary) -> Dictionary:
 	var skin: Dictionary = frac.get("skin", {})
 	var merged := {}
@@ -641,7 +691,10 @@ static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary
 			_merge_chunk(merged, livery, key, pk[key])
 	var extra: Dictionary = frac.get("extra", {})
 	for key: String in extra:
-		_merge_chunk(merged, livery, key, extra[key])
+		if extra[key] is CarriedSurface:
+			merged[key] = extra[key]
+		else:
+			_merge_chunk(merged, livery, key, extra[key])
 	return merged
 
 
@@ -761,7 +814,7 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary,
 	mesh.clear_surfaces()
 	for bkey_v in merged:
 		var bkey: String = bkey_v
-		var dst: Array = merged[bkey]
+		var dst: Array = merged[bkey].unpack() if merged[bkey] is CarriedSurface else merged[bkey]
 		if (dst[0] as PackedVector3Array).is_empty():
 			continue
 		var arrays := []
@@ -829,7 +882,7 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 
 static func _fill_tear_mesh(mesh: ArrayMesh, res: Dictionary) -> void:
 	mesh.clear_surfaces()
-	var t: Array = res.tear
+	var t: Array = res.tear.unpack() if res.tear is CarriedSurface else res.tear
 	if (t[0] as PackedVector3Array).is_empty():
 		return
 	var arrays := []

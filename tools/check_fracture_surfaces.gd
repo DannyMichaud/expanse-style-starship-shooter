@@ -2,6 +2,8 @@
 ## godot --headless -s tools/check_fracture_surfaces.gd
 extends SceneTree
 
+var _interior: String
+
 
 func _initialize() -> void:
 	call_deferred(&"_run")
@@ -16,6 +18,7 @@ func _run() -> void:
 		printerr("Build the optional extension with tools/build_broadphase.sh before running this test.")
 		quit(1)
 		return
+	_interior = load("res://scripts/hull_fracture.gd").INTERIOR
 	var defs := load("res://scripts/ship_defs.gd")
 	var builder := load("res://scripts/ship_builder.gd")
 	var tested := 0
@@ -49,11 +52,51 @@ func _check(builder, spec: Dictionary, geo: Dictionary, mask: int) -> bool:
 	builder._set_surfaces(live, spec.livery, builder._merged(geo.sec_surf, spec.livery, mask, {}))
 	if not _replace(builder, spec.livery, live, ready.surfaces, reference):
 		return false
+	# A later joint can expose more of the ship while leaving this deck
+	# intact. Reusing it must preserve both upload bytes and source arrays.
+	if spec.id == "munroe" and not _check_second_break(builder, spec, geo, mask, ready):
+		return false
+	if ready.deck != null:
+		if ready.deck.unpack() != ready.cut.extra[_interior]:
+			return false
+		ready.cut.extra[_interior] = ready.deck
+		var reused: Dictionary = builder._merged(geo.sec_surf, spec.livery, mask, ready.cut)
+		if not _replace(builder, spec.livery, live, builder._pack_surfaces(reused), reference):
+			return false
+		builder._set_surfaces(live, spec.livery, reused)
+		if live.get("_surfaces") != reference.get("_surfaces"):
+			return false
+	if ready.sheet != null and ready.sheet.unpack() != ready.cut.tear:
+		return false
 	if ready.cut.tear[0].is_empty():
 		return ready.tear.is_empty()
 	var edge := ArrayMesh.new()
 	builder._fill_tear_mesh(edge, ready.cut)
 	return not ready.tear.is_empty() and _replace(builder, spec.livery, ArrayMesh.new(), ready.tear, edge)
+
+
+# Hold the worker result pending, as in check_hulls. One loss reuses the
+# entire surviving edge, the other must append new folds to the same edge.
+func _check_second_break(builder, spec: Dictionary, geo: Dictionary, previous: int, ready: Dictionary) -> bool:
+	if ready.deck == null or ready.sheet == null:
+		return false
+	var cached: Dictionary = ready.cut.duplicate()
+	cached.extra = cached.extra.duplicate()
+	cached.extra[_interior] = ready.deck
+	cached.tear = ready.sheet
+	for mask in [0b10110, 0b11010]:
+		var expected := []
+		for cut in [ready.cut, cached]:
+			var g := {"mesh": geo.mesh, "struct": geo.struct, "sec_surf": geo.sec_surf,
+				"masks": {}, "tears": {}, "frac": {previous: cut, mask: true}}
+			var hull: ArrayMesh = builder._mask_mesh(g, spec, mask, previous)
+			if not g.tears.has(mask):
+				return false
+			var surfaces := [hull.get("_surfaces"), g.tears[mask].get("_surfaces")]
+			if not expected.is_empty() and expected != surfaces:
+				return false
+			expected = surfaces
+	return true
 
 
 func _replace(builder, livery: String, live: ArrayMesh, packed: Array, expected: ArrayMesh) -> bool:
