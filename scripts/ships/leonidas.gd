@@ -32,16 +32,20 @@ static func build() -> Dictionary:
 	_section(d, "eng", "Engineering", "mid")
 	_in_section(d, "bow")
 	_loft(d, plate, "accent", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 10})
+	_bow_wings(d.parts[-1])
 	_loft(d, bridge, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 8})
 	_loft(d, tier, "hull3", Transform3D.IDENTITY, {"chamfer": ch})
 	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.2, "greeble": 16})
+	_fore_bays(d.parts[-1])
 	_loft(d, deck, "hull", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_loft(d, keel, "hull", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_loft(d, vls, "accent", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_loft(d, vls2, "accent", Transform3D.IDENTITY, {"chamfer": 0.3})
 	_in_section(d, "mid")
 	_loft(d, block, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 14})
+	_transit(d.parts[-1])
 	_loft(d, troop, "hull", Transform3D.IDENTITY, {"chamfer": 0.4})
+	_hangar(d.parts[-1])
 	_in_section(d, "eng")
 	_loft(d, eng, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 16})
 	_loft(d, pod, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 6})
@@ -133,6 +137,7 @@ static func build() -> Dictionary:
 		_in_section(d, "nac%d" % k)
 		var nac := [_sec(70, 12, 10, 25), _sec(80, 18, 18, 25), _sec(124, 18, 18, 25)]
 		_loft(d, nac, "hull", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.3, "greeble": 5})
+		_jacket(d.parts[-1], k)
 		var radial := Vector3(cos(a), sin(a), 0)
 		var tang := Vector3(-sin(a), cos(a), 0)
 		_strip(d, radial * 34.4 + Vector3(0, 0, 84), radial * 34.4 + Vector3(0, 0, 100), radial, 0.6, 12.0, "hull3")
@@ -197,3 +202,161 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(0, -26, 50))
 	_crew(d, "crew", Vector3(-6, 14, -66))
 	return d
+
+
+## Each wing of the bow has a swept underside. Leave the middle and
+## the outer corners open for the existing lights, sensors and jets.
+static func _bow_wings(plate: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		var x := 10 * s
+		_skin(plate, [_sec(-129, 4, 3, -7, x), _sec(-123, 8, 6, -10, x),
+			_sec(-106, 11, 8, -11, 1.24 * x), _sec(-96, 7, 3, -10, 1.4 * x)], "hull2")
+		_skin(plate, [_sec(-123, 5.6, 2.2, -13, x), _sec(-108, 7.4, 2.3, -14.6, 1.21 * x),
+			_sec(-102, 3, 1, -13, 1.25 * x)], "hull3")
+		_raceway(plate, Vector3(x, -14.02, -123), Vector3(1.2 * x, -15.7, -108),
+			Vector3.DOWN, 3.1, 1.27, "metal", "accent")
+		_skin(plate, [_sec(-127, 4, 2, -8, 27 * s), _sec(-119, 7, 6, -10, 29 * s),
+			_sec(-108, 10, 8, -11, 28 * s), _sec(-101, 6, 5, -7, 22 * s)], "hull")
+		_skin(plate, [_sec(-124, 3, 2, -11, 28 * s), _sec(-109, 6, 3, -14, 28 * s),
+			_sec(-105, 3, 2, -12, 26 * s)], "accent")
+		_skin(plate, [_sec(-123, 6, 3, -1, 26 * s), _sec(-115, 9, 5, 0, 26 * s),
+			_sec(-105, 7, 4, -0.3, 24 * s)], "hull3")
+	# The long forward aperture is divided by structural jambs at the
+	# same stations as the antennae.
+	for x: float in [-16.8, -10.5, -4.2, 4.2, 10.5, 16.8]:
+		_skin(plate, [_sec(-129.63, 0.62, 2.16, -5, x), _sec(-128.8, 1.32, 3, -5, x)], "hull2")
+
+
+## Tie the upper and lower beams back to the inner bulkhead, leaving
+## the cross braces and pipes visible through the side openings.
+static func _fore_bays(core: Dictionary) -> void:
+	for side: float in [-1, 1]:
+		var x := 15 * side
+		for h: float in [-1, 1]:
+			_skin(core, [_sec(-98, 3.5, 3, 7 * h, x), _sec(-86, 5, 5, 11 * h, 18 * side),
+				_sec(-55, 5.8, 6.3, 11 * h, 18 * side), _sec(-40, 4, 4, 8 * h, x)], "hull")
+			_skin(core, [_sec(-85, 1.7, 2.8, 11 * h, 20 * side),
+				_sec(-63, 1.8, 3.2, 11 * h, 20 * side)], "accent")
+			_skin(core, [_sec(-92, 1.4, 1.4, 1.8 * h, 11 * side),
+				_sec(-88, 1.4, 1.4, 3.3 * h, x), _sec(-52, 1.4, 1.4, 3.3 * h, x),
+				_sec(-46, 1.4, 1.4, 1.8 * h, 11 * side)], "metal")
+			core.skins[-1].round = 6
+			# A raised edge and short dogs alongside the flat central bays.
+			var line := 13.5 * side
+			_skin(core, [_sec(-88, 3, 3, 15 * h, line), _sec(-82, 4, 5, 19 * h, line),
+				_sec(-53, 4, 5, 19 * h, line), _sec(-48, 3, 3, 15 * h, line)], "hull2")
+			for z: float in [-81, -65.5, -55]:
+				_skin(core, [_sec(z, 4.53, 4.3, 20 * h, line),
+					_sec(z + 1.64, 4.53, 4.3, 20 * h, line)], "hull3")
+		var split := -68 + 7 * side
+		for z: float in [-88, split, -47]:
+			_skin(core, [_sec(z - 1.6, 6, 17, 0, 15 * side),
+				_sec(z + 1.6, 7, 22, 0, 15 * side)], "hull2")
+			_skin(core, [_sec(z - 0.8, 2, 15, 0, 18.6 * side),
+				_sec(z + 0.8, 2, 15, 0, 18.6 * side)], "metal")
+		_skin(core, [_sec(split - 8, 2, 5, 0, 17 * side), _sec(split - 2, 4, 10, 0, 19 * side),
+			_sec(split + 7, 4, 9, 0, 19 * side), _sec(split + 9, 2, 4, 0, 17 * side)], "accent")
+		_raceway(core, Vector3(20.95 * side, -1, split - 2), Vector3(20.95 * side, -1, split + 7),
+			Vector3.RIGHT * side, 3.2, 1.13, "hull3", "metal")
+
+
+## Two pressurized passageways lead through the wider collar. Each has
+## its own sill and handrail. Step the lower shield into the next deck.
+static func _transit(block: Dictionary) -> void:
+	block.inspection_walks = []
+	for side: float in [-1, 1]:
+		var out := Vector3.RIGHT * side
+		var frame := Basis(out.cross(Vector3.BACK), out, Vector3.BACK)
+		block.inspection_walks.append({"xf": Transform3D(frame, Vector3(21.5 * side, 1.5, -21.8)),
+			"span": 21.4, "glazed": true})
+		_skin(block, [_sec(-40, 5, 4, -11, 15 * side), _sec(-33, 9, 10, -13, 19 * side),
+			_sec(-17, 9.4, 13.1, -13.5, 20 * side), _sec(-10, 7, 11, -13, 19 * side)], "hull")
+		_skin(block, [_sec(-35, 4, 4, -16, 18 * side), _sec(-16, 6, 4, -20, 20 * side),
+			_sec(-11, 5, 2, -18, 20 * side)], "hull2")
+	_skin(block, [_sec(-41, 12, 4, -14), _sec(-35, 24, 8, -16),
+		_sec(-18, 22, 13, -17), _sec(-9, 16, 9, -17)], "hull2", 0.59)
+	_skin(block, [_sec(-35, 13, 2, -20), _sec(-18, 15, 2.4, -23.3)], "dark")
+	for i in 6:
+		var z := -34.0 + 2.55 * i
+		var y := -20.32 - i * 0.52
+		_skin(block, [_sec(z, 12, 1, y), _sec(z + 1.5, 12, 1.24, y - 2.9)], "hull3")
+
+
+## Dropship doors run between two projecting sills. Each leaf has a
+## recessed step and a sliding latch at its outboard edge. Preserve the
+## numbers, centerline running light and blue side panels.
+static func _hangar(troop: Dictionary) -> void:
+	troop.inspection_walks = []
+	for s: float in [-1, 1]:
+		var x := 16.5 * s
+		_skin(troop, [_sec(-4, 3, 5, 24, x), _sec(3, 6.5, 7, 28.5, x),
+			_sec(34, 6.5, 7, 28.5, x), _sec(42, 4, 5, 23, x)], "hull2")
+		_skin(troop, [_sec(2, 3, 2, 31.35, x), _sec(35, 3, 2, 31.35, x)], "metal")
+		for z: float in [7.5, 28.5]:
+			_skin(troop, [_sec(z - 6, 2.4, 1.7, 28.8, 11.9 * s),
+				_sec(z + 6, 2.4, 1.7, 28.8, 11.9 * s)], "hull")
+			_skin(troop, [_sec(z - 4, 5, 2.5, 30.3, 13 * s),
+				_sec(z, 8.6, 4, 31, 14 * s), _sec(z + 3.6, 5, 2.3, 30.3, 13 * s)], "hull3")
+			_skin(troop, [_sec(z - 1.4, 5, 1.5, 32.5, 15 * s),
+				_sec(z + 0.6, 5, 1.5, 32.5, 15 * s)], "stripe")
+			for dz: float in [-6.8, 5.5]:
+				_skin(troop, [_sec(z + dz, 7, 2, 28.7, 8.8 * s),
+					_sec(z + dz + 1.3, 7, 2, 28.7, 8.8 * s)], "metal")
+		# The catwalk follows the chamfer above the lettered pressure wall.
+		var normal := Vector3(s, 1, 0).normalized()
+		var walk := Basis(normal.cross(Vector3.BACK), normal, Vector3.BACK)
+		troop.inspection_walks.append({"xf": Transform3D(walk, Vector3(23.74 * s, 22.93, 21)),
+			"span": 30, "glazed": false})
+		_skin(troop, [_sec(-5, 5, 5, -14, 24 * s), _sec(1, 9.75, 11, -14, 28 * s),
+			_sec(27, 8.1, 13.4, -14.9, 28 * s), _sec(39, 5, 7, -13, 26 * s)], "hull")
+		_skin(troop, [_sec(0, 2, 6, -14, 31 * s), _sec(7, 4, 9, -14, 32 * s),
+			_sec(24, 4, 9, -15, 32 * s), _sec(34, 3, 6, -14, 29 * s)], "accent")
+		_raceway(troop, Vector3(33.94 * s, -14, 7), Vector3(33.94 * s, -15, 24),
+			Vector3.RIGHT * s, 4, 1.39, "hull3", "metal")
+		var z0 := 11.0 if s > 0 else 21.0
+		_skin(troop, [_sec(z0, 9.65, 11.8, -14.46, 30 * s),
+			_sec(z0 + 1.8, 9.65, 11.8, -14.46, 30 * s)], "hull2", 0.58)
+	# Underside transfer lock with its own large leaves and crew wickets.
+	_skin(troop, [_sec(-5, 10, 4, -23, -4), _sec(1, 21, 8, -24, -4),
+		_sec(27, 21, 8, -24, -4), _sec(32, 18, 6, -24, -4)], "hull2")
+	_skin(troop, [_sec(-1, 18, 3, -28, -4), _sec(30, 18, 3, -28, -4)], "dark")
+	for s: float in [-1, 1]:
+		var x := -4 + 10 * s
+		_skin(troop, [_sec(-5, 3, 4, -24, x), _sec(1, 6, 9, -28, x),
+			_sec(18, 7, 10, -28, x), _sec(30, 4, 5, -28, x)], "hull3")
+		_raceway(troop, Vector3(x, -32.4, 1), Vector3(x, -32.96, 18), Vector3.DOWN, 3, 1.32, "metal")
+	troop.shutter_frame = Transform3D(Basis(Vector3.BACK, PI), Vector3(-4, -27.45, 14))
+	_skin(troop, [_sec(-6, 5, 4, -22, 12), _sec(4, 10, 6, -25, 13),
+		_sec(24, 10, 6, -25, 13), _sec(38, 6, 4, -22, 15)], "hull")
+	_coupling(troop, Vector3(13, -27.94, 14), Vector3.DOWN)
+
+
+## Taper each cooling jacket into the root of its own radial nacelle.
+## The long fins shade a narrow return pipe, with a cutout around the
+## existing outboard fitting. Nothing reaches past the nozzle seat.
+static func _jacket(nacelle: Dictionary, index: int) -> void:
+	var s := -1.0 if index % 2 == 0 else 1.0
+	var head := 76.0 + (index % 3) * 2.8
+	_skin(nacelle, [_sec(72, 7, 4, 29), _sec(head + 4, 13, 6, 33),
+		_sec(98, 14, 6, 33), _sec(107, 11, 4, 33)], "hull2")
+	_skin(nacelle, [_sec(head, 6, 3, 32), _sec(head + 7, 8.8, 2, 36),
+		_sec(98, 10, 2, 36)], "dark")
+	for i in 5:
+		var z := 97.0 - 2.31 * i
+		_skin(nacelle, [_sec(z - 1, 7.8, 0.87, 36.61),
+			_sec(z, 7.8, 0.86, 38.44)], "metal", 0.22)
+	for edge: float in [-1, 1]:
+		var x := edge * 6.2
+		var end := 118.0 if edge == s else 104.0
+		_skin(nacelle, [_sec(head, 2, 4, 30, x), _sec(88, 4, 7, 35, x),
+			_sec(98, 4, 8, 35, x), _sec(end, 3, 4, 32, x)], "hull3")
+		_skin(nacelle, [_sec(84, 1.6, 1.6, 35, x), _sec(96, 2.6, 2, 39, x),
+			_sec(99, 2.1, 1.2, 38.7, x)], "accent")
+	_skin(nacelle, [_sec(78, 2.8, 4, 26, 7 * s), _sec(90, 4.2, 7, 24, 9 * s),
+		_sec(100, 3, 5, 24, 10 * s), _sec(119, 3, 5, 24, 9 * s),
+		_sec(123, 2, 2, 24, 8 * s)], "hull2")
+	_skin(nacelle, [_sec(90, 1.42, 1.42, 24, 10.7 * s),
+		_sec(100, 1.42, 1.42, 24, 11.69 * s), _sec(118, 1.42, 1.42, 24, 10.5 * s)], "metal")
+	nacelle.skins[-1].round = 6
+	_skin(nacelle, [_sec(100, 3.8, 7, 24, 10 * s),
+		_sec(102.4, 3.8, 7, 24, 10 * s)], "stripe")

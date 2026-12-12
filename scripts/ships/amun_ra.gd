@@ -25,10 +25,13 @@ static func build() -> Dictionary:
 	_section(d, "keel", "Ventral Keel", "blade")
 	_in_section(d, "dorsal")
 	_loft(d, up, "hull", Transform3D.IDENTITY, {"chamfer": 0.8})
+	_shoulders(d.parts[-1])
 	_in_section(d, "blade")
 	_loft(d, blade, "hull2", Transform3D.IDENTITY, {"chamfer": 1.0})
+	_shutters(d.parts[-1])
 	_in_section(d, "keel")
 	_loft(d, keel, "hull", Transform3D.IDENTITY, {"chamfer": 0.85, "greeble": 3})
+	_lower_shell(d.parts[-1])
 	_in_section(d, "")
 	# Dorsal ridge over the spine gun, gunmetal seams at two facet breaks, a
 	# whip antenna
@@ -83,3 +86,58 @@ static func build() -> Dictionary:
 	_crew(d, "engineer", Vector3(0, 0.5, 15.0))
 	_crew(d, "crew", Vector3(-2.0, 1.0, -2.0))
 	return d
+
+
+## Low, folded thermal covers follow the two roof facets. The dark
+## backing and angled blades show through the short open returns.
+static func _shoulders(upper: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		var z0 := 2.2 * s
+		_skin(upper, [_sec(-19, 0.66, 0.64, 4.3, 2 * s), _sec(-8, 2.82, 1.32, 5.19, 3.8 * s),
+			_sec(z0, 3.21, 1.71, 5.27, 4.28 * s), _sec(17, 3.8, 1.22, 5.11, 4.74 * s),
+			_sec(23, 1.1, 0.77, 4.7, 4.3 * s)], "hull2", 0.82)
+		_skin(upper, [_sec(-15, 0.34, 0.29, 5.13, 2.74 * s), _sec(-8, 1.44, 0.56, 5.83, 3.72 * s),
+			_sec(z0, 2.75, 0.74, 6, 4.28 * s)], "hull", 0.65)
+		_skin(upper, [_sec(z0 + 0.44, 2.46, 0.54, 5.98, 4.3 * s),
+			_sec(z0 + 6.16, 2.33, 0.74, 5.77, 4.39 * s)], "dark")
+		for i in 6:
+			var z := z0 + 0.62 + 0.91 * i
+			var y := 6.05 - 0.03 * i
+			_skin(upper, [_sec(z, 2.24, 0.28, y, 4.29 * s),
+				_sec(z + 0.64, 2.1, 0.16, y + 0.55, 4.49 * s)], "hull3")
+		_skin(upper, [_sec(z0 + 6.32, 2.67, 0.8, 5.98, 4.4 * s),
+			_sec(15, 2.1, 0.5, 5.87, 4.69 * s), _sec(22, 0.45, 0.45, 4.9, 4.34 * s)], "hull")
+		_skin(upper, [_sec(-9, 0.54, 0.42, 3.33, 6.71 * s),
+			_sec(0, 1.84, 1.13, 3.8, 7.41 * s), _sec(14, 2.33, 1.31, 3.92, 7.58 * s),
+			_sec(20, 0.65, 0.84, 3.21, 7.55 * s)], "hull2", 0.93)
+
+
+## The five doors on either side sit behind a continuous knife edge.
+## Keep the lateral slots open below the waist. Stagger the joints in
+## the return lip so the full length does not read as five loose boxes.
+static func _shutters(blade: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(blade, [_sec(-16, 0.6, 0.72, -0.52, 5 * s), _sec(-8, 2.4, 2.7, -1.16, 8.73 * s),
+			_sec(6, 3.86, 3.1, -1.14, 10.68 * s), _sec(12.5, 3.9, 3.1, -1.14, 10.22 * s),
+			_sec(19, 1.42, 1.12, -0.81, 8.31 * s)], "hull", 0.97)
+		_skin(blade, [_sec(-10, 0.5, 0.41, -0.81, 8.21 * s),
+			_sec(6, 1.48, 0.72, -1.1, 12.21 * s), _sec(13, 1.35, 0.63, -1.1, 11.57 * s),
+			_sec(18, 0.44, 0.55, -0.8, 9 * s)], "stripe", 0.92)
+		for i in 5:
+			var z := -8.0 + i * 5
+			var x: float = (hull_extent(blade.sections, z)[0] * 0.5 - 1.28) * s
+			_skin(blade, [_sec(z - 1.87, 1.81, 1.32, -2.38, x - 0.55 * s),
+				_sec(z + 0.83, 1.44, 1.78, -2.41, x),
+				_sec(z + 2.09, 1.16, 1.47, -2.37, x)], "hull2" if i % 3 else "hull", 0.83)
+
+
+## An inset maintenance hatch is the one exposed crew-scale feature on
+## the belly. The paired bevels fade into the shallow taper aft.
+static func _lower_shell(keel: Dictionary) -> void:
+	_skin(keel, [_sec(-15, 1.34, 1.4, -4.94), _sec(-4, 6.4, 1.93, -6.18),
+		_sec(5, 6.93, 2.61, -6.39), _sec(12, 2.71, 1.31, -5.48)], "hull2", 0.92)
+	_skin(keel, [_sec(-4, 4.7, 1.1, -7.08), _sec(4, 4.7, 1.1, -7.08)], "hull")
+	keel.escape_hatch = Transform3D(Basis(Vector3.BACK, PI), Vector3(0, -7.65, -0.82))
+	for s: float in [-1, 1]:
+		_skin(keel, [_sec(-7, 0.6, 0.56, -4.5, 4.8 * s), _sec(2, 1.8, 1.7, -5.5, 5.48 * s),
+			_sec(11, 1.86, 1.7, -5.25, 4.4 * s), _sec(22, 0.66, 0.77, -4.5, 3 * s)], "hull", 0.94)
