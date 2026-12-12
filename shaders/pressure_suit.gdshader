@@ -16,6 +16,26 @@ void vertex() {
 	NORMAL = normalize(sign(p) * pow(a, vec3(2.0 - exponent)));
 	local_pos = VERTEX;
 	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	// Give the shell a waist. The loose cloth gathers diagonally between
+	// the belt and the ribs, but stays under tension at the harness.
+	if (COLOR.a > 0.43 && COLOR.a < 0.49 && extent.x > 0.15) {
+		float y = VERTEX.y;
+		float fullness = (1.0-y*y)*(0.32+0.68*smoothstep(0.10,0.8,abs(VERTEX.x)));
+		float fold = y*14.0+3.8*VERTEX.x+2.1*VERTEX.z+1.1*sin(6.1*y+2.0*VERTEX.x);
+		float tuck = 1.8*fold - VERTEX.z*3.0;
+		VERTEX.xz *= 1.0+fullness*(0.042*sin(fold)+0.016*sin(tuck));
+		VERTEX.x *= 1.0-(extent.x>0.20 ? 0.16 : 0.08)*smoothstep(0.10,1.0,-y);
+		NORMAL.y -= fullness*(0.34*cos(fold)+0.14*cos(tuck));
+		NORMAL = normalize(NORMAL);
+	}
+	if (COLOR.a > 0.20 && COLOR.a < 0.33 && extent.x > 0.179 && extent.y < 0.155) {
+		// Keep the control mount flat while curving the shell under the arms.
+		float wrap = max(0.0,abs(VERTEX.x)-0.45);
+		VERTEX.z -= 0.90*wrap*wrap;
+		NORMAL.x += NORMAL.z*1.8*sign(VERTEX.x)*wrap;
+		NORMAL = normalize(NORMAL);
+		VERTEX.x *= 1.0-0.14*smoothstep(0.30,1.0,-VERTEX.y);
+	}
 	// The three neck seals sit inside a circular locking ring. A
 	// superellipse in XZ would push their corners through the catches.
 	if (min(extent.x,extent.z)>0.14 && max(extent.x,extent.z)<0.162 && extent.y<0.056) {
@@ -109,6 +129,13 @@ void fragment() {
 		float seam = groove(edge - 0.76, 0.014, pixel);
 		float lip = groove(edge - 0.81, 0.012, pixel);
 		float stud = groove(length(q - vec2(0.59)), 0.027, pixel);
+		if (extent.x > 0.16 && extent.y > 0.22) {
+			// Recess the two halves of the life support pack at the gasket.
+			float side = smoothstep(0.76,0.96,max(q.x,q.y));
+			seam = mix(seam,groove(p.z-0.22,0.052,pixel),side);
+			lip = mix(lip,groove(abs(p.z-0.22)-0.11,0.022,pixel),side);
+			ALBEDO *= 1.0-0.48*side*smoothstep(0.12,0.41,p.z);
+		}
 		float worn = smoothstep(0.18, 0.46, grit + 0.4 * stain) * smoothstep(0.76, 0.98, edge);
 		ALBEDO *= (0.88 + 0.35 * grit + 0.25 * stain) * (1.0 - weight * (seam * 0.74 - lip * 0.53));
 		ALBEDO = mix(ALBEDO, vec3(0.26), (stud + worn * 0.52) * weight);
@@ -147,6 +174,12 @@ void fragment() {
 		float tuck = groove(abs(p.y-0.42)-0.053,0.006,d.y*0.5)*loop;
 		float tape = groove(at.x,0.0032,px.x*0.5)*(1.0-loop);
 		vec3 fabric = mix(ALBEDO,vec3(0.035,0.038,0.042),max(binding,loop)*0.95);
+		// The lower restraint is doubled with dark backing tape. Expose
+		// the centre warp of the coloured web between the turned edges.
+		if (extent.z > 0.012 && extent.z < 0.020) {
+			float inset = smoothstep(0.004,0.008+px.x,margin);
+			fabric = mix(vec3(0.021,0.023,0.027),fabric,inset*0.68);
+		}
 		fabric = mix(fabric,vec3(0.30,0.225,0.159),0.43*polish+0.21*fray);
 		ALBEDO = fabric*weft*(0.68+0.16*tape)*(1.0-0.42*seam);
 		ALBEDO += vec3(0.24,0.18,0.13)*(max(seam,tack)*(1.0-loop)+tuck)*(0.74+0.26*dashed);
@@ -170,6 +203,13 @@ void fragment() {
 			+ 0.3 * cloth * (1.0 - smoothstep(0.008, 0.038, pixel));
 		if (COLOR.a > 0.52 && COLOR.a < 0.61) {
 			ALBEDO *= 0.92 + 0.24 * fold;
+		} else if (extent.x > 0.15) {
+			float gather = sin(p.y*14.0+3.8*p.x+2.1*p.z+1.1*sin(6.1*p.y+2.0*p.x));
+			float junction = abs(p.z+0.18*p.y+0.08*gather)-0.42;
+			float binding = groove(junction,0.047,pixel);
+			float stitch = groove(abs(junction)-0.028,0.006,pixel*0.5);
+			ALBEDO *= 0.90+0.18*gather-weight*0.45*binding;
+			ALBEDO += vec3(0.075,0.070,0.062)*stitch*weight*(0.68+0.32*thread);
 		}
 		ROUGHNESS = 0.79 + grit * 0.21;
 		METALLIC = 0.0;

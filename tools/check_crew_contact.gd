@@ -45,8 +45,11 @@ func _run() -> void:
 			push_error("Deck fixture moved with the operator or snapped into place during " + job)
 			failed = true
 	for hz: int in [30, 60, 120]:
+		if not _handoff(hz):
+			push_error("Lost stance or grip during tool exchange at %d Hz" % hz)
+			failed = true
 		if not _turns(hz):
-			push_error("Lost footing during a direction change at %d Hz" % hz)
+			push_error("Turn motion or boot contact failed at %d Hz" % hz)
 			failed = true
 		if not _walk(hz, 0.55, true):
 			push_error("Lost footing while thrust changed at %d Hz" % hz)
@@ -289,6 +292,47 @@ func _ratchet(hz: int, g: float) -> bool:
 		and rightmost - leftmost > 0.12 and recovery > deg_to_rad(8.0))
 
 
+func _handoff(hz: int) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var planted := [Vector3.ZERO,Vector3.ZERO]
+	var drift := 0.0
+	var gap := 0.0
+	var engaged := 0
+	var lean := INF
+	var carry := INF
+	# Keep the preceding grip side loaded through two short pauses.
+	# Check each ankle through release, waiting and the next reach.
+	for i in 6*hz:
+		var t := float(i) / hz
+		var job := "station"
+		if t < 1.25:
+			job = "patch_suit"
+		elif t >= 2.15 and t < 3.65:
+			job = "brace_joint"
+		elif t >= 4.55:
+			job = "seal"
+		rig.aboard(Vector3.ZERO,Vector3.ZERO,job,false,1.58+1.04*sin(t*2.5),t,1.0/hz,false)
+		if (t >= 2.0 and t < 2.15) or (t >= 4.4 and t < 4.55):
+			lean = minf(lean,rig._controls.basis.y.z)
+			carry = minf(carry,rig._gloves[0].position.z - rig._controls.position.z)
+		for j in 2:
+			var ankle := _joint(rig._palette,12 + 15*j)
+			if i == 0:
+				planted[j] = ankle
+			drift = maxf(drift,ankle.distance_to(planted[j]))
+			if job == "brace_joint" and rig._work == 1.0:
+				var duty := rig._duty
+				var bar := duty._moving.transform * CrewRig.Work.LEVER if j == 0 else Vector3(0.266,0.354,0.402)
+				gap = maxf(gap,(duty.transform * bar).distance_to(rig._gloves[j].transform * CrewRig.Glove.GRIP))
+				engaged += 1
+	rig.free()
+	print("Hand-off %d Hz, drift %.3f mm, grip %.3f mm, lean %.3f, carry %.3f m, contacts %d" %
+		[hz, drift*1000, gap*1000, lean, carry, engaged])
+	return drift < 0.001 and gap < 0.001 and lean > 0.06 and carry > 0.21 and engaged >= hz
+
+
 func _turns(hz: int) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	root.add_child(rig)
@@ -298,6 +342,7 @@ func _turns(hz: int) -> bool:
 	var floor_error := 0.0
 	var contacts := 0
 	var peak_rate := 0.0
+	var head_rate := 0.0
 	var lead := 0.0
 	var outside := 0.0
 	var reach := 0.0
@@ -314,12 +359,14 @@ func _turns(hz: int) -> bool:
 		elif t >= 1.0 and t < 2.5:
 			direction = Vector3.UP
 		var previous := rig.basis.z
+		var gaze := rig.basis * rig._helmet.basis.z
 		at += direction * (0.96 + 0.24*sin(t*3.7)) * dt
 		rig.aboard(at,at+direction*2.0,"transit",false,1.3+0.72*sin(t*2.0),t,dt,false)
 		var p := rig._palette
 		var lowest := INF
 		if frame > 0:
 			peak_rate = maxf(peak_rate,previous.angle_to(rig.basis.z)/dt)
+			head_rate = maxf(head_rate,gaze.angle_to(rig.basis * rig._helmet.basis.z)/dt)
 		if t > 1.0 and t < 1.3:
 			lead = maxf(lead,-rig._helmet.basis.z.x)
 			outside = maxf(outside,-rig._controls.basis.y.x)
@@ -346,7 +393,8 @@ func _turns(hz: int) -> bool:
 	rig.free()
 	print("Turn %d Hz, %d contacts, drift %.3f mm, floor error %.3f mm, rate %.2f, lead %.2f, bank %.2f, reach %.3f, separation %.3f" %
 		[hz, contacts, drift*1000.0, floor_error*1000.0, peak_rate, lead, outside, reach, separation])
-	return settled and drift < 0.001 and floor_error < 0.0001 and peak_rate < 5.3 and contacts >= 20 \
+	print("  Peak helmet speed %.2f rad/s" % head_rate)
+	return settled and drift < 0.001 and floor_error < 0.0001 and peak_rate < 5.3 and head_rate < 9.0 and contacts >= 20 \
 		and lead > 0.45 and outside > 0.10 and reach < 0.814 and separation > 0.14
 
 

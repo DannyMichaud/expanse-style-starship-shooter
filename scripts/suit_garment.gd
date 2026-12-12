@@ -61,6 +61,15 @@ func fitted(plate: Color, cloth: Color, trim: Color, stripe := Color.WHITE, slot
 		"engineer": facing = plate.lerp(Color("ad6930"),0.82)
 		"captain", "gunner": facing = plate.darkened(0.35)
 	m.set_shader_parameter(&"facing",facing)
+	# Cut back the pilot's outer sleeve for the couch. Give maintenance
+	# suits a longer abrasion panel, and the gunner more padding.
+	var cut := Vector2.ZERO
+	match role:
+		"pilot": cut = Vector2(-0.016,0.066)
+		"engineer": cut = Vector2(0.012,0.088)
+		"gunner": cut = Vector2(0.007,-0.048)
+		"captain": cut = Vector2(-0.006,0.0)
+	m.set_shader_parameter(&"shoulder_cut",cut)
 	m.set_shader_parameter(&"command",role == "captain")
 	# Maintenance crews see more abrasion at the elbow and cuff. Stagger
 	# older repairs across sides, even between suits of the same issue.
