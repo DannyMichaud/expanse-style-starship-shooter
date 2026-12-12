@@ -39,13 +39,12 @@ void fragment() {
 	float strata = length(flow.xy * vec2(0.77, 1.11)) - 0.24 * point.z + 3.8 * sin(0.051 * point.z + drift.x);
 	vec2 axis = vec2(dot(point, vec3(0.8, 0.0, -0.6)), dot(point, vec3(-0.36, 0.8, -0.48)));
 	float bed = texture(grain, axis * 0.0024).r;
-	// Older growth is interrupted where the waist narrows into the
-	// stern. Warp the contours in hull space so they pinch and diverge
-	// instead of marching at a fixed interval over the turn.
+	// Older mineral outcrops deflect the next layer around them. Warp
+	// the contour across the entire shell and tighten it at the waist.
 	float aft = smoothstep(96.0, 260.0, point.z);
 	float pocket = sin(0.087 * flow.x - 0.034 * flow.z + 4.8 * bed)
 			* sin(0.059 * flow.y + 0.048 * flow.z + 1.3 * drift.x);
-	strata += aft * (4.6 * pocket + 8.8 * (bed - 0.5));
+	strata += (0.46 + 0.54 * aft) * (4.6 * pocket + 8.8 * (bed - 0.5));
 	float crystal = grain_at(flow * vec3(0.047, 0.039, 0.008) + vec3(0.19, 0.43, 0.63), w);
 	float pores = grain_at(point * 0.168, w);
 	float weather = smoothstep(0.32, 0.71, bed + 0.28 * (crystal - 0.5));
@@ -54,7 +53,7 @@ void fragment() {
 	// Growth slows around dense inclusions. Pinch the contours together
 	// locally and let them open up again along the exposed flanks.
 	float inclusion = sin(0.41 * strata + 0.13 * flow.z + 3.2 * bed);
-	float layer = strata * 0.43 + 0.91 * bed + 0.19 * crystal + 0.27 * enamel + 0.51 * inclusion;
+	float layer = strata * 0.32 + 1.64 * bed + 0.33 * crystal + 0.27 * enamel + 0.62 * inclusion;
 	float width = max(fwidth(layer), 0.001);
 	float visible = 1.0 - smoothstep(0.17, 0.62, width);
 	float growth = abs(fract(layer) - 0.5);
@@ -68,8 +67,14 @@ void fragment() {
 	float bed_light = (1.0 - enamel) * (1.0 - COLOR.a);
 	// Broad fronts of deposition continue across adjacent folds. The
 	// irregular transition to thin shell exposes darker, older laminate.
-	float deposit = sin(0.073 * strata + 0.052 * flow.z + 2.6 * bed + drift.y + 1.37 * face.z);
-	float chalk = smoothstep(-0.39, 1.03, deposit + (crystal - 0.52) * 0.51);
+	float deposit = sin(0.073 * strata + 0.052 * flow.z + 2.6 * bed + drift.y);
+	float front = 0.82 * (bed - 0.5) + 0.16 * deposit + 0.093 * pocket
+			+ 0.14 * (crystal - 0.5) + 0.06 * face.z;
+	float chalk = smoothstep(-0.11, 0.23, front);
+	// A broken line of pale calcite separates the old graphite from a
+	// newly grown lobe. Filter the line independently of the relief.
+	float edge_width = max(fwidth(front), 0.014);
+	float fault = (1.0 - smoothstep(0.0, edge_width, abs(front - 0.094))) * (0.014 / edge_width);
 	float rind = smoothstep(0.34, 0.75, 0.75 * crystal + bed * 0.25);
 	// Bands of old enamel have shed their vitreous skin. Streak the
 	// exposed mineral along the grain and let chips cross the boundary.
@@ -83,9 +88,10 @@ void fragment() {
 	float span = max(0.022, fwidth(seam));
 	float crack = (1.0 - smoothstep(0.0, span, abs(seam))) * (0.022 / span);
 	crack *= smoothstep(0.46, 0.72, bed + 0.22 * (pores - 0.5));
-	float relief = 0.023 * crystal + 0.004 * pores + 0.006 * flake
-			- 0.006 * pit - 0.007 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
-			+ 0.039 * band * (0.35 + 0.65 * weather) * (1.0 - 0.44 * aft);
+	float relief = 0.038 * crystal + 0.006 * pores + 0.011 * flake
+			- 0.009 * pit - 0.011 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
+			+ 0.027 * band * (0.35 + 0.65 * weather) * (1.0 - 0.44 * aft)
+			+ 0.095 * smoothstep(0.052, 0.115, front);
 
 	// The mobile shell grows out in two layers. The upper lip curls
 	// back into the thick end, leaving a graphite seam between layers.
@@ -128,21 +134,22 @@ void fragment() {
 	// mineral skin but reflected by the outer layer of nacre.
 	float glaze = enamel * COLOR.a;
 	float polish = (0.06 + 0.35 * glaze + 0.34 * weather + 0.15 * flake) * (1.0 - 0.46 * scuff);
-	vec3 slate = mix(vec3(0.011, 0.023, 0.043), vec3(0.037, 0.052, 0.066), chalk);
-	vec3 carbon = mix(vec3(0.002, 0.006, 0.010) + vec3(0.005, 0.007, 0.008) * chalk, slate, glaze);
-	vec3 nacre = mix(vec3(0.006, 0.097, 0.104), vec3(0.089, 0.072, 0.119),
+	vec3 slate = mix(vec3(0.004, 0.013, 0.026), vec3(0.072, 0.107, 0.110), chalk);
+	vec3 carbon = mix(vec3(0.002, 0.004, 0.009) + vec3(0.011, 0.015, 0.017) * chalk, slate, glaze);
+	vec3 nacre = mix(vec3(0.009, 0.091, 0.117), vec3(0.103, 0.065, 0.128),
 			clamp(rim + 0.22 * inclusion * flake, 0.0, 1.0));
-	vec3 mineral = mix(carbon, nacre, 0.032 + glaze * (0.21 * weather + 0.31 * rim));
-	mineral += vec3(0.020, 0.012, 0.006) * glaze * chalk * rind;
-	mineral = mix(mineral, mineral * vec3(0.70, 0.77, 0.83) + vec3(0.003, 0.003, 0.002), scuff);
+	vec3 mineral = mix(carbon, nacre, 0.021 + glaze * (0.17 * weather + 0.29 * rim));
+	mineral += vec3(0.041, 0.019, 0.007) * glaze * chalk * rind;
+	mineral = mix(mineral, mineral * vec3(0.53, 0.66, 0.74) + vec3(0.001, 0.003, 0.004), scuff);
+	mineral += vec3(0.112, 0.083, 0.052) * fault * (0.21 + 0.79 * glaze) * (1.0 - scuff);
 	// The exposed edges reveal a warmer substrate in thin broken lines.
 	float wear = (1.0 - weather) * glaze * smoothstep(0.41, 0.67, crystal);
 	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.48 * thread + 1.4 * lip)
 			+ vec3(0.014, 0.015, 0.015) * fleck * (0.52 + 0.48 * enamel);
 	float striation = ((band - 0.52) * visible - 0.93 * lip + 0.42 * thread)
 			* (1.0 - aft * (0.31 - 0.21 * pocket));
-	mineral *= (0.81 + 0.21 * crystal + 0.16 * pores - 0.27 * pit - 0.35 * crack)
-			* (1.0 + striation * (0.06 + 0.34 * weather));
+	mineral *= (0.74 + 0.29 * crystal + 0.23 * pores - 0.29 * pit - 0.37 * crack)
+			* (1.0 + striation * (0.04 + 0.24 * weather));
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;
 	mineral *= 1.0 - 0.67 * underside;
 	mineral = mineral * (1.0 - 0.94 * cleft) + ridge * vec3(0.030, 0.056, 0.064);
@@ -164,7 +171,7 @@ void fragment() {
 	// Deep folds retain more graphite dust. Fade the stripes and
 	// colour contrast toward a common blue-black along parting lines.
 	float shelter = 1.0 - smoothstep(0.36, 0.95, access);
-	mineral = mix(mineral, mineral * 0.45 + vec3(0.001, 0.002, 0.004), shelter * COLOR.a);
+	mineral = mix(mineral, mineral * 0.31 + vec3(0.0007, 0.001, 0.002), shelter * COLOR.a);
 	float escape = (0.46 + 0.54 * glaze) * access * access * (0.049 + 0.17 * rim)
 			* (0.52 + 0.48 * rind) * COLOR.a;
 	scatter += mineral * vec3(0.52, 0.84, 1.04) * escape;
@@ -172,13 +179,13 @@ void fragment() {
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
 	// Exposed calcified layers are diffuse, so Earthlight can still
 	// pick out the edges of the folds on the side away from the Sun.
-	METALLIC = (0.19 + 0.47 * polish + 0.11 * fleck) * (1.0 - 0.46 * glaze * chalk);
-	SPECULAR = 0.34;
+	METALLIC = (0.28 + 0.52 * polish + 0.11 * fleck) * (1.0 - 0.59 * glaze * chalk);
+	SPECULAR = 0.28;
 	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
 			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation + 0.07 * scuff
-			- 0.39 * bed_light + glaze * (0.14 * chalk - 0.078 * rind)
+			- 0.39 * bed_light + glaze * (0.17 * chalk - 0.14 * rind - 0.046)
 			+ 0.16 * underside + 0.21 * cleft - 0.15 * ridge + 0.09 * shelter, 0.26, 0.94);
-	CLEARCOAT = (0.018 + 0.43 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
+	CLEARCOAT = (0.012 + 0.58 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim) * (1.0 - 0.7 * chalk);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = access;
 	AO_LIGHT_AFFECT = 0.62;

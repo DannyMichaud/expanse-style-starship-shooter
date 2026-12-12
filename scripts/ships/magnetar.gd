@@ -55,10 +55,15 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 		var normal := inv * Vector3(radial.x * e[1], radial.y * e[0], 0.0).normalized()
 		# Narrow the leading edge and roll the trailing shoulder into
 		# the underlying skin before its tangent diverges too far.
-		var broad := width * pow(spread, 1.15 + 0.17 * bias) * (0.61 + 0.33 * lobe + 0.13 * bias)
+		# At the two shoulders the section turns away from the frame.
+		# Pull in the unsupported side before its edge can cut across
+		# the next scale. The widest part stays on the local tangent.
+		var reach := 1.0 - smoothstep(0.09, 0.56, absf(normal.y))
+		var broad := width * pow(spread, 0.96 + 0.21 * bias) * (0.67 + 0.35 * lobe + 0.13 * bias)
+		broad *= 0.62 + 0.38 * reach
 		var thick := depth * spread * (0.66 + 0.37 * t + 0.34 * lobe + 0.17 * bias)
 		var extent := Vector2(thick * normal.x, broad * normal.y).length() * 0.5
-		var lift := thick * (0.53 + 0.26 * spread) - 1.1
+		var lift := thick * (0.44 + 0.34 * spread + 0.14 * reach) - 1.47
 		var centre := at + normal * (lift - extent)
 		# The underlying ligament lies in shadow. Half as many
 		# stations suffice here. Both sample counts include each end.
@@ -68,9 +73,9 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 		layers[1].append(_sec(z, thick, broad, centre.y, centre.x))
 		# Trace the outside of the parent ellipse. The ridge crests
 		# once and the thinner branch rejoins it before the tip.
-		var fork := smoothstep(0.15, 0.72, t) * spread
-		var ridge := (lobe - 0.5) * 0.51 + bias * 0.15
-		var shift := signf(outlet - inlet) * (0.13 + 0.38 * lobe) * fork
+		var fork := smoothstep(0.08, 0.56, t) * spread
+		var ridge := (lobe - 0.5) * 0.32 + bias * 0.11
+		var shift := signf(outlet - inlet) * (0.21 + 0.29 * lobe) * fork
 		for j in (2 if split else 1):
 			# Sample the slender secondary branch at the same cadence
 			# as the buried ligament under the shell.
@@ -79,8 +84,10 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 			var u := ridge + (shift if j == 0 else -shift)
 			var y := centre.y + 0.5 * broad * u
 			var x := centre.x + 0.5 * thick * sqrt(1.0 - u * u)
-			var k := (0.32 if j == 0 else 0.18) * spread
-			layers[2 + j].append(_sec(z, thick * k, broad * k * 0.68, y, x - thick * k * 0.07))
+			var k := (0.31 if j == 0 else 0.21) * spread
+			# Seat the tips within the parent on convex turns.
+			var seat := 0.31 * (1.0 - spread) + 0.074 * thick * k
+			layers[2 + j].append(_sec(z, thick * k, broad * k * 0.84, y, x - seat))
 	var materials := ["cover_alien2", "alien" if bias < 0.14 else "alien2", "alien2",
 			"cover_alien2" if bias > 0.18 else "alien2"]
 	var sides := [4, 8 if width < 24.0 else 10, 4 if width < 29.0 else 5, 4]
@@ -89,7 +96,7 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 	for i in range(1 if width < 24.0 else 0, 4 if split else 3):
 		_loft(d, layers[i], materials[i], xf, {"round": sides[i], "collide": false, "open": true})
 	if width > 19.0 and bias < 0.42:
-		_lamellae(d, layers[1], xf, signf(outlet - inlet), phase, 4 if width > 29 else 3)
+		_lamellae(d, layers[1], xf, signf(inlet - outlet), phase, 4 if width > 29 else 3)
 
 
 # Small overlapping leaves grow up one shoulder of a scale. Sweep around
@@ -102,18 +109,20 @@ static func _lamellae(d: Dictionary, scale: Array, xf: Transform3D, side: float,
 	for i in count:
 		var sweep := sin(phase + 1.67 * i)
 		var u := float(i) / (count - 1)
-		var z0 := 0.12 + 0.36 * u + 0.048 * cos(phase + i)
-		var length := 0.32 + sweep * 0.048 + 0.05 * u
+		var z0 := 0.096 + 0.42 * u + 0.029 * cos(phase + i)
+		var length := 0.35 + sweep * 0.068 - 0.031 * u
 		var leaf: Array = []
 		for j in 7:
 			var t := j / 6.0
 			var z := start + span * (z0 + length * t)
 			var e := hull_extent(scale, z)
 			var spread := maxf(0.025, sin(t * PI))
-			var angle := side * (1.25 - t * (1.01 + sweep * 0.21) - spread * (0.17 + 0.16 * u))
-			var w: float = minf(6.0, e[1] * (0.25 + 0.07 * sweep)) * spread
-			var h: float = e[0] * spread * (0.39 + 0.07 * sweep)
-			var x: float = e[3] + e[0] * 0.5 * cos(angle) - 0.49 + 0.19 * h
+			# Follow one shoulder, with the tips on separate meridians.
+			# Cross the parent's slope only inside the buried end caps.
+			var angle := side * (1.19 - 0.37 * t - u * 0.46 + 0.067 * sweep * spread)
+			var w: float = minf(6.1, e[1] * (0.21 + 0.06 * sweep)) * spread
+			var h: float = e[0] * spread * (0.31 + 0.09 * sweep)
+			var x: float = e[3] + e[0] * 0.5 * cos(angle) - 0.63 + 0.083 * h
 			var y: float = e[2] + e[1] * 0.5 * sin(angle)
 			leaf.append(_sec(z, h, w, y, x))
 		_loft(d, leaf, "alien" if sweep < -0.43 else "alien2", xf,
@@ -180,27 +189,32 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		var t := i / 52.0
 		var z := lerpf(-101.0, 227.0, t)
 		var swell := pow(maxf(0.014, sin(t * PI)), 0.52)
-		var wave := sin(t * 11.0 + 0.4 * side)
-		# The ligament climbs out of the way of the arch before
-		# descending into the narrow tail of the sponson.
+		# A long anterior fold opens like a shell valve. Behind that,
+		# one shorter lobe curls under the heel of the arch. The bend
+		# and both edges share these contours, including the return
+		# into the shoulder, so a lip can't cross the central fissure.
+		var fore := smoothstep(0.018, 0.21, t) * (1.0 - smoothstep(0.23, 0.54, t))
+		var rear := smoothstep(0.49, 0.69, t) * (1.0 - smoothstep(0.71, 0.92, t))
+		var wave := sin(t * 11.0 + 0.4 * side + 0.43 * rear)
 		var arch := smoothstep(-53.0, 39.0, z) * (1.0 - smoothstep(150.0, 224.0, z))
-		var bend := 0.115 * wave + 0.056 * sin(t * 5.6) + arch * 0.31
-		var gap := smoothstep(-0.76, 0.81, cos(t * 18.2 + side + wave))
+		var bend := 0.12 * wave + 0.093 * sin(t * 5.6) + arch * 0.33 - 0.16 * fore + 0.081 * rear
+		var gap := clampf(0.87 * fore + 0.45 * rear + 0.12 * (1.0 + cos(t * 21.2 + side)), 0.0, 1.0)
 		var base := round_point(spon, z, axis + side * bend)
 		# Seat the filament on the crest of the root at every station.
-		# The lips can flex, but must leave the full width of the vein clear.
-		var edge := base.x + side * (11.1 * swell - 1.7)
-		var half_gap := (1.2 + gap * 2.1) * swell
-		paths[0].append(_sec(z, 9.6 * swell, 9.6 * swell, base.y, edge - side * 4.8 * swell))
-		paths[1].append(_sec(z, 0.68 * swell, (0.41 + gap * 1.18) * swell, base.y, edge))
-		paths[2].append(_sec(z, 13 * swell, 26 * swell, base.y, edge - side * 10.2 * swell))
+		var reach := (9.8 + 5.1 * fore + 2.6 * rear) * swell
+		var edge := base.x + side * (reach - 1.7)
+		var half_gap := (0.86 + gap * 3.34) * swell
+		paths[0].append(_sec(z, reach, 12.4 * swell, base.y, edge - side * reach * 0.5))
+		paths[1].append(_sec(z, 0.69 * swell, (0.34 + gap * gap * 1.89) * swell, base.y, edge))
+		paths[2].append(_sec(z, 1.36 * reach, 28 * swell, base.y, edge - side * reach * 0.99))
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
-			var radius := (4.7 + 0.96 * offset * wave) * swell
+			var mantle := fore if j == 1 else rear
+			var radius := (5.1 + 0.96 * offset * wave + 1.8 * mantle) * swell
 			# On the crest leave the upper rebate clear of the tall lip.
 			var cut := smoothstep(85.0, 119.0, z) * (1.0 - smoothstep(119.0, 149.0, z))
-			var height := (5.5 + 1.7 * offset * wave - (2.1 * cut if j == 0 else 0.0)) * swell
-			var lift := (1.5 + 0.85 * offset * wave) * swell - 0.64 * half_gap
+			var height := (5.3 + 1.7 * offset * wave + 3.5 * mantle - (2.1 * cut if j == 0 else 0.0)) * swell
+			var lift := (1.8 + 1.04 * offset * wave + 1.8 * mantle) * swell - 0.41 * half_gap
 			paths[3 + j].append(_sec(z, radius * 2.0, height * 2.0,
 					base.y + offset * (height + half_gap), edge + side * (lift - radius)))
 	for i in 5:
@@ -778,11 +792,16 @@ static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: fl
 	var count := 8 if z > 0.0 else 5
 	for j in count:
 		var t := float(j) / (count - 1)
-		var axial := z + (-28.0 + 52.0 * t + 2.8 * sin(8.0 * t + sweep)) * sweep
+		# The widest part of the rolled shoulder carries one thick fin.
+		# Lesser folds cluster against its root. A common rake keeps the
+		# tips in order on the inside of the curve.
+		var peak := 0.55 + 0.19 * side * dir
+		var swell := exp(-pow((t - peak) * 4.3, 2.0))
+		var axial := z + (-26.0 + 51.0 * t + 2.9 * sin(6.0 * (t - peak))) * sweep
 		var shape := hull_extent(crest, axial)
 		var flute: Array = []
 		var edge: Array = []
-		var rake := 2.0 + 14.0 * t if z > 0.0 else 18.0 + 10.0 * t
+		var rake := 8.0 + 10.0 * t if z > 0.0 else 17.0 + 8.0 * t
 		var curve := sin(PI * t + 0.24 * dir * side)
 		var curl := cos(1.78 * j + 0.071 * z)
 		# The high end runs down the face of the rolled crest even
@@ -793,7 +812,7 @@ static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: fl
 		for k in 11:
 			var u := k / 10.0
 			var amp := maxf(0.035, sin(u * PI))
-			var at_z := axial + rake * (0.51 - u) - (3.5 + 1.4 * curl) * amp
+			var at_z := axial + rake * (0.51 - u) - (3.1 + 2.0 * swell + 0.61 * curl) * amp
 			var height := lerpf(toe, tip, u)
 			var x := 0.0
 			for surface: Array in [base, crest]:
@@ -801,11 +820,11 @@ static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: fl
 				var h: float = 2.0 * (height - e[2] * dir) / e[1]
 				x = maxf(x, e[3] * side + 0.5 * e[0] * sqrt(maxf(0.0, 1.0 - h * h)))
 			var y := (z - at_z) * side * dir
-			var width := amp * (7.2 + 1.5 * t + 1.4 * curve + 2.1 * curl)
-			var outer := x + (4.5 + 1.29 * curl) * amp - 1.4
+			var width := amp * (5.6 + 4.2 * swell + 0.8 * curve + 1.5 * curl)
+			var outer := x + (3.8 + 2.8 * swell + 1.38 * curl) * amp - 1.71
 			flute.append(_sec(height, width * 0.72, width, y, outer - width * 0.36))
-			edge.append(_sec(height, width * 0.39, width * (0.14 + 0.18 * u),
-					y + side * dir * width * (0.38 - 0.2 * u), outer - width * 0.08))
+			edge.append(_sec(height, width * 0.39, width * (0.25 + 0.13 * u),
+					y + side * dir * width * (0.27 - 0.15 * u), outer - width * 0.16))
 		_loft(d, flute, "cover_alien2", local, {"round": 6, "collide": false, "open": true})
 		_loft(d, edge, "alien2", local, {"round": 6, "collide": false, "open": true})
 
@@ -996,28 +1015,33 @@ static func _crown_fan(d: Dictionary, skin: Array, angle: float, sweep: float, s
 	var ridge: Array = []
 	var lip: Array = []
 	var bow := sin(2.13 * angle + 0.42)
-	# Station, angular offset, breadth, height, roll of the margin.
-	for p: Array in [[246,-0.36,1,1,-0.06], [265,-0.28,9,6,-0.14], [277,-0.18,18,8,-0.23],
-			[292,-0.08,23,11,-0.33], [309,0.08,22,13,-0.31], [321,0.19,20,10,-0.21],
-			[332,0.21,13,8,-0.06], [345,0.11,8,5,0.19], [355,0.01,1,1,0.32]]:
-		var t := inverse_lerp(246.0, 355.0, p[0])
-		var z: float = p[0] + 15.0 * bow * (1.0 - t)
-		var width: float = p[2] * (1.0 - 0.21 * bow)
-		var h: float = p[3] * (1.0 + 0.15 * bow)
-		var bend: float = side * (p[1] + 0.15 * bow * sin(PI * t)) - 0.46 * sweep * t
-		var pt := inv * round_point(skin, z, angle + bend, 0.23 * h - 1.5)
-		var y: float = pt.y + width * side * p[4]
-		var x: float = pt.x + 0.53 * h * sqrt(1.0 - 4.0 * p[4] * p[4])
+	# Grow beside the roll on its way to the rim. Use that same spiral
+	# all the way through the narrow waist, leaving a sheltered groove
+	# between the roll and the raised shell. The upper two fans flare
+	# early and the lower pair open just before the first exposed liner.
+	for i in 25:
+		var t := i / 24.0
+		var z := lerpf(244.0 + 12.0 * bow, 354.0 + 6.0 * bow, t)
+		var span := maxf(0.017, sin(t * PI))
+		var lobe := smoothstep(-0.91, 0.94, sin(6.4 * t + 2.61 * angle))
+		var width := span * (20.1 + 3.6 * bow + 5.9 * lobe)
+		var h := span * (9.3 - 2.5 * bow + 4.2 * lobe)
+		var root := angle - sweep * (1.0 - smoothstep(300.0, 367.0, z))
+		var offset := 0.235 + 0.158 * sin(PI * (t - 0.14)) + 0.046 * bow
+		var pt := inv * round_point(skin, z, root + side * offset, 0.29 * h - 1.85)
+		# Fold the margin back under at the narrow ends. Keep its darker
+		# partner tangent to the enamel, even at maximum breadth.
+		var roll := 0.21 + 0.12 * sin(4.8 * t + bow) - 0.14 * t
+		var y := pt.y - width * side * roll
+		var x := pt.x + 0.5 * h * sqrt(1.0 - 4.0 * roll * roll) - 0.67 * (1.0 - span)
 		wing.append(_sec(z, h, width, pt.y, pt.x))
-		ridge.append(_sec(z, 0.46 * h, 0.52 * width, y, x))
-		var thread := maxf(0.05, smoothstep(0.11, 0.36, t) * (1.0 - smoothstep(0.64, 0.91, t)))
-		lip.append(_sec(z, 0.17 * h * thread, 0.091 * width * thread, y - 0.18 * width * side,
-				x + (0.18 * thread - 0.04) * h))
-	var plate := _smooth(wing, 3)
-	_loft(d, plate, "alien", xf, {"round": 10, "collide": false})
-	_loft(d, _smooth(ridge, 3), "alien2", xf, {"round": 8, "collide": false})
-	_loft(d, _smooth(lip, 3), "alien", xf, {"round": 5, "collide": false, "open": true})
-	_lamellae(d, plate, xf, side, angle, 4 if bow < 0.0 else 3)
+		ridge.append(_sec(z, 0.51 * h, 0.49 * width, y, x - 0.05 * h))
+		lip.append(_sec(z, 0.14 * h, 0.088 * width, y - 0.11 * width * side,
+				x + (0.18 * span - 0.031) * h))
+	_loft(d, wing, "alien", xf, {"round": 10, "collide": false})
+	_loft(d, ridge, "alien2", xf, {"round": 8, "collide": false})
+	_loft(d, lip, "cover_alien2", xf, {"round": 5, "collide": false, "open": true})
+	_lamellae(d, wing, xf, side, angle, 4 if bow < 0.0 else 3)
 
 
 # A swept roll follows the waist into the drive crown. Its root
@@ -1200,7 +1224,10 @@ static func build() -> Dictionary:
 			for k in 3:
 				var sag := sin(1.78 * k + 1.20 * sx + sy)
 				var theta := f + side * (0.11 + 0.29 * k)
-				_rib(d, body, 165.0 + k * 17, 284.0 + 16.0 * sag, theta,
+				# Tuck the short tendon under the last scale before the crown.
+				var start := 174.0 if k == 2 else 165.0 + k * 17
+				var stop := 225.0 + 6.0 * sag if k == 2 else 284.0 + 16.0 * sag
+				_rib(d, body, start, stop, theta,
 						theta + side * (0.20 - 0.11 * sag), 8.0 - k + 2.8 * sag, 1.7, "alien2")
 			var phase := 1.7 * sx + 0.8 * sy
 			for i in 10:
@@ -1214,7 +1241,9 @@ static func build() -> Dictionary:
 				var len := 88.0 + 41.0 * curve + 29.0 * lobe
 				var rake := 1.46 - 0.24 * u + 0.14 * fan
 				var end := 0.35 + 0.17 * u + 0.10 * sin(i * 1.17 - phase) - 0.13 * lobe
-				_scute(d, body, z, minf(len, 300.0 - z), f + side * rake, f + side * end,
+				# Tuck the final row into the waist before the four crown
+				# fans rise out of it. Only the long tendons bridge this gap.
+				_scute(d, body, z, minf(len, 253.0 - z), f + side * rake, f + side * end,
 					29.0 + 14.0 * curve + 14.0 * lobe, 7.5 + 4.2 * curve + 2.8 * lobe, lobe > -0.25)
 	# Carry the running light down into the dorsal crest between the folds.
 	var beacon := round_point(body, 60.0, PI * 0.5, 13.0)
