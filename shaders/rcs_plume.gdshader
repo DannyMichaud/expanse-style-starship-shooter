@@ -54,6 +54,11 @@ void fragment() {
 	float throat = exp(-along * 13.0 - r * r * 9.0);
 	vec3 vapor = vec3(0.46, 0.61, 0.78) * density * (0.18 + 0.59 * mist);
 	vec3 core = vec3(0.87, 0.94, 1.0) * throat * (0.52 + 0.33 * gas);
-	ALBEDO = (vapor + core) * edge * fade * jet.x;
+	// Across the jet the near wall represents the whole column. The
+	// far wall can pass behind a curved hull, leaving a triangular
+	// shadow if both walls contribute the same light. End-on, retain
+	// both sides as the camera looks into the open end of the sleeve.
+	float column = mix(FRONT_FACING ? 2.0 : 0.0, 1.0, end_on);
+	ALBEDO = (vapor + core) * edge * fade * jet.x * column;
 	ALPHA = 1.0;
 }

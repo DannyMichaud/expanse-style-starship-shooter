@@ -800,18 +800,9 @@ static func _truss(d: Dictionary, p0: Vector3, p1: Vector3, side: Vector3, gap: 
 			_strip(d, a + off, b, normal, s * 0.6, s * 0.6, "hull2")
 
 
-## RCS thruster cluster: four small dark nozzle blocks on a base, facing `normal`.
+## Authored seats. ShipBuilder supplies the pad, nozzles and exit planes.
 static func _rcs(d: Dictionary, pos: Vector3, normal: Vector3, s: float) -> void:
-	var y := normal.normalized()
-	# The four outlets share one exhaust envelope, seated just inside the lip.
-	d.rcs_mounts.append({"pos": pos + y * (0.54 * s), "dir": y})
-	var ref := Vector3.BACK if absf(y.z) < 0.9 else Vector3.UP
-	var z := (ref - y * ref.dot(y)).normalized()
-	var b := Basis(y.cross(z), y, z)
-	_box(d, pos, Vector3(1.7 * s, 0.6 * s, 1.7 * s), "hull2", false, b)
-	for i in 4:
-		var o := Vector3((float(i % 2) - 0.5) * 0.85 * s, 0.45 * s, (float(i / 2) - 0.5) * 0.85 * s)
-		_box(d, pos + b * o, Vector3(0.5 * s, 0.4 * s, 0.5 * s), "dark", false, b)
+	d.rcs_mounts.append({"pos": pos, "dir": normal.normalized(), "size": s})
 
 
 ## RCS clusters on the four faces of a loft at each z.

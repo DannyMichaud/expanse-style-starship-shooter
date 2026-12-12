@@ -144,7 +144,7 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
-		if not _check_liners(spec, builder):
+		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
 			return false
 		if not _check_framing(id, geo.mesh.get_aabb()):
 			return false
@@ -250,8 +250,45 @@ func _check_framing(id: String, box: AABB) -> bool:
 	return true
 
 
+func _check_ports(spec: Dictionary, geo: Dictionary, builder: Script) -> bool:
+	var shell: TriangleMesh = builder.triangle_mesh(spec)
+	var centers := {}
+	_check(geo.rcs_ports.size() == 20, spec.id + " missing maneuvering ports")
+	for port: Dictionary in geo.rcs_ports:
+		var p: Vector3 = port.pos
+		var n: Vector3 = port.dir
+		var r: float = port.radius
+		_check(not centers.has(p), spec.id + " has coincident jets")
+		centers[p] = true
+		var reach: float = clampf(spec.length*0.082, 3.4, 24.0)*port.scale
+		_check(shell.intersect_segment(p+n*0.01,p+n*reach).is_empty(),
+			spec.id + " blocked maneuvering jet at " + str(p))
+		# Probe the actual rolled lip on both sides and the dark
+		# recessed throat in between. All three must belong to this pod.
+		var tangent := Vector3.RIGHT if n.x == 0.0 else Vector3.BACK
+		for offset: float in [-1.1,0.0,1.1]:
+			var q := p + tangent*r*offset
+			var hit := shell.intersect_segment(q+n*r*0.2,q-n*r*1.2)
+			var depth := r*0.26/0.245 if offset == 0.0 else 0.0
+			_check(not hit.is_empty() and q.distance_to(hit.position+n*depth) < 0.002,
+				spec.id + " has an obstructed or misaligned nozzle at " + str(p))
+	return not _failed
+
+
 func _check_drive_lights(battle: Node) -> bool:
 	var ship = _fresh_ship(battle, "light_cruiser")
+	var jets = ship._rcs_fx
+	jets.step(0.05,Vector3.ONE,Vector3.ONE)
+	var mask: int = ship.structure.attached
+	var burning := 0
+	for i in jets._count:
+		if jets._intensity[i] > 0.0:
+			ship.structure.attached &= ~(1 << jets._section[i])
+			burning += 1
+	_check(burning > 0, "Thruster release test requires a firing pod")
+	jets.step(0.001,Vector3.ONE,Vector3.ONE)
+	_check(not jets._vis and jets._intensity.count(0.0) == jets._count, "Plume survived its detached pod")
+	ship.structure.attached = mask
 	_check(ship._plumes.size() == 4, "Expected four illuminated bells")
 	var cores: Dictionary = load("res://scripts/ship_builder.gd").get_geometry(ship.def).drive_cores
 	for throttle: float in [1.0, 0.25, 0.0]:

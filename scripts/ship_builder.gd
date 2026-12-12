@@ -128,6 +128,9 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		_emit_spine_decks(fittings[lay.ids.spine], fittings[lay.ids.hub])
 	elif def.id == "pulsar":
 		_emit_prow_decks(fittings[lay.ids.prow])
+	for l: Dictionary in def.lights:
+		_emit_beacon(sec_surf[_item_section(lay, l, "pos")], l)
+	var ports := _emit_ports(def,lay,fittings,_port_clearance(sec_surf,fittings))
 	# Keep the finish flag with the section through fracturing. Final
 	# batching folds the covers back into the same coloured hull surface.
 	for si in fittings.size():
@@ -136,9 +139,6 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			var dst := _surf(sec_surf[si], "cover_" + key if key in ["hull","hull2","hull3","accent"] else key)
 			dst[0].append_array(src[0])
 			dst[1].append_array(src[1])
-	for l in def.lights:
-		var s: float = l.size * 0.72
-		_emit_box(sec_surf[_item_section(lay, l, "pos")], "light_" + l.kind, Transform3D(Basis.IDENTITY, l.pos), Vector3(s, s, s))
 	# Kept per section: once a ship loses sections, what is left and what
 	# broke away are drawn from the same arrays (section_mesh).
 	var packed: Array = []
@@ -159,7 +159,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
-		"drive_cores": drive_cores, "armor_faces": armor_faces, "armor_meshes": {}, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
+		"drive_cores": drive_cores, "armor_faces": armor_faces, "armor_meshes": {}, "rcs_ports": ports, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
 	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
 	_apply_visibility(g.mesh, def.id)
 	_geom_cache[def.id] = g
@@ -761,6 +761,187 @@ static func _loft_boxes(part: Dictionary) -> Array[AABB]:
 	return out
 
 
+# --- Running lights and maneuvering pods -----------------------------------
+
+# The glass is a small lens between two retaining rings, on a flared
+# pedestal. Keep the optical centre at the authored beacon position.
+static func _emit_beacon(sf: Dictionary, light: Dictionary) -> void:
+	var size := minf(1.42, 0.44*light.size + 0.13)
+	var axis := Vector3.UP if light.kind == "white" else Vector3.RIGHT * signf(light.pos.x)
+	if axis == Vector3.ZERO:
+		axis = Vector3.UP
+	var frame := Transform3D(ShipDefs.axes(Vector3.BACK, axis), light.pos)
+	var inset: float = 0.55 * light.size + 0.29 * size
+	_emit_loft(sf, {"mat":"dark", "xf":frame, "round":8, "chamfer":0.0, "sections":[
+		[-inset,1.3*size,1.3*size,0,0],[-0.39*size,1.12*size,1.12*size,0,0],
+		[-0.28*size,0.86*size,0.86*size,0,0]]})
+	_emit_loft(sf, {"mat":"light_"+light.kind, "xf":frame, "round":10, "chamfer":0.0, "open":true, "sections":[
+		[-0.26*size,0.69*size,0.69*size,0,0],[0.02*size,0.78*size,0.78*size,0,0],
+		[0.28*size,0.66*size,0.66*size,0,0]]})
+	for side in [-1.0,1.0]:
+		_emit_loft(sf, {"mat":"metal", "xf":frame, "round":10, "chamfer":0.0, "sections":[
+			[(side*0.28-0.058)*size,0.86*size,0.86*size,0,0],
+			[(side*0.28+0.058)*size,0.86*size,0.86*size,0,0]]})
+	# A smaller end window stays visible when looking down the housing.
+	_emit_loft(sf, {"mat":"light_"+light.kind, "xf":frame, "round":8, "chamfer":0.0, "sections":[
+		[0.33*size,0.67*size,0.67*size,0,0],[0.422*size,0.53*size,0.53*size,0,0]]})
+
+
+# Search the finished exterior once per class. A roll jet can clear the
+# underlying armor yet pass through a raised radiator or deck further out.
+static func _port_clearance(sec_surf: Array, fittings: Array) -> TriangleMesh:
+	var triangles := PackedVector3Array()
+	for group: Array in [sec_surf,fittings]:
+		for section: Dictionary in group:
+			for surface: Array in section.values():
+				triangles.append_array(PackedVector3Array(surface[0]))
+	var exterior := TriangleMesh.new()
+	exterior.create_from_faces(triangles)
+	return exterior
+
+
+static func _open_cone(exterior: TriangleMesh, root: Vector3, axis: Vector3,
+		width: float, reach: float) -> bool:
+	if not exterior.intersect_segment(root,root+axis*reach).is_empty():
+		return false
+	var across := Vector3.RIGHT if axis.x == 0.0 else Vector3.BACK
+	var up := axis.cross(across)
+	for i in 8:
+		var rim := root + (across*cos(i*TAU/8.0) + up*sin(i*TAU/8.0))*width
+		if not exterior.intersect_segment(rim,rim+axis*reach).is_empty():
+			return false
+	return true
+
+
+static func _clear_site(exterior: TriangleMesh, center: Vector3, axis: Vector3,
+		s: float, sign_z: float, reach: float) -> bool:
+	var top := center + axis * (0.15*s)
+	if not _open_cone(exterior,top,axis,0.29*s,reach+1.6*s):
+		return false
+	if axis.x != 0.0:
+		var hub := center+axis*(0.82*s)
+		for dir: Vector3 in [Vector3.UP,Vector3.DOWN,Vector3.BACK*sign_z]:
+			if not _open_cone(exterior,hub,dir,0.26*s,reach+s):
+				return false
+	return true
+
+
+static func _fit_site(exterior: TriangleMesh, target: Vector3, axis: Vector3,
+		s: float, sign_z: float, reach: float) -> Vector3:
+	if _clear_site(exterior,target,axis,s,sign_z,reach):
+		return target
+	# Project a spiral of candidate pads onto the skin. Prefer the
+	# original station, and reject grazing faces with no footing.
+	var across := axis.cross(Vector3.BACK)
+	var span := axis*maxf(12.0*s,reach)
+	for ring in 13:
+		var radius := s * ring
+		for k in maxi(1,ring*6):
+			var angle := TAU*k/maxi(1,ring*6)
+			var q := target + (cos(angle)*Vector3.BACK + sin(angle)*across)*radius
+			var hit := exterior.intersect_segment(q+span,q-span)
+			if hit.is_empty() or hit.normal.dot(axis) < 0.66:
+				continue
+			var p: Vector3 = hit.position
+			if absf((p-target).dot(axis)) > (3.0+ring)*s:
+				continue
+			if _clear_site(exterior,p,axis,s,sign_z,reach):
+				return p
+	return target
+
+
+# Locate a missing mount on actual armor. This also covers split bows
+# where the centreline at the forward station lies in open space.
+static func _pod_seat(def: Dictionary, lay: Dictionary, exterior: TriangleMesh,
+		z: float, axis: Vector3, fore: bool) -> Dictionary:
+	for mount: Dictionary in def.rcs_mounts:
+		if mount.dir == axis and (mount.pos.z < 0.0) == fore:
+			return mount
+	var probe := Vector3.ZERO
+	var best := -INF
+	for box: AABB in lay.boxes:
+		var q := box.get_center()
+		q.z = clampf(z,box.position.z + 0.01*box.size.z,box.end.z - 0.01*box.size.z)
+		var score := q.dot(axis) + 0.5*box.size.dot(axis.abs()) - 3.0*absf(z-q.z)
+		if score > best:
+			probe = q
+			best = score
+	var reach: Vector3 = axis * def.length
+	var hit := exterior.intersect_segment(probe + reach, probe - reach)
+	var size := clampf(def.length*0.009,0.29,3.5)
+	return {"pos":hit.get("position",probe), "dir":axis, "size":size}
+
+
+# Geometry and plume share a single exit plane per outlet. Tangential
+# and axial jets leave the sides of the flank pod, clear of the hull.
+static func _emit_ports(def: Dictionary, lay: Dictionary, fittings: Array, exterior: TriangleMesh) -> Array[Dictionary]:
+	var organic: bool = ShipDefs.LIVERIES[def.livery].has("alien")
+	var stations: Vector2 = Vector2(-0.35,0.32) * def.length
+	for module: Dictionary in def.modules:
+		if module.id == "rcs_fore":
+			stations.x = module.center.z
+		if module.id == "rcs_aft":
+			stations.y = module.center.z
+	var ports: Array[Dictionary] = []
+	for fore in [true,false]:
+		var z := stations.x if fore else stations.y
+		var sign_z := -1.0 if fore else 1.0
+		for axis: Vector3 in [Vector3.UP,Vector3.DOWN,Vector3.RIGHT,Vector3.LEFT]:
+			var seat := _pod_seat(def,lay,exterior,z,axis,fore)
+			var origin := _fit_site(exterior,seat.pos,axis,seat.size,sign_z,clampf(def.length*0.082,3.4,24.0))
+			var si := nearest_section(lay,origin)
+			var sf: Dictionary = fittings[si]
+			var side := axis.x != 0.0
+			var s: float = seat.size
+			var frame := Transform3D(ShipDefs.axes(Vector3.BACK,axis),origin)
+			var height := (1.32 if side else 0.57)*s
+			_emit_loft(sf, {"mat":"alien2" if organic else "hull3", "xf":frame,
+				"round":12 if organic else 0, "chamfer":0.52, "sections":[
+				[-0.64*s,2.08*s,1.68*s,0,0],[0.16*s,1.72*s,1.50*s,0,0],
+				[0.30*s,1.33*s,1.13*s,0,0]]},true)
+			# The steel retaining band wraps around the front
+			# of the pod above its transverse ports.
+			if side:
+				_emit_loft(sf, {"mat":"metal", "xf":frame, "round":0, "chamfer":0.34, "open":true, "sections":[
+					[1.119*s,1.13*s,1.05*s,0,0],[1.179*s,1.13*s,1.05*s,0,0],
+					[1.218*s,1.06*s,0.98*s,0,0]]})
+			_emit_loft(sf, {"mat":"dark", "xf":frame, "round":0, "chamfer":0.34, "sections":[
+				[0.25*s,1.11*s,1.03*s,0,0],[height-0.11*s,1.11*s,1.03*s,0,0],
+				[height,0.90*s,0.83*s,0,0]]},true)
+			var torque := Vector3(axis.y,-axis.x,0)*sign_z
+			_emit_outlet(sf,ports,si,fore,origin+axis*height,axis,torque,-axis,s,1.0)
+			if side:
+				var hub := origin+axis*(0.82*s)
+				for jet: Vector3 in [Vector3.UP,Vector3.DOWN]:
+					_emit_outlet(sf,ports,si,fore,hub+jet*(0.515*s),jet,
+						jet.cross(axis),Vector3.ZERO,s,0.78)
+				var axial := Vector3.BACK*sign_z
+				_emit_outlet(sf,ports,si,fore,hub+axial*(0.555*s),axial,
+					Vector3.ZERO,-axial,s,0.88)
+	return ports
+
+
+static func _emit_outlet(sf: Dictionary, ports: Array[Dictionary], si: int, fore: bool,
+		base: Vector3, axis: Vector3, torque: Vector3, trans: Vector3, s: float, scale: float) -> void:
+	var frame := Transform3D(ShipDefs.axes(Vector3.RIGHT if axis.x == 0.0 else Vector3.BACK,axis),base)
+	var r := s*scale
+	var lip := 0.28*r
+	var mouth := 0.49*r
+	_emit_loft(sf, {"mat":"metal", "xf":frame, "round":8, "chamfer":0.0, "open":true, "sections":[
+		[-0.036*r,0.74*r,0.74*r,0,0],[lip,0.63*r,0.63*r,0,0]]})
+	_emit_loft(sf, {"mat":"dark", "xf":frame, "round":8, "chamfer":0.0, "hollow":true, "sections":[
+		[0.02*r,0.28*r,0.28*r,0,0],[lip,mouth,mouth,0,0]]})
+	var rim := _surf(sf,"metal")
+	for i in 8:
+		var u := Vector3(cos(TAU*i/8.0),sin(TAU*i/8.0),0.0)
+		var v := Vector3(cos(TAU*(i+1)/8.0),sin(TAU*(i+1)/8.0),0.0)
+		var c := Vector3.BACK*lip
+		_tri(rim,frame,c+u*mouth*0.5,c+v*mouth*0.5,c+u*r*0.315,Vector3.BACK)
+		_tri(rim,frame,c+v*mouth*0.5,c+v*r*0.315,c+u*r*0.315,Vector3.BACK)
+	ports.append({"pos":base + axis*lip, "dir":axis, "section":si, "fore":fore,
+		"torque":torque, "trans":trans, "scale":scale, "radius":mouth*0.5})
+
+
 # --- Loft emission ----------------------------------------------------------
 
 static func _section_pts(s: Array, chamfer: float, round_sides: int) -> PackedVector2Array:
@@ -999,6 +1180,8 @@ static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
 	for m: Dictionary in def.modules:
 		if m.type in ["pdc", "railgun"]:
 			boxes.append(AABB(m.center - m.size * 0.5, m.size))
+	for mount: Dictionary in def.rcs_mounts:
+		boxes.append(AABB(mount.pos, Vector3.ZERO).grow(mount.size))
 	for light: Dictionary in def.lights:
 		boxes.append(AABB(light.pos, Vector3.ZERO).grow(light.size))
 	return boxes

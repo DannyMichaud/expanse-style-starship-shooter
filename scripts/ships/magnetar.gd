@@ -1015,9 +1015,13 @@ static func build() -> Dictionary:
 		var xf := Transform3D(Basis(Vector3.BACK, -0.29 + t * 0.68), Vector3.ZERO)
 		var lip := [_sec(z - depth, span - 5.0, height - 4.0), _sec(z, span, height),
 			_sec(z + depth, span - 1.0, height - 1.0)]
-		_loft(d, lip, "alien", xf, {"round": 20, "open": true, "hollow": true, "collide": false})
-		_ring(d, Vector3.ZERO, [[z - depth - 0.94, radius - 3.3], [z - depth, radius - 3.2]], "glow", Basis.IDENTITY, 16)
-	_bell(d, Vector3.ZERO, [[-336.0, 2.0], [-330.0, 5.0]], "glow", Basis.IDENTITY, 16)
+		_loft(d, lip, "alien", xf, {"round": 56, "open": true, "hollow": true, "collide": false})
+		# Keep the narrow stripe inside the oval. A circular strip cuts
+		# back and forth through the rim at the ends of the ellipse.
+		var stripe := [_sec(z-depth-0.72, span-6.6, height-5.6),
+			_sec(z-depth, span-6.3, height-5.3)]
+		_loft(d, stripe, "glow", xf, {"round": 56, "open": true, "hollow": true, "collide": false})
+	_bell(d, Vector3.ZERO, [[-336.0, 2.0], [-330.0, 5.0]], "glow", Basis.IDENTITY, 40)
 	for i in 5:
 		var angle := TAU * i / 5.0 + 0.21
 		# Spiral webs meet every collar, emerging from the spindle and
