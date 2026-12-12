@@ -11,6 +11,9 @@ var _frame := 0
 var _last := 0
 var _wall := PackedFloat32Array()
 var _gpu := PackedFloat32Array()
+var _readback := PackedFloat32Array()
+var _write_png := PackedFloat32Array()
+var _capture_intervals := PackedFloat32Array()
 var _folder := ""
 
 
@@ -28,9 +31,9 @@ func _initialize() -> void:
 
 func _report(label: String, times: PackedFloat32Array) -> void:
 	times.sort()
-	print("BENCH %s frames %d median %.2f ms p95 %.2f ms p99 %.2f ms" % [
+	print("BENCH %s frames %d median %.2f ms p95 %.2f ms p99 %.2f ms max %.2f ms" % [
 		label, times.size(), times[times.size() >> 1],
-		times[floori(times.size() * 0.95)], times[floori(times.size() * 0.99)]])
+		times[floori(times.size() * 0.95)], times[floori(times.size() * 0.99)], times[-1]])
 
 
 func _process(_dt: float) -> bool:
@@ -55,16 +58,27 @@ func _process(_dt: float) -> bool:
 	if _frame > WARMUP:
 		_wall.append((now - _last) * 0.001)
 		_gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(root.get_viewport_rid()))
+		# A synchronous snapshot on the previous tick is included in this interval.
+		if not _folder.is_empty() and (_frame - 1) in SHOTS:
+			_capture_intervals.append(_wall[-1])
 	_last = now
 	if not _folder.is_empty() and _frame in SHOTS:
+		var start := Time.get_ticks_usec()
 		var image := root.get_texture().get_image()
+		var read := Time.get_ticks_usec()
 		var path := _folder.path_join("fleet_%d.png" % _frame)
 		if image == null or image.get_size() != VIEW or image.save_png(path) != OK:
 			push_error("Failed to capture 1600x900 image at " + path)
 			quit(1)
 			return false
+		_readback.append((read - start) * 0.001)
+		_write_png.append((Time.get_ticks_usec() - read) * 0.001)
 	if _wall.size() == SAMPLES:
 		_report("wall", _wall)
 		_report("viewport GPU", _gpu)
+		if not _capture_intervals.is_empty():
+			_report("readback", _readback)
+			_report("PNG write", _write_png)
+			_report("wall including snapshot", _capture_intervals)
 		quit()
 	return false
