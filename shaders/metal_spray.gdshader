@@ -4,6 +4,7 @@ shader_type spatial;
 // The debris pool handles larger opaque, persistent pieces separately.
 render_mode skip_vertex_transform, shadows_disabled, cull_disabled;
 global uniform float battle_now;
+uniform sampler2D weather : filter_linear_mipmap, repeat_enable;
 varying vec3 radiant;
 varying float oxide;
 varying vec3 plate;
@@ -29,10 +30,10 @@ void vertex() {
 			vec3 spread = normalize(seed + 0.93 * axis);
 			motion += spread * (4.3 + 7.6 * seed.x) * sqrt(extent.z);
 			axis = normalize(axis + spread * 1.33);
-			speed *= 2.4 + 2.7 * seed.y;
-			// Narrow torn straps, dense chunks and small flakes.
-			vec3 profile = UV.x < 1.5 ? vec3(0.27, 1.5, 0.95) :
-				(UV.x < 2.5 ? vec3(0.86, 4.1, 0.43) : vec3(0.63, 2.2, 0.59));
+			speed *= 1.73 + 1.19 * seed.y;
+			// Narrow torn straps, clipped corners and small flakes.
+			vec3 profile = UV.x < 1.5 ? vec3(0.18, 0.0, 0.91) :
+				(UV.x < 2.5 ? vec3(0.57, 0.0, 0.36) : vec3(0.41, 0.0, 0.52));
 			extent *= profile * (0.93 + seed.z);
 		}
 		float angle = age * speed + phase;
@@ -40,16 +41,18 @@ void vertex() {
 		float si = sin(angle);
 		plate = VERTEX;
 		vec3 p = VERTEX * extent;
-		// Pinch opposite ends of the foil into sheared points.
+		// Opposite edges share each bend and the thickness survives
+		// the curl. Shear and notches differ for each release.
 		float skew = fract(phase * 9.47) - 0.5;
-		float fold = 0.15 + 0.38 * skew;
 		float curl = fract(phase * 23.68) - 0.5;
-		float taper = 1.0 - abs(plate.z) * (0.77 + skew * plate.z);
-		// Two creases lift different corners around the central ridge.
-		p.y += abs(plate.z) * extent.z * fold;
-		p.y += extent.x * (abs(plate.x) * 0.32 + plate.x * plate.z * curl * 2.1);
-		p.x = p.x * taper + plate.z * extent.x * (0.4 + skew);
-		p.z += (plate.x * (0.31 - skew) + abs(plate.x) * curl) * extent.x;
+		float bite = fract(plate.x*4.37 + plate.z*3.13 + phase*8.24);
+		float taper = 0.92 - abs(plate.z) * (0.39 + skew*plate.z) - 0.28*bite*bite;
+		float toe = max(0.0, plate.z - 0.21);
+		float heel = max(0.0, -plate.z - 0.13);
+		p.y += extent.z * (toe * (0.42 + curl) + heel * (0.19 - skew*0.73));
+		p.y += extent.x * plate.x * (plate.z * curl*1.42 + skew*0.47);
+		p.x = p.x * taper + plate.z * extent.x * skew;
+		p.z += (plate.x * (0.12 - skew*0.57) + bite*0.16 - 0.08) * extent.x;
 		vec3 turn = p * co + cross(axis,p) * si + axis * dot(axis,p) * (1.0 - co);
 		vec3 origin = MODEL_MATRIX[3].xyz + motion * age;
 		vec3 world = origin + turn * (1.0 - smoothstep(0.79,1.0,u));
@@ -67,23 +70,28 @@ void fragment() {
 	NORMAL = dot(face, VIEW) < 0.0 ? -face : face;
 	float footprint = length(fwidth(plate.xz));
 	float fine = 1.0 - smoothstep(0.13, 0.68, footprint);
-	float edge = max(abs(plate.x), abs(plate.z));
-	float backing = smoothstep(0.40, 0.49, edge);
-	float seam = (1.0 - smoothstep(0.015, 0.046, abs(plate.x))) * fine;
-	float scratch = abs(fract(plate.x * 6.0 + plate.z * 1.39 + 7.5 * oxide) - 0.5);
-	float chip = (1.0 - smoothstep(0.0, 0.085, scratch)) * fine;
-	vec3 skin = mix(vec3(0.016,0.021,0.027), vec3(0.27,0.29,0.32), oxide * oxide);
+	// The rolled face keeps its paint. On the torn perimeter the
+	// liner is recessed between two brighter shear lips.
+	vec2 uv = plate.xz + vec2(oxide, 2.47*oxide);
+	float grit = texture(weather, uv*1.43).r - 0.5;
+	float scale = texture(weather, uv*0.43).r - 0.5;
+	float edge = max(abs(plate.x),abs(plate.z));
+	float backing = 1.0 - smoothstep(0.32,0.49,abs(plate.y));
+	float seam = abs(plate.x - 0.26 + oxide*0.44);
+	float rail = (1.0 - smoothstep(0.028,0.049,seam)) * fine;
+	float groove = (1.0 - smoothstep(0.001,0.012,abs(seam-0.043))) * fine;
+	float bolt = length(vec2(seam,(fract(plate.z*5.0)-0.5)*0.2));
+	float hole = (1.0 - smoothstep(0.009,0.023,bolt)) * fine;
+	float chip = smoothstep(0.406,0.50,edge + 0.14*grit + 0.08*scale);
+	vec3 skin = mix(vec3(0.016,0.021,0.027), vec3(0.17,0.19,0.22), oxide * oxide);
 	if (oxide < 0.23) {
 		skin = vec3(0.17,0.046,0.012) * (0.32 + oxide * 2.6);
 	}
-	// The ripped edge catches direct light. Flaked paint reveals the
-	// substrate in patches, with darker deposits around the fold.
-	float blister = sin(21.0 * plate.x + 14.0 * plate.z + oxide * 16.0)
-		* sin(39.0 * plate.z - 21.0 * plate.x);
-	float peeled = smoothstep(0.53, 0.76, blister + backing * 0.41) * fine;
-	float bare = clamp(0.55 * backing + chip * 0.36 + 0.34 * seam + 0.58 * peeled, 0.0, 1.0);
-	ALBEDO = mix(skin, vec3(0.26,0.24,0.21), bare) * (1.0 - 0.47 * seam);
-	ROUGHNESS = 0.54 + 0.19 * oxide - 0.27 * bare;
+	float bare = clamp(0.74*chip + 0.52*rail + smoothstep(0.27,0.52,grit+scale),0.0,1.0);
+	float cavity = max(max(0.82*groove,hole),0.84*backing);
+	ALBEDO = mix(skin,vec3(0.26,0.24,0.21),bare) * (1.0 - cavity) * (0.78 + 0.54*grit + 0.64*scale);
+	ROUGHNESS = 0.61 + 0.12 * oxide - 0.26 * bare + 0.16 * cavity;
 	METALLIC = 0.31 + 0.55 * bare;
+	SPECULAR = 0.48 * (1.0 - cavity);
 	EMISSION = radiant * (0.38 + 0.68 * backing + 0.22 * chip);
 }

@@ -107,6 +107,7 @@ var _vessels_left := 22
 var _clamps_left := 27
 var _notches_left := 53
 var _returns_left := 92
+var _straps_left := 128
 var _emax := {}       # section -> plating split length near the tear
 var _band := {}       # section -> how far behind the tear the plating is lined inside
 var _fine := {}       # section -> how far behind the tear things are split finely (scorch, soot)
@@ -501,7 +502,9 @@ func _S(si: int, p: Vector3, smooth := false) -> float:
 		return hit
 	var s := FAR
 	for cut: Dictionary in _cuts[si]:
-		if (cut.box as AABB).has_point(p):
+		# A long fitting can cross the joint and extend beyond the
+		# working box. A transverse break discards that entire end.
+		if (cut.box as AABB).has_point(p) or (cut.transverse and (p.z - cut.c.z) * cut.n.z > 0.0):
 			s = maxf(s, _field(cut, p, smooth))
 	cache[p] = s
 	return s
@@ -1361,6 +1364,39 @@ static func _drawn_edge(cut: Dictionary, p: Vector3) -> Vector3:
 	return p + offset * (w * 0.34)
 
 
+# Pressed straps bridge the remaining deck sheet. Clip each run to the
+# deformed surface, including across the diagonals of a buckled plate.
+func _deck_strap(ch: Array, k: Array, normal: Vector3, gauge: float) -> void:
+	var a: Vector3 = k[0]
+	var b: Vector3 = k[1]
+	var c: Vector3 = k[2]
+	var pitch := clampf(gauge * 5.9, 0.68, 1.28)
+	var x := minf(a.x, minf(b.x, c.x))
+	var line := ceilf(x / pitch) * pitch
+	if line >= maxf(a.x, maxf(b.x, c.x)):
+		return
+	var first := Vector3.ZERO
+	var found := false
+	for i in 3:
+		var u: Vector3 = k[i]
+		var v: Vector3 = k[(i + 1) % 3]
+		if (u.x < line) == (v.x < line):
+			continue
+		var point := u.lerp(v, (line - u.x) / (v.x - u.x))
+		if not found:
+			first = point
+			found = true
+			continue
+		if point.distance_squared_to(first) < 0.004:
+			return
+		var along := first.direction_to(point)
+		var up := normal.slide(along).normalized()
+		var w := gauge * 0.22
+		_channel(ch, first, point, up, w, w * 0.76, C_STEEL * 0.68)
+		_straps_left -= 1
+		return
+
+
 func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax := 0.0) -> void:
 	if tris.is_empty():
 		return
@@ -1381,10 +1417,14 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 				if k[9 + v] == 0.0:
 					k[v] = _drawn_edge(_nearest_cut(si, k[v]), k[v])
 			var n: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
+			if _straps_left > 0 and absf(k[3].z) > 0.99 and n.dot(k[3]) > 0.63:
+				_deck_strap(ch, k, n, edge)
+			# Only the lip turns. Keep the inboard normal continuous
+			# across the tessellation of each pressed panel.
 			if n.dot(k[3]) > 0.12:
-				k[3] = n
-				k[4] = n
-				k[5] = n
+				for v in 3:
+					if k[9 + v] == 0.0:
+						k[3 + v] = (k[3 + v] as Vector3).lerp(n, 0.58).normalized()
 		for v in 3:
 			var col: Color = k[6 + v]
 			_put(ch, k[v], k[3 + v], col if glow else _shade(col, k[9 + v], ao))
@@ -1428,6 +1468,10 @@ static func _broken_frame(ch: Array, a: Vector3, b: Vector3, face: Vector3, out:
 	var end := b - face * h
 	var shade := C_STEEL.lerp(C_SHAFT, pick)
 	_channel(ch, root, end, axis, h * 1.14, h * 0.81, shade)
+	# The outer flange lies back across the wall. Leave one end
+	# sprung free, with its return still secured below the split.
+	var flange := face * h + axis * h * 0.19
+	_channel(ch, root + flange, end + flange, face, h * 0.91, h * 0.32, C_FRAME, pick * h)
 	var stud := root.lerp(end, 0.19 + pick * 1.12) + axis * (0.8 * h)
 	var tip := stud + (axis * (1.72 + 6.0 * pick) + face * (1.32 - 5.4 * pick)) * gauge
 	var w := gauge * 0.29

@@ -403,29 +403,35 @@ func rail_charging(rg: Railgun) -> void:
 	_arc_guns[rg] = v
 
 
-# Replace the subdivided box with a folded laminate and four splinters.
-# Both meshes cost 32 triangles per slot. The chip id in UV.x lets each
-# small fragment spin and depart separately without per-frame CPU work.
+# A strip of cladding and four thin flakes share one instance. UV.x
+# identifies each piece, so it can spin separately in the shader.
 static func _spray_mesh() -> ArrayMesh:
-	var vertices := PackedVector3Array([
-		Vector3(-0.46,0.0,-0.37), Vector3(-0.12,0.0,-0.5), Vector3(0.43,0.0,-0.41),
-		Vector3(0.5,0.0,0.09), Vector3(0.39,0.0,0.35), Vector3(0.17,0.0,0.5),
-		Vector3(-0.43,0.0,0.42), Vector3(-0.5,0.0,-0.08),
-		Vector3(0.0,0.5,0.0), Vector3(0.0,-0.5,0.0)])
+	var vertices := PackedVector3Array()
 	var ids := PackedVector2Array()
-	ids.resize(vertices.size())
 	var indices := PackedInt32Array()
-	for i in 8:
-		var j := (i + 1) % 8
-		indices.append_array(PackedInt32Array([8, i, j, 9, j, i]))
-	for i in 4:
-		var start := vertices.size()
-		vertices.append_array(PackedVector3Array([Vector3(-0.47,-0.35,-0.5), Vector3(0.49,-0.35,-0.31),
-			Vector3(0.1,-0.35,0.5), Vector3(-0.29,0.5,0.12)]))
+	# Four solid sections carry the two sheared edges around the fold.
+	var section := [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]
+	for z: float in [-0.5, -0.13, 0.21, 0.5]:
+		for corner: Vector2 in section:
+			vertices.append(Vector3(corner.x, corner.y, z))
+			ids.append(Vector2.ZERO)
+	for row in 3:
 		for j in 4:
+			var a := row * 4 + j
+			var b := row * 4 + (j + 1) % 4
+			indices.append_array(PackedInt32Array([a, a + 4, b, b, a + 4, b + 4]))
+	indices.append_array(PackedInt32Array([0, 1, 2, 0, 2, 3, 12, 14, 13, 12, 15, 14]))
+	# The offcuts are double-sided and keep one crease each. This
+	# limits the entire group to 44 triangles in the shared pool.
+	for i in 4:
+		var a := vertices.size()
+		for z: float in [-0.5, 0.0, 0.5]:
+			vertices.append(Vector3(-0.5, 0.5, z))
+			vertices.append(Vector3(0.5, 0.5, z))
 			ids.append(Vector2(i + 1, 0))
-		for j in [0,2,1, 0,1,3, 1,2,3, 2,0,3]:
-			indices.append(start + j)
+			ids.append(Vector2(i + 1, 0))
+		for j in [0,2,1, 1,2,3, 2,4,3, 3,4,5]:
+			indices.append(a + j)
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = vertices
@@ -435,6 +441,7 @@ static func _spray_mesh() -> ArrayMesh:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://shaders/metal_spray.gdshader")
+	mat.set_shader_parameter(&"weather", NOISE.noise_map())
 	mesh.surface_set_material(0, mat)
 	return mesh
 
@@ -465,7 +472,8 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 		# after it cools. Ordinary hits keep their brief spray.
 		if shedding:
 			span *= 3.6
-			scale *= 1.13
+			scale *= 1.04
+			spin *= 0.72 / sqrt(0.76 + scale.z)
 		else:
 			scale *= 0.49
 		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(battle.time, span, angle, heat))
@@ -1110,11 +1118,14 @@ func _strip_laminate(ship: Ship, tf: Dictionary, other: Dictionary, phase: float
 			var origin := ship.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
 			var drift := ship.velocity + ship.ang_vel.cross(origin)
 			var scale := _vfx_rng.randf()
-			var width := size * (0.17 + scale * scale)
+			var width := size * (0.12 + scale * scale * 0.84)
 			var extent := Vector3(width, width * 0.12, width * _vfx_rng.randf_range(1.38, 3.32))
 			var dir := (jet + _random_direction() * 0.82).normalized()
 			var velocity := drift + dir * impulse * (1.54 - 0.74 * scale) * _vfx_rng.randf_range(0.63, 1.61)
-			var spin := _random_direction() * _vfx_rng.randf_range(2.7, 8.2) / sqrt(0.21 + width)
+			# A sheared fastener torques the strip along its old fold.
+			# Slower, heavier plates remain coherent for the first turn.
+			var axis := (side * (0.61 + scale) + _random_direction()).normalized()
+			var spin := axis * _vfx_rng.randf_range(1.26, 5.49) / sqrt(0.32 + extent.z)
 			var motion := Transform3D(Basis(velocity, extent, spin), ship.global_position + origin)
 			var heat := _vfx_rng.randf_range(0.17, 0.71) if k % 4 == 0 else 0.0
 			_spray_pool.cycle(motion, Color(battle.time, _vfx_rng.randf_range(4.7, 9.3), _vfx_rng.randf() * TAU, heat))
