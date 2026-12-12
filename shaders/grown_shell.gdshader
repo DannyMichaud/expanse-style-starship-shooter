@@ -24,7 +24,7 @@ void fragment() {
 			dot(point, vec3(0.48, 0.6, 0.64)));
 	float bed = texture(grain, p.xy * 0.0014).r;
 	float mantle = texture(grain, p.yz * 0.0021).r;
-	vec2 shift = vec2(bed, mantle) * 0.094;
+	vec2 shift = vec2(bed, mantle) * 0.056;
 	// Successive sheets are laid down along the long axis. Bend the
 	// growth lines at the throat and draw them back over the arch tips.
 	// Both flanks have the same sweep but independent flaws.
@@ -34,10 +34,17 @@ void fragment() {
 	float throat = smoothstep(-302.0, -142.0, point.z) * smoothstep(18.0, 66.0, across.y);
 	float cut = 0.43 * across.x + 0.82 * across.y + 0.26 * rake + 19.0 * throat;
 	cut += arch * (100.0 - 0.53 * point.z);
-	float band = cut + 7.4 * bed + 4.2 * mantle;
+	// Fine fibres follow the slope of the carapace, curving down from
+	// the habitat deck into the long crease. Modulate the slope slowly
+	// so that a deposit bends as one sheet instead of breaking into curls.
+	float flank = smoothstep(65.0, 106.0, across.x) * (1.0 - arch)
+			* smoothstep(-170.0, -87.0, point.z) * (1.0 - smoothstep(161.0, 249.0, point.z));
+	float fibre = 0.26 * across.x + 0.96 * across.y + 0.16 * point.z;
+	fibre += 4.1 * sin(point.z * 0.024 + point.y * 0.052);
+	float band = mix(cut, fibre, flank) + 2.2 * bed + 1.6 * mantle;
 	float shell = texture(grain, p.zx * 0.0051 + shift).r;
-	float crystal = texture(grain, vec2(band * 0.024, p.z * 0.0045) + shift).r;
-	float flake = texture(grain, vec2(band * 0.104, point.z * 0.011) - shift).r;
+	float crystal = texture(grain, vec2(band * 0.037, p.z * 0.0037) + shift).r;
+	float flake = texture(grain, vec2(band * 0.142, point.z * 0.008) - shift).r;
 	float pores = texture(grain, p.xz * 0.096).r;
 	float dust = texture(grain, p.zy * 0.153).r;
 
@@ -58,9 +65,9 @@ void fragment() {
 	float fleck = smoothstep(0.58, 0.78, 0.55 * pores + 0.45 * dust) * smoothstep(0.42, 0.68, flake);
 	float pit = smoothstep(0.64, 0.82, pores + 0.38 * (dust - 0.5));
 	// Keep filtered widths out of relief. Its derivatives drive the normal.
-	float relief = 0.069 * depth + 0.053 * crystal + 0.020 * flake + 0.007 * pores
+	float relief = 0.059 * depth + 0.031 * crystal + 0.014 * flake + 0.007 * pores
 			+ 0.004 * dust - 0.010 * (1.0 - smoothstep(0.0, 0.04, abs(joint))) * stress
-			- 0.007 * pit + 0.014 * gem + 0.008 * laminate;
+			- 0.007 * pit + 0.009 * gem + 0.006 * laminate;
 
 	// Surface gradients give the rotated lofts a physical bump scale
 	// without UV tangents. Fade the relief at grazing angles.
@@ -84,11 +91,11 @@ void fragment() {
 			smoothstep(0.08, 0.85, 0.35 * film + 0.56 * rim));
 	float luster = smoothstep(0.36, 0.73, 0.45 * shell + 0.35 * flake + 0.20 * bed);
 	float inclusion = mix(0.34 * film, 0.19, enamel) * (0.33 + 0.56 * luster);
-	float silver = (0.19 * lip + 0.12 * fleck + 0.027 * laminate) * (1.0 - 0.36 * enamel);
+	float silver = (0.062 * lip + 0.14 * fleck + 0.012 * laminate) * (1.0 - 0.36 * enamel);
 	vec3 carbon = mix(vec3(0.002, 0.006, 0.012), vec3(0.015, 0.025, 0.041), 0.49 * depth + 0.51 * enamel);
 	vec3 mineral = mix(carbon, pearl, inclusion + 0.21 * rim + 0.04 * gem);
 	mineral = mix(mineral, vec3(0.10, 0.19, 0.20), silver);
-	mineral *= 0.73 + 0.15 * pores + 0.11 * dust + 0.23 * laminate - 0.47 * fissure - 0.20 * pit;
+	mineral *= 0.83 + 0.15 * pores + 0.11 * dust + 0.11 * laminate - 0.28 * fissure - 0.20 * pit;
 
 	// A cover with enamel is a recessed ligament. The bare mineral
 	// covers form the beds of the luminous veins. Let a little blue

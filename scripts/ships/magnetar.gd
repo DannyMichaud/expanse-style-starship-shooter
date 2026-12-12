@@ -40,7 +40,7 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 	var inv := rot.transposed()
 	var xf := Transform3D(rot, Vector3.ZERO)
 	var layers := [[], [], [], []]
-	var count := 11 if length > 112.0 else 9
+	var count := 11 if length > 90.0 else 9
 	for i in count:
 		var t := float(i) / (count - 1)
 		var lobe := 0.5 + 0.5 * cos(phase + t * 5.73)
@@ -52,10 +52,12 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 		var e := hull_extent(surface, z)
 		var at := inv * Vector3(e[3] + 0.5 * e[0] * radial.x, e[2] + 0.5 * e[1] * radial.y, z)
 		var normal := inv * Vector3(radial.x * e[1], radial.y * e[0], 0.0).normalized()
-		var broad := width * pow(spread, 0.84 + 0.22 * bias) * (0.73 + 0.33 * lobe + 0.13 * bias)
+		# Narrow the leading edge and roll the trailing shoulder into
+		# the underlying skin before its tangent diverges too far.
+		var broad := width * pow(spread, 1.15 + 0.17 * bias) * (0.57 + 0.28 * lobe + 0.09 * bias)
 		var thick := depth * spread * (0.58 + 0.37 * t + 0.28 * lobe + 0.11 * bias)
 		var extent := Vector2(thick * normal.x, broad * normal.y).length() * 0.5
-		var lift := thick * (0.73 + 0.26 * spread) - 1.0
+		var lift := thick * (0.53 + 0.26 * spread) - 1.1
 		var centre := at + normal * (lift - extent)
 		# The underlying ligament lies in shadow. Half as many
 		# stations suffice here. Both sample counts include each end.
@@ -72,11 +74,11 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 			var u := ridge + (shift if j == 0 else -shift)
 			var y := centre.y + 0.5 * broad * u
 			var x := centre.x + 0.5 * thick * sqrt(1.0 - u * u)
-			var k := (0.32 if j == 0 else 0.17) * spread
+			var k := (0.23 if j == 0 else 0.15) * spread
 			layers[2 + j].append(_sec(z, thick * k, broad * k * 0.84, y, x - thick * k * 0.18))
 	var materials := ["cover_alien2", "alien2", "alien" if bias < -0.58 else "alien2",
 			"cover_alien2" if bias > 0.18 else "alien2"]
-	var sides := [4, 10, 4 if width < 17.0 else 6, 4]
+	var sides := [4, 8 if width < 24.0 else 10, 4 if width < 17.0 else 6, 4]
 	for i in (4 if split else 3):
 		_loft(d, layers[i], materials[i], xf, {"round": sides[i], "collide": false, "open": true})
 
@@ -104,7 +106,7 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		var half_gap := (1.1 + gap * 1.6) * swell
 		paths[0].append(_sec(z, 9.6 * swell, 9.6 * swell, base.y, edge - side * 4.8 * swell))
 		paths[1].append(_sec(z, 0.54 * swell, (0.31 + gap * 0.25) * swell, base.y, edge))
-		paths[2].append(_sec(z, 16 * swell, 36 * swell, base.y, edge - side * 10.4 * swell))
+		paths[2].append(_sec(z, 13 * swell, 26 * swell, base.y, edge - side * 10.2 * swell))
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
 			var radius := (4.7 + 0.96 * offset * wave) * swell
@@ -159,6 +161,29 @@ static func _brow(d: Dictionary, jaw: Array, dir: float, stations: Array) -> voi
 			_loft(d, paths[0], "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false, "open": true})
 			_loft(d, paths[1], "alien2", Transform3D.IDENTITY, {"round": 10, "collide": false, "open": true})
 			_loft(d, paths[2], "alien", Transform3D.IDENTITY, {"round": 6, "collide": false, "open": true})
+
+
+# A rolled edge follows the retreating jaw over the rising shoulder.
+# Evaluate both elliptical surfaces at each height. A smooth maximum
+# rounds the crease where the visible surface changes from jaw to body.
+static func _cheek(d: Dictionary, jaw: Array, body: Array, side: float, dir: float) -> void:
+	var layers := [[], [], []]
+	for i in 19:
+		var t := i / 18.0
+		var z := lerpf(-167.0, -61.0, t)
+		var y := dir * (49.0 - 23.0 * smoothstep(0.0, 0.79, t) + 4.0 * t)
+		var widths: Array[float] = []
+		for surface: Array in [jaw, body]:
+			var e := hull_extent(surface, z)
+			widths.append(0.5 * e[0] * sqrt(maxf(0.0, 1.0 - pow(2.0 * (y - e[2]) / e[1], 2.0))))
+		var x := maxf(widths[0], widths[1]) + 3.2 * pow(maxf(0.0, 1.0 - absf(widths[0] - widths[1]) / 12.8), 2)
+		var k := maxf(0.025, sin(t * PI))
+		var outside := x + k * 3.2 - 1.6
+		layers[0].append(_sec(z, k * 16, k * 26, y, side * (outside - 8.0 * k)))
+		layers[1].append(_sec(z, k * 8.4, k * 14, y - dir * 5.7 * k, side * (outside - 3.1 * k)))
+		layers[2].append(_sec(z, k * 4.1, k * 5.5, y - dir * 9.3 * k, side * (outside - k)))
+	for i in layers.size():
+		_loft(d, layers[i], "alien" if i == 2 else "alien2", Transform3D.IDENTITY, {"round": 10, "collide": false})
 
 
 # The bed and filament both have a vertex at the crown of their
@@ -382,38 +407,46 @@ static func _haunch(d: Dictionary, spon: Array, side: float) -> void:
 			angle + side * (0.34 * offset - 0.61), 7.0 - absf(offset), 1.1, "alien")
 
 
-# The sponson skin curls back over the edges of the pressure deck.
-# Leave the central escape hatches and the windows below the rim exposed.
-static func _deck_rim(d: Dictionary, hab: Array, side: float) -> void:
-	# Station, distance from the deck centre, width, lift and thickness.
-	var profile := [
-		[-56, 4, 4, -2, 3], [-51, 6, 16, 0, 7], [-43, 9, 13, 1.8, 6],
-		[-32, 12, 9, 1.7, 4], [-15, 13, 8, 1, 4], [8, 12, 9, 1.3, 4],
-		[34, 12, 8, 1, 3], [49, 12, 10, 2, 5], [64, 8, 15, 2.3, 7],
-		[70, 5, 13, 2, 6], [76, 3, 4, -1, 3]]
+# The living shell folds around the pressure deck like two eyelids.
+# Both use the actual window line as datum, leaving a clear opening even
+# where the hull swells up under the sill. The top turns onto the roof
+# and the lower lip continues down the side of the carapace.
+static func _deck_rim(d: Dictionary, hab: Array, spon: Array, side: float) -> void:
 	for dir: float in [-1.0, 1.0]:
-		var rim: Array = []
-		var seam: Array = []
-		var chine: Array = []
+		var paths := [[], [], [], [], []]
+		var face := "left" if dir < 0.0 else "right"
+		# Z, axial sweep of the shoulder, width, brow, sill and roof.
+		var profile := [
+			[-98, -2, 1, -1, 0, 0.1], [-79, -1, 6, -1.4, 1.2, 2.4], [-63, 0, 10, -1.6, 2.3, 4.1],
+			[-53, 0, 12, -2, 3, 5.5], [-48, 0, 12, -1, 2, 7],
+			[-42, 0, 11, 1, 0, 7], [-34, 1, 10, 2, -2, 6], [-14, 2.7, 9, 2.4, -2.2, 5],
+			[11, 3, 8, 2.1, -2.1, 5.4], [33, 2, 9, 2, -1.9, 5.9], [49, 2, 11, 1.6, -1.6, 6.6],
+			[56, 1, 11, 0.4, 0, 6.8], [63, 0, 12, -2, 2, 7.3], [74, 0, 11, -2, 2, 5],
+			[86, 0, 9, -1, 1, 4], [99, -1, 6, -1, 0, 1.5], [116, 0, 1, -0.1, 0, 0.3]]
 		for p: Array in profile:
-			var pt := hull_point(hab, p[0], "top")
-			# Outer lips turn in sooner, following the sweep of the fin.
-			var shift: float = dir * side * sin(p[0] * 0.055)
-			var x: float = pt.x + dir * (p[1] + shift)
-			var y: float = pt.y + p[3] + shift * 0.7
-			rim.append(_sec(pt.z, p[2], p[4], y, x))
-			seam.append(_sec(pt.z, p[2] * 0.40, p[4] * 0.54,
-				y - p[4] * 0.39, x + dir * p[2] * 0.31))
-			# The outer shell reaches down and wraps the corners of
-			# the gallery. Leave a narrow shelf over the centre bays.
-			var end := smoothstep(34.0, 53.0, absf(pt.z - 10.0))
-			var depth: float = 0.58 * p[4] + 5.8 * end
-			var reach: float = 0.26 * p[2] + 5.6 * end
-			var dx: float = 0.43 * p[2] + 0.29 * reach
-			chine.append(_sec(pt.z, reach, depth, y - depth * 0.53, x + dir * dx))
-		_loft(d, _smooth(rim, 2), "alien", Transform3D.IDENTITY, {"round": 10, "collide": false})
-		_loft(d, _smooth(seam, 2), "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
-		_loft(d, _smooth(chine, 3), "alien2", Transform3D.IDENTITY, {"round": 8, "collide": false})
+			var z: float = p[0]
+			var pt := hull_point(hab, clampf(z, -50.0, 70.0), face, 0.61, 0.3)
+			# Both ends peel away from the straight gallery and slide
+			# down onto the sponson as the two lips merge into the skin.
+			var fade := smoothstep(0.0, 1.0, maxf((-z - 43.0) / 55.0, (z - 56.0) / 60.0))
+			var root := round_point(spon, z, PI * 0.5 - dir * (0.30 + 0.44 * fade), -5.0 * fade)
+			pt = pt.lerp(root, fade)
+			pt.z = z
+			var wave := 0.51 * dir * side * sin(pt.z * 0.077)
+			var x: float = pt.x + dir * (p[1] + wave)
+			var brow: float = pt.y + p[3]
+			var sill: float = pt.y + p[4]
+			var rise: float = p[5] - p[3]
+			var width: float = p[2]
+			paths[0].append(_sec(pt.z, width * 1.73, rise + 1.1, brow + rise * 0.5 + 0.8, x - width * 0.33 * dir))
+			paths[1].append(_sec(pt.z, width * 0.71, rise * 0.71, brow + rise * 0.49, x + dir * width * 0.31))
+			paths[2].append(_sec(pt.z, width * 0.54, rise * 0.38, brow + rise * 0.12, x + dir * width * 0.15))
+			paths[3].append(_sec(pt.z, width * 1.45, width * 1.15, sill - width * 0.575, x + 0.6 * dir))
+			paths[4].append(_sec(pt.z, width * 0.81, width * 0.22, sill - width * 0.092, x + dir * width * 0.28))
+		var mats := ["alien2", "alien", "cover_alien2", "alien2", "alien"]
+		var sides := [10, 8, 6, 10, 8]
+		for i in paths.size():
+			_loft(d, _smooth(paths[i], 2), mats[i], Transform3D.IDENTITY, {"round": sides[i], "collide": false})
 
 
 # Narrow pressure windows set back under a continuous brow. Sills and
@@ -429,11 +462,22 @@ static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: fl
 		var sill := Vector3.DOWN * 0.90 + normal * 0.41
 		_strip(d, a + sill, b + sill, normal, 0.58, 0.21, "metal")
 		var bays := maxi(2, roundi((z1 - z0) / 6.7))
+		var long_deck := bays > 8
 		for i in bays:
 			var left := a.lerp(b, float(i) / bays)
 			var right := a.lerp(b, float(i + 1) / bays)
 			var recess := normal * 0.30
-			if (i + int(z0)) % 5 != 1:
+			if long_deck and i % 5 == 3:
+				# A swept structural web between banks of pressure panes.
+				var mid := left.lerp(right, 0.5)
+				var web := [Vector2(-4.7, -0.93), Vector2(0, -0.32), Vector2(4.7, 1.23)]
+				var xf := Transform3D(axes(normal, Vector3.UP), mid)
+				var arch: Array = []
+				for v: Vector2 in web:
+					var root := absf(v.x) * 0.68
+					arch.append(_sec(v.x, 3.4 + root, 1.25 + root, -normal.x * v.y, 0.83))
+				_loft(d, _smooth(arch, 5), "hull2", xf, {"chamfer": 0.52, "collide": false})
+			elif long_deck or (i + int(z0)) % 5 != 1:
 				_strip(d, left.lerp(right, 0.12) + recess, left.lerp(right, 0.90) + recess, normal, 0.23, 0.89, "windows")
 			var frame := 0.68 if i % 4 == 0 else 0.34
 			_strip(d, left + lip, left + sill, normal, 0.85, frame, "hull2")
@@ -598,8 +642,21 @@ static func build() -> Dictionary:
 	# Carapace: overlapping grown scales down the back and belly.
 	var scales := [[-150.0, -40.0, 0.56], [-70.0, 50.0, 0.62], [20.0, 140.0, 0.6], [110.0, 230.0, 0.56], [200.0, 300.0, 0.48]]
 	for sc: Array in scales:
-		_shell(d, body, sc[0], sc[1], PI * 0.5, sc[2], 6.0, "alien2")
-		_shell(d, body, sc[0] + 10.0, sc[1] + 10.0, -PI * 0.5, sc[2] * 0.9, 5.0, "alien2")
+		for dir: float in [-1.0, 1.0]:
+			# Taper the breadth before the plate drops into the keel.
+			# A flat plate extending to the full beam overhangs the
+			# curved hull at both sides, exposing a blunt trailing edge.
+			var plate: Array = []
+			for i in 15:
+				var t := i / 14.0
+				var z := lerpf(sc[0], sc[1], t) + (10.0 if dir < 0.0 else 0.0)
+				var e := hull_extent(body, z)
+				var wave := maxf(0.02, sin(t * PI))
+				var beam: float = e[0] * sc[2] * 0.64 * wave
+				var height := wave * (27.0 + dir)
+				var rise := wave * (6.1 + dir * 0.6) - 1.6
+				plate.append(_sec(z, beam, height, e[2] + dir * (e[1] * 0.5 + rise - 0.5 * height)))
+			_loft(d, plate, "alien2", Transform3D.IDENTITY, {"round": 14, "collide": false})
 	# Dorsal and ventral crests carrying the turret mounds; spines along them.
 	for dir: float in [1.0, -1.0]:
 		_tier(d, body, [[-120, 1.0, 1.0], [-90, 10, 6], [-40, 16, 10], [40, 16, 11], [150, 14, 10], [230, 10, 7],
@@ -690,6 +747,7 @@ static func build() -> Dictionary:
 		for sx: float in [-1.0, 1.0]:
 			var f := 0.0 if sx > 0 else PI
 			var side := dir * sx
+			_cheek(d, jaw, body, sx, dir)
 			_filaments(d, jaw, tip + 25, -150, f - side * 0.46, side)
 			var phase := sx * 1.51 + dir * 0.93
 			for i in 9:
@@ -711,10 +769,10 @@ static func build() -> Dictionary:
 					f + side * (0.08 + i * 0.15), 15 + i * 2.0, 5.5 + 1.5 * sin(phase + i), true)
 			# Overlapping tendons draw the rim around the soft hinge.
 			for j in 3:
-				var size := 12.0 - 2.2 * j
+				var size := 11.5 - 2.0 * j
 				var angle := f + side * (0.14 + 0.21 * j)
 				var start := -259.0 + 21.0 * j + 8.0 * sin(phase)
-				_rib(d, jaw, start, -103.0, angle, angle - side * 0.73, size, 2.0, "alien2")
+				_rib(d, jaw, start, -107.0 - 4.0 * j, angle, angle - side * (0.62 + 0.06 * j), size, 1.9, "alien2")
 			_light(d, round_point(jaw, tip + 15, f, 0.6), "red" if sx < 0 else "green", 2.6)
 		for z: float in stations:
 			var p := round_point(jaw, z, PI * 0.5 * dir, 2.2)
@@ -769,11 +827,10 @@ static func build() -> Dictionary:
 			{"chamfer": 0.3})
 		_plate(d, hab, -44.0, 64.0, "top", -0.8, 0.8, 0.5, "hull3", 0.3)
 		_band(d, hab, -40.0, -38.0, "stripe", 0.5, 0.3)
-		_shoulders(d, spon, hab, 1.0, 10.0)
-		_deck_rim(d, hab, sx)
-		_gallery(d, hab, -42.0, 61.0, 0.61, 0.3)
-		_text(d, "21" if sx < 0 else "12", hull_point(hab, 40.0, "left" if sx < 0 else "right", 0.0, 0.3, 0.5),
-			Vector3(sx, 0, 0), Vector3.UP, 5.0)
+		_deck_rim(d, hab, spon, sx)
+		_gallery(d, hab, -37.0, 48.0, 0.61, 0.3)
+		_text(d, "21" if sx < 0 else "12", hull_point(hab, 12.0, "top", 0.0, 0.3, 0.55),
+			Vector3.UP, Vector3.FORWARD, 4.0)
 		for z: float in [-30.0, 40.0]:
 			_hatch(d, hull_point(hab, z, "top", 0.0, 0.3, 0.3), Vector3.UP, 8.0, 6.0, 0.6)
 		# These scales fit the widening prow of each sponson and sweep
@@ -785,26 +842,22 @@ static func build() -> Dictionary:
 		# have different rhythms but share the same underlying pressure hull.
 		_lateral_fold(d, spon, sx)
 		_haunch(d, spon, sx)
-		# Short folds span the gaps between neighbouring scales. On the
-		# underside they turn forward, under the upper row's trailing tips.
-		for j in 7:
-			var t := j / 6.0
-			var start := -127.0 + 246.0 * t + 8.0 * sin(t * 8.2 + sx)
-			var tip := start + 91.0 + 19.0 * sin(t * 10.1 - sx)
-			_rib(d, spon, start, tip, f - sx * 0.21, f - sx * (0.72 + 0.25 * t), 6.3, 1.4, "alien2")
-			_rib(d, spon, start + 8.0, tip, f + sx * (0.94 + 0.18 * t), f + sx * 0.15, 6.7, 2.2, "alien2")
+		# Both rows stream aft from the forward shoulder. On the upper
+		# row the ridge turns under the sill, then follows the back of
+		# the arch clear of the illuminated fold.
 		for i in 8:
 			var swell := sin(PI * i / 7.0)
 			var roll := sin(i * 1.13 + sx * 1.68)
-			var z := -130.0 + i * 36 + 9.0 * roll
-			_scute(d, spon, z, 84.0 + 24.0 * swell + 12 * roll, f + sx * (1.11 + 0.11 * roll - 0.095 * swell),
-				f + sx * (0.46 + 0.07 * sin(i * 0.72 - sx)), 24.0 + 9.0 * swell + 4.0 * roll, 7.1 + 1.3 * roll, i % 3 != 1)
+			var z := -139.0 + i * 36 + 6.0 * roll
+			_scute(d, spon, z, 109.0 + 9.0 * swell + 12 * roll, f + sx * (1.04 + 0.08 * roll),
+				f + sx * (0.39 + 0.19 * swell + 0.07 * sin(i * 0.72 - sx)), 21.0 + 6.0 * swell + 4.0 * roll,
+				5.2 + 0.85 * roll, i % 3 != 1)
 		_vertebral_arch(d, Vector3(sx, -0.34, 0), Vector3(sx * 112, -7, 86), 0.96 + sx * 0.075, 1.08)
 		for i in 9:
 			var skew := sin(i * 0.91 - sx)
 			var z := -134.0 + i * 36 + 6.0 * skew
-			_scute(d, spon, z, 83.0 + skew * 13.0, f - sx * (1.20 + 0.15 * skew),
-				f + sx * (-0.14 + 0.16 * sin(i * 0.59) + 0.084 * skew), 25.0 + 8.0 * skew, 6.6, i % 3 == 1)
+			_scute(d, spon, z, 104.0 + skew * 13.0, f - sx * (1.00 + 0.13 * skew),
+				f + sx * (-0.27 + 0.11 * sin(i * 0.59) + 0.084 * skew), 21.0 + 5.0 * skew, 5.4, i % 3 == 1)
 		# Forward torpedo battery in the sponson's brow.
 		for k in 5:
 			var a := f + (float(k) - 2.0) * 0.32
@@ -812,8 +865,18 @@ static func build() -> Dictionary:
 			# The dark oval is set into a swept nacre cuff, buried aft
 			# in the expanding shoulder of the sponson.
 			var xf := Transform3D(Basis(Vector3.BACK, a), p)
-			_loft(d, [_sec(-2.1, 5.6, 5.8), _sec(0.0, 7.8, 7.2), _sec(5.0, 8.6, 7.8, 0, 1.6),
-				_sec(16.0, 4.0, 5.0, 0, 4.5)], "alien2", xf, {"round": 10, "collide": false})
+			var cuff := [_sec(-2.1, 5.6, 5.8), _sec(0.0, 7.8, 7.2), _sec(5.0, 8.6, 7.8, 0, 1.6)]
+			# Turn the trailing lobes away from the lateral vein. Follow
+			# the expanding shell back into the first row of scales.
+			for j in 5:
+				var t := float(j + 1) / 5.0
+				var dz := 5.0 + t * (15.0 + 9.5 * absf(k - 2.0))
+				var bend := 0.095 * (k - 2.0) * smoothstep(0.0, 1.0, t)
+				var h := 2.3 - 4.7 * t
+				var pt := xf.affine_inverse() * round_point(spon, p.z + dz, a + bend, h)
+				var width := maxf(0.18, 8.1 * (1.0 - t * t))
+				cuff.append(_sec(dz, width, width * 0.95, pt.y, pt.x))
+			_loft(d, cuff, "alien2", xf, {"round": 10, "collide": false})
 			_loft(d, [_sec(-2.6, 4.5, 4.5), _sec(0, 4.8, 4.8)], "dark", xf, {"round": 10, "collide": false})
 			_tube(d, p + Vector3(0, 0, -3.0))
 		for z: float in [-60.0, 30.0, 120.0, 200.0]:

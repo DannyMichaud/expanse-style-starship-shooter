@@ -62,9 +62,9 @@ void fragment() {
 		// Looking up the column, its light fills the throat and makes
 		// the hot core broader than when seen from the side.
 		float r2 = dot(p, p);
-		float core = exp(-r2 * 117.0);
+		float core = exp(-r2 * 192.0);
 		float scatter = texture(glow, UV).a;
-		float halo = scatter * (0.22 + 0.41 * scatter);
+		float halo = scatter * (0.35 + 0.45 * scatter);
 		light = vec3(0.44, 0.72, 1.0) * halo
 				+ vec3(1.14, 0.97, 0.79) * core * (0.39 + 0.60 * aperture);
 		if (aperture > 0.0) {
@@ -74,7 +74,13 @@ void fragment() {
 			vec2 path = p * inversesqrt(0.24 + 0.62 * r2);
 			float drift = texture(flow, path * 0.27 + battle_now * vec2(0.16, -0.10)).r - 0.5;
 			float wisp = texture(flow, path * 0.83 + 0.11 * drift - battle_now * vec2(0.19, 0.12)).r - 0.5;
-			float column = exp(-r2 * (16.9 + detail * (4.7 * drift + 4.1 * wisp)));
+			// A compact aperture and a long low-energy scattering tail.
+			// The broad component falls continuously across the liner
+			// even when the source itself is smaller than a pixel.
+			float flare = 1.0 / (1.0 + 37.0 * r2);
+			float column = 0.82 * exp(-r2 * (72.0 + detail * (25.0 * drift + 15.0 * wisp)))
+					+ 0.85 * flare * flare * (1.0 + detail * (0.75 * drift + 0.26 * wisp))
+					* (1.0 - smoothstep(0.53, 0.99, r2));
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
 					dot(p, vec2(0.67, -0.74)));

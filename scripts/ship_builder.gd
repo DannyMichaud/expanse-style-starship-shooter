@@ -73,6 +73,14 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.has("raceways"):
 			for run: Dictionary in part.raceways:
 				_emit_raceway(hardware, run)
+		if part.has("shutter_frame"):
+			_emit_shutters(hardware, part.shutter_frame)
+		if part.has("service_deck"):
+			_emit_service_deck(hardware, part.service_deck)
+		if part.has("pod_deck"):
+			_emit_pod_deck(hardware, part.pod_deck)
+		if part.has("fleet_mark"):
+			_cover_mark(hardware, part.fleet_mark, part.xf.basis.y, "UNN", 4.85)
 		if part.has("saddle"):
 			_emit_saddles(hardware, part)
 			# This is a rolled jacket. Keep the armor grid and hatch
@@ -324,7 +332,9 @@ static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMe
 		g.tris[mask] = tm
 		return tm
 	if t == null:
-		var job := {"tri": null}
+		# Reserve both keys before dispatch. The worker may publish the
+		# mesh before add_task returns, so the dictionary must not resize.
+		var job := {"tri": null, "task": -1}
 		var sec_surf: Array = g.sec_surf
 		job["task"] = WorkerThreadPool.add_task(func() -> void:
 			var faces := PackedVector3Array()
@@ -1521,6 +1531,229 @@ static func _emit_spine_decks(spine: Dictionary, hub: Dictionary) -> void:
 			_emit_service_bay(hub, mount, 3.55, 19.7, 0.71, 1 if edge > 0 else 0)
 
 
+## A thin folded cover with a clipped corner for the neighbouring fastener.
+## The hem turns inward over a darker flange. Omit the buried back.
+static func _sheet(sf: Dictionary, xf: Transform3D, finish: String, w: float, l: float, h: float) -> void:
+	var skin := _surf(sf, finish)
+	var under := _surf(sf, "hull2")
+	var bevel := minf(0.14, h * 0.4)
+	var notch := minf(minf(w, l) * 0.25, 0.68)
+	var x := w * 0.5
+	var z := l * 0.5
+	var top := PackedVector3Array([Vector3(-x, h, -z), Vector3(x - notch, h, -z),
+		Vector3(x, h, notch - z), Vector3(x, h, z), Vector3(-x, h, z)])
+	for i in 5:
+		var a := top[i]
+		var b := top[(i + 1) % 5]
+		var c := a + Vector3(signf(a.x), -1, signf(a.z)) * bevel
+		var d := b + Vector3(signf(b.x), -1, signf(b.z)) * bevel
+		var e := Vector3(c.x, -0.06, c.z)
+		var f := Vector3(d.x, -0.06, d.z)
+		var normal := Vector3.UP.cross(b - a)
+		_tri(skin, xf, a, c, b, normal)
+		_tri(skin, xf, b, c, d, normal)
+		_tri(under, xf, c, e, d, normal)
+		_tri(under, xf, d, e, f, normal)
+	for i in range(1, 4):
+		_tri(skin, xf, top[0], top[i], top[i + 1], Vector3.UP)
+
+
+## A flat cover has a known seating plane. Use the same strokes as the
+## hull stencils without projecting them through to the plate beneath.
+static func _cover_mark(sf: Dictionary, p: Vector3, normal: Vector3, label: String, height: float) -> void:
+	var stamp := {"parts": []}
+	ShipDefs._text(stamp, label, p + normal * 0.018, normal, Vector3.UP, height)
+	var paint := _surf(sf, "text")
+	for stroke: Dictionary in stamp.parts:
+		var y: Vector3 = Vector3.UP * (stroke.sections[0][2] * 0.5)
+		var z: Vector3 = Vector3.BACK * stroke.sections[1][0]
+		_tri(paint, stroke.xf, -y - z, y - z, y + z, Vector3.RIGHT)
+		_tri(paint, stroke.xf, -y - z, y + z, -y + z, Vector3.RIGHT)
+
+
+## A hinged personnel door with a sight glass and a two-piece locking bar.
+## The 2.1 metre leaf opens inside a recessed seal, independently of the
+## much larger sliding leaves.
+static func _emit_wicket(sf: Dictionary, xf: Transform3D) -> void:
+	var base := _panel_loop(2.88, 2.24, -0.09)
+	var rim := _panel_loop(2.67, 2.07, 0.31)
+	var seal := _panel_loop(2.31, 1.67, 0.31)
+	var bed := _panel_loop(2.18, 1.53, 0.065)
+	_panel_band(_surf(sf, "metal"), xf, base, rim)
+	_panel_band(_surf(sf, "accent"), xf, rim, seal)
+	_panel_band(_surf(sf, "dark"), xf, seal, bed)
+	_sheet(sf, xf, "hull3", 2.1, 1.41, 0.11)
+	var pane := xf.translated_local(Vector3(0.49, 0.12, -0.05))
+	_emit_box(sf, "dark", pane, Vector3(0.4, 0.09, 0.58), true)
+	_emit_box(sf, "light_white", pane.translated_local(Vector3.UP * 0.046), Vector3(0.14, 0.018, 0.26), true)
+	for s: float in [-1, 1]:
+		var hinge := xf.translated_local(Vector3(s * 0.65, 0.24, 0.71))
+		_emit_box(sf, "hull2", hinge, Vector3(0.28, 0.28, 0.36), true)
+		var foot := xf.translated_local(Vector3(-0.18, 0.18, -0.42 + s * 0.16))
+		_emit_box(sf, "metal", foot, Vector3(0.1, 0.16, 0.08), true)
+	_emit_box(sf, "stripe", xf.translated_local(Vector3(-0.18, 0.26, -0.42)), Vector3(0.08, 0.075, 0.48), true)
+
+
+## The door leaves ride beneath the fixed lintel. Short staggered sheets
+## are individually replaceable without disturbing the centre gasket.
+static func _emit_shutters(sf: Dictionary, xf: Transform3D) -> void:
+	for s: float in [-1, 1]:
+		var leaf := xf.translated_local(Vector3.UP * 2.15)
+		for i in 4:
+			var z: float = [2.95, 6.5, 11.5, 15.57][i]
+			var length: float = [1.55, 4.28, 4.28, 2.22][i]
+			var joint := s * (3.3 if i % 2 else -1.7)
+			for end: float in [-1, 1]:
+				var width := 8.55 - end * joint
+				var at := leaf.translated_local(Vector3(joint + end * width * 0.5, 0, s * z))
+				var rise := 0.32 if end < 0 else 0.46
+				_sheet(sf, at, "hull" if i == 0 or end == s else "metal", width - 0.37, length, rise)
+				if i == 1 and end == s:
+					var door := at.translated_local(Vector3.UP * rise)
+					if xf.basis.x.y < 0:
+						door = door.rotated_local(Vector3.UP, PI)
+					_emit_wicket(sf, door)
+				elif i == 2 and end == s:
+					_lid_detail(sf, at.translated_local(Vector3.UP * rise), width - 0.5, length)
+					var mark := at * Vector3(-end * 2.21, rise, 0)
+					_cover_mark(sf, mark, xf.basis.y, "01" if s < 0 else "02", 1.57)
+		# A narrow line of sight to the recessed seal between the leaves.
+		for x: float in [-6.8, -2.3, 2.3, 6.8]:
+			var shoe := leaf.translated_local(Vector3(x, 0.36, s * 1.04))
+			_sheet(sf, shoe, "hull2", 3.94, 0.87, 0.23)
+			_emit_box(sf, "stripe", shoe.translated_local(Vector3(1.36, 0.24, 0)), Vector3(0.22, 0.05, 0.73), true)
+
+
+## Return an overhanging sheet to the pressure wall at both ends. The folded
+## lip hides the top seam of the glass. A shorter lower sill catches the sun.
+static func _gallery_shade(sf: Dictionary, xf: Transform3D, length: float, edge: float) -> void:
+	var hood := edge > 0
+	var skin := _surf(sf, "hull")
+	var under := _surf(sf, "hull2")
+	var profile := [Vector2(2.65, -0.18), Vector2(2.24, 0.63), Vector2(1.39, 1.48),
+		Vector2(0.97, 1.48), Vector2(0.91, 1.17), Vector2(1.09, 1.08), Vector2(1.09, -0.18)]
+	var prev := PackedVector3Array()
+	for stop: float in [-length * 0.5, -length * 0.5 + 2.3, length * 0.5 - 3.7, length * 0.5]:
+		var end := absf(stop) == length * 0.5
+		var ring := PackedVector3Array()
+		for p: Vector2 in profile:
+			var x := p.x if hood else 1.0 + (p.x - 1.0) * 0.52
+			var y := p.y * (1.0 if hood else 0.48)
+			ring.append(Vector3(edge * x, -0.04 if end else y, stop))
+		if not prev.is_empty():
+			for i in range(1, profile.size()):
+				var out := (ring[i] - ring[i - 1]).cross(Vector3.BACK) * edge
+				var finish := skin if i < 4 else under
+				_tri(finish, xf, prev[i - 1], ring[i - 1], ring[i], out)
+				_tri(finish, xf, prev[i - 1], ring[i], prev[i], out)
+		prev = ring
+
+
+## An open landing at the sill of the small door. Local X runs up the wall,
+## Y reaches out from it. Leave a gap at the end of the handrail for access.
+static func _emit_landing(sf: Dictionary, door: Transform3D) -> void:
+	var at := door.translated_local(Vector3(-1.23, 0, 0))
+	var deck := at.translated_local(Vector3(-0.09, 0.93, 0))
+	_emit_box(sf, "hull2", deck, Vector3(0.18, 2.03, 3.73), true)
+	_emit_box(sf, "stripe", at.translated_local(Vector3(0, 1.96, 0)), Vector3(0.18, 0.1, 3.79), true)
+	# Small raised treads and folded, tapered brackets under the grating.
+	for i in 9:
+		var p := at.translated_local(Vector3(0, 1.07, (i - 4) * 0.39))
+		_emit_box(sf, "metal", p, Vector3(0.05, 1.62, 0.24), true)
+	for offset: float in [-1.53, 0.66]:
+		var foot := at.translated_local(Vector3(-0.18, 0, offset))
+		var brace := foot * Transform3D(Basis(Vector3.LEFT, Vector3.BACK, Vector3.UP), Vector3.ZERO)
+		_emit_loft(sf, {"xf": brace, "chamfer": 0.0,
+			"round": 0, "mat": "hull3", "sections": [[-0.05, 0.78, 0.14, 0, 0.39], [1.81, 0.1, 0.14, 0, 0.05]]}, true)
+		_emit_box(sf, "metal", at.translated_local(Vector3(0.47, 1.96, offset)), Vector3(1.08, 0.085, 0.085), true)
+	var rail := at.translated_local(Vector3(1, 1.96, -0.435))
+	_emit_box(sf, "stripe", rail, Vector3(0.085, 0.085, 2.3), true)
+	_emit_box(sf, "metal", rail.translated_local(Vector3.LEFT * 0.47), Vector3(0.052, 0.052, 2.22), true)
+	# Recess the reader beside the latch, within reach from the grating.
+	var cabinet := at.translated_local(Vector3(1.24, 0, -1.52))
+	_sheet(sf, cabinet, "hull3", 1.48, 0.66, 0.19)
+	_emit_box(sf, "dark", cabinet.translated_local(Vector3(0.13, 0.19, 0)), Vector3(0.85, 0.085, 0.53), true)
+	_emit_box(sf, "stripe", cabinet.translated_local(Vector3(0.34, 0.24, 0)), Vector3(0.11, 0.035, 0.33), true)
+	_emit_box(sf, "metal", cabinet.translated_local(Vector3(-0.14, 0.26, 0)), Vector3(0.14, 0.12, 0.29), true)
+	var tag := at.translated_local(Vector3(1.24, 0, -2.83))
+	_sheet(sf, tag, "hull", 0.98, 1.44, 0.075)
+	_cover_mark(sf, tag * Vector3(0, 0.075, 0), tag.basis.y,
+		"A1" if tag.basis.y.x < 0 else "A2", 0.57)
+
+
+## The service deck has a canted, overhanging upper hood. Three conduits
+## return to the overhead through the exposed part of the forward wall.
+static func _emit_service_deck(sf: Dictionary, xf: Transform3D) -> void:
+	var side := signf(-xf.basis.y.x)
+	for signum: float in [-1, 1]:
+		var wall := xf.translated_local(Vector3(signum * 15.96, 28, 0))
+		for edge: float in [-1, 1]:
+			# End the rolled edges before each interruption in the window row.
+			if side == signum:
+				_gallery_shade(sf, wall.translated_local(Vector3.FORWARD * 73), 37.0, edge)
+				_gallery_shade(sf, wall.translated_local(Vector3.FORWARD * 109.5), 14.5, edge)
+			else:
+				_gallery_shade(sf, wall.translated_local(Vector3.FORWARD * 69), 16.0, edge)
+				_gallery_shade(sf, wall.translated_local(Vector3.FORWARD * 117), 30.0, edge)
+	# Turn the casing into a stepped end cap at the leading bulkhead.
+	for i in 3:
+		var end := xf.translated_local(Vector3((i - 1) * 4.12, 29.48, -90.8))
+		_sheet(sf, end, "hull3" if i == 1 else "hull2", 3.63, 3.88, 0.71)
+		if i == 1:
+			_lid_detail(sf, end.translated_local(Vector3.UP * 0.71), 3.63, 3.88)
+	for z: float in [-82, -66]:
+		var bay := xf.translated_local(Vector3(0, 31.35, z))
+		var base := _panel_loop(12.85, 10.88, -0.32)
+		var rim := _panel_loop(12.35, 10.37, 1.62)
+		var opening := _panel_loop(10.82, 8.98, 1.62)
+		var back := _panel_loop(10.35, 8.52, -0.03)
+		_panel_band(_surf(sf, "hull2"), bay, base, rim)
+		_panel_band(_surf(sf, "hull"), bay, rim, opening)
+		_panel_band(_surf(sf, "metal"), bay, opening, back)
+		if z == -82:
+			# Cut-outs follow the conduits where they turn into the deck.
+			for i in 3:
+				var line := bay.translated_local(Vector3(0, 0.52 + i * 0.085, -2.7 + 0.66 * i))
+				var sections := []
+				for p: Vector2 in [Vector2(-5.6, 0), Vector2(-2.7, 0), Vector2(-2.41, -0.08),
+						Vector2(-1.64, -0.78), Vector2(-1.33, -0.87), Vector2(5.6, -0.87)]:
+					sections.append([p.x, 0.38, 0.38, 0, p.y])
+				var sweep := line.rotated_local(Vector3.UP, PI * 0.5)
+				_emit_loft(sf, {"xf": sweep, "sections": sections, "open": true, "round": 7,
+					"chamfer": 0.0, "mat": "metal" if i != 1 else "stripe", "smooth_sweep": true})
+			for x: float in [-3.6, 3.2]:
+				var shoe := bay.translated_local(Vector3(x, 0.49, -1.56))
+				_emit_box(sf, "hull3", shoe, Vector3(0.27, 1.04, 4.1), true)
+			_sheet(sf, bay.translated_local(Vector3(0, 0, 2.15)), "hull", 9.72, 3.76, 1.22)
+			var shroud := bay.translated_local(Vector3(side * 3, 1.16, 0))
+			_sheet(sf, shroud, "hull3", 3.46, 7.79, 0.55)
+			_lid_detail(sf, shroud.translated_local(Vector3.UP * 0.55), 3.46, 7.79)
+		else:
+			_sheet(sf, bay.translated_local(Vector3(-side * 3.1, 0, 0)), "hull", 3.58, 8.01, 0.85)
+			_sheet(sf, bay.translated_local(Vector3(side * 1.95, 0, 0)), "hull2", 5.8, 8.07, 0.46)
+			var door := bay.translated_local(Vector3(side * 0.62, 0.46, side * 1.98))
+			if side < 0:
+				door = door.rotated_local(Vector3.UP, PI)
+			_emit_wicket(sf, door)
+			_emit_landing(sf, door)
+			_emit_gallery(sf, bay.translated_local(Vector3(side * 3.32, 0.46, 0)), 3)
+			_lid_detail(sf, bay.translated_local(Vector3(-side * 3.1, 0.85, 0)), 3.58, 8.01)
+
+
+## The pod skin rises only ten centimetres across its long flat. The
+## inspection sheets sit outboard, leaving the central deck unobstructed.
+static func _emit_pod_deck(sf: Dictionary, xf: Transform3D) -> void:
+	var deck := xf.translated_local(Vector3(0, 64.55, 124)).rotated_local(Vector3.RIGHT, -atan(0.1 / 49))
+	for side: float in [-1, 1]:
+		var at := deck.translated_local(Vector3(side * 5.37, 0, 0))
+		var joint := 2.4 * side
+		_sheet(sf, at.translated_local(Vector3.BACK * (joint - 14) * 0.5), "hull", 4.32, 13.51 + joint, 0.47)
+		_sheet(sf, at.translated_local(Vector3.BACK * (joint + 13) * 0.5), "hull2", 4.32, 12.5 - joint, 0.28)
+		_sheet(sf, at.translated_local(Vector3(0, 0.14, joint)), "metal", 4.6, 3.06, 0.62)
+		if side > 0:
+			_lid_detail(sf, at.translated_local(Vector3(0, 0.76, joint)), 4.6, 3.06)
+
+
 ## Eight edges around a panel on the local XZ mounting plane. A clipped
 ## leading corner and a narrower trailing end catch the sun as the hull rolls.
 static func _panel_loop(w: float, l: float, height: float, dz := 0.0) -> PackedVector3Array:
@@ -1658,6 +1891,31 @@ static func _turn_profile(xf: Transform3D, radius: float, sides: int, profile: P
 		a = b
 
 
+## The root of each bell is lined with overlapping refractory tiles.
+## Each one returns into the dark gap on its trailing side. Stagger the
+## laps so a look up the column shows individual raised leading edges.
+static func _liner_tiles(xf: Transform3D, radius: float, sides: int, liner: Array, metal: Array, groove: Array) -> void:
+	var count := sides * 2
+	var arc := TAU / count
+	for i in count:
+		var a := Vector3.RIGHT.rotated(Vector3.BACK, i * arc)
+		var b := a.rotated(Vector3.BACK, 0.85 * arc)
+		var lip := 0.023 if i % 4 == 0 else 0.0
+		var u := radius * (0.49 * a + (0.086 + lip) * Vector3.BACK)
+		var v := radius * (0.49 * b + 0.071 * Vector3.BACK)
+		var w := radius * (0.835 * a.rotated(Vector3.BACK, 0.31 * arc) + (0.145 + lip) * Vector3.BACK)
+		var z := radius * (0.835 * b.rotated(Vector3.BACK, 0.31 * arc) + 0.102 * Vector3.BACK)
+		var drop := radius * 0.074 * Vector3.BACK
+		var face := metal if i % 11 == 0 else liner
+		_tri(face, xf, u, w, v, Vector3.BACK)
+		_tri(face, xf, v, w, z, Vector3.BACK)
+		var tangent := a.cross(Vector3.BACK)
+		_tri(groove, xf, u, w, u - drop, tangent)
+		_tri(groove, xf, w, w - drop, u - drop, tangent)
+		_tri(liner, xf, w, z, w - drop, a)
+		_tri(liner, xf, z, z - drop, w - drop, a)
+
+
 ## The inner channels share their corners across slope changes. Both
 ## ends disappear behind the flanges, leaving just three exposed faces.
 static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
@@ -1678,11 +1936,14 @@ static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 			Vector2(1.026, -0.061), Vector2(0.928, -0.083)]),
 		[liner, metal, liner, groove, groove, metal, metal, metal, liner, liner])
 	# Size the dished recess to the root of this particular bell.
-	_turn_profile(xf.translated_local(Vector3.BACK * throat), secs[0][1] * 0.5, sides,
-		PackedVector2Array([Vector2(0.245, 0.0), Vector2(0.267, 0.15), Vector2(0.31, 0.18),
-			Vector2(0.35, 0.18), Vector2(0.47, 0.06), Vector2(0.76, 0.05),
-			Vector2(0.91, 0.14), Vector2(1.0, 0.0)]),
-		[groove, metal, liner, liner, groove, liner, metal])
+	var root := xf.translated_local(Vector3.BACK * throat)
+	var bore: float = secs[0][1] * 0.5
+	_turn_profile(root, bore, sides * 2,
+		PackedVector2Array([Vector2(0.245, 0.0), Vector2(0.267, 0.121), Vector2(0.295, 0.16),
+			Vector2(0.32, 0.16), Vector2(0.36, 0.095), Vector2(0.43, 0.031), Vector2(0.48, 0.062),
+			Vector2(0.835, 0.012), Vector2(0.93, 0.079), Vector2(1.0, 0.0)]),
+		[groove, liner, metal, liner, groove, metal, groove, liner, liner])
+	_liner_tiles(root, bore, sides, liner, metal, groove)
 	var inset := cos(PI / sides)
 	for i in sides:
 		var angle := TAU * (i + 0.5) / sides

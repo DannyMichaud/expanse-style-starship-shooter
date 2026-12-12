@@ -35,6 +35,7 @@ const FAR := -1e9                 # tear field nowhere near a tear
 const HEAD := 0.12
 const JACKET := 0.39
 const CLAMP := 0.65
+const BACKING := 0.77
 const COVER := 0.81
 const PIPE := 0.90
 const LINING := 0.95
@@ -100,6 +101,8 @@ var _plates_left := 15
 var _looms_left := 7
 var _frames_left := 144
 var _posts_left := 52
+var _trays_left := 64
+var _brackets_left := 26
 var _vessels_left := 22
 var _clamps_left := 27
 var _notches_left := 53
@@ -974,51 +977,79 @@ static func _rim(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3, no
 	_tri_put(tear, a, d, c, normal, left, r, l)
 
 
-## Two unequal folds rooted at the exact clipped edge. A dark reverse,
-## exposed side walls and a hot, skewed end keep the sheet solid edge-on.
+## A strip buckles along its length and rolls around its own centreline.
+## Adjacent stations share the skins and the recessed core of each edge.
 func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		base: Color, scale: float, h0: float, h1: float) -> void:
 	var left: Vector3 = sg[0]
 	var right: Vector3 = sg[1]
 	var normal: Vector3 = sg[2]
 	var outward: Vector3 = sg[3]
-	var across := (right - left).normalized()
-	# Narrow strips break short. The broader remnants still carry
-	# their insulating core and the return sheet inside the fold.
 	var width := left.distance_to(right)
-	var length := minf(width * 2.36, scale * (0.59 + 1.04 * _hp(mid, 13)))
-	var angle := 0.24 + 0.91 * _hp(mid, 17)
-	var twist := (_hp(mid, 19) - 0.5) * 0.62
-	var gauge := minf(scale * 0.19, width * 0.35)
+	if width < 0.001:
+		return
+	var length := minf(width * 1.89, scale * (0.36 + 0.94 * _hp(mid, 13)))
+	var angle := 0.15 + 1.56 * _hp(mid, 17)
+	var twist := (_hp(mid, 19) - 0.5) * 1.36
+	var pick := _hp(mid, 30)
+	var gauge := minf(scale * (0.101 + 0.082 * pick), width * 0.29)
 	var back_l := left - normal * gauge
 	var back_r := right - normal * gauge
 	var charred := Color(SOOT, base.a)
 	var face := base.lerp(charred, 0.27)
 	var heat := Color(0.48 * (h0 + h1), 0.31, 0.14)
-	for i in 2:
-		var a := angle * (0.35 if i == 0 else 1.17)
-		var tangent := outward * cos(a) + normal * sin(a)
-		var folded := normal * cos(a) - outward * sin(a)
-		var reach := length * (0.56 if i == 0 else 0.44)
-		var tip_l := left.lerp(right, 0.04 if i == 0 else 0.13) + tangent * reach * (1.0 + twist)
-		var tip_r := right.lerp(left, 0.08 if i == 0 else 0.09 + twist * 0.34) + tangent * reach * (1.0 - twist)
+	var alloy := _hp(mid, 31)
+	var lane := 0.46 + twist * 0.29
+	var t := 0.0
+	var inset := Vector3.ZERO
+	for i in 3:
+		var station := 0.38 if i == 0 else (0.72 if i == 1 else 1.0)
+		var a := angle * station * station
+		var tangent := (outward * cos(a) + normal * sin(a)).normalized()
+		var folded := (normal * cos(a) - outward * sin(a)).normalized()
+		var roll := station * twist
+		folded = folded.rotated(tangent, roll)
+		var reach := length * (station - t)
+		var skew := 0.28 * twist + (_hp(mid, 37 + i) - 0.5) * 0.47
+		var rake := (right - left).rotated(tangent, (station - t) * twist)
+		var centre := (left + right) * 0.5 + tangent * reach
+		var tip_l := centre - rake * (0.54 - 0.21 * _hp(mid, 50 + i)) + tangent * (skew * reach)
+		var tip_r := centre + rake * (0.52 - 0.19 * _hp(mid, 57 + i)) - tangent * (skew * reach)
 		var under_l := tip_l - folded * gauge
 		var under_r := tip_r - folded * gauge
-		var burnt := base.lerp(charred, 0.48 if i == 0 else 0.72)
+		var burnt := base.lerp(charred, 0.26 + 0.52 * station)
 		_quad_raw(out, left, tip_l, tip_r, right, folded, face, burnt)
-		_quad_raw(inner, back_l, under_l, under_r, back_r, -folded, C_INNER, SOOT)
-		# A hat section remains riveted to the backing, lifting off
-		# the folded sheet at its free end.
+		# The backing carries a pressed pattern around the twist. Use
+		# the actual normal of each triangle at the heavily curled end.
+		var n1 := (under_l - back_l).cross(under_r - back_l).normalized()
+		var n2 := (under_r - back_l).cross(back_r - back_l).normalized()
+		if n1.dot(folded) > 0.0:
+			n1 = -n1
+		if n2.dot(folded) > 0.0:
+			n2 = -n2
+		var l := Color(0.0, t, alloy, BACKING)
+		var r := Color(1.0, t, alloy, BACKING)
+		var u := Color(0.0, station, alloy, BACKING)
+		var v := Color(1.0, station, alloy, BACKING)
+		_tri_put(tear, back_l, under_l, under_r, n1, l, u, v)
+		_tri_put(tear, back_l, under_r, back_r, n2, l, v, r)
+		# Some plates still carry a hat section, others have only
+		# part of the transverse retaining band and its raised end.
 		if width > gauge * 3.0 and gauge > 0.04:
-			var lane := 0.42 + twist * 0.56
-			var root := back_l.lerp(back_r, lane)
-			var end := under_l.lerp(under_r, lane)
-			var lift := gauge * (0.66 + twist) if i == 1 else 0.0
-			_channel(inner, root, end, -folded, gauge * 0.41, gauge * 0.6, C_STEEL, lift)
+			if pick > 0.68:
+				var root := back_l.lerp(back_r, lane)
+				var end := under_l.lerp(under_r, lane)
+				var lift := gauge * (0.76 + twist) if i == 2 else 0.0
+				_channel(inner, root, end, -folded, gauge * 0.29, gauge * 0.44, C_STEEL, lift)
+			elif i == 0 and pick < 0.5:
+				var end := under_l.lerp(under_r, 0.51 + 0.91 * pick)
+				_channel(inner, under_l, end, -folded, gauge * 0.26, gauge * 0.21, C_COPPER if alloy > 0.74 else C_FRAME, gauge * 0.44)
 		var split := Color(heat.r * (0.59 + 0.56 * _hp(mid, 25 + i)), 0.51, 0.08)
-		_rim(tear, left, tip_l, back_l, under_l, -across, heat, split, 0.0, 1.0)
-		_rim(tear, right, tip_r, back_r, under_r, across, heat, split, 0.0, 1.0)
-		if i == 1 and _notches_left > 0 and gauge > 0.039 and twist < 0.03:
+		var axis := tip_l.direction_to(tip_r)
+		var next := axis * (gauge * 0.34) if i < 2 else Vector3.ZERO
+		_split_edge(tear, left, tip_l, back_l, under_l, inset, next, heat, split)
+		_split_edge(tear, right, tip_r, back_r, under_r, -inset, -next, heat, split)
+		if i == 2 and _notches_left > 0 and gauge > 0.039 and twist < 0.12:
 			_notches_left -= 1
 			_torn_tip(out, inner, tear, tip_l, tip_r, tangent, folded, gauge, burnt, heat, _hp(mid, 20))
 			return
@@ -1027,7 +1058,18 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		right = tip_r
 		back_l = under_l
 		back_r = under_r
+		inset = next
+		t = station
 	_rim(tear, left, right, back_l, back_r, outward, heat, heat, 0.0, 1.0)
+
+
+static func _split_edge(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+		start: Vector3, end: Vector3, hot: Color, cold: Color) -> void:
+	var l := a.lerp(c, 0.29) + start
+	var r := b.lerp(d, 0.29) + end
+	var out := -(start + end).normalized()
+	_rim(tear, a, b, l, r, out, hot, cold, 0.0, 0.29)
+	_rim(tear, l, r, c, d, out, hot, cold, 0.29, 1.0)
 
 
 # Split a folded end at an unequal pair of shears. The crests of the
@@ -1485,6 +1527,8 @@ func _furnish(g: Dictionary, k: int) -> void:
 					_wall(partitions if exposed else thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
 					if exposed and _posts_left > 1:
 						_wall_post(g, wc, ax, along, door)
+					if g.cut.has("noise") and _trays_left > 0 and absf(g.cut.n.z) > 0.8:
+						_wall_trays(g, wc, ax, along, door)
 					if col == C_SHAFT:
 						_box(thin, Vector3(wc.x, wc.y, z1 - ts - 0.2), Vector3(tw, tw, 0.2) + along.abs() * (hc - 0.02), C_HAZARD)
 					_add_whole(si, thin, INTERIOR, minf(sv[idx] if keep0 else 0.0, sv[nidx] if keep1 else 0.0))
@@ -1614,6 +1658,44 @@ func _cover(center: Vector3, x: Vector3, y: Vector3, n: Vector3, pick: float) ->
 	var cd := Color(0, 1, pick, COVER)
 	_tri_put(result.tear, a, b, c, n, ca, cb, cc)
 	_tri_put(result.tear, a, c, d, n, ca, cc, cd)
+
+
+# Retaining straps, access covers and conduit are still fixed to the
+# surviving courses of a breached bulkhead. Stop before the moving lip.
+func _wall_trays(g: Dictionary, p: Vector3, ax: Vector3, along: Vector3, door: bool) -> void:
+	var half := float(g.cs) * 0.5
+	var jamb := 0.5 if door and half > 0.8 else 0.0
+	var z := Vector3.BACK * signf(g.cut.n.z)
+	var h := float(g.tw) * 0.5
+	var anchor := p - z * (float(g.pz) * 0.42 - float(g.ts) * 0.65)
+	var s := _S(g.si, anchor, true)
+	if s >= -0.42 or s < -2.38 * float(g.pz):
+		return
+	var ch := _chunk(INTERIOR)
+	for n: Vector3 in [ax, -ax]:
+		var pick := _hp(p + n * h, 263)
+		var x := along if pick < 0.5 else -along
+		var w := (half - jamb) * 0.39
+		var root := anchor + n * h + x * (jamb + (half - jamb) * 0.49)
+		var length := minf(0.72 * float(g.pz), -_S(g.si, root, true) - h)
+		if length < 0.39:
+			continue
+		var end := root + z * length
+		var col := _shade(C_SHAFT, s * 0.66, _ao[g.si])
+		_channel(ch, root, end, n, w, h * 0.58, col)
+		var stand := n * h * 0.65
+		if pick < 0.43 and length > w * 1.7:
+			_cover(root.lerp(end, 0.61) + stand, x * w * 0.76, z * length * 0.26, n, pick * 2.1)
+		else:
+			var clamp_at := root.lerp(end, 0.26) + stand
+			for wire in 2:
+				var run := stand + x * w * (-0.33 if wire == 0 else 0.18)
+				var sheath := C_COPPER if wire == 0 and pick > 0.76 else C_FRAME * 0.66
+				_channel(ch, root + run, end + run - z * length * wire * 0.21, n, h * 0.48, h * 0.77, sheath)
+			_channel(ch, clamp_at - x * w, clamp_at + x * w, n, h * 0.49, h * 1.12, col)
+		_trays_left -= 1
+		if _trays_left == 0:
+			return
 
 
 # A surviving jamb or stud on the exposed part of a partition. Locate
@@ -1831,6 +1913,18 @@ func _room_fittings(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: 
 	elif m >= 0 or r < 0.24:
 		# Color-coded service cabinets, handholds and paired status lamps.
 		_box(thin, rack, Vector3(0.27, hc * 0.78, height * 0.47), C_SHAFT)
+		if g.cut.has("noise") and _brackets_left > 0:
+			# Exposed rear, with an open cable return below the drawers.
+			var ch := _chunk(INTERIOR)
+			var back := rack + Vector3.LEFT * 0.27
+			for row in 3:
+				var socket := back + Vector3.BACK * (height * (row - 1) * 0.28)
+				_channel(ch, socket - Vector3.UP * hc * 0.78, socket + Vector3.UP * hc * 0.78,
+					Vector3.LEFT, 0.061, 0.061, C_STEEL)
+			var loom := back + Vector3.LEFT * 0.06 + Vector3.UP * hc * 0.38
+			_channel(ch, loom - Vector3.BACK * height * 0.39, loom + Vector3.BACK * height * 0.37,
+				Vector3.LEFT, 0.064, 0.048, C_COPPER * 0.72, r * 0.16)
+			_brackets_left -= 1
 		for row in 3:
 			var drawer := rack + Vector3(0.28, 0, height * (row - 1) * 0.29)
 			_box(thin, drawer, Vector3(0.055, hc * 0.72, height * 0.126), C_CRATES[(row + k) % 4])
@@ -1842,6 +1936,16 @@ func _room_fittings(g: Dictionary, thin: Array, glow: Array, i: int, j: int, k: 
 		_box(thin, crate, sz, C_CRATES[int(r * 10.0) % 4])
 		for sg: float in [-1.0, 1.0]:
 			_box(thin, crate + Vector3(0.45, sg * sz.y * 0.7, 0), Vector3(0.04, 0.07, sz.z), C_FRAME)
+		if g.cut.has("noise") and _brackets_left > 0:
+			# Remaining straps wrap around the sides and exposed rear.
+			var ch := _chunk(INTERIOR)
+			for z: float in [-0.67, 0.56]:
+				var edge := crate + Vector3(-sz.x, 0, sz.z * z)
+				_channel(ch, edge - Vector3.UP * sz.y, edge + Vector3.UP * sz.y, Vector3.LEFT, 0.043, 0.052, C_FRAME)
+				for side: float in [-1.0, 1.0]:
+					var end := edge + Vector3.UP * sz.y * side
+					_channel(ch, end, end + Vector3.RIGHT * sz.x * 2.0, Vector3.UP * side, 0.043, 0.052, C_FRAME)
+			_brackets_left -= 1
 
 
 ## Unpressurised structure: ring frames and longerons inside the plating,

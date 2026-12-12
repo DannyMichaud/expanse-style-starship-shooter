@@ -161,7 +161,10 @@ void fragment() {
 	panel.g = mix(panel.g, 0.6, 0.35 * distance_fade * plating);
 	// Register the outer armor to the ship axes, including across the
 	// stenciled legends. Keep this layer stationary as fine seams fade.
-	float bay_weight = plating * smoothstep(10.0, 31.0, abs(dot(point, face_normal)))
+	// The broad returns on capital ships wrap the plating stock over
+	// their edges. Leave machined fittings and small craft alone.
+	float return_stock = float(shell) * (1.0 - alloy) * smoothstep(12.0, 30.0, length(point.xy));
+	float bay_weight = max(plating, 0.48 * return_stock) * smoothstep(8.0, 24.0, abs(depth))
 		* (1.0 - smoothstep(44.0, 90.0, pixel));
 	float bay_gloss = 0.0;
 	vec2 bay_slope = vec2(0.0);
@@ -179,8 +182,8 @@ void fragment() {
 		bump *= 1.0 - united;
 		// Hold a fine line below the rolled edge of each overlap.
 		float step_off = 1.0 - smoothstep(0.2, 0.61, stock.b);
-		float tone = (stock.b - 0.73) * (0.89 + 0.28 * dust) - 0.15 * step_off;
-		panel.r *= 1.0 + bay_weight * tone * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
+		float tone = (stock.b - 0.73) * (1.11 + 0.42 * dust) - 0.18 * step_off;
+		panel.r *= 1.0 + bay_weight * max(tone, -0.94) * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
 		handling += 0.76 * length(bay_slope);
 	}
 	// The housings come from a finer stock than the armor sheets.
@@ -243,6 +246,10 @@ void fragment() {
 	vec3 steel = OUTPUT_IS_SRGB ? vec3(0.59, 0.62, 0.65) : vec3(0.30, 0.34, 0.38);
 	float age = 0.52 * dust + 0.39 * polish + 0.09 * pits;
 	float shelter = sky_access(point, face_normal);
+	// Older, matte sheets carry a cooler grey primer. Weathering is
+	// heaviest under projecting ledges and along the forward overlap.
+	float weathered = clamp(0.46 * bay_weight - bay_gloss, 0.0, 1.0);
+	paint *= mix(vec3(1.0), vec3(0.44, 0.55, 0.63), weathered * (0.84 + 0.31 * dust));
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
 	float residue = smoothstep(0.33, 0.71, 0.38 * dust + 0.36 * polish + 0.26 * pits);
@@ -266,7 +273,7 @@ void fragment() {
 	float trace = texture(grain, stock_uv * vec2(0.62, 0.035)).r;
 	float deposit = (smoothstep(0.42, 0.74, trace) - 0.32)
 		* smoothstep(0.36, 0.72, 0.64 * dust + 0.36 * polish);
-	chalking -= deposit * (0.26 + 0.21 * contact);
+	chalking -= deposit * (0.26 + 0.21 * contact + 0.46 * weathered);
 	float value = 1.0 + patina * clamp(1.48 * chalking, -0.4, 0.31);
 	value *= 1.0 + 0.081 * (rub_zone - 0.5) * patina;
 	// Uneven powdering near the edges of previously refinished panels.
@@ -303,7 +310,7 @@ void fragment() {
 		+ 0.12 * unresolved - 0.18 * lip - 0.12 * shoulder - 0.10 * roll, 0.29 + 0.10 * coated, 0.94);
 	SPECULAR = mix(0.5, 0.37 + 0.09 * enamel - 0.09 * ceramic, coated) + 0.07 * shoulder;
 	METALLIC = mix(mix(finish.y * (1.0 - 0.82 * coated), 0.64, alloy), 0.83, bare);
-	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge) * shelter * shelter;
+	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge) * shelter * mix(0.36, 1.0, shelter);
 	AO_LIGHT_AFFECT = 0.78;
 	vec2 camber = 0.098 * vec2(panel.g - 0.6, panel.r - 0.85) + 0.064 * (vec2(polish, dust) - 0.5);
 	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth + camber;

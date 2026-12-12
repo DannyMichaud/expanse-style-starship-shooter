@@ -117,8 +117,16 @@ static func _strake_map() -> ImageTexture:
 			var replacement := rng.randf() < 0.19
 			var gloss := rng.randf_range(0.72, 0.95) if replacement else rng.randf_range(0.16, 0.63)
 			var value := rng.randf_range(0.65, 0.89)
-			var camber := rng.randf_range(-0.017, 0.017)
+			var camber := rng.randf_range(-0.025, 0.025)
 			img.fill_rect(bay.grow(-1), Color(0.5 + camber, 0.5, value, gloss))
+			# Powdery oxide works aft from the cross seam. Leave a clean
+			# strip where the neighbouring overlap shields the coating.
+			if not replacement:
+				for band in 6:
+					var fade := 1.0 - float(band) / 6.0
+					var edge := Color(0.5 + camber, 0.5 + 0.024 * fade,
+						value * (1.0 - 0.28 * fade * fade), gloss * (1.0 - 0.52 * fade))
+					img.fill_rect(Rect2i(x + 4, y + 2 + 3 * band, w - 6, 3), edge)
 			_rolled_edge(img, bay.grow(-1), 0.36 if replacement else 0.23, value * 0.83)
 			_rolled_edge(img, bay.grow(-2), 0.085, value * 1.1)
 			# Recessed tie-downs at the two short ends of a removable

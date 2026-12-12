@@ -27,6 +27,7 @@ varying flat float axis_fade;
 varying flat float flow_time;
 varying flat float pressure;
 varying flat float spread;
+varying flat vec2 profile; // divergence and strength of the ionized mantle
 varying flat float length_in_radii;
 varying flat vec3 jet_basis;
 #else
@@ -58,7 +59,10 @@ void vertex() {
 	vec3 nozzle = fract(vec3(0.71, 1.33, 2.51) * seed + vec3(0.29, 0.81, 0.42));
 	flow_time = battle_now * (0.91 + 0.35 * nozzle.x - 0.29 * scale);
 	pressure = nozzle.y - 0.5 + 0.22 * sin(flow_time * 4.1 + seed * 3.1);
-	spread = 0.46 + 0.71 * nozzle.z + 0.34 * throttle - 0.27 * pressure;
+	spread = 0.33 + 0.74 * nozzle.z + 0.31 * throttle - 0.24 * pressure;
+	// The sources have different aperture sizes and beam collimation.
+	// Larger drives hold a hotter central column for longer.
+	profile = vec2(0.61 + 0.47 * nozzle.x - 0.12 * scale, 0.57 + 0.89 * nozzle.z);
 	// Keep the length independent of the pressure wave so that even
 	// the slowest streams continue downstream during a pressure dip.
 	float reach = min(1.0, 0.64 + 0.17 * throttle + 0.61 * (nozzle.y - 0.5) - 0.18 * damage);
@@ -154,45 +158,51 @@ void fragment() {
 	vec2 sway = vec2(texture(flow, stream * 0.73 + vec2(0.01, 0.08)).r,
 			texture(flow, stream * 0.67 + vec2(0.24, 0.35)).r) - 0.5;
 	float pulse = smoothstep(0.16, 0.86, feed + 0.2 * pressure);
-	vec2 centre = sway * (0.044 + mixing * 0.36);
+	vec2 centre = sway * (0.027 + mixing * (0.16 + 0.14 * spread));
 	float pinch = exp(-age * age * 0.20);
-	float half_width = 0.078 + 0.108 * pinch + 0.046 * pulse + 0.037 * mixing;
+	float half_width = (0.054 + 0.066 * pinch + 0.044 * pulse + 0.041 * mixing) * profile.x;
 	float core_x = x - dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
-	float decay = exp(-(6.3 - 1.65 * pressure) * a);
-	float frost = smoothstep(0.015, 0.28, a - 0.04 * pulse);
+	float decay = exp(-(4.0 + 1.7 * profile.x - 1.65 * pressure) * a);
+	float frost = smoothstep(0.013, 0.22, a - 0.04 * pulse);
 	vec3 filament = mix(vec3(0.72, 0.93, 1.0), vec3(0.074, 0.36, 1.0), frost)
 			* hot * decay * (2.1 + 5.7 * pulse) * (0.13 + 0.95 * throttle) * tip_kill;
 
 	// Sample staggered projections of the same parcel on the near and
 	// far sides. The cooler envelope drifts more slowly. Its shear layer
 	// develops curls that vary across the depth as well as along the jet.
-	float radius = 0.42 + 0.31 * pinch + (0.18 + 1.05 * spread) * a;
+	float radius = 0.36 + 0.19 * pinch + (0.16 + 0.86 * spread) * a;
+	radius *= 1.0 + mixing * (0.21 * (feed - 0.5) + 0.12 * pressure);
 	float fog = 0.0;
 	float light = 0.0;
 	for (int i = 0; i < 5; i++) {
 		float z = float(i - 2) * 0.48 * radius;
 		vec2 p = (cross_dir * x + depth_dir * z - centre) / radius;
 		float s = max(0.0, d + z * jet_basis.z);
-		vec2 path = vec2(s * 0.046 - flow_time * 0.39, seed) + p * vec2(0.075, 0.14);
+		// A streak carries its cross section downstream as the jet opens.
+		// Let shear roll the edges without breaking the interior into
+		// isolated round puffs. All spatial frequencies are in bell radii.
+		float phase = s * 0.026 - flow_time * 0.50;
+		vec2 path = vec2(phase, seed) + p * vec2(0.058, 0.14);
 		float fold = texture(flow, path).r - 0.5;
-		vec2 displaced = p + vec2(fold * (0.16 + 0.66 * mixing), -fold * 0.39);
-		float r2p = dot(displaced, displaced);
-		vec2 swirl = mat2(vec2(0.88, 0.47), vec2(-0.47, 0.88)) * displaced;
-		float billow = texture(flow, vec2(s * 0.113 - flow_time * 0.82, seed * 1.3)
-				+ swirl * vec2(0.14, 0.28) + 0.051 * fold).r;
-		float streak = texture(flow, vec2(s * 0.148 - flow_time * 1.17, seed * 0.81)
-				+ vec2(-0.062 * p.y, 0.42 * p.x) + 0.095 * billow + 0.085 * fold).r;
-		float layer = smoothstep(0.25, 0.83, 0.58 * billow + 0.42 * streak + 0.72 * fold);
-		float gas = exp(-r2p * (2.52 - 0.96 * mixing));
-		fog += gas * (0.045 + 1.16 * layer * layer) * (0.17 + 0.85 * billow);
-		light += gas * gas * (0.19 + 0.64 * layer + 0.37 * streak);
+		vec2 q = p + vec2(fold * (0.11 + 0.35 * mixing), -fold * 0.28);
+		float r2p = dot(q, q);
+		vec2 transverse = mat2(vec2(0.88, 0.47), vec2(-0.47, 0.88)) * q;
+		float band = texture(flow, vec2(phase * 0.72, seed * 1.3)
+				+ transverse * vec2(0.052, 0.42) + 0.023 * fold).r;
+		float streak = texture(flow, vec2(phase * 1.35, seed * 0.81)
+				+ vec2(0.032 * q.y, 0.79 * q.x) + 0.043 * fold).r;
+		float layer = smoothstep(0.33, 0.81, 0.46 * band + 0.54 * streak + 0.63 * fold);
+		float gas = exp(-r2p * 2.48);
+		float mantle = exp(-6.4 * abs(r2p - 0.58 + fold * 0.15));
+		fog += (0.64 * gas + 0.20 * mantle) * (0.058 + 1.54 * layer * layer);
+		light += gas * gas * (0.19 + 0.48 * layer + 0.41 * streak);
 	}
-	vec3 throat_glow = mix(edge_color, core_color, 0.085 + 0.25 * pinch) * light
-			* exp(-age * 0.26) * (0.20 + 0.64 * throttle) * tip_kill;
-	vec3 sheath = mix(vec3(0.104, 0.38, 1.0), vec3(0.55, 0.84, 1.0), 0.34 * pulse)
-			* fog * (0.30 + 0.97 * throttle) * (0.43 + 0.73 * pulse);
+	vec3 throat_glow = mix(edge_color, core_color, 0.10 + 0.17 * pinch) * light
+			* exp(-age * 0.34) * (0.17 + 0.58 * throttle) * tip_kill;
+	vec3 sheath = mix(vec3(0.093, 0.32, 1.0), vec3(0.55, 0.84, 1.0), 0.18 * pulse)
+			* fog * (0.28 + 0.90 * throttle) * (0.35 + 0.86 * pulse) * profile.y;
 #else
 	float th = a * 23.0;
 	float throat = exp(-th * th);

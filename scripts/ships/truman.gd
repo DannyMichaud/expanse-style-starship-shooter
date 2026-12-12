@@ -41,6 +41,9 @@ static func build() -> Dictionary:
 			_sec(-145, 14, 58, 0, 50 * side)]
 		_loft(d, slab, "hull", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 8})
 		_plate(d, slab, -168.0, -152.0, f, -0.8, 0.8, 0.6, "accent", 0.35)
+		# Repeat the inboard name on the exposed face of the outboard slab.
+		# The lettering belongs to this cover and leaves with it.
+		d.parts[-1].fleet_mark = Vector3(60.5 * side, 0, -160)
 		_plate(d, slab, -172.0, -148.0, "top", -0.8, 0.8, 0.6, "hull3", 0.35)
 		_hammerhead(d, side)
 		for ty in [16.0, -16.0]:
@@ -168,12 +171,13 @@ static func _dock(d: Dictionary, side: float) -> void:
 	var b := Basis(n.cross(Vector3.BACK), n, Vector3.BACK)
 	var xf := Transform3D(b, Vector3(side * 28, 0, -34))
 	_box(d, xf * Vector3(0, 0.6, 0), Vector3(23, 1.8, 40), "dark", false, b)
+	d.parts[-1].shutter_frame = xf
 	for s: float in [-1, 1]:
 		# The dark backing stays visible through the seal and behind the runners.
 		_casting(d, xf * Vector3(0, 1.7, s * 8.9), Vector3(18.8, 0.9, 16.8), "hull2", b)
-		_box(d, xf * Vector3(0, 2.25, s * 1.2), Vector3(18.8, 1.2, 1.9), "metal", false, b)
+		_box(d, xf * Vector3(0, 2.19, s * 1.2), Vector3(18.8, 0.63, 1.48), "metal", false, b)
 		for i in 3:
-			_box(d, xf * Vector3(0, 2.4, s * (4 + i * 5)), Vector3(18, 1.1, 0.6), "metal", false, b)
+			_box(d, xf * Vector3(0, 2.17, s * (4 + i * 5)), Vector3(18, 0.44, 0.31), "metal", false, b)
 		_casting(d, xf * Vector3(0, 2, s * 19.5), Vector3(25, 5.5, 4.5), "hull", b)
 		_casting(d, xf * Vector3(0, 5, s * 19.5), Vector3(16, 1.1, 3.5), "accent", b)
 		# Stepped rail fairings and short tangential locking teeth.
@@ -209,9 +213,10 @@ static func _tower(d: Dictionary) -> void:
 		var b := Basis(n.cross(Vector3.BACK), n, Vector3.BACK)
 		var xf := Transform3D(b, Vector3.ZERO)
 		_box(d, xf * Vector3(0, 28.5, -75), Vector3(20, 2, 37), "dark", false, b)
+		d.parts[-1].service_deck = xf
 		for z: float in [-82, -66]:
 			_casting(d, xf * Vector3(0, 30, z), Vector3(16, 2.3, 13), "hull2", b)
-			_casting(d, xf * Vector3(0, 31.3, z), Vector3(11, 1.6, 9), "hull", b)
+			_casting(d, xf * Vector3(0, 31.1, z), Vector3(11, 0.5, 9), "dark", b)
 		for s: float in [-1, 1]:
 			_loft(d, [_sec(-95, 4, 2, 29, s * 8), _sec(-91, 5, 6, 31, s * 9),
 				_sec(-68, 5, 7, 31, s * 9), _sec(-57, 4, 3, 29, s * 9)], "hull",
@@ -239,6 +244,7 @@ static func _cradle(d: Dictionary, rb: Basis) -> void:
 	# Keep the center of the deck clear for the outboard mounts.
 	_loft(d, [_sec(82, 14, 4, 60), _sec(97, 18, 5, 62),
 		_sec(146, 19, 4, 62.6), _sec(154, 12, 4, 58)], "hull2", xf, shell)
+	d.parts[-1].pod_deck = xf
 	_box(d, xf * Vector3(0, 64.5, 108), Vector3(18, 1.1, 3), "stripe", false, rb)
 	for side: float in [-1, 1]:
 		_loft(d, [_sec(74, 7, 16, 41, side * 16), _sec(84, 10, 24, 44, side * 17),

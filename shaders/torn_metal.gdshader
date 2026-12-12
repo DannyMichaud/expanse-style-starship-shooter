@@ -132,6 +132,20 @@ void fragment() {
 			finish = mix(finish, vec3(0.036, 0.032, 0.026), max(seat, lock * 0.81));
 			contact = 0.29 + 0.71 * band(t - 0.51, 0.37, dt);
 			polished = 0.74;
+		} else if (COLOR.a < 0.79) {
+			// The lining has ripped free. A pressed backing sheet
+			// shows its contact rails and the fasteners torn from them.
+			float edge = min(u, 1.0 - u);
+			float rail = band(edge - 0.104, 0.061, du);
+			float lip = band(edge - 0.042, 0.016, du);
+			float run = 4.0 * t + 0.31 * alloy;
+			float hole = band(length(vec2(edge - 0.106, (fract(run) - 0.5) * 0.24)), 0.028, dt + du);
+			float seam = band(fract(3.0 * t) - 0.5, 0.025, dt * 3.0);
+			float foil = smoothstep(0.26, 0.59, 0.53 * alloy + grit * 0.32 + flakes);
+			finish = mix(vec3(0.043, 0.051, 0.055), vec3(0.17, 0.13, 0.087), foil);
+			finish = mix(finish, metal, 0.34 * rail + 0.37 * lip);
+			contact = (0.41 + 0.55 * t) * (1.0 - hole * 0.97) * (1.0 - seam * 0.61);
+			polished = 0.28 + 0.26 * foil + 0.28 * rail;
 		} else if (COLOR.a < 0.86) {
 			// Pressed cover, recessed grip and a row of louvres. Wide
 			// border occlusion survives after individual slots disappear.

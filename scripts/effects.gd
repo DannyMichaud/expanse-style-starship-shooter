@@ -996,9 +996,43 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var local: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * _vfx_rng.randf_range(0.81, 0.98)
 		_shed(ship, local, out, 1, clampf(size * 0.08, 0.8, 5.0))
+	if near:
+		_strip_laminate(ship, tf, phase)
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
 		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
+
+
+# A handful of plates delaminate in fans. Flakes from the same fold
+# share one impulse, with lighter ones spinning and travelling faster.
+# The spray pool carries them ballistically without physics bodies.
+func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
+	var span := minf(tf.hu, tf.hv)
+	var u: Vector3 = tf.u
+	var v: Vector3 = tf.v
+	var normal: Vector3 = ship.global_basis * tf.n
+	var size := clampf(span * 0.059, 0.071, 2.92)
+	var speed := 2.9 + 4.47 * sqrt(span)
+	var fans := clampi(3 + int(sqrt(span)), 4, 9)
+	for i in fans:
+		var angle := phase + (i + _vfx_rng.randf_range(-0.31, 0.31)) * TAU / fans
+		var edge: Vector3 = tf.c + (u * cos(angle) * float(tf.hu) + v * sin(angle) * float(tf.hv)) * 0.93
+		var radial := ship.global_basis * (u * cos(angle) + v * sin(angle))
+		var side := radial.cross(normal)
+		var jet := radial + normal * _vfx_rng.randf_range(-0.64, 0.64)
+		var impulse := speed * _vfx_rng.randf_range(0.56, 1.24)
+		for k in _vfx_rng.randi_range(7, 15):
+			var origin := ship.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
+			var drift := ship.velocity + ship.ang_vel.cross(origin)
+			var scale := _vfx_rng.randf()
+			var width := size * (0.17 + scale * scale)
+			var extent := Vector3(width, width * 0.12, width * _vfx_rng.randf_range(1.38, 3.32))
+			var dir := (jet + _random_direction() * 0.51).normalized()
+			var velocity := drift + dir * impulse * (1.54 - 0.74 * scale) * _vfx_rng.randf_range(0.63, 1.61)
+			var spin := _random_direction() * _vfx_rng.randf_range(2.7, 8.2) / sqrt(0.21 + width)
+			var motion := Transform3D(Basis(velocity, extent, spin), ship.global_position + origin)
+			var heat := _vfx_rng.randf_range(0.17, 0.71) if k % 4 == 0 else 0.0
+			_spray_pool.cycle(motion, Color(battle.time, _vfx_rng.randf_range(4.7, 9.3), _vfx_rng.randf() * TAU, heat))
 
 
 ## Joint `j` of `ship` torn on section `side`'s side, now on `node` (the ship,
@@ -1590,6 +1624,15 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 		_trail_mesh.surface_end()
 
 
+## ImmediateMesh vertices use world coordinates. During a physics
+## tick get_global_transform_interpolated() still returns the current
+## transform. Sample the same translation the hull will display.
+static func _ribbon_offset(hull: Ship) -> Vector3:
+	if not hull.is_physics_interpolated_and_enabled():
+		return Vector3.ZERO
+	return (hull.prev_position - hull.position) * (1.0 - Engine.get_physics_interpolation_fraction())
+
+
 ## Barrel flashes along the live barrel (a gun keeps moving with its ship),
 ## arcs crawling along charged rails and lightning over just-fired mounts.
 func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
@@ -1608,7 +1651,7 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		i += 1
 		if not draw:
 			continue
-		var mp := rg.muzzle_world()
+		var mp := rg.muzzle_world() + _ribbon_offset(rg.ship)
 		var blen := rg.barrel_length()
 		if _cam_fwd.dot(mp - cp) < -blen * 2.0:
 			continue
@@ -1637,7 +1680,7 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		var max_ship_r := blen * RAIL_ARC_RANGE + rg.ship.radius
 		if rg.ship.position.distance_squared_to(cp) > max_ship_r * max_ship_r:
 			continue
-		var mp := rg.muzzle_world()
+		var mp := rg.muzzle_world() + _ribbon_offset(rg.ship)
 		if mp.distance_squared_to(cp) > blen * blen * RAIL_ARC_RANGE * RAIL_ARC_RANGE:
 			continue
 		if _cam_fwd.dot(mp - cp) < -blen * 2.0:
@@ -1686,7 +1729,7 @@ func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
 		var ship_r := max_d + ship.radius
 		if ship.position.distance_squared_to(cp) > ship_r * ship_r:
 			continue
-		var xf := ship.global_transform
+		var xf := ship.global_transform.translated(_ribbon_offset(ship))
 		var w_entry := xf * (ha[1] as Vector3)
 		var w_exit := xf * (ha[2] as Vector3)
 		if w_entry.distance_squared_to(cp) > max_d * max_d:
@@ -1737,7 +1780,7 @@ func _draw_pdc_heat(dt: float, cp: Vector3, draw: bool) -> void:
 			_pdc_heat[k] = heat
 		if not draw or heat < 0.08:
 			continue
-		var mp := p._rig.muzzle_world()
+		var mp := p._rig.muzzle_world() + _ribbon_offset(p.ship)
 		if mp.distance_squared_to(cp) > r2:
 			continue
 		var bdir := (p.ship.global_basis * p.aim_local).normalized()
@@ -1762,7 +1805,7 @@ func _draw_breach_arcs(cp: Vector3, draw: bool) -> void:
 			continue
 		var st: Dictionary = _breach_fx[s]
 		var prog := clampf(1.0 - ship.breach_timer / float(st.max_t), 0.0, 1.0)
-		var w_rc := ship.global_transform * (st.rc as Vector3)
+		var w_rc := ship.global_transform * (st.rc as Vector3) + _ribbon_offset(ship)
 		var max_d := clampf(ship.length * 60.0, 4000.0, 24000.0)
 		if w_rc.distance_squared_to(cp) > max_d * max_d:
 			continue
