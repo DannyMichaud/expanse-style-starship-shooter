@@ -123,6 +123,7 @@ static func build() -> Dictionary:
 		var np := radial * 37.0
 		_bell(d, np, [[148, 15], [153, 15.5], [154.6, 12]], "hull2", Basis.IDENTITY, 18)
 		_bell(d, np, [[155, 11], [162, 12.5], [172, 14], [184, 15.5], [188, 16]], "engine", Basis.IDENTITY, 20)
+		_jacket(d.parts[-1], k)
 		for rz in [166.0, 176.0]:
 			_ring(d, np, [[rz, 14.4], [rz + 2.5, 14.9]], "metal", Basis.IDENTITY, 20)
 		_drive(d, np + Vector3(0, 0, 188), 13.0)
@@ -131,6 +132,7 @@ static func build() -> Dictionary:
 		var mid := Vector3(cos(a + PI / 6.0), sin(a + PI / 6.0), 0)
 		_fin(d, mid * 50.0 + Vector3(0, 0, 138), mid + Vector3(0, 0, 0.35), 18.0, 34.0, 2.4, "hull3")
 	_bell(d, Vector3.ZERO, [[156, 20], [160, 18]], "hull2", Basis.IDENTITY, 6)
+	_stern_well(d.parts[-1])
 	_ring(d, Vector3.ZERO, [[159.8, 12.0], [160.4, 12.0]], "stripe", Basis.IDENTITY, 24)
 	_rcs_ring(d, head, [-162.0], 2.6, ["top", "bottom"], 0.3)
 	_rcs_ring(d, block, [44.0], 3.0, ["left", "right"], 0.3)
@@ -182,6 +184,51 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(10, -8, -150))
 	_crew(d, "crew", Vector3(10, 2, -20))
 	return d
+
+
+## Fluted shoes carry both bands on the tapered shell. The short
+## outboard shoes end at the joint, the others hook over the rim.
+## Keep all of this metal on the same detachable pod as its bell.
+static func _jacket(bell: Dictionary, pod: int) -> void:
+	for i in 10:
+		var angle := (float(i) + 0.25 + 0.5 * (pod % 2)) * TAU / 10.0
+		var at: Transform3D = bell.xf * Transform3D(Basis(Vector3.BACK, angle), Vector3.ZERO)
+		var bridged := (i + pod) % 3 != 1
+		var width := 2.58 if bridged else 4.12
+		var profile := [_sec(161.2, width * 0.65, 1.05, 12.38), _sec(166, width, 2.42, 13.48),
+			_sec(169, width, 2.31, 13.98), _sec(178, width, 1.66, 14.92)]
+		if bridged:
+			profile.append(_sec(186.4, 1.62, 1.34, 15.86))
+			profile.append(_sec(188.7, 2.05, 1.32, 15.94))
+		else:
+			profile.append(_sec(180, width * 0.76, 0.7, 15.03))
+		_skin(bell, profile, "cover_hull3" if bridged else "metal", 0.48)
+		bell.skins[-1].xf = at
+		if not bridged:
+			_skin(bell, [_sec(169.2, 2.2, 0.61, 15.2), _sec(175.8, 2.2, 0.64, 15.59)], "dark", 0.0)
+			bell.skins[-1].xf = at
+
+
+## Six tapered fairings leave the central access plate down in shadow.
+## The inner fasteners and the outside ties sit on different levels.
+static func _stern_well(hub: Dictionary) -> void:
+	_skin(hub, [_sec(159.6, 23.6, 23.6), _sec(160.6, 23.6, 23.6)], "dark")
+	hub.skins[-1].round = 24
+	_skin(hub, [_sec(160.2, 12.1, 12.1), _sec(161.6, 11.4, 11.4)], "metal")
+	hub.skins[-1].round = 12
+	_skin(hub, [_sec(161.4, 10, 10), _sec(162.3, 8.85, 8.85)], "cover_hull3")
+	hub.skins[-1].round = 12
+	for i in 6:
+		var at := Transform3D(Basis(Vector3.BACK, i * TAU / 6.0), Vector3.ZERO)
+		_skin(hub, [_sec(159.4, 12, 7.8, 11.62), _sec(162.8, 10.7, 7.14, 11.43),
+			_sec(164.3 if i % 2 == 0 else 165.2, 7.46, 4.5, 11.0)], "cover_hull", 0.62)
+		hub.skins[-1].xf = at
+		_skin(hub, [_sec(159.7, 2.5, 6.8, 12), _sec(164.6, 1.8, 7.3, 12),
+			_sec(165.4, 1.5, 5.1, 11.8)], "metal", 0.42)
+		hub.skins[-1].xf = at.rotated(Vector3.BACK, PI / 6.0)
+		_skin(hub, [_sec(160.52, 1.48, 1.2, 6.46), _sec(162.2, 1.26, 1.0, 6.46)],
+			"cover_accent" if i % 3 == 0 else "metal", 0.8)
+		hub.skins[-1].xf = at
 
 
 ## A service lock in the tower with paired sliding shutters below the
