@@ -103,6 +103,8 @@ var _light_pool: Array[OmniLight3D] = []
 var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range, base_energy, age, dur, fade_pow]
 var _light_scored: Array = []      # reused scratch array for sorting active lights
 var _dead_keys: Array = []         # reused scratch array for dict erasures
+# Arc subdivision and particle counts depend on the camera. A change of
+# viewpoint must never advance the simulation random stream.
 var _vfx_rng := RandomNumberGenerator.new()
 
 
@@ -162,13 +164,8 @@ func _ready() -> void:
 	_trail_mesh = ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _trail_mesh
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://shaders/light_trail.gdshader")
 	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
@@ -396,12 +393,13 @@ func rail_fire(rg: Railgun) -> void:
 	var size := rg.barrel_length()
 	var vel := rg.ship.velocity
 	if rg.superweapon:
-		# Magnetar Axial Magnetic Field Projector — blinding electric-violet discharge!
-		var mag_col := Color(1.6, 0.85, 3.8)
-		var mag_core := Color(2.6, 2.8, 4.0)
-		_spawn_flash(mw, vel, size * 1.4, size * 1.4, mag_core, RAIL_FLASH_TIME * 2.4, 3.0)
-		_spawn_flash(mw, vel, size * 10.0, size * 0.25, mag_col, RAIL_FLASH_TIME * 1.8, 3.5)
-		_spawn_flash(mw, vel, size * 5.0, size * 5.0, Color(0.75, 0.45, 2.4), RAIL_FLASH_TIME * 1.5, 4.0)
+		# Keep the overexposed core inside the jaws. The much dimmer
+		# lens scatter extends beyond them without a solid blue disc.
+		var mag_col := Color(0.64, 0.57, 1.0)
+		var mag_core := Color(0.9, 0.95, 1.0)
+		_spawn_flash(mw, vel, size * 1.9, size * 1.7, mag_core, RAIL_FLASH_TIME * 1.7, 5.6, 1.55)
+		_spawn_flash(mw, vel, size * 14.0, size * 0.16, mag_col, RAIL_FLASH_TIME * 1.5, 2.75, 1.3)
+		_spawn_flash(mw, vel, size * 8.8, size * 7.7, mag_col, RAIL_FLASH_TIME * 1.6, 1.25, 1.7)
 	else:
 		_spawn_flash(mw, vel, size * 0.3, size * 0.3, RAIL_ARC_CORE, RAIL_FLASH_TIME, 4.0)
 		_spawn_flash(mw, vel, size * 4.0, size * 0.03, RAIL_VIOLET, RAIL_FLASH_TIME * 0.4, 4.0)
@@ -540,7 +538,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	var speck := clampf(ship.length * 0.012, 1.5, 6.0)
 	if not penetrated:
 		for k in 4:
-			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(0.12, 0.36), ship.velocity, Vector3.BACK), xf * entry),
+			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * _vfx_rng.randf_range(0.12, 0.36), ship.velocity, Vector3.BACK), xf * entry),
 				Color(battle.time, 0.3, 0.0, 0.0))
 		return
 	var ex := _exit_scar(ship, hit, diameter * 1.4, 1.0)
@@ -548,13 +546,13 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	if not ex.is_empty():
 		_impact_flash(ship, exit, ex[1], diameter * 1.19, true)
 	for k in 14:
-		var origin := entry.lerp(exit, randf())
-		var scatter := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1))
+		var origin := entry.lerp(exit, _vfx_rng.randf())
+		var scatter := _gaussian_vector()
 		var p := origin + scatter * speck * 0.23
 		var drift := ship.velocity + ship.ang_vel.cross(xf.basis * p) + xf.basis * scatter * 11.0
-		var width := speck * randf_range(0.086, 0.29)
+		var width := speck * _vfx_rng.randf_range(0.086, 0.29)
 		_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * width, drift, Vector3.BACK), xf * p),
-			Color(battle.time, randf_range(0.083, 0.21), 0.0, 0.0))
+			Color(battle.time, _vfx_rng.randf_range(0.083, 0.21), 0.0, 0.0))
 	# Molten glowing slag droplets: back-spatter from entry and high-velocity jet from exit.
 	var w_entry := xf * entry
 	var w_exit := xf * exit
@@ -563,21 +561,21 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	var w_n := (xf.basis * h_norm).normalized()
 	var slag_scale := clampf(ship.length * 0.008, 0.35, 1.6)
 	for k in 10:
-		var sp_dir := (-w_dir * 0.55 + w_n * 0.45 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.55).normalized()
-		var v := ship.velocity + sp_dir * randf_range(45.0, 140.0)
-		var amber := randf_range(0.55, 0.78)
+		var sp_dir := (-w_dir * 0.55 + w_n * 0.45 + _gaussian_vector() * 0.55).normalized()
+		var v := ship.velocity + sp_dir * _vfx_rng.randf_range(45.0, 140.0)
+		var amber := _vfx_rng.randf_range(0.55, 0.78)
 		var warmth := inverse_lerp(0.55, 0.78, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
 		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.14, scale * 4.7,
-			0.00049, randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
+			0.00049, _vfx_rng.randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
 	for k in (14 if not ex.is_empty() else 0):
-		var ej_dir := (w_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.32).normalized()
-		var v := ship.velocity + ej_dir * randf_range(90.0, 260.0)
-		var amber := randf_range(0.48, 0.72)
+		var ej_dir := (w_dir + _gaussian_vector() * 0.32).normalized()
+		var v := ship.velocity + ej_dir * _vfx_rng.randf_range(90.0, 260.0)
+		var amber := _vfx_rng.randf_range(0.48, 0.72)
 		var warmth := inverse_lerp(0.48, 0.72, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
 		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.16, scale * 6.6,
-			0.00056, randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
+			0.00056, _vfx_rng.randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
 		_hit_arcs.append([ship, entry, exit, 0.0, 0.55])
@@ -592,44 +590,44 @@ func ricochet(pos: Vector3, refl_dir: Vector3, normal: Vector3, ship_vel: Vector
 	var base_dur := 0.48 if is_rail else 0.24
 	for k in count:
 		var spread := 0.28 if is_rail else 0.34
-		var d := (refl_dir + normal * randf_range(0.08, 0.32) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * spread).normalized()
-		var spd := base_spd * randf_range(0.65, 1.45)
-		var col := Vector3(1.0, randf_range(0.68, 0.88), randf_range(0.28, 0.48))
-		_spawn_streak(pos, ship_vel + d * spd, col, base_w * randf_range(0.7, 1.3), base_l * randf_range(0.6, 1.5),
-			0.00075 if is_rail else 0.00045, base_dur * randf_range(0.7, 1.35), 5.2 if is_rail else 4.2, 0.75, d)
+		var d := (refl_dir + normal * _vfx_rng.randf_range(0.08, 0.32) + _gaussian_vector() * spread).normalized()
+		var spd := base_spd * _vfx_rng.randf_range(0.65, 1.45)
+		var col := Vector3(1.0, _vfx_rng.randf_range(0.68, 0.88), _vfx_rng.randf_range(0.28, 0.48))
+		_spawn_streak(pos, ship_vel + d * spd, col, base_w * _vfx_rng.randf_range(0.7, 1.3), base_l * _vfx_rng.randf_range(0.6, 1.5),
+			0.00075 if is_rail else 0.00045, base_dur * _vfx_rng.randf_range(0.7, 1.35), 5.2 if is_rail else 4.2, 0.75, d)
 
 
 ## Pressurized cold-gas launch puff as a torpedo clears its tube.
 func torpedo_launch_puff(pos: Vector3, ship_vel: Vector3, launch_dir: Vector3) -> void:
 	for k in 4:
-		var off := launch_dir * randf_range(0.5, 4.5) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * randf_range(0.4, 1.4)
-		var sz := randf_range(3.5, 8.0)
+		var off := launch_dir * _vfx_rng.randf_range(0.5, 4.5) + _gaussian_vector() * _vfx_rng.randf_range(0.4, 1.4)
+		var sz := _vfx_rng.randf_range(3.5, 8.0)
 		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * sz), pos + off),
-			Color(battle.time, randf_range(0.35, 0.65), 0.0, 0.0))
+			Color(battle.time, _vfx_rng.randf_range(0.35, 0.65), 0.0, 0.0))
 	for k in 5:
-		var d := (launch_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.45).normalized()
-		_spawn_streak(pos, ship_vel + d * randf_range(40.0, 95.0), Vector3(0.68, 0.86, 1.0),
-			0.35, 4.5, 0.0005, randf_range(0.3, 0.55), 2.4, 0.0, d)
+		var d := (launch_dir + _gaussian_vector() * 0.45).normalized()
+		_spawn_streak(pos, ship_vel + d * _vfx_rng.randf_range(40.0, 95.0), Vector3(0.68, 0.86, 1.0),
+			0.35, 4.5, 0.0005, _vfx_rng.randf_range(0.3, 0.55), 2.4, 0.0, d)
 
 
 ## Subtle cold-gas attitude puff during a torpedo's 0.8s coast before ignition.
 func torpedo_coast_puff(pos: Vector3, vel: Vector3, up_dir: Vector3) -> void:
 	for sgn: float in [-1.0, 1.0]:
-		var d := (up_dir * sgn + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.25).normalized()
-		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * randf_range(2.2, 4.0)), pos + d * 0.8),
-			Color(battle.time, randf_range(0.22, 0.38), 0.0, 0.0))
-		_spawn_streak(pos, vel + d * randf_range(25.0, 55.0), Vector3(0.72, 0.88, 1.0),
-			0.22, 2.8, 0.00035, randf_range(0.18, 0.32), 2.0, 0.0, d)
+		var d := (up_dir * sgn + _gaussian_vector() * 0.25).normalized()
+		_cold_puffs.cycle(Transform3D(Basis.from_scale(Vector3.ONE * _vfx_rng.randf_range(2.2, 4.0)), pos + d * 0.8),
+			Color(battle.time, _vfx_rng.randf_range(0.22, 0.38), 0.0, 0.0))
+		_spawn_streak(pos, vel + d * _vfx_rng.randf_range(25.0, 55.0), Vector3(0.72, 0.88, 1.0),
+			0.22, 2.8, 0.00035, _vfx_rng.randf_range(0.18, 0.32), 2.0, 0.0, d)
 
 
 ## Crisp bright fusion-drive ignition flash when a torpedo's drive lights up.
 func torpedo_ignition(pos: Vector3, vel: Vector3, exhaust_dir: Vector3) -> void:
-	_ignitions.cycle(Transform3D(Basis.from_scale(Vector3.ONE * randf_range(5.5, 8.0)), pos),
+	_ignitions.cycle(Transform3D(Basis.from_scale(Vector3.ONE * _vfx_rng.randf_range(5.5, 8.0)), pos),
 		Color(battle.time, 0.18, 0.0, 0.0))
 	for k in 6:
-		var d := (exhaust_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.38).normalized()
-		_spawn_streak(pos, vel + d * randf_range(80.0, 175.0), Vector3(1.0, 0.86, 0.45),
-			0.32, 6.0, 0.0005, randf_range(0.16, 0.30), 4.2, 0.65, d)
+		var d := (exhaust_dir + _gaussian_vector() * 0.38).normalized()
+		_spawn_streak(pos, vel + d * _vfx_rng.randf_range(80.0, 175.0), Vector3(1.0, 0.86, 0.45),
+			0.32, 6.0, 0.0005, _vfx_rng.randf_range(0.16, 0.30), 4.2, 0.65, d)
 	_spawn_flash(pos, vel, 16.0, 0.48, Color(1.0, 0.88, 0.58), 0.16, 4.0)
 
 
@@ -940,11 +938,11 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 	var v := n.cross(u)
 	var reach := maxf(4.0, ship.length * 0.03)
 	for i in 5:
-		var a := TAU * (i + randf() * 0.6) / 5.0
-		var q := c + (u * cos(a) + v * sin(a)) * size * randf_range(0.25, 0.45)
+		var a := TAU * (i + _vfx_rng.randf() * 0.6) / 5.0
+		var q := c + (u * cos(a) + v * sin(a)) * size * _vfx_rng.randf_range(0.25, 0.45)
 		var sh := _mesh_hit(ship, q + n * reach, q - n * reach)
 		if not sh.is_empty():   # else off the edge of the hull
-			hull_scar(ship, sh[0], sh[1], size * randf_range(0.3, 0.42), 0.0)
+			hull_scar(ship, sh[0], sh[1], size * _vfx_rng.randf_range(0.3, 0.42), 0.0)
 
 
 ## Sections `mask` of `ship` (centred at ship-local `com`) torn away as a
@@ -1438,7 +1436,7 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 	sm.set_shader_parameter(&"core_color", core_col)
 	sm.set_shader_parameter(&"progress", 0.0)
 	sm.set_shader_parameter(&"energy", energy)
-	sm.set_shader_parameter(&"seed", randf() * 10.0)
+	sm.set_shader_parameter(&"seed", _vfx_rng.randf() * 10.0)
 	mi.material_override = sm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = pos
@@ -1460,9 +1458,9 @@ func warhead(pos: Vector3, drift: Vector3) -> void:
 	_spawn_flash(pos, drift, WARHEAD_SIZE * 10.0, WARHEAD_SIZE * 0.09, WARHEAD_COLOR, 0.65, 2.2, 1.6)
 	_spawn_flash(pos, drift, WARHEAD_SIZE * 6.0, WARHEAD_SIZE * 0.04, Color(0.92, 0.98, 1.0), 0.35, 2.6, 1.6)
 	for k in 14:
-		var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
-		_spawn_streak(pos, drift + d * randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
-			0.75, 16.0, 0.0011, randf_range(0.32, 0.65), 5.5, 0.25, d)
+		var d := _gaussian_vector().normalized()
+		_spawn_streak(pos, drift + d * _vfx_rng.randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
+			0.75, 16.0, 0.0011, _vfx_rng.randf_range(0.32, 0.65), 5.5, 0.25, d)
 
 
 ## Dispersing fuel after an interception retains the craft's velocity.
@@ -1475,7 +1473,7 @@ func torpedo_puff(pos: Vector3, drift: Vector3) -> void:
 
 ## Brief glow where a PDC round strikes a hull (3-6 m across, fading out on the GPU).
 func spark(pos: Vector3) -> void:
-	var size := randf_range(3.0, 6.0)
+	var size := _vfx_rng.randf_range(3.0, 6.0)
 	_sparks.cycle(Transform3D(Basis.from_scale(Vector3(size, size, size)), pos), Color(battle.time, SPARK_LIFE, 0.0, 0.0))
 
 
@@ -1558,6 +1556,10 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 static func _scorch(lifetime: float) -> Color:
 	var soot := sin(lifetime * 14.76)
 	return Color(0.97, 0.98, 1.0).lerp(Color(0.44, 0.38, 0.33), soot * soot)
+
+
+func _gaussian_vector() -> Vector3:
+	return Vector3(_vfx_rng.randfn(), _vfx_rng.randfn(), _vfx_rng.randfn())
 
 
 func _random_direction() -> Vector3:
@@ -1788,10 +1790,10 @@ func _step_reactor_breaches(dt: float) -> void:
 			var w_rc := ship.global_transform * rc
 			var n_sparks := 1 + int(prog * 4.0)
 			for k in n_sparks:
-				var d := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
-				_spawn_streak(w_rc + d * rr * 0.6, ship.velocity + d * randf_range(40.0, 160.0 * (0.5 + prog)),
+				var d := _gaussian_vector().normalized()
+				_spawn_streak(w_rc + d * rr * 0.6, ship.velocity + d * _vfx_rng.randf_range(40.0, 160.0 * (0.5 + prog)),
 					Vector3(0.42, 0.82, 1.0), clampf(rr * 0.08, 0.35, 1.6), clampf(rr * 0.8, 5.0, 20.0),
-					0.0009, randf_range(0.22, 0.5), 4.5 + prog * 3.0, 0.15, d)
+					0.0009, _vfx_rng.randf_range(0.22, 0.5), 4.5 + prog * 3.0, 0.15, d)
 	if not _breach_fx.is_empty():
 		_dead_keys.clear()
 		for s in _breach_fx:
@@ -1875,7 +1877,7 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 	_trail_mesh.clear_surfaces()
 	_trail_open = false
 	_cam_fwd = -cam.global_basis.z if draw else Vector3.FORWARD
-	# Railgun lines: muzzle to slug, dimming evenly and widening as they fade.
+	# Light left along the path. The wake widens and cools in place.
 	if not _rail_trails.is_empty():
 		_dead_keys.clear()
 		for id in _rail_trails:
@@ -1890,11 +1892,8 @@ func _draw_trails(dt: float, cam: Camera3D, cp: Vector3, draw: bool) -> void:
 			if not draw or tr[0].distance_squared_to(tr[1]) < 1.0:
 				continue
 			if is_mag:
-				var fade := (1.0 - t) * (1.0 - t)
-				var outer := Color(0.62, 0.46, 1.0, 0.85 * fade)
-				var core := Color(0.88, 0.94, 1.0, 0.96 * fade)
-				_ribbon(tr[0], tr[1], cp, lerpf(0.0045, 0.011, t), lerpf(16.0, 42.0, t), outer, outer)
-				_ribbon(tr[0], tr[1], cp, lerpf(0.0018, 0.004, t), lerpf(6.0, 14.0, t), core, core)
+				var wake := Color(0.42, 0.32, 1.0, 1.0 - t)
+				_ribbon(tr[0], tr[1], cp, lerpf(0.006, 0.017, t), lerpf(20.0, 54.0, t), wake, wake, 0, 0.0)
 			else:
 				var c := Color(RAIL_LINE, 0.8 * (1.0 - t) * (1.0 - t))
 				_ribbon(tr[0], tr[1], cp, lerpf(0.0007, 0.0025, t), lerpf(0.4, 1.6, t), c, c)
@@ -1977,16 +1976,16 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		if charged:
 			# One to three arcs crawl along the channel between the rails,
 			# more of them as the charge tops up.
-			var count := 1 + int(randf() * 3.0 * (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE))
+			var count := 1 + int(_vfx_rng.randf() * 3.0 * (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE))
 			for k in count:
-				var s0 := randf_range(0.2, 1.0)
-				var s1 := maxf(0.0, s0 - randf_range(0.2, 0.5))
+				var s0 := _vfx_rng.randf_range(0.2, 1.0)
+				var s1 := maxf(0.0, s0 - _vfx_rng.randf_range(0.2, 0.5))
 				_arc(base - dir * blen * s0, base - dir * blen * s1, cp, blen * 0.02, w)
 		if now < until.y:
 			# Lightning tendrils off the mount, reaching up to its size again.
 			for k in 3:
-				var out := (dir * randf_range(-0.2, 0.6) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()).normalized()
-				_arc(base - dir * blen * randf() * 0.5, base + out * blen * randf_range(0.3, 1.0), cp, blen * 0.04, w)
+				var out := (dir * _vfx_rng.randf_range(-0.2, 0.6) + _gaussian_vector().normalized()).normalized()
+				_arc(base - dir * blen * _vfx_rng.randf() * 0.5, base + out * blen * _vfx_rng.randf_range(0.3, 1.0), cp, blen * 0.04, w)
 	for g in _dead_keys:
 		_arc_guns.erase(g)
 
@@ -2023,8 +2022,8 @@ func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
 		var w := clampf(ship.length * 0.0008, 0.025, 0.18) * fade
 		w *= lerpf(0.13, 1.0, smoothstep(30.0, 420.0, minf(cp.distance_to(w_entry),cp.distance_to(w_exit))))
 		for p: Vector3 in [w_entry, w_exit]:
-			var out := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * span * randf_range(0.5, 1.2)
-			var c_glow := Color(RAIL_ARC_GLOW.lerp(RAIL_HIT_GLOW, randf() * 0.65), 0.75 * fade)
+			var out := _gaussian_vector().normalized() * span * _vfx_rng.randf_range(0.5, 1.2)
+			var c_glow := Color(RAIL_ARC_GLOW.lerp(RAIL_HIT_GLOW, _vfx_rng.randf() * 0.65), 0.75 * fade)
 			var c_core := Color(RAIL_ARC_CORE, 0.85 * fade)
 			_arc_colored(p, p + out, cp, span * 0.18, w, c_core, c_glow)
 
@@ -2071,7 +2070,7 @@ func _draw_pdc_heat(dt: float, cp: Vector3, draw: bool) -> void:
 		var blen := p._rig.barrel_length()
 		var tip := mp + (cp - mp).normalized() * 0.12
 		var base := tip - bdir * (blen * 0.65)
-		var flick := randf_range(0.85, 1.25) if p.firing else 1.0
+		var flick := _vfx_rng.randf_range(0.85, 1.25) if p.firing else 1.0
 		var col := Color(1.0, lerpf(0.24, 0.62, heat), lerpf(0.04, 0.18, heat), clampf(heat * 0.72 * flick, 0.0, 0.9))
 		var tip_col := Color(1.0, lerpf(0.45, 0.85, heat), lerpf(0.10, 0.36, heat), clampf(heat * 0.92 * flick, 0.0, 1.0))
 		_ribbon(base, tip, cp, 0.0005, blen * 0.055 * (0.6 + 0.5 * heat), col, tip_col)
@@ -2097,10 +2096,10 @@ func _draw_breach_arcs(cp: Vector3, draw: bool) -> void:
 		var n_arcs := 1 + int(prog * 5.0)
 		var w := clampf(rr * 0.045, 0.25, 2.2) * (0.6 + 0.7 * prog)
 		for k in n_arcs:
-			var d0 := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized()
-			var d1 := (d0 + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.85).normalized()
-			var a := w_rc + d0 * rr * randf_range(0.4, 1.1)
-			var b := w_rc + d1 * rr * randf_range(1.0, 1.6 + prog * 1.4)
+			var d0 := _gaussian_vector().normalized()
+			var d1 := (d0 + _gaussian_vector() * 0.85).normalized()
+			var a := w_rc + d0 * rr * _vfx_rng.randf_range(0.4, 1.1)
+			var b := w_rc + d1 * rr * _vfx_rng.randf_range(1.0, 1.6 + prog * 1.4)
 			var c_glow := Color(CHERENKOV_GLOW, 0.55 + 0.4 * prog)
 			var c_core := Color(CHERENKOV_CORE, 0.7 + 0.3 * prog)
 			_arc_colored(a, b, cp, rr * (0.14 + 0.16 * prog), w, c_core, c_glow)
@@ -2129,6 +2128,7 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 	if not _trail_open:
 		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 		_trail_open = true
+	_trail_mesh.surface_set_uv(Vector2.ZERO) # Arc edges already fade through vertex alpha.
 	var radius := minf(maxf(w * 1.42, a.distance_to(cp) * 0.00125), seg.length() * 0.076)
 	var edge := Color(glow_c, 0.0)
 	var spine := core_c.lerp(glow_c, 0.24)
@@ -2140,7 +2140,7 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 		var p := a + seg * f
 		var profile := minf(1.0, minf(f, 1.0 - f) * 4.0)
 		if k < steps:
-			var kick := side * randfn(0, 1) + up * randfn(0, 0.5)
+			var kick := side * _vfx_rng.randfn(0, 1) + up * _vfx_rng.randfn(0, 0.5)
 			jitter = jitter * 0.42 + kick * 0.72
 			p += jitter * jag * profile
 		var local_side := (p - prev).cross(p - cp).normalized()
@@ -2162,7 +2162,10 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 		offset = reach
 
 
-func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float, ca: Color, cb: Color, depth := 0) -> void:
+## A nonnegative offset tracks metres from the beginning of the broad wake.
+## Preserve that coordinate across splits so the frayed edges cannot slide.
+func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: float,
+		ca: Color, cb: Color, depth := 0, offset := -1.0) -> void:
 	if depth == 0 and _cam_fwd.dot(a - cp) < 0.0 and _cam_fwd.dot(b - cp) < 0.0:
 		return
 	var seg := b - a
@@ -2181,8 +2184,9 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 		if seg_len_sq > thr * thr:
 			var m := (a + b) * 0.5
 			var cm := ca.lerp(cb, 0.5)
-			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1)
-			_ribbon(m, b, cp, width_per_m, min_w, cm, cb, depth + 1)
+			_ribbon(a, m, cp, width_per_m, min_w, ca, cm, depth + 1, offset)
+			var mid_offset := offset + 0.5 * sqrt(seg_len_sq) if offset >= 0.0 else offset
+			_ribbon(m, b, cp, width_per_m, min_w, cm, cb, depth + 1, mid_offset)
 			return
 	var mid := (a + b) * 0.5
 	var side := seg.cross(mid - cp)
@@ -2195,15 +2199,22 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	var a1 := a + side * wa
 	var b0 := b - side * wb
 	var b1 := b + side * wb
+	var end := offset + sqrt(seg_len_sq) if offset >= 0.0 else offset
 	_trail_mesh.surface_set_color(ca)
+	_trail_mesh.surface_set_uv(Vector2(-1.0, offset))
 	_trail_mesh.surface_add_vertex(a0)
+	_trail_mesh.surface_set_uv(Vector2(1.0, offset))
 	_trail_mesh.surface_add_vertex(a1)
 	_trail_mesh.surface_set_color(cb)
+	_trail_mesh.surface_set_uv(Vector2(1.0, end))
 	_trail_mesh.surface_add_vertex(b1)
 	_trail_mesh.surface_set_color(ca)
+	_trail_mesh.surface_set_uv(Vector2(-1.0, offset))
 	_trail_mesh.surface_add_vertex(a0)
 	_trail_mesh.surface_set_color(cb)
+	_trail_mesh.surface_set_uv(Vector2(1.0, end))
 	_trail_mesh.surface_add_vertex(b1)
+	_trail_mesh.surface_set_uv(Vector2(-1.0, end))
 	_trail_mesh.surface_add_vertex(b0)
 
 

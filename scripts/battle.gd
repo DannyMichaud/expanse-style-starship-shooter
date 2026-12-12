@@ -128,6 +128,8 @@ var autotest: AutotestDriver = null   # test harness, only with --autotest
 var tutorial: TutorialDirector = null   # live Demo AI walkthrough, only when Game.tutorial
 var net_sync: NetBattleSync = null      # authoritative multiplayer sync, only when Net.is_multiplayer()
 # Hull-conducted audio state (RCS bursts, bulkhead groans, CIC pings, breach vents).
+# Changing the listener changes which sounds play, independently of combat.
+var _audio_rng := RandomNumberGenerator.new()
 var _audio_ship: Ship = null
 var _audio_prev_w := Vector3.ZERO
 var _audio_rcs_was := false
@@ -171,6 +173,7 @@ var _sfx_warm_done := false
 
 
 func _ready() -> void:
+	_audio_rng.seed = 0xA0D10
 	if Game.autotest:
 		if Game.autotest_seed >= 0:
 			seed(Game.autotest_seed)
@@ -836,7 +839,7 @@ func _update_audio(dt: float) -> void:
 	var rcs_lvl := clampf(maxf(rcs_rot, rcs_lat), 0.0, 1.0) if rcs_ok else 0.0
 	sfx.set_rcs(rcs_lvl * (0.45 if observer else 1.0))
 	if rcs_lvl > 0.55 and not _audio_rcs_was and _audio_rcs_burst_cd <= 0.0:
-		sfx.play("rcs_burst", -5.0 if observer else 0.0, randf_range(0.92, 1.08))
+		sfx.play("rcs_burst", -5.0 if observer else 0.0, _audio_rng.randf_range(0.92, 1.08))
 		_audio_rcs_burst_cd = 0.45
 	_audio_rcs_was = rcs_lvl > 0.28
 
@@ -859,8 +862,8 @@ func _update_audio(dt: float) -> void:
 		var maneuver_load := clampf(pl.g_load * 0.3 + pl.ang_vel.length() * 1.4, 0.0, 1.0)
 		var groan_drive := maxf(g_stress_hull, struct_stress * maneuver_load)
 		if groan_drive > 0.12:
-			sfx.play("hull_groan", lerpf(-7.0, 0.0, clampf(groan_drive, 0.0, 1.0)) + (-4.0 if observer else 0.0), randf_range(0.84, 1.14))
-			_audio_groan_cd = lerpf(4.8, 1.7, clampf(groan_drive, 0.0, 1.0)) * randf_range(0.8, 1.25)
+			sfx.play("hull_groan", lerpf(-7.0, 0.0, clampf(groan_drive, 0.0, 1.0)) + (-4.0 if observer else 0.0), _audio_rng.randf_range(0.84, 1.14))
+			_audio_groan_cd = lerpf(4.8, 1.7, clampf(groan_drive, 0.0, 1.0)) * _audio_rng.randf_range(0.8, 1.25)
 
 	# Pressurized air-venting hiss when ship has active hull breaches.
 	var vent_lvl := 0.0
@@ -981,7 +984,7 @@ func on_kinetic_hit(target: Ship, shooter: Ship, report: Array, is_rail: bool, h
 		else:
 			controller.add_impact_jolt(push_dir, 0.05)
 			hud.damage_flash(0.03, push_dir)
-			sfx.play("pdc_hull_hit", -3.0 if bounced else 0.0, randf_range(0.88, 1.15))
+			sfx.play("pdc_hull_hit", -3.0 if bounced else 0.0, _audio_rng.randf_range(0.88, 1.15))
 	elif is_rail:
 		play_sound("rail_ricochet" if bounced else "rail_pen", target.global_position, false)
 
