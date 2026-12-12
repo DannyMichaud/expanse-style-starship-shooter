@@ -170,7 +170,7 @@ func _crown() -> void:
 
 ## Revolving the rim profile gives continuous metal faces
 ## between the pivot, the retaining ring and the elastomer seal.
-func _bearing(center: Vector3, rot: Basis) -> void:
+func _bearing(center: Vector3, rot: Basis, scale_r: float) -> void:
 	# Radius and offset from the mounting plate in millimetres.
 	var profile := [[56,-1], [56,2], [53,6], [49,6], [47,4], [46,4], [46,7],
 		[43,9], [34,9], [32,7], [32,4], [30,4], [29,7], [27,8], [1,8]]
@@ -188,8 +188,8 @@ func _bearing(center: Vector3, rot: Basis) -> void:
 			for i in SEGMENTS+1:
 				var angle := TAU * i / SEGMENTS
 				var r := rot.x * cos(angle) + rot.y * sin(angle)
-				points.append(center + (r * p[0] + rot.z * p[1]) * 0.001)
-				normals.append((r * (b[1] - a[1]) + rot.z * (a[0] - b[0])).normalized())
+				points.append(center + (r * (p[0]*scale_r) + rot.z * p[1]) * 0.001)
+				normals.append((r * (b[1] - a[1]) + rot.z * ((a[0] - b[0])*scale_r)).normalized())
 			row(points, normals, tint, 0.0 if p == a else 1.0, p == a)
 
 
@@ -255,20 +255,23 @@ func _crown_lock() -> void:
 
 func _hardware(s: float, pattern: String) -> void:
 	var rot := Basis(Vector3.UP,s*PI*0.5)
-	var port := Vector3(s*0.142,-0.007,-0.014)
-	_case(port,Vector3(0.157,0.172,0.044),SHELL,ENAMEL,0.053,rot)
-	_case(port+rot.z*0.022,Vector3(0.139,0.153,0.008),SEAL,RUBBER,0.046,rot)
-	_case(port+rot.z*0.027,Vector3(0.127,0.139,0.009),RAIL,STEEL,0.042,rot)
-	var disk := port + rot.z*0.031
-	_bearing(disk, rot)
+	# Inset the visor pivot into the side wall. The flight kit omits the
+	# deep bearing needed to carry lamps and the inspection camera.
+	var scale_r := 0.69 if pattern == "flight" else 0.82
+	var port := Vector3(s*0.135,-0.007,-0.014)
+	_case(port,Vector3(0.136,0.147,0.032),SHELL,ENAMEL,0.044,rot)
+	_case(port+rot.z*0.016,Vector3(0.123,0.129,0.006),SEAL,RUBBER,0.041,rot)
+	_case(port+rot.z*0.020,Vector3(0.111,0.117,0.006),RAIL,STEEL,0.039,rot)
+	var disk := port + rot.z*0.023
+	_bearing(disk,rot,scale_r)
 	for i in 6:
 		var angle := i*TAU/6.0
-		var v := rot * Vector3(cos(angle)*0.0385,sin(angle)*0.0385,0.009)
+		var v := rot * Vector3(cos(angle)*0.0385*scale_r,sin(angle)*0.0385*scale_r,0.009)
 		box(disk+v,Vector3(0.005,0.005,0.002),SEAL,RUBBER,0.002,rot)
 		box(disk+v+rot.z*0.001,Vector3(0.003,0.003,0.001),ALLOY,STEEL,0.001,rot)
 	box(disk+rot.z*0.008,Vector3(0.038,0.01,0.003),SEAL,RUBBER,0.004,rot)
 	box(disk+rot.z*0.01,Vector3(0.031,0.004,0.004),RAIL,STEEL,0.001,rot)
-	var lamp := Vector3(s*0.147,0.06,0.062)
+	var lamp := Vector3(s*0.143,0.057,0.061)
 	if pattern == "flight":
 		# A short rail ends at the visor pivot. It has no work light.
 		_case(lamp-Vector3.BACK*0.021,Vector3(0.028,0.023,0.064),SEAL,RUBBER,0.009)
@@ -301,14 +304,14 @@ func _hardware(s: float, pattern: String) -> void:
 			box(lens,Vector3(0.007,0.008,0.003),Color("aeecff"),LIGHT,0.003)
 	var latch := Vector3(0.118*s,-0.083,0.112)
 	var angle := Basis(Vector3.UP,s*0.84)*Basis(Vector3.BACK,-s*0.27)
-	_case(latch,Vector3(0.041,0.073,0.021),SEAL,RUBBER,0.012,angle)
-	_case(latch+angle.z*0.012,Vector3(0.035,0.063,0.012),RAIL,STEEL,0.010,angle)
+	_case(latch,Vector3(0.036,0.060,0.016),SEAL,RUBBER,0.011,angle)
+	_case(latch+angle.z*0.009,Vector3(0.030,0.053,0.010),RAIL,STEEL,0.009,angle)
 	# A pivot and ribbed thumb tab inside a protective frame.
-	var tab := latch + angle.z * 0.02
-	_case(tab, Vector3(0.026,0.046,0.006), SEAL, RUBBER, 0.006, angle)
-	_case(tab + angle.z * 0.004, Vector3(0.022,0.031,0.006), STRIPE, TRIM, 0.006, angle)
-	pipe(tab + angle * Vector3(-0.014,0.019,0.002), tab + angle * Vector3(0.014,0.019,0.002), 0.003, ALLOY)
+	var tab := latch + angle.z * 0.014
+	_case(tab, Vector3(0.024,0.040,0.006), SEAL, RUBBER, 0.006, angle)
+	_case(tab + angle.z * 0.004, Vector3(0.019,0.027,0.006), STRIPE, TRIM, 0.005, angle)
+	pipe(tab + angle * Vector3(-0.013,0.016,0.002), tab + angle * Vector3(0.013,0.016,0.002), 0.0025, ALLOY)
 	for i in 3:
 		box(tab + angle * Vector3(0,(i-1)*0.007,0.007), Vector3(0.017,0.002,0.003), STRIPE, TRIM, 0.0008, angle)
-	box(port+Vector3(0,-0.025,-0.085),Vector3(0.044,0.107,0.032),STRIPE,TRIM,0.01,rot)
-	box(port+Vector3(0,-0.024,-0.118),Vector3(0.042,0.084,0.027),SEAL,GRILLE,0.006,rot)
+	box(port+Vector3(-s*0.006,-0.025,-0.073),Vector3(0.038,0.088,0.028),STRIPE,TRIM,0.009,rot)
+	box(port+Vector3(-s*0.015,-0.024,-0.102),Vector3(0.037,0.071,0.025),SEAL,GRILLE,0.006,rot)

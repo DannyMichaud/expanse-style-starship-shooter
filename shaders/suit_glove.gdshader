@@ -34,14 +34,19 @@ void fragment() {
 		float welt = band(side, 0.0018, pixel.x);
 		float thread = band(side - 0.002, 0.00046, pixel.x);
 		float stitch = cos(cloth.y * TAU / 0.0036) * (1.0 - smoothstep(0.0008, 0.0021, pixel.y));
-		ALBEDO *= 1.0 - 0.65 * welt + 0.72 * weave.x;
+		ALBEDO *= 1.0 - 0.49 * welt + 0.72 * weave.x;
 		ALBEDO += vec3(0.16, 0.125, 0.086) * thread * (0.6 + 0.4 * stitch);
 
-		// The index has a contrasting locator on its rigid guard. The
+		// The index has a contrasting locator on its outer cover. The
 		// softer grip side has shallow diagonal ribs, right up to the tip.
 		float marker = band(UV.y - 0.023, 0.0031, pixel.y) * step(0.45, kind)
 			* band(UV.x - 0.75, 0.115, fwidth(UV.x));
 		ALBEDO = mix(ALBEDO, trim.rgb * (0.85 + rub), marker);
+		float cover = band(UV.x-0.75,0.116,fwidth(UV.x));
+		float edging = band(abs(UV.x-0.75)-0.117,0.009,fwidth(UV.x));
+		ALBEDO *= 1.0-0.49*edging;
+		ALBEDO += vec3(0.038,0.032,0.024)*cover*smoothstep(0.03,0.28,rub);
+		ROUGHNESS -= 0.14*cover;
 		float tread = smoothstep(0.002, 0.006, side) * step(UV.x, 0.5);
 		float course = cloth.y + abs(cloth.x - 0.019) * 0.41;
 		float rib = cos(course * TAU / 0.0044) * (1.0 - smoothstep(0.001, 0.0024, fwidth(course)));

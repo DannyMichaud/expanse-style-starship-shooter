@@ -65,6 +65,10 @@ const STANCE := 0.59  # includes the overlap when both boots carry weight
 const LEAD := STRIDE * 0.25 # distance from belt to planted ankle at contact
 var _phase := 0.0
 var _gait := 0.0
+var _momentum := 0.0
+var _bar_load := 0.0
+var _care_shift := 0.0
+var _work_lag := 0.0
 var _first_step := -1
 var _launch := Vector2.ZERO
 var _remaining := INF
@@ -351,6 +355,8 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var first := not _last_pos.is_finite()
 	if first:
 		_heading = 0.0
+		_bar_load = 0.0
+		_care_shift = 0.0
 	var target := Basis(Vector3.DOWN, Vector3.FORWARD, Vector3.RIGHT)
 	if buckled:
 		target = Basis(Vector3.UP, PI - (0.52 if section_view else 0.0))
@@ -399,6 +405,10 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		_right_first = _gait > 0.0 and fposmod(_phase, TAU) < PI
 	_stopping = not active
 	_gait = move_toward(_gait, 1.0 if active else 0.0, dt * (8.0 if active else 4.6)) if planted and not first else 0.0
+	# The pack keeps moving after the sole lands. Use measured deck speed
+	# so a shuffle into place doesn't carry the same weight as a stride.
+	var pace := clampf(travel / maxf(dt, 0.001), 0.0, 1.4) if active else 0.0
+	_momentum = lerpf(_momentum, pace, 1.0 - exp(-6.7 * dt)) if planted and not first else 0.0
 	if walk:
 		_approach = move_toward(_approach, 1.0 - smoothstep(0.1, 0.78, delta.length()), dt * 5.0)
 	elif _gait == 0.0:
@@ -416,6 +426,7 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	elif _job == "triage" or _job == "transfer":
 		speed = 1.11 if work > 0.0 else 1.62
 	_work = move_toward(_work, work, dt * speed) if planted and not first else work
+	_work_lag = lerpf(_work_lag, _work, 1.0 - exp(-4.4 * dt)) if planted and not first else _work
 	# The hands can still be putting away the tool on a short trip.
 	# Start a new brace from the walking stance even if they are busy.
 	_braced = move_toward(_braced, _work, dt * speed) if planted and not first else _work
@@ -437,6 +448,13 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var strain := smoothstep(0.55, 3.0, g) if planted else 0.0
 	_effort = lerpf(_effort, strain, 1.0 - exp(-7.0 * dt)) if planted and not first else strain
 	pose(t, task, buckled, walk, Vector3.ZERO, true)
+	# Follow the actual handle and palm instead of running a second
+	# animation clock. The load decays through the release of each grip.
+	var engaged := planted and _duty != null and _duty.visible
+	var pressure := _duty.hip_turn.x if engaged and _job == "brace_joint" else 0.0
+	var care := _duty.presenting * _duty.probe_side if engaged and _job == "triage" else 0.0
+	_bar_load = lerpf(_bar_load, pressure, 1.0 - exp(-8.0 * dt)) if planted else 0.0
+	_care_shift = lerpf(_care_shift, care, 1.0 - exp(-5.2 * dt)) if planted else 0.0
 	if side != 0.0 and _duty != null and _duty.visible:
 		partner._support = side * _duty.pressure_on_suit
 
@@ -507,11 +525,15 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var slumped := task == "down" and on_deck and _breathing and not buckled
 	var forward_foot := 0.0
 	var heave := 0.0
+	var sag := 0.0
 	if slumped:
 		forward_foot = 1.0 if sin(_offset) >= 0.0 else -1.0
 		var cycle := time*1.87 + 0.35*sin(time*0.91)
 		heave = sin(cycle + 0.29*sin(cycle)) * (0.82 + 0.18*sin(time*0.68))
 		breath = heave * 0.007
+		# A longer, uneven settling motion as the weight rolls between
+		# the supported wrist and the rear thigh over several breaths.
+		sag = 0.68 * sin(0.87*time + 0.68*sin(0.48*time)) + 0.32 * cos(1.59*time)
 	if is_nan(breath):
 		breath = sin(time * 2.3 + 0.16 * sin(time * 0.75)) * 0.006
 	var grounded := walking or (not moving and not buckled and not loose and not limp)
@@ -520,8 +542,13 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var release := smoothstep(0.0, 0.24, t) if loose else 0.0
 	var load_factor := 1.0 - release if grounded or loose else 0.0
 	var gait := _gait * load_factor
+	var momentum := _momentum * load_factor
+	var brake := momentum * (1.0 - gait) if _stopping else 0.0
 	var strain := _effort * load_factor
 	var work := smoothstep(0.0, 1.0, _work) * load_factor
+	# When letting go, the far elbow comes off the fitting first. The
+	# shoulders and gaze follow the returning hands past the belt.
+	var unwind := maxf(0.0, _work_lag - _work) * (1.0 - gait) if grounded else 0.0
 	var handling := _close and grounded and _job in ["", "repair"]
 	var working := _close and grounded and _job != "" and _job != "repair" and _work > 0.0
 	var engagement := smoothstep(0.04,0.94,_work) if working else 0.0
@@ -566,25 +593,32 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var compression := (0.5 + 0.5 * cos(2.0 * _phase - 1.31) - 0.12 * cos(4.0 * _phase - 0.20)) * gait
 	var follow := sin(_phase - 0.49) * gait
 	var impact := cos(2.0 * _phase - 1.42) * gait
-	lean += 0.043 * impact + (0.035 * _approach - 0.012 * variation + 0.019 * strain) * gait
+	lean += 0.062 * impact + (0.052 * _approach - 0.026 * variation + 0.019 * strain) * gait
+	lean += 0.078 * momentum + 0.091 * brake
+	lean += 0.27 * unwind
 	# The belt leads the stepping leg. The pack and shoulders counterturn.
-	var pelvis := Basis(Vector3.BACK, -0.076 * shift) * Basis(Vector3.UP, 0.16 * cos(_phase + 0.24) * gait)
-	_shift = Vector3(-(0.061 + 0.005 * variation + 0.004 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
-	_shift.y += (0.019 + 0.034 * strain) * gait - (0.043 + 0.002 * variation) * compression
-	_shift.z += (0.011 * sin(2.0 * _phase - 0.40) - 0.004 * _approach) * gait
+	var pelvis := Basis(Vector3.BACK, -0.104 * shift) * Basis(Vector3.UP, 0.182 * cos(_phase + 0.24) * gait)
+	_shift = Vector3(-(0.074 + 0.009 * variation + 0.004 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
+	_shift.y += (0.019 + 0.034 * strain) * gait - (0.056 + 0.006 * variation) * compression - 0.057 * brake
+	_shift.z += (0.017 * sin(2.0 * _phase - 0.40) - 0.012 * _approach) * gait + 0.024 * brake
 	_shift += Vector3(0.027 * brace - 0.017 * seat,-0.02 * brace - 0.029 * seat,0.021 * seat - 0.022 * brace)
 	if slumped:
 		# Sit back over the trailing heel. The forward knee comes up to
 		# the glove. The nearer shoulder yields first, the knees next,
 		# then the pack rocks back after the helper lets go.
-		_shift = Vector3(-forward_foot*(0.037-0.009*heave), -0.137+0.006*heave, -0.067)
+		_shift = Vector3(-forward_foot*(0.037-0.009*heave), -0.137+0.006*heave, -0.051)
 		_shift += Vector3(-0.017*_lag, -0.031*absf(_lag), -0.026*absf(_settling))
+		_shift += Vector3(0.016*forward_foot, -0.011, -0.006) * sag
 		pelvis = Basis(Vector3.BACK,0.096*forward_foot-0.13*_lag) * Basis(Vector3.UP,-0.127*forward_foot-0.106*_lag)
-		lean = 0.194 - 0.053*heave + 0.236*absf(_lag) - 0.174*absf(_settling)
+		lean = 0.214 + 0.081*sag - 0.053*heave + 0.236*absf(_lag) - 0.174*absf(_settling)
 	_shift += Vector3(-0.018*_lag,-0.019*absf(_load),-0.014*absf(_lag))
 	# Brace with one boot at a time, shifting onto the planted side.
 	if grounded:
 		_shift.x += 0.019 * (sin(PI * _plant.x) - sin(PI * _plant.y))
+		_shift += Vector3(0.046 * _care_shift, -0.063 * absf(_care_shift), 0.029 * absf(_care_shift))
+		_shift += Vector3(-0.051, -0.058, -0.026) * unwind
+	var working_turn := Vector2.ZERO
+	var nod := 0.0
 	work_contact = ""
 	var testing := handling and _work > 0.0
 	if (working or testing) and _duty == null:
@@ -605,11 +639,33 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			engagement = smoothstep(0.36,0.98,_work)
 			if _job == "brace_joint":
 				var hip_turn := _duty.hip_turn * engagement
-				pelvis *= Basis(Vector3.BACK,hip_turn.x) * Basis(Vector3.UP,hip_turn.y)
+				# As the handle bottoms, the knees carry the pack through
+				# the stop. Keep both hands fixed in the jack's frame.
+				# Under high acceleration the operator is already crouching.
+				# Shorten the extra travel to keep the wrists in line.
+				var leverage := 1.0 - 0.76*strain
+				var trailing := _bar_load * engagement * leverage
+				var drive := hip_turn.x * leverage
+				var recoil := trailing - drive
+				var displace := Vector3(-0.25*drive, -0.26*trailing, -0.18*trailing)
+				_shift += displace
+				_duty.left.origin -= displace
+				_duty.right.origin -= displace
+				pelvis *= Basis(Vector3.BACK,1.32*hip_turn.x) * Basis(Vector3.UP,hip_turn.y + 0.62*recoil)
+				lean += 0.93*trailing + 0.38*recoil
+				working_turn = Vector2(-0.65*drive,0.62*trailing)
+				nod = -0.68*trailing + 0.94*recoil
 		elif drawing:
 			# Bend toward the carrier before lifting. Unwind under the weight.
 			var reach := Work.stroke(_work,0.0,0.31,0.37,0.85)
 			lean -= 0.102 * reach
+			if _job == "triage":
+				# Put the weight on the patient's side as the palm lands.
+				# Unwind toward the reader after easing off the shell.
+				var palm := _duty.probe_side * _duty.presenting
+				working_turn = Vector2(0.147 * palm + 0.062 * _care_shift, -0.122 * palm + 0.048 * _care_shift)
+				lean += 0.105 * absf(_care_shift) + 0.086 * _duty.pressure_on_suit
+				nod = 0.086 * absf(palm) - 0.132 * absf(_care_shift)
 		lean += engagement * _duty.attitude.x
 		if _work >= 1.0:
 			work_contact = _duty.contact
@@ -642,14 +698,14 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		tool = _held_tool.interpolate_with(_tester.transform.translated(-_shift),follow_handle)
 	elif _tester != null:
 		_tester.hide()
-	var roll := (0.068 + 0.008*variation) * follow + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
-	roll += 0.103*_load
+	var roll := (0.098 + 0.016*variation) * follow + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
+	roll += 0.103 * _load + 0.11 * unwind
 	if slumped:
-		roll += (-0.065+0.024*heave)*forward_foot + 0.092*_lag - 0.155*_settling
+		roll += (-0.065+0.024*heave+0.051*sag)*forward_foot + 0.092*_lag - 0.155*_settling
 	var stride_swing := -cos(_phase - 0.09)
-	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.19 + 0.021 * variation) * stride_swing, gait)
+	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.228 + 0.034 * variation) * stride_swing, gait)
 	yaw += 0.165 * pull - 0.058 * seat
-	yaw += 0.108*_load
+	yaw += 0.108 * _load - 0.27 * unwind
 	if slumped:
 		yaw += 0.087*forward_foot - 0.22*_settling
 	var recover := smoothstep(0.41,1.23,t) if loose else 0.0
@@ -687,8 +743,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		yaw += recover * (0.24*twist - 0.16*turn.y + 0.12*balance)
 		pelvis = Basis(Vector3.BACK,-0.67*roll) * Basis(Vector3.UP,-0.58*yaw)
 	if working:
-		roll += engagement * _duty.attitude.z
-		yaw += engagement * _duty.attitude.y
+		roll += engagement * _duty.attitude.z + working_turn.y
+		yaw += engagement * _duty.attitude.y + working_turn.x
 	var torso := Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, yaw)
 	var chest := torso * Vector3(0, 0.36 + breath, 0)
 	_part(Vector3.ZERO, Vector3(0.177, 0.147, 0.124), _cloth, pelvis)
@@ -734,6 +790,14 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	# The neck damps the pack's bounce with a short delay. Look down to
 	# place the last step, then pick up the instrument at the belt.
 	pitch += (-0.025*cos(2.0*_phase-1.89) + 0.036*variation + 0.141*_approach) * gait
+	pitch -= 0.067*momentum + 0.136*brake
+	if gait > 0.0:
+		# Pick up the next foothold with the eyes before the body turns.
+		# Let the gaze linger for a few steps between glances.
+		var scan := smoothstep(0.26,0.88,sin(_phase*0.38 + _offset))
+		gaze += gait * (0.28 * scan - 0.19 * _approach)
+		pitch += gait * (0.143 * scan + 0.044 * impact)
+	pitch += 0.54 * unwind
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull - 0.31 * inspect, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull + 0.16 * inspect, hold)
 	if recover > 0.0:
@@ -741,7 +805,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		pitch = lerpf(pitch,0.035 + 0.21*guard - 0.23*sight.y - 0.094*turn.x,recover)
 	if working:
 		gaze = lerpf(gaze, _duty.look.x - yaw * 0.63, engagement)
-		pitch = lerpf(pitch, _duty.look.y, engagement)
+		pitch = lerpf(pitch, _duty.look.y + nod, engagement)
 		if _job == "triage" or _job == "transfer":
 			var glance := Work.stroke(_work,0.0,0.28,0.34,0.83)
 			gaze = lerpf(gaze, -0.61 * _duty.probe_side, glance)
@@ -750,9 +814,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	if limp:
 		gaze = 0.0
 	if slumped:
-		tilt = -0.188*forward_foot + 0.042*sin(1.64*time-0.68) + 0.265*_settling - 0.23*(_load-_lag)
-		gaze = 0.201*forward_foot + 0.046*sin(1.31*time-0.51) + 0.33*_settling
-		pitch += 0.054*sin(time*1.87-0.65) - 0.24*absf(_settling)
+		tilt = (-0.118+0.105*sag)*forward_foot + 0.042*sin(1.64*time-0.68) + 0.265*_settling - 0.23*(_load-_lag)
+		gaze = (0.14+0.15*sag)*forward_foot + 0.046*sin(1.31*time-0.51) + 0.33*_settling
+		pitch += -0.075 + 0.096*sag + 0.054*sin(time*1.87-0.65) - 0.24*absf(_settling)
 	var head := Basis(Vector3.BACK, tilt) * torso * Basis(Vector3.UP, gaze) * Basis(Vector3.RIGHT, pitch)
 	var helmet := neck + head.y * 0.174
 	if _close:
@@ -821,6 +885,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			var track := 0.58*cos(t*1.42+_offset) + 0.35*sight.x - 0.44*sight.y
 			extend = steady * smoothstep(-0.58,0.66,side*track)
 		var socket := Vector2(-0.016 * compression + side * 0.022 * follow, -side * 0.031 * stride_swing * gait)
+		socket += Vector2(0.034 * side, 0.031) * unwind
 		var on_knee := slumped and side == forward_foot
 		var hip := pelvis * Vector3(side * 0.102, -0.050, 0)
 		var placement := Transform3D.IDENTITY
@@ -873,6 +938,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		elif grounded:
 			raise = lerpf(0.14, 0.55 + cycle * 0.32, work)
 			bend = lerpf(0.36, 0.87 + 0.27 * sin(time * 3.1 + side), work)
+			raise -= (0.32 + 0.19 * side) * unwind
+			bend += (0.59 - 0.26 * side) * unwind
+			spread += 0.31 * unwind
 			if gait > 0.0:
 				# The elbow clears the belt before the forearm swings past.
 				# Raise the returning hand to balance a heavy pack.
@@ -881,8 +949,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				var drive := side * cos(_phase - 0.24)
 				var lag := side * cos(_phase - 1.08)
 				var recoil := sin(2.0 * _phase - 0.34)
-				raise = lerpf(raise, -0.105 + drive * (0.381 + 0.04 * variation) - 0.049 * recoil, gait)
-				bend = lerpf(bend, 0.69 + 0.14 * strain + 0.327 * lag + 0.057 * recoil - 0.047 * variation, gait)
+				var effort := 0.084 * sin(0.59*_phase + 0.74*side + _offset)
+				raise = lerpf(raise, -0.032 + drive * (0.411 + effort) - 0.064 * recoil, gait)
+				bend = lerpf(bend, 0.73 + 0.14 * strain + 0.338 * lag + 0.057 * recoil - effort, gait)
 				spread += gait * (0.078 + 0.073 * (1.0 - drive * drive) + 0.058 * lag - 0.069 * drive)
 		elif moving:
 			raise = 1.3 - cycle * 1.13
@@ -949,6 +1018,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				guide = Vector3(1.56*side,-0.85,-0.3)
 				if _job == "brace_joint":
 					guide = _duty.elbow_l if side < 0.0 else _duty.elbow_r
+					if side > 0.0:
+						# Tuck the supporting elbow in line with the fixed
+						# grip as the operator crouches under acceleration.
+						guide = guide.lerp(grasp.y, 0.49 * strain)
 				elif _job == "transfer":
 					var bend_at := Vector3(0.44*side,-0.817,-1.05) if side == _duty.probe_side else Vector3(0.35*side,-1.0,-0.6)
 					guide = guide.lerp(bend_at,_duty.presenting)

@@ -48,6 +48,7 @@ var _angle := 0.28
 var _work_orbit := Vector2.ZERO
 var _work_aim := Vector3.ZERO
 var _work_weight := 1.0
+var _walk_lead := 0.0
 const Deck := preload("res://scripts/crew_deck.gd")
 var _deck: Deck
 var _key: DirectionalLight3D
@@ -133,6 +134,9 @@ func _open() -> void:
 	_rim.omni_range = 3.6
 	_rim.light_energy = 3.2
 	_rim.light_color = Color("a6d5ff")
+	_rim.shadow_bias = 0.028
+	_rim.shadow_normal_bias = 0.47
+	_rim.shadow_blur = 1.7
 	_viewport.add_child(_rim)
 	_mesh = MeshInstance3D.new()
 	_viewport.add_child(_mesh)
@@ -369,12 +373,13 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var pose := body.get_global_transform_interpolated()
 	_light_opening(body, pose)
 	preload("res://scripts/cabin_breach.gd").coast(body, pose)
-	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
-	focus += _release_offset(body, pose.basis.y, portrait)
+	var suit := pose * body._rig.transform if is_instance_valid(body._rig) else pose
+	var focus := pose.origin.lerp(suit * (Vector3.UP * 0.685), portrait)
+	focus += _release_offset(body, suit.basis.y, portrait)
 	# Once the lens has moved to the side, leave space ahead of the
 	# drifter. A short pan catches up as the initial burst subsides.
-	var lead := smoothstep(0.12, 0.83, clear) * (1.0 - 0.48 * smoothstep(0.88, 2.34, clear))
-	focus += normal.slide(dir) * (lead * minf(0.31 * _span, 1.07))
+	var lead := smoothstep(0.12, 1.12, clear) * (1.0 - 0.28 * smoothstep(1.24, 2.71, clear))
+	focus += normal.slide(dir) * (lead * minf(0.36 * _span, 1.24))
 	# Carry the lens across a breach, then ease into the wider orbit.
 	var fov := 48.0
 	var dist := _span * 1.18
@@ -449,7 +454,12 @@ func _release_offset(body: CrewDrift, spine: Vector3, portrait: float) -> Vector
 func _departure(body: CrewDrift, pose: Transform3D, focus: Vector3, dist: float) -> void:
 	var clear := body.seconds_clear()
 	var normal := body._start.direction_to(body._exit)
-	if clear >= BRIDGE_TIME or _span >= 4.0:
+	# When the views align, hold on the jagged opening until the
+	# trailing boot clears it. A fast exit needs less overlap.
+	var duration := BRIDGE_TIME
+	if _matched:
+		duration = clampf(2.85 / maxf(body.velocity.distance_to(body._coast), 1.0), BRIDGE_TIME, 0.44)
+	if clear >= duration or _span >= 4.0:
 		_bridge_active = false
 		return
 	_deck.show()
@@ -477,9 +487,9 @@ func _departure(body: CrewDrift, pose: Transform3D, focus: Vector3, dist: float)
 	_spray.position = _frame.position
 	_spray.size = _frame.size
 	var mist := _spray.material as ShaderMaterial
-	mist.set_shader_parameter(&"progress", clear / BRIDGE_TIME)
+	mist.set_shader_parameter(&"progress", clear / duration)
 	mist.set_shader_parameter(&"matched", _matched)
-	mist.set_shader_parameter(&"offset", normal.dot(_flight_cam.basis.x))
+	mist.set_shader_parameter(&"offset", clampf(normal.dot(_flight_cam.basis.x) * (2.2 if _matched else 1.0), -0.82, 0.82))
 	_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var person: CrewRig = _suits[_focus]
 	person.show()
@@ -577,9 +587,17 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		target.y = clampf(target.y - 0.052, 0.33, 0.48)
 		aim = person.basis * (target - Vector3.UP * 0.685)
 		aim += person.partner_offset * 0.4
+		# Make room for the technician's dominant hand and equipment.
+		if person._job not in ["triage", "transfer"]:
+			aim.y += clampf(orbit.x * 0.42 - 0.17, -0.23, 0.19)
 		aim *= smoothstep(0.04, 0.9, person._work)
 	# A new crew selection is a cut. Do not slew there from another bay.
 	var reset := not active or _listener != _focus
+	var travel := 0.0
+	if active and _focus.task in ["transit", "brace"]:
+		var right := Vector3.FORWARD.cross(_deck_direction(false, 0.0)).normalized()
+		travel = clampf(person.basis.z.dot(right) * 1.85, -0.23, 0.23)
+	_walk_lead = travel if reset else lerpf(_walk_lead, travel, 1.0 - exp(-4.3 * dt))
 	# Hold the last sight line while stowing a tool. If another job
 	# starts, glide to the new shoulder without re-centring in between.
 	var follow := 1.0
@@ -763,11 +781,14 @@ func _process(dt: float) -> void:
 			_deck.station(_focus.pos if crossing else person.position, _focus.buckled, pressure, climbing)
 			dir = _deck_direction(_focus.buckled, portrait)
 			if _focus.buckled:
+				# Leave room in front of the suit for the instrument bank.
+				focus += Vector3.FORWARD.cross(dir).normalized() * (0.19 * _span)
 				# Frame the rail and isolation feet at the wide end, then
-				# come up to the grips and finally centre the helmet.
+				# come up to the grips and finally the helmet.
 				var grips := smoothstep(1.1, 1.64, _span) * (1.0 - smoothstep(1.76, 2.55, _span))
 				focus += Vector3.FORWARD * (0.16 * grips - 0.062)
 			else:
+				focus += Vector3.FORWARD.cross(dir).normalized() * (_walk_lead * _span * _work_weight)
 				focus += Vector3.FORWARD * 0.052
 		# A long lens at deck scale gives depth without bending the room
 		# layout. Pull back toward an elevation for a whole-ship view.
@@ -789,6 +810,7 @@ func _process(dt: float) -> void:
 	_rim.visible = not outside or _bridge_active
 	_rim.position = focus + Vector3(-0.64, -0.93, -0.74)
 	_light.shadow_enabled = close or _bridge_active
+	_rim.shadow_enabled = _light.shadow_enabled and env.ssao_enabled
 	_light.light_energy = 1.6
 	_rim.light_energy = 3.2
 	if close or _bridge_active:
@@ -817,7 +839,7 @@ func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float, p
 		_focus_distance = 0.0
 		return
 	var camera := _cam if body == null else _flight_cam
-	var pose := rig.transform if body == null else body.get_global_transform_interpolated()
+	var pose := rig.transform if body == null else body.get_global_transform_interpolated() * rig.transform
 	var axis := camera.basis.z
 	var eye := pose * (rig._helmet.position + rig._helmet.basis.z * 0.123)
 	var depth := (camera.position - eye).dot(axis)
@@ -848,11 +870,16 @@ func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float, p
 	var far_depth := _focus_distance + 0.18
 	var weight := 1.0 if seated else working
 	_lens.dof_blur_far_distance = lerpf(far_depth, maxf(far_depth, far_limit), weight)
-	_lens.dof_blur_far_transition = 2.72 if seated else 1.46
+	_lens.dof_blur_far_transition = 3.1 if seated else 2.22
 	var near_depth := _focus_distance - 0.19
 	_lens.dof_blur_near_distance = maxf(0.05, lerpf(near_depth, minf(near_depth, near_limit), weight))
-	_lens.dof_blur_near_transition = 1.49 if seated else 0.76
-	_lens.dof_blur_amount = (0.046 if seated else 0.102) * (1.0 - smoothstep(1.22, 3.22, _span))
+	_lens.dof_blur_near_transition = 1.62 if seated else 1.28
+	# Opening the view should reveal the other side of the bay. Keep
+	# the jamb and debris legible even during a very close handoff.
+	var aperture := 0.032 if seated else 0.046
+	if _tracked_body != null:
+		aperture = lerpf(aperture, 0.024, smoothstep(0.0, 0.17, _tracked_body.age))
+	_lens.dof_blur_amount = aperture * (1.0 - smoothstep(0.86, 3.22, _span))
 
 
 func _draw() -> void:

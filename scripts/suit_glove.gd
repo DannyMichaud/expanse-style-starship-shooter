@@ -168,8 +168,9 @@ func _model(side: float) -> ArrayMesh:
 	for finger in 4:
 		var p := knuckle(side, finger) + Vector3(0,0.012,-0.020)
 		var tilt := back * Basis(Vector3.RIGHT,0.34) * Basis(Vector3.UP,-p.x * 8.0)
-		_guard(p,tilt,Vector3(0.023,0.026,0.012),Color(BOOT,RUBBER))
-		_guard(p+tilt.z*0.006,tilt,Vector3(0.019,0.021,0.004),Color("51545b",KNUCKLE))
+		var width := 0.024-0.003*maxf(0.0,finger-2)
+		_guard(p,tilt,Vector3(width,0.028,0.010),Color(BOOT,RUBBER))
+		_guard(p+tilt.z*0.0045,tilt,Vector3(width-0.004,0.022,0.005),Color("424950",KNUCKLE))
 	_bind(0)
 	for finger in 4:
 		var scale := 1.0 - 0.055 * maxf(0.0,finger-1)
@@ -215,36 +216,39 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 					_idx.append_array(PackedInt32Array([pole,pole-RING+k,pole-RING-1+k]))
 				_bind(first+i)
 				continue
-			var blend := 1.0 - smoothstep(-0.008,0.006 if i > 0 else 0.003,d)
+			var blend := 1.0 - smoothstep(-0.009,0.008 if i > 0 else 0.004,d)
 			var arc := 0.0 if d <= length else asin(clampf((d-length)/(stations[-1]-length),0,1))
 			var radius := full*cos(arc)
-			# Pinch the gusset on either side of the bearing. The
-			# cap tapers towards the nail but leaves the grip pad full.
+			# A continuous dorsal cover stretches across the joint. Keep
+			# the pressure pad on the inside of the bend at its fitted depth.
 			if i == 0:
 				radius *= lerpf(1.11 if first != 13 else 1.35,0.94,smoothstep(-0.008,0.012,d))
 			elif j < 7:
-				radius *= [0.90,1.03,0.93,1.07,1.01,0.89,0.96][j]
+				radius *= [0.99,1.0,1.022,1.038,1.024,1.005,0.99][j]
 			var taper := smoothstep(0.007,length,d) * (0.14 if tip else 0.09)
-			var guard := smoothstep(0.005,0.007,d)*(1.0-smoothstep(end,length-0.001,d))
+			var guard := smoothstep(-0.002,0.013,d)*(1.0-smoothstep(end-0.006,length,d))
 			var first_vertex := _v.size()
 			for k in RING+1:
 				var angle := TAU*k/RING
 				var x := cos(angle)
 				var z := sin(angle)
 				var seam := absf(z) < 0.02
-				var shield := guard * smoothstep(0.35,0.68,-z)
+				var back := smoothstep(0.13,0.72,-z)
+				var shield := guard * back
 				var width := radius*(1.0-taper)+(0.0007*cos(arc) if seam else 0.0)
-				var depth := radius*(1.0+0.13*shield) + 0.0011*shield
+				var depth := radius*(1.0+0.063*shield+0.047*back)
 				var point := Vector3(width*signf(x)*pow(absf(x),0.75),-start-d,
 					depth*signf(z)*pow(absf(z),0.63))
 				var normal := Vector3(x*absf(x),-sin(arc),z*absf(z))
 				normal.x *= cos(arc)
 				normal.z *= cos(arc)
-				if z < -0.34:
-					normal.y += 0.45*shield if j == 6 else (-0.32*shield if j == 8 else 0.0)
-				var ink := Color("564d45") if seam else BOOT.lerp(SHELL,shield)
-				if j == 3 and z < -0.34:
-					ink = Color("50545a")
+				normal.y += 0.086*shield*(1.0-2.0*smoothstep(0.0,end,d))
+				var ink := Color("48423c") if seam else BOOT.lerp(SHELL,0.56*back+0.29*shield)
+				# The outer gusset flexes without a break between its panels.
+				if i > 0 and j < 7 and z < 0.0:
+					var tuck := smoothstep(0.0,0.006,absf(d))
+					ink = ink.darkened((1.0-tuck)*back*0.17)
+					normal.y += 0.11*back*sin(465.0*d)*(1.0-tuck)
 				if z > 0.35 and d > 0.005:
 					ink = Color("323337")
 				# A single run of thread follows the whole finger through

@@ -8,6 +8,7 @@ const TROUSER := 0.5
 const GASKET := Color("151a20")
 const ALLOY := Color("778088")
 const CARBON := Color("363b40")
+const CAP := PAINT + 0.008
 const SHOULDER := PAINT + 0.025
 static var _pattern: ArrayMesh
 static var _digits: ImageTexture
@@ -52,6 +53,16 @@ func fitted(plate: Color, cloth: Color, trim: Color, stripe := Color.WHITE, slot
 	m.set_shader_parameter(&"twill",preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
 	m.set_shader_parameter(&"wear",preload("res://scripts/hull_finish.gd").noise_map())
 	m.set_shader_parameter(&"plate",plate)
+	# The stripe comes from the wearer's original assignment. The helmet
+	# and arm kit therefore stay paired through reassignment or ejection.
+	var role: Variant = CrewRig.STRIPE.find_key(stripe)
+	var facing := plate
+	match role:
+		"pilot": facing = plate.lerp(Color("b5b1ab"),0.89)
+		"engineer": facing = plate.lerp(Color("ad6930"),0.82)
+		"captain", "gunner": facing = plate.darkened(0.35)
+	m.set_shader_parameter(&"facing",facing)
+	m.set_shader_parameter(&"command",role == "captain")
 	m.set_shader_parameter(&"cloth",cloth)
 	m.set_shader_parameter(&"trim",trim)
 	m.set_shader_parameter(&"digits",_labels())
@@ -110,9 +121,11 @@ func _sleeve(side: float, bone: int, leg: bool) -> void:
 			var a := TAU*i/SIDES
 			var bias := d + 0.013*sin(a*2.0+side+d*16.0) + 0.006*cos(a*3.0-d*19.0)
 			var fold := sin(117.0*bias + 1.8*cos(d*15.0+side)) + 0.32*sin(198.0*bias)
-			var r := radius + (0.002 + 0.0038*joint_weight)*fold*(1.0-band)
+			# Shallow drape in the cut. The material adds the local crease
+			# pattern from the two limb orientations as the wearer moves.
+			var r := radius + (0.0011 + 0.0019*joint_weight)*fold*(1.0-band)
 			r += 0.001*band + 0.0018*cos(a*3.0 + d*14.0)
-			r += 0.0029*joint_weight*cos(163.0*d + 1.64*cos(a) + 0.46*sin(a*3.0))
+			r += 0.0016*joint_weight*cos(163.0*d + 1.64*cos(a) + 0.46*sin(a*3.0))
 			# The sleeve turns inward under the palm gasket. Leave the
 			# pressure seal seated when the hand turns around the grips.
 			if not leg:
@@ -256,7 +269,7 @@ func _cut(side: float, bone: int) -> void:
 	_shell([Vector3(-0.089,0.004,0.004),Vector3(-0.085,0.037,0.045),
 		Vector3(-0.075,0.060,0.076),Vector3(-0.056,0.078,0.096),
 		Vector3(-0.038,0.086,0.105),Vector3(-0.031,0.088,0.107),
-		Vector3(-0.028,0.082,0.102)],Color(Color.WHITE,PAINT),offset,side*0.26)
+		Vector3(-0.028,0.082,0.102)],Color(Color.WHITE,CAP),offset,side*0.26)
 	_shell([Vector3(-0.04,0.080,0.100),Vector3(-0.032,0.086,0.105),
 		Vector3(-0.020,0.086,0.105),Vector3(-0.013,0.080,0.100)],Color(GASKET,RUBBER),offset,side*0.26)
 	_shell([Vector3(-0.024,0.081,0.101),Vector3(-0.023,0.087,0.107),

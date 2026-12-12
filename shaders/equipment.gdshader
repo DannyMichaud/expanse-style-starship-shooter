@@ -11,6 +11,9 @@ uniform vec2 reserves = vec2(1.0);
 uniform vec3 sled = vec3(0.0);
 uniform vec2 bay_seed = vec2(0.0);
 uniform bool cabin = false;
+uniform bool bridge = false;
+uniform bool plant = false;
+uniform float aisle = 0.0;
 uniform float detail_scale = 1.0;
 uniform vec4 shell_frame = vec4(0.0);
 uniform vec4 enamel : source_color;
@@ -188,6 +191,12 @@ vec4 shell_sample(vec2 coords) {
 	return vec4(texture(coating, uv).rgb, texture(scuff, uv).r);
 }
 
+// Every second equipment bank runs on the dimmer circuit. Match
+// the work spots in crew_deck, including across changes of origin.
+float bench_level() {
+	return 1.0 - 0.5 * mod(floor((part.x + aisle + 2.4) / 9.6),2.0);
+}
+
 void fragment() {
 	vec3 n = abs(face);
 	vec2 uv = (n.z > max(n.x,n.y) ? part.xy : vec2(n.y > n.x ? part.x : part.y, part.z)) * detail_scale;
@@ -204,6 +213,10 @@ void fragment() {
 		// Cross the grain with a second, coarser pass. No two adjacent
 		// cabinets get the same scratches or the same patches of oil.
 		uv += bay_seed;
+		// Only front and top projections carry the aisle coordinate.
+		if (n.z > max(n.x,n.y) || n.y > n.x) {
+			uv.x += aisle;
+		}
 		vec2 wide = mat2(vec2(0.21, -0.13), vec2(0.13, 0.21)) * uv + 0.047 * part.zy;
 		surface = vec4(texture(coating, uv * 0.79).rgb, texture(scuff, uv * 0.79).r);
 		surface += (vec4(texture(coating, wide).rgb, texture(scuff, wide).r)
@@ -227,6 +240,11 @@ void fragment() {
 		ROUGHNESS = 0.16;
 	} else if (id < 0.05 || id > 0.85) {
 		if (cabin) {
+			// The second coolant loop uses blue enamel. Select the finish
+			// with the same fixed aisle index as its service lights.
+			if (plant && id > 0.006 && id < 0.02 && bench_level() < 1.0) {
+				ALBEDO *= OUTPUT_IS_SRGB ? vec3(0.61,0.8,0.94) : vec3(0.34,0.61,0.84);
+			}
 			// Convert the distance to a UV edge to metres. This keeps the
 			// exposed primer narrow on large doors and off the lettering.
 			vec3 dx = dFdx(part);
@@ -322,6 +340,12 @@ void fragment() {
 		}
 	} else if (id < 0.35) {
 		vec3 lamp = mix(vec3(1.0, 0.065, 0.012), COLOR.rgb, smoothstep(0.03, 0.54, pressure));
+		if (cabin && part.y > 2.4 && part.y < 2.69 && part.z < -1.42) {
+			lamp *= bench_level();
+			if (plant && part.z < -2.9) {
+				lamp *= mix(vec3(1.0),vec3(1.0,0.72,0.43),smoothstep(0.03,0.54,pressure));
+			}
+		}
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
 	} else if (id < 0.45) {
 		vec3 screen = id > 0.429 ? motion_bars(UV) : (id > 0.41 ? horizon(UV) : instrument(UV, floor(part.x * 1.7)));
@@ -335,6 +359,14 @@ void fragment() {
 		}
 		EMISSION = screen * (1.0 - smoothstep(0.45, 0.48, border));
 		ROUGHNESS = 0.19;
+		if (cabin && bridge && part.z < -2.0) {
+			// The anti-reflective cover keeps the top row of numbers
+			// readable when the crew passes under the ceiling panels.
+			EMISSION *= bench_level();
+			SPECULAR = 0.17;
+			METALLIC = 0.02;
+			ROUGHNESS = 0.29;
+		}
 	} else if (id < 0.55 && !cabin) {
 		vec2 cell = fract(uv * vec2(26.0, 46.0)) - 0.5;
 		float tread = line(length(cell * vec2(0.82, 1.6)) - 0.27, 0.053);
@@ -441,26 +473,66 @@ void fragment() {
 		float back = 1.0 - smoothstep(-3.23, -2.89, part.z);
 		float shelter = smoothstep(0.38, 0.65, abs(x));
 		float foot = 1.0 - smoothstep(-3.03, -2.39, part.z);
-		AO = (1.0 - back * (0.42 + 0.36 * shelter))
-			* (1.0 - foot * (1.0 - smoothstep(0.05,0.31, part.y)) * 0.76);
-		AO_LIGHT_AFFECT = 0.72;
+		float recess = (1.0 - back * (0.48 + 0.37 * shelter))
+			* (1.0 - foot * (1.0 - smoothstep(0.05,0.31,part.y)) * 0.79);
+		// The frame cuts skylight from the backs of the shelves. Allow
+		// for the actual depth of the console and the stepped equipment.
+		float behind = 1.0-smoothstep(-3.12,-2.84,part.z);
+		float jamb = smoothstep(0.49,0.67,abs(x));
+		recess *= 1.0-0.39*behind*jamb;
+		if (bridge && (slot == 0.0 || slot == 1.0 || slot == 5.0)) {
+			float ledge = 1.0-smoothstep(0.0,0.33,abs(part.y-0.84));
+			recess *= 1.0-0.66*behind*ledge;
+		} else if (plant && slot == 1.0) {
+			// Contact beneath the pump flange and the inspection plug.
+			float radius = length(vec2(x,part.y-1.43));
+			float band = 1.0-smoothstep(0.361,0.494,radius);
+			float cap = 1.0-smoothstep(0.11,0.171,radius);
+			recess *= 1.0-0.76*band*(1.0-smoothstep(-2.983,-2.943,part.z));
+			recess *= 1.0-0.61*cap*(1.0-smoothstep(-2.832,-2.80,part.z));
+		} else if (plant && slot == 0.0) {
+			// Broad vessel shadow on the plenum, narrow contact at the
+			// two retaining bands and the little raised rating plate.
+			vec2 v = vec2(x+0.164,part.y-1.434);
+			float body = length(vec2(v.x,max(0.0,abs(v.y)-0.505)));
+			recess *= 1.0 - 0.68*behind*(1.0-smoothstep(0.22,0.363,body));
+			float straps = 1.0-smoothstep(0.024,0.055,abs(abs(v.y)-0.323));
+			float sign_edge = length(max(abs(v)-vec2(0.152,0.089),vec2(0.0)));
+			float plate = 1.0-smoothstep(0.003,0.048,sign_edge);
+			float outer = smoothstep(0.236,0.244,length(vec2(v.x,part.z+2.998)));
+			recess *= 1.0 - 0.74*max(plate,straps)*(1.0-outer)*(1.0-smoothstep(0.219,0.26,body));
+		}
+		AO = recess;
+		AO_LIGHT_AFFECT = 0.87;
+		ALBEDO *= mix(0.49,1.0,recess);
 		float reserve = smoothstep(0.03, 0.54, pressure);
 		vec3 red = vec3(1.0, 0.065, 0.012);
 		vec3 spill = vec3(0.0);
 		if (slot != 2.0 && slot != 3.0) {
 			float reach = slot == 0.0 ? 0.385 : (slot == 4.0 ? 0.32 : 0.515);
 			float gap = max(abs(x + (slot == 0.0 ? 0.104 : 0.0)) - reach, 0.0);
+			if (slot == 5.0) {
+				gap = max(abs(abs(x) - 0.306) - 0.199, 0.0);
+			}
 			vec3 offset = vec3(gap, part.y - 2.51, part.z + 3.01);
 			float falloff = 1.0 / (1.0 + dot(offset, offset) * 11.0);
-			float wash = (0.29 + 0.48 * face.y) * falloff * (1.0 - smoothstep(0.0, 0.25, gap));
-			spill += mix(red, vec3(0.57, 0.81, 1.0), reserve) * max(0.0, wash);
+			float wash = (0.44 + 2.35*face.y)*falloff*(1.0-smoothstep(0.0,0.25,gap));
+			vec3 strip = plant ? vec3(1.0,0.78,0.54) : vec3(0.47,0.77,1.0);
+			spill += mix(red,strip,reserve)*max(0.0,wash)*bench_level();
 		}
 		if (slot == 1.0) {
 			vec3 offset = vec3(max(abs(abs(x) - 0.306) - 0.199, 0.0), part.y - 0.29, part.z + 3.01);
 			float wash = (0.35 + 0.64 * abs(face.y)) / (1.0 + dot(offset, offset) * 8.0);
 			spill += mix(red, vec3(1.0, 0.36, 0.085), reserve) * wash * (1.0 - smoothstep(0.0, 0.28, offset.x));
 		}
-		EMISSION += ALBEDO * spill * (1.0 - smoothstep(-2.6, -1.9, part.z)) * (OUTPUT_IS_SRGB ? 0.45 : 1.0);
+		// The bridge screens also illuminate the inclined keypad and
+		// switch rims below them. Keep underlying chassis surfaces dark.
+		if (bridge && (slot == 0.0 || slot == 1.0 || slot == 5.0)) {
+			float apron = smoothstep(0.83,0.95,part.y)*(1.0-smoothstep(1.27,1.55,part.y));
+			float incident = max(0.0,face.y-0.24*face.z);
+			spill += vec3(0.13,0.57,1.0)*incident*apron*0.63*bench_level();
+		}
+		EMISSION += ALBEDO * spill * recess * (1.0 - smoothstep(-2.6, -1.9, part.z)) * (OUTPUT_IS_SRGB ? 0.45 : 1.0);
 	}
 	// Short contact shadow at the gasket, broad shelter under the
 	// carriage. Both follow the seated crew member when the bay moves.

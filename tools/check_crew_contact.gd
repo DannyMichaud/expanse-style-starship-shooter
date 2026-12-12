@@ -244,7 +244,7 @@ func _ratchet(hz: int, g: float) -> bool:
 	rig.free()
 	print("Ratchet %.2f g at %d Hz, gap %.3f mm, wrist %.1f deg, chest travel %.1f mm, hip lead %.1f mm" %
 		[g,hz,gap * 1000,rad_to_deg(flex),(high - low) * 1000,lead * 1000])
-	return cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.125 and lead > 0.01
+	return cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.165 and lead > 0.01
 
 
 func _walk(hz: int, g: float) -> bool:
@@ -258,6 +258,8 @@ func _walk(hz: int, g: float) -> bool:
 	var flexion := 0.0
 	var clearance := INF
 	var support := INF
+	var torso_pitch := 0.0
+	var samples := 0
 	var site := Vector3.RIGHT * 4.544
 	for frame in 6 * hz:
 		var t := float(frame) / hz
@@ -269,6 +271,10 @@ func _walk(hz: int, g: float) -> bool:
 		var p := rig._palette
 		var lowest := INF
 		if t > 0.6 and t < 3.6:
+			# The pack moves forward with the stride even when the helmet
+			# stays level. Measure pitch independently of side-to-side roll.
+			torso_pitch += asin(rig._controls.basis.y.z)
+			samples += 1
 			var stance := sin(rig._phase)
 			if absf(stance) > 0.98:
 				# Midstride, the belt should be over the planted side.
@@ -304,11 +310,12 @@ func _walk(hz: int, g: float) -> bool:
 					planted[slot] = rig.transform * lug
 		floor_error = maxf(floor_error, absf(lowest + 0.94))
 	rig.free()
-	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm" %
+	var lean := rad_to_deg(torso_pitch / samples)
+	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm, lean %.1f deg" %
 		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
-		clearance * 1000.0, support * 1000.0])
+		clearance * 1000.0, support * 1000.0, lean])
 	return drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
-		and clearance > 0.055 and support > 0.04 and is_finite(support)
+		and clearance > 0.055 and support > 0.058 and is_finite(support) and lean > 9.0 and lean < 22.0
 
 
 func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
@@ -325,6 +332,10 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var rest_head := Vector3.ZERO
 	var travel := 0.0
 	var rebound := 0.0
+	var nearest := -INF
+	var furthest := INF
+	var transfer := 0.0
+	var following := 0.0
 	for frame in 7 * hz:
 		var t := frame * dt
 		var helping := t > 1.0 and t < 5.3
@@ -333,6 +344,14 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 			false, 0.75, t, dt, false, patient if helping else null)
 		var p := patient._palette
 		var hips := (_joint(p, 6) + _joint(p, 21)) * 0.5
+		# Movement while waiting must be independent of the helper's
+		# contact. The glove and both boots still stay planted.
+		if t < 3.6:
+			nearest = maxf(nearest, patient._helmet.position.z)
+			furthest = minf(furthest, patient._helmet.position.z)
+		if t > 5.3 and helper._work == 0.0:
+			# The torso settles after the reader returns to the belt.
+			following = maxf(following, helper._controls.basis.y.z)
 		for leg in 2:
 			var ankle := _joint(p, 12 + leg * 15)
 			if frame == 0:
@@ -355,6 +374,8 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		if not helping or helper._job != "triage" or helper._duty.presenting < 0.999:
 			continue
 		contacts += 1
+		var belt := (_joint(helper._palette, 6) + _joint(helper._palette, 21)) * 0.5
+		transfer = maxf(transfer, side * belt.x)
 		# Project the centre of the palm into the shoulder shell's frame.
 		var palm := (hand.transform * Vector3(0, -0.062, 0)) * Vector3(side, 1, 1)
 		var shell := helper._sleeve * Vector3(-0.037, 0.115 - 0.004 * helper._duty.pressure_on_suit, 0.007)
@@ -362,7 +383,10 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var drop := rest_height - lowest_hips
 	print("Triage %d at %d Hz, %d contacts, gap %.3f mm, boots %.3f mm, hips %.1f mm, head %.1f mm" %
 		[side, hz, contacts, 1000 * gap, 1000 * wobble, 1000 * drop, 1000 * travel])
+	print("  Patient before contact %.1f mm, helper hip transfer %.1f mm, release %.1f to %.1f deg" %
+		[1000 * (nearest - furthest), 1000 * transfer, rad_to_deg(asin(following)), rad_to_deg(asin(helper._controls.basis.y.z))])
 	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
+		and nearest - furthest > 0.055 and transfer > 0.09 and following > 0.06 and absf(helper._controls.basis.y.z) < 0.01
 		and rest_height < -0.16 and drop > 0.025 and rebound > 0.025 and travel > 0.043 and travel < 0.18)
 
 

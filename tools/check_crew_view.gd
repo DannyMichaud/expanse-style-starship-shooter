@@ -46,6 +46,8 @@ func _process(_dt: float) -> bool:
 		# exercises the camera handoff independently of hull damage rolls.
 		var ship = current_scene.player
 		var member = view._focus
+		if not _check_free_balance(ship):
+			return _fail("visual balance lost continuity or changed the launch trajectory")
 		if ship.class_id == "corvette" and not _check_neighbor(view, ship, member):
 			return _fail("nearby patient lost suit detail after treatment")
 		if ship.class_id == "corvette" and not _check_decks(view._deck, ship):
@@ -89,6 +91,9 @@ func _process(_dt: float) -> bool:
 		spray = view._spray
 		if not spray.is_visible_in_tree() or not view._matched or matte.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 			return _fail("missing handoff compositor or suit mask")
+		var progress: float = spray.material.get_shader_parameter(&"progress")
+		if progress <= 0.0 or progress > body.seconds_clear() / 0.30:
+			return _fail("the opening disappeared before the boots cleared it")
 		if not _check_flight_orbit(view):
 			return _fail("exterior orbit snapped, lost manual control or swung back through the hull")
 		# Read back the rendered alpha. A valid camera mask can still
@@ -114,6 +119,39 @@ func _process(_dt: float) -> bool:
 		if rig.get_layer_mask_value(layer) or rig._helmet.get_layer_mask_value(layer):
 			return _fail("spill layer retained on the suit or helmet")
 	return false
+
+
+## Use a separate launch so the rendered handoff still closes while lit.
+func _check_free_balance(ship) -> bool:
+	var crew := CrewMember.new("Tester", "Engineer", Vector3.ZERO)
+	var spin := Vector3(0.63, 0.47, 1.31)
+	var drift = load("res://scripts/crew_drift.gd").new(crew, ship, {
+		"start": Vector3.ZERO, "exit": Vector3.RIGHT, "rotation": Basis.IDENTITY,
+		"coast": Vector3.ZERO, "velocity": Vector3.RIGHT * 8.0, "spin": spin,
+	})
+	current_scene.add_child(drift)
+	drift.follow(true)
+	var last := Quaternion.IDENTITY
+	var maximum := 0.0
+	var valid := true
+	for i in 180:
+		drift.step(1.0 / 30, Vector3.ZERO)
+		var visual: Transform3D = drift._rig.transform
+		var rotation := visual.basis.get_rotation_quaternion()
+		maximum = maxf(maximum, rotation.get_angle())
+		valid = valid and rotation.angle_to(last) < 0.10 and visual.origin.length() < 0.22
+		last = rotation
+		if drift.seconds_clear() < 0.44:
+			valid = valid and visual.is_equal_approx(Transform3D.IDENTITY)
+		else:
+			var expected: Basis = Basis(spin.normalized(), spin.length() * drift.age) * drift.UPRIGHT
+			valid = valid and drift.basis.is_equal_approx(expected)
+			valid = valid and drift.position.is_equal_approx(Vector3.RIGHT + drift.velocity * drift.seconds_clear())
+	drift.follow(false)
+	drift.step(1.0 / 30, Vector3.ZERO)
+	valid = valid and drift._rig.transform.is_equal_approx(Transform3D.IDENTITY)
+	drift.free()
+	return valid and maximum > 0.05 and maximum < 0.33
 
 
 ## Check the full automatic orbit without delaying the live light cleanup.

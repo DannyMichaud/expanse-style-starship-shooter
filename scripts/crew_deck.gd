@@ -12,6 +12,7 @@ const SKIN := Color("a3a9a8")
 const COOL := Color("ceeaff")
 const WARM := Color("ffa250")
 # Material subtypes in equipment.gdshader.
+const VESSEL := 0.014
 const HATCH_SKIN := 0.031
 const WEBBING := 0.231
 const PRESSURE := 0.37
@@ -119,15 +120,17 @@ func _init(trim: Color) -> void:
 	for i in range(-WALL_BAYS, WALL_BAYS, 3):
 		var lamp := SpotLight3D.new()
 		lamp.position = _lamp_position(i) + Vector3.DOWN * 0.028
-		lamp.basis = Basis.looking_at(Vector3(0,-1.31,-1.15))
-		lamp.spot_angle = 53
-		lamp.spot_angle_attenuation = 1.35
-		lamp.spot_range = 3.25
-		lamp.light_energy = 6.4
+		# Cross-light the instruments and point the storage lamps at the
+		# retaining straps. Leave the passage between work areas darker.
+		var bench := i%WALL_BAYS == 0
+		lamp.basis = Basis.looking_at(Vector3(-0.31 if bench else -0.67,-1.22,-1.31))
+		lamp.spot_angle = 47.0 if bench else 38.0
+		lamp.spot_angle_attenuation = 1.74
+		lamp.spot_range = 3.46
 		lamp.shadow_enabled = RenderingServer.get_current_rendering_method() == "forward_plus"
-		lamp.shadow_bias = 0.031
-		lamp.shadow_normal_bias = 0.49
-		lamp.shadow_blur = 1.65
+		lamp.shadow_bias = 0.018
+		lamp.shadow_normal_bias = 0.36
+		lamp.shadow_blur = 1.87
 		_lamps.append(lamp)
 		add_child(lamp)
 
@@ -145,6 +148,12 @@ func _locker_order() -> void:
 		stores = _bridge_stores[posmod(order+1,2)]
 	if _lockers.mesh != stores:
 		_lockers.mesh = stores
+	# The standby bank runs at half brightness. Like the stores, it
+	# stays in the same aisle across a shift in the camera origin.
+	for i in _lamps.size():
+		var bank := posmod(order + (i >> 1) - 1, 2)
+		var energy := 10.8 if i%2 == 0 else 6.2
+		_lamps[i].light_energy = energy if bank == 0 else 0.5*energy
 
 
 ## The fourth wall is installed only for the lighting bake.
@@ -186,6 +195,7 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	_finish.set_shader_parameter(&"sled",sled)
 	_lining.set_shader_parameter(&"sled",sled)
 	_lining.set_shader_parameter(&"deck_origin",Vector2(-position.y,position.x))
+	_finish.set_shader_parameter(&"aisle",-position.y)
 	_lining.set_shader_parameter(&"pressure",pressure)
 	_finish.set_shader_parameter(&"pressure", pressure)
 
@@ -216,14 +226,17 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 			_equipment.mesh = _life_support
 		_locker_order()
 		_lining.set_shader_parameter(&"plant",plant)
+		_finish.set_shader_parameter(&"plant",plant)
+		_finish.set_shader_parameter(&"bridge",ops and not plant)
 		# Shield the glass on the watch station from direct glare.
 		for lamp in _lamps:
 			lamp.light_specular = 0.18 if _equipment.mesh == _operations else 0.56
 		_finish.set_shader_parameter(&"bay_seed", Vector2(0.343*si,0.718*si))
-	var task_light := Color("ffe2bc") if _equipment.mesh == _engineering else Color("bcdfff")
-	var tint := Color("ff4724").lerp(task_light,smoothstep(0.03,0.54,p))
-	for lamp in _lamps:
-		lamp.light_color = tint
+	var task_light := Color("ffdda7") if _equipment.mesh == _engineering else Color("b6deff")
+	var reserve := smoothstep(0.03,0.54,p)
+	for i in _lamps.size():
+		var normal := task_light if i%2 == 0 else Color("b7cbe2")
+		_lamps[i].light_color = Color("ff4724").lerp(normal,reserve)
 	if _equipment.mesh == _operations and _equipment.visible:
 		# Use the same local axes as the pilot. Orbital up points away
 		# from the centre of the planet, even in a zero-g coast.
@@ -1173,7 +1186,7 @@ static func _coolant(m: Parts, at: Vector3) -> void:
 			var radial := Vector3(cos(a),0,sin(a))
 			points.append(body+radial*stations[i].x+Vector3.UP*stations[i].y)
 			normals.append((radial*slope.y-Vector3.UP*slope.x).normalized())
-		m.row(points,normals,Color(enamel,Parts.PAINT),float(i)/(stations.size()-1),i == 0)
+		m.row(points,normals,Color(enamel,VESSEL),float(i)/(stations.size()-1),i == 0)
 	for side: float in [-1.0,1.0]:
 		var neck := body+Vector3.UP*side*0.662
 		m.pipe(neck,neck+Vector3.UP*side*0.105,0.057,INK,Parts.RUBBER,16)

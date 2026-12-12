@@ -157,7 +157,9 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
-				"rail_ricochet", "heartbeat_loop"]
+				"rail_ricochet", "heartbeat_loop", "lining_loop"]
+		kinds.append_array(mix.SHORT_BREATHS)
+		kinds.append_array(mix.HALF_PULLS)
 		for family in mix.VARIANTS.values():
 			kinds.append_array(family)
 		for kind in kinds:
@@ -194,6 +196,15 @@ func _process(_dt: float) -> bool:
 			var travel := _half_energy(draw)
 			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")
 			_check(_surface_ratio(draw) > 2.5, "Tester lost the steel clicks " + draw)
+		for i in mix.HALF_PULLS.size():
+			var quicker: String = mix.HALF_PULLS[i]
+			var travel := _half_energy(quicker) / 1.55
+			_check(travel > 0.11 and travel < 0.22, "Short throw lost its timing")
+			_check(mix.stream(quicker).data != mix.stream(mix.PULLS[i]).data, "Short throw repeats the long rack")
+		for i in mix.SHORT_BREATHS.size():
+			var shorter: AudioStreamWAV = mix.stream(mix.SHORT_BREATHS[i])
+			_check(shorter.get_length() > 0.85 and shorter.get_length() < 1.35, "Brief breath lost its timing")
+			_check(shorter.data != mix.stream(mix.SHORT_BREATHS[i ^ 1]).data, "Identical shortened breaths")
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -241,6 +252,7 @@ func _process(_dt: float) -> bool:
 			var size: float = mix._room.room_size
 			var wet: float = mix._room.wet
 			var far_return: float = mix._reflections.tap1_level_db
+			var far_ms: float = mix._reflections.tap1_delay_ms
 			mix.set_compartment(box, Vector3(5, 0, 0), false, Vector3.LEFT)
 			mix._perspective(0.05)
 			_check(mix._fan_pan.pan < 0.0, "Fan jumped across the stereo field")
@@ -249,6 +261,7 @@ func _process(_dt: float) -> bool:
 			_check(mix._room.room_size < size and mix._room.wet < wet, "Wall proximity did not shorten the return")
 			_check(mix._reflections.tap1_level_db > far_return and mix._reflections.tap1_pan < -0.6,
 					"Near wall did not strengthen the left reflection")
+			_check(mix._reflections.tap1_delay_ms < far_ms * 0.5, "Wall reflection did not arrive earlier")
 			mix.set_compartment(box, Vector3(5, 0, 0), false, Vector3.RIGHT)
 			mix._perspective(1.0)
 			_check(mix._reflections.tap1_pan > 0.6, "Wall did not follow camera turn")
@@ -330,6 +343,10 @@ func _process(_dt: float) -> bool:
 		mix.play("tester_draw", 0.0, 1.48)
 		var pull: AudioStreamPlayer = mix._pool[mix._rr - 1]
 		_check(pull.bus == mix.TOOL_BUS, "Tool did not contact the hull")
+		_check(pull.stream == mix.stream(mix.HALF_PULLS[mix._last_take.tester_draw]), "Short tester stroke played every tooth")
+		var ms: float = mix._reflections.tap1_delay_ms
+		mix.set_compartment(AABB(-Vector3.ONE * 6, Vector3.ONE * 12), Vector3.ZERO, false)
+		_check(is_equal_approx(mix._reflections.tap1_delay_ms, ms), "Repositioned a reflection during the pull")
 		_check(absf(pull.pitch_scale - 1.48) < 0.10, "Tester ignored the faster return stroke")
 		var cloth := false
 		for voice: AudioStreamPlayer in mix._pool:
@@ -349,6 +366,7 @@ func _process(_dt: float) -> bool:
 	if frames == 66:
 		mix.play("tester_seat")
 	if frames == 68:
+		_check(mix._loops.lining_loop.bus == mix.SUIT_BUS and mix._loops.lining_loop.playing, "Missing chest webbing during intake")
 		_check(mix._loops.cabin_loop.bus == mix.FAN_BUS and mix._loops.cabin_loop.playing, "Missing cabin air")
 		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
 		_check(mix._breath.bus == mix.SUIT_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")
@@ -393,6 +411,7 @@ func _process(_dt: float) -> bool:
 		mix.play("slate_click")
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Slate bypassed compartment acoustics")
 	if frames == 218:
+		_check(not mix._loops.lining_loop.playing, "Fabric continued after leaving the suit")
 		_check(not mix._loops.flow_loop.playing, "Coolant did not run down")
 		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")

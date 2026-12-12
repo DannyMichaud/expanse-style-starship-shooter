@@ -15,6 +15,31 @@ void vertex() {
 	VERTEX = sign(p) * pow(a, vec3(exponent));
 	NORMAL = normalize(sign(p) * pow(a, vec3(2.0 - exponent)));
 	local_pos = VERTEX;
+	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	if (COLOR.a > 0.81 && COLOR.a < 0.93 && extent.y > 0.06) {
+		// Pull the flat web tight at the buckle. The upper return rolls
+		// over the shoulder, the front run bows over the chest plate.
+		float x = VERTEX.x;
+		float y = VERTEX.y;
+		float fullness = 1.0-y*y;
+		bool top = extent.z > 0.020;
+		bool front = extent.z < 0.012;
+		float pad = top ? 0.26 : (front ? 0.41 : 0.72);
+		float bow = top ? 0.012 : (front ? 0.0025 : 0.0048);
+		float lift = top ? 0.003 : (front ? 0.0011 : 0.001);
+		float bend = (bow + 0.0011*sin(7.0*y + 1.1*x))*fullness;
+		VERTEX.z = pad*VERTEX.z + (bend-lift*x*x)/extent.z;
+		VERTEX.x *= 1.0-0.06*y*y;
+		// Fold an extra course back through the keeper on the chest.
+		if (front) {
+			float keeper = 1.0-smoothstep(0.066,0.13,abs(y-0.42));
+			VERTEX.z += keeper*0.36;
+			VERTEX.x *= 1.0+0.065*keeper;
+		}
+		NORMAL.z /= pad;
+		NORMAL.xy += NORMAL.z*vec2(2.0*lift*x,1.3*bow*y)/extent.z;
+		NORMAL = normalize(NORMAL);
+	}
 	// Limb links run from proximal (-Y) to distal (+Y). Taper the
 	// pressure garment toward the wrist or ankle and bunch the sleeve.
 	if (COLOR.a > 0.52 && COLOR.a < 0.61) {
@@ -27,7 +52,6 @@ void vertex() {
 		NORMAL = normalize(NORMAL);
 	}
 	finish = INSTANCE_CUSTOM.yzw;
-	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
 }
 
 float groove(float x, float width, float pixel) {
@@ -88,16 +112,36 @@ void fragment() {
 		vec2 at = p.xy * extent.xy;
 		vec2 px = fwidth(at);
 		float margin = extent.x-abs(at.x);
-		float binding = 1.0 - smoothstep(0.001,0.004+px.x,margin);
+		float binding = 1.0 - smoothstep(0.002,0.004+px.x,margin);
 		float groove_end = abs(margin-0.0045);
 		float seam = groove(groove_end,0.00076,px.x*0.5) * min(1.0,0.0016/max(px.x,0.00001));
 		float dashed = cos(at.y * TAU / 0.0054) * (1.0-smoothstep(0.001,0.003,px.y));
 		float warp = cos(at.x * TAU / 0.0032) * (1.0-smoothstep(0.0006,0.0017,px.x));
 		vec2 yarn = texture(twill,at*2.8).rg - 0.5;
-		float weft = 0.91 + 0.35*grit + 0.2*stain + 0.06*warp + 0.7*yarn.x;
-		ALBEDO *= weft * (1.0 - 0.61*binding) * (1.0 - 0.55*seam);
-		ALBEDO += vec3(0.35,0.26,0.16)*seam*(0.52+0.48*dashed);
-		ROUGHNESS = 0.73 + 0.13*grit + 0.09*binding;
+		float weft = 0.78 + 0.55*grit + 0.37*stain + 0.11*warp + 0.84*yarn.x;
+		// Dark selvedges and a box-X reinforcement where the tails
+		// double back on the load-bearing side of the buckle.
+		vec2 box = vec2(abs(at.x),abs(at.y+extent.y-0.055));
+		float diagonal = groove(box.x-box.y*0.68,0.00065,px.x*0.6);
+		float join = groove(box.y-0.021,0.0007,px.y*0.6);
+		float tack = max(join,diagonal)*step(box.y,0.022)*step(box.x,extent.x-0.004);
+		if (extent.z > 0.012) {
+			tack = 0.0;
+		}
+		tack *= 1.0-smoothstep(0.0012,0.003,max(px.x,px.y));
+		float loop = extent.z < 0.012 ? groove(p.y-0.42,0.077,d.y*0.5) : 0.0;
+		float tuck = groove(abs(p.y-0.42)-0.053,0.006,d.y*0.5)*loop;
+		float tape = groove(at.x,0.0032,px.x*0.5)*(1.0-loop);
+		vec3 fabric = mix(ALBEDO,vec3(0.035,0.038,0.042),max(binding,loop)*0.95);
+		ALBEDO = fabric*weft*(0.68+0.16*tape)*(1.0-0.42*seam);
+		ALBEDO += vec3(0.24,0.18,0.13)*(max(seam,tack)*(1.0-loop)+tuck)*(0.74+0.26*dashed);
+		vec3 tangent = dFdx(VERTEX)*dFdy(at.y)-dFdy(VERTEX)*dFdx(at.y);
+		tangent *= inversesqrt(max(1e-20,dot(tangent,tangent)));
+		NORMAL = normalize(NORMAL + tangent*(1.32*yarn.x+0.17*warp) + cross(NORMAL,tangent)*yarn.y);
+		ROUGHNESS = 0.83 + 0.13*grit + 0.09*binding;
+		SPECULAR = 0.23;
+		RIM = 0.17;
+		RIM_TINT = 0.84;
 		METALLIC = 0.0;
 	} else if (COLOR.a < 0.63 || (COLOR.a > 0.81 && COLOR.a < 0.93)) {
 		float seam = groove(abs(p.x) - 0.65, 0.016, pixel);

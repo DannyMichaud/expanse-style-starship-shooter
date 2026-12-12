@@ -98,7 +98,34 @@ void fragment() {
 		vec2 delta = abs(part.xz-sled.xy)-vec2(0.92,0.383);
 		float gap = length(max(delta,vec2(0.0))) + min(max(delta.x,delta.y),0.0)-0.09;
 		shade *= 1.0 - sled.z*(0.72*(1.0-smoothstep(-0.025,0.106,gap)) + 0.26*(1.0-smoothstep(-0.1,0.48,gap)));
-		shade *= mix(0.28,1.0,smoothstep(-3.05,-2.15,part.z));
+		// A narrow footprint under each rack and a broader penumbra
+		// beyond its lower lip. The hatch is set back from this line.
+		float toe = part.z + mix(3.03,2.867,smoothstep(0.48,0.81,hatch));
+		float shelter = 0.23 + 0.36*smoothstep(-0.02,0.13,toe) + 0.41*smoothstep(0.0,0.92,toe);
+		shade *= shelter;
+		AO_LIGHT_AFFECT = 0.64;
+		if (part.z < -0.48 && facet.y > 0.0) {
+			// The two amber fixtures are recessed behind the kick plate.
+			// Use the distance to the finite luminous strips, not an
+			// infinitely long stripe. The shelf screens their near edge.
+			float x = abs(fract((p.x-1.6)/9.6+0.5)-0.5)*9.6;
+			vec2 lamp = vec2(max(0.0,abs(x-0.306)-0.199),part.z+3.01);
+			float r2 = dot(lamp,lamp);
+			float spread = smoothstep(0.07,0.34,lamp.y)*(1.0-smoothstep(1.25,2.42,lamp.y));
+			float pool = 0.42*spread/(0.105+r2);
+			vec2 sill = vec2(abs(hatch-0.755),max(0.0,abs(fract(p.y/1.32+0.5)-0.5)*1.32-0.16));
+			float guide = (1.0-smoothstep(-1.15,-0.86,part.z))/(1.0+dot(sill,sill)*56.0);
+			// A reflected highlight stretches away from each tube, moving
+			// with the lens. Worn ridges break it up across the rubber.
+			vec3 ray = transpose(mat3(MODEL_MATRIX))*mat3(INV_VIEW_MATRIX)*reflect(-VIEW,NORMAL);
+			vec2 hit = part.xz + ray.xz * (0.29/max(0.01,ray.y));
+			float sx = abs(fract((hit.x-1.6)/9.6+0.5)-0.5)*9.6;
+			vec2 off = vec2(max(0.0,abs(sx-0.306)-0.199),hit.y+3.01);
+			float gloss = 0.11*spread*max(0.0,1.0-rough)/(1.0+dot(off,off)*8.0);
+			vec3 tint = mix(vec3(1.0,0.038,0.009),vec3(1.0,0.34,0.061),smoothstep(0.03,0.54,pressure));
+			vec3 bounce = paint*(pool*3.2+guide*1.47) + vec3(gloss);
+			EMISSION += tint*bounce*shade*facet.y*(OUTPUT_IS_SRGB ? 0.44 : 1.0);
+		}
 	} else if (id < 0.28) {
 		metal = id > 0.05 && id < 0.15 ? 0.77 : 0.18;
 		rough -= metal*0.25;

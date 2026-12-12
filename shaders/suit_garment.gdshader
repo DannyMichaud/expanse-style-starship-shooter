@@ -4,6 +4,8 @@ uniform vec4 palette[30];
 uniform vec4 cloth : source_color;
 uniform vec4 trim : source_color;
 uniform vec4 plate : source_color;
+uniform vec4 facing : source_color;
+uniform bool command;
 uniform vec4 badge : source_color;
 uniform float roster = 1.0;
 uniform float fit = 0.0;
@@ -27,6 +29,27 @@ void vertex() {
 		float size = fit*(1.0-smoothstep(0.10,0.24,-local.y));
 		VERTEX.y += size*local.x*(k == 0 ? 0.07 : -0.07);
 		VERTEX.z *= 1.0+size*0.035;
+	}
+	if (COLOR.a > 0.35) {
+		// Gather cloth along the inside of a bent joint while drawing
+		// the far side taut. Evaluate in rest space to keep the folded
+		// fabric attached to the wearer through the full gait cycle.
+		bool leg = COLOR.a > 0.45;
+		float d = -local.y;
+		float dist = abs(d-(leg ? 0.410 : 0.302));
+		float zone = 1.0-smoothstep(0.08,0.212,dist);
+		float tape = 1.0-smoothstep(0.014,0.038,abs(d-(leg ? 0.676 : 0.126)));
+		vec3 radial = normalize(vec3(local.x,0.0,local.z));
+		vec3 distal = palette[k+4].xyz;
+		float squash = -dot(frame*radial,distal);
+		float seed = roster*1.73 + float(k)*0.753;
+		float wrinkle = 119.0*d + seed + 1.8*radial.x + 1.3*radial.z
+			+ 1.7*sin(d*21.0+seed+2.2*radial.z);
+		float bias = 67.0*d+2.5*radial.z+2.0*sin(d*24.0+radial.x*2.5+seed);
+		float amplitude = zone*(0.0024+0.0028*squash)*(1.0-tape);
+		float fold = sin(wrinkle)+0.69*cos(bias);
+		VERTEX += radial*(amplitude*fold);
+		NORMAL.y += amplitude*(119.0*cos(wrinkle)-46.0*sin(bias));
 	}
 	vec3 p = frame*VERTEX + offset;
 	if (UV2.y > 0.0) {
@@ -55,7 +78,7 @@ float seam(float p,float w,float pixel) {
 }
 
 void fragment() {
-	vec2 surface = local.xy + vec2(0.41,-0.62)*local.z;
+	vec2 surface = local.xy + vec2(0.41,-0.62)*local.z + vec2(0.13*fit,0.057*roster);
 	float grain = texture(wear,surface*8.2).r - 0.5;
 	float stain = texture(wear,surface*2.2).r - 0.5;
 	ALBEDO = COLOR.rgb;
@@ -76,12 +99,18 @@ void fragment() {
 		bool sleeve = COLOR.a < 0.45;
 		float distance_to_tape = uv.y-(sleeve ? 0.126 : 0.676);
 		float edge = abs(distance_to_tape);
-		float tape_width = sleeve ? 0.0125 : 0.007;
+		float tape_width = sleeve ? 0.0105 : 0.007;
 		binding = seam(edge,tape_width,px.y);
 		float strand = cos(uv.x*TAU*171.0)*(1.0-smoothstep(0.0011,0.003,px.x));
 		float welt = seam(edge-tape_width,0.0012,px.y*0.5) * visible;
 		stitch = mix(stitch,seam(edge-tape_width+0.003,0.00065,px.y*0.5)*(0.56+0.44*strand)*visible,binding);
-		ALBEDO = mix(cloth.rgb,trim.rgb,binding)*(1.0 + 0.54*grain + 0.4*stain + 0.45*twine.x);
+		vec3 web = mix(trim.rgb,badge.rgb,sleeve ? 0.94 : 0.14);
+		if (sleeve && command) {
+			float second = seam(distance_to_tape-0.022,0.0038,px.y);
+			binding = max(binding,second);
+			web = badge.rgb;
+		}
+		ALBEDO = mix(cloth.rgb,web*0.72,binding)*(1.0 + 0.54*grain + 0.4*stain + 0.45*twine.x);
 		ALBEDO *= (1.0-0.58*piping*(1.0-binding)) * (1.0-0.61*welt);
 		ALBEDO += vec3(0.14,0.114,0.088)*stitch;
 		vec3 tangent = normalize(cross(NORMAL,fibre));
@@ -105,8 +134,10 @@ void fragment() {
 		ROUGHNESS = 0.77-0.21*worn+grain*0.19;
 		METALLIC = 0.0;
 	} else if (COLOR.a < 0.05) {
-		float cut = seam(UV.y-0.74,0.009,fwidth(UV.y));
-		ALBEDO = plate.rgb*(0.99 + 0.53*grain + 0.39*stain)*(1.0-0.8*cut);
+		bool cap = COLOR.a > 0.004 && COLOR.a < 0.015;
+		float cut = cap ? 0.0 : seam(UV.y-0.74,0.009,fwidth(UV.y));
+		vec3 pigment = cap ? facing.rgb : plate.rgb;
+		ALBEDO = pigment*(0.99 + 0.53*grain + 0.39*stain)*(1.0-0.8*cut);
 		ROUGHNESS = clamp(0.46 + 0.28*grain + 0.15*stain,0.24,0.75);
 		METALLIC = 0.36;
 		if (COLOR.a > 0.015) {

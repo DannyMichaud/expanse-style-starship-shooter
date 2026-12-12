@@ -47,6 +47,44 @@ func step(dt: float, camera_pos: Vector3) -> void:
 	if _rig != null and (_tracked or _rig._close or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
 		_rig.set_closeup(_tracked, member)
 		_rig.pose(age, "adrift" if member.capable() else "down", false, false, basis.transposed() * _spin)
+		_rig.transform = _balance_pose() if _tracked else Transform3D.IDENTITY
+
+
+## The rig pivots at the belt. After the boots clear the opening, move the
+## belt opposite the weight of the moving limbs. Use the solved pose, so
+## resuming a close view mid-tumble needs no previous frames. The launch
+## transform, shared with the simulation and debris, stays untouched.
+func _balance_pose() -> Transform3D:
+	var weight := smoothstep(0.44, 1.16, seconds_clear())
+	if weight == 0.0:
+		return Transform3D.IDENTITY
+	var center := Vector3(0, 0.07, 0.04)
+	var shift := Vector3.ZERO
+	var turn := Vector3.ZERO
+	var spin := basis.transposed() * _spin
+	var axis := spin.normalized()
+	var tuck := 0.0
+	var bones := _rig._palette
+	for side in 2:
+		var sign_x := -1.0 if side == 0 else 1.0
+		var i := (4 + side * 5) * 3
+		var boot := Vector3(bones[i].w, bones[i+1].w, bones[i+2].w)
+		var hand := _rig._gloves[side].position
+		var arm := Vector3(sign_x * 0.29, 0.32, 0.04)
+		var leg := Vector3(sign_x * 0.18, -0.74, 0.08)
+		# Lump the movable part of each limb at its end. Its lever arm
+		# about the trunk sets the direction of the counter-rotation.
+		shift += (hand - arm) * 0.037 + (boot - leg) * 0.074
+		turn -= (arm - center).cross(hand - arm) * 0.43
+		turn -= (leg - center).cross(boot - leg) * 0.37
+		# A tuck draws mass closer to the spin axis. Give the suit a
+		# small angular lead until the wearer extends again.
+		tuck += (arm - center).cross(axis).length_squared() - (hand - center).cross(axis).length_squared()
+		tuck += 2.0 * ((leg - center).cross(axis).length_squared() - (boot - center).cross(axis).length_squared())
+	turn += spin.limit_length(1.8) * (0.18 * tuck)
+	var angle := turn.length()
+	var rotation := Basis(turn / angle, minf(angle, 0.32) * weight) if angle > 0.0001 else Basis.IDENTITY
+	return Transform3D(rotation, center - rotation * (center + shift * weight))
 
 
 ## Camera and simulation share the same crossing time. Use the launch
