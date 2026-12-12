@@ -41,6 +41,21 @@ var commander: FleetCommander
 var order: Dictionary = {"type": "formation"}
 var dbg: Dictionary = {}
 
+# Reuse a conservative candidate list for at most 160 ms. Projectile
+# velocities are fixed, and a shot born after this snapshot is still
+# younger than the sensor delay. Check ship motion against the snapshot
+# on every use, including after collisions, changes of thrust or damage.
+var _motion_uids := PackedInt32Array()
+var _near_motions := PackedInt32Array()
+var _motion_at := -1.0
+var _motion_lifetime := 0.0
+var _motion_newest := 0
+var _motion_pos := Vector3.ZERO
+var _motion_vel := Vector3.ZERO
+var _motion_bound := 0.0
+var _motion_accel := 0.0
+var _motion_fac := -1
+
 # Pre-cached immutable ship topology (computed once in _init)
 var _index: ShipIndex
 var _projectiles: ProjectileManager
@@ -535,6 +550,62 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 		_gunnery(dt, pos, vel, basis, index, fac, gun_face, keel_mp, keel_dist, keel_lead_fresh, keel_off_bow, parallel)
 
 
+func _nearby_motions(ids: PackedInt32Array, pos: Vector3, vel: Vector3,
+		bound: float, accel: float, fac: int) -> PackedInt32Array:
+	var elapsed := _index.motion_time - _motion_at
+	_near_motions.clear()
+	if elapsed >= 0.0 and elapsed <= _motion_lifetime and _motion_newest >= _index.motion_visible \
+			and fac == _motion_fac and bound <= _motion_bound and accel <= _motion_accel \
+			and _motion_vel.distance_squared_to(vel) <= 25.0 * 25.0 \
+			and (_motion_pos + _motion_vel * elapsed).distance_squared_to(pos) <= 20.0 * 20.0:
+		var slots := _index.motion_slots
+		for uid in _motion_uids:
+			var k: int = slots.get(uid, -1)
+			if k >= 0:
+				_near_motions.append(k)
+		_near_motions.sort()     # Stable source order after slot swaps.
+		return _near_motions
+
+	# Stagger the initial refresh across the fleet without using RNG.
+	_motion_lifetime = 0.016 * (1 + ship.battle_idx % 10) if elapsed > 0.18 else 0.16
+	_motion_newest = _index.motion_newest
+	_motion_at = _index.motion_time
+	_motion_pos = pos
+	_motion_vel = vel
+	_motion_fac = fac
+	_motion_bound = bound
+	_motion_accel = accel + 12.0
+	_motion_uids.clear()
+	var points := _projectiles.rail_pos
+	var speeds := _projectiles.rail_vel
+	var uids := _projectiles.rail_uid
+	# At closest approach, separation is perpendicular to relative
+	# velocity. With ship speed < half the projectile speed, projecting
+	# off the projectile direction retains at least sqrt(3)/2 of its
+	# length. So 1.25x the AI's envelope covers unprojected separation.
+	# Add 20 m drift, 25 m/s over 6 s and 50 m for float32 roundoff.
+	# Relative speed >= 4 km/s bounds the change in closest time by
+	# that same distance / 4000. Outliers always get the full test.
+	var window := (1.25 * (bound + 18.0 * _motion_accel) + 220.0) / 4000.0
+	for k in ids:
+		var rp := points[k]
+		var rv := speeds[k]
+		var rv2 := rv.length_squared()
+		if rv2 >= 7000.0 * 7000.0 and rv2 <= 40000.0 * 40000.0 and rp.length_squared() < 200000.0 * 200000.0:
+			var d0 := pos - rp
+			var dv := vel - rv
+			var t := -d0.dot(dv) / dv.length_squared()
+			if t < -window or t > 6.16 + window:
+				continue
+			var latest := minf(6.0, t + window)
+			var reach := 1.25 * (bound + 0.5 * _motion_accel * latest * latest) + 220.0
+			if (d0 + dv * t).length_squared() > reach * reach:
+				continue
+		_motion_uids.append(uids[k])
+		_near_motions.append(k)
+	return _near_motions
+
+
 ## Multi-slug reactive railgun evasion:
 ## 1. Finds live enemy railgun slugs (past realistic LIDAR/CIC reaction delay)
 ##    that could intersect this ship's reachable envelope.
@@ -557,11 +628,13 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 	var rfac := pm.rail_fac
 	var rage := pm.rail_age
 	var ruid := pm.rail_uid
-	# Controller input and the serial fallback can append after rebuild().
-	# In that case traverse the live source just as the first tick would.
+	# Controller and serial fire only append shots of age zero during this
+	# pass. Those cannot clear the reaction delay, so the prefix still fits.
 	var ids := _index.motion_ids[fac]
 	var dirs := _index.motion_dir
 	var packed := rn == dirs.size()
+	if not packed and not _index.filter_motions and rn > dirs.size() and dirs.size() > 0:
+		packed = rage[dirs.size()] == 0.0
 	if packed:
 		rn = ids.size()
 		if rn == 0:
@@ -584,6 +657,12 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 			rn = ids.size()
 			if rn == 0:
 				return
+	elif packed and rn >= 12 and not _index.motion_slots.is_empty() and react_t >= ShipIndex.MOTION_MIN_DELAY \
+			and vel.length_squared() <= 3000.0 * 3000.0 and pos.length_squared() < 200000.0 * 200000.0:
+		ids = _nearby_motions(ids, pos, vel, bound, max_a_avail, fac)
+		rn = ids.size()
+		if rn == 0:
+			return
 	# Planned acceleration if we don't evade this tick.
 	var plan_g := ship.ctl_burn_g
 	var plan_burn := minf(plan_g * G, amax)

@@ -500,7 +500,12 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 # Optional local build (tools/build_broadphase.sh). No extension class reference
 # at parse time, so a stock editor or unaccelerated export runs the same script.
 func _load_native_scan() -> bool:
-	if OS.get_environment("FLIP_NO_NATIVE") == "1" or not OS.has_feature("linux"):
+	if OS.get_environment("FLIP_NO_NATIVE") == "1":
+		return false
+	if OS.has_feature("web"):
+		# A static WebAssembly build can register the same class at startup.
+		return ClassDB.class_exists(&"FleetBroadphase") and ClassDB.class_has_method(&"FleetBroadphase", &"scan")
+	if not OS.has_feature("linux"):
 		return false
 	if not OS.has_feature("x86_64") or not OS.has_feature("single"):
 		return false
@@ -578,8 +583,6 @@ func _scan_task(c: int) -> void:
 
 ## Read only the packed snapshot. Append flagged results to the worker's own arrays.
 func _scan_range(sc: Scan) -> void:
-	var a := sc.start
-	var m := sc.end - a
 	var todo := sc.todo
 	var tflags := sc.todo_flags
 	var tship := sc.todo_ship
@@ -618,28 +621,29 @@ func _scan_range(sc: Scan) -> void:
 	var th_mask := th_uid.size() - 1
 	var th_idx := _th_idx
 	var has_torps := not t_pos.is_empty()
-	for k in m:
-		var i := a + k
-		var v := p_vel[i]
-		var age := now - p_t0[i]
-		var p1 := p_orig[i] + v * age
-		var f := 0
+	# Most slots have no target and finish the step in an empty cell.
+	# Keep per-slot temporaries for the occupied paths. Grid coordinates
+	# still use scalar multiplication and floor, including below zero.
+	for i in range(sc.start, sc.end):
+		var p1 := p_orig[i] + p_vel[i] * (now - p_t0[i])
 		var hit_j := -1
-		var tu := p_aim[i]
-		if tu >= 0:
+		var f := 0
+		if p_aim[i] >= 0:
+			var tu := p_aim[i]
 			var ti := -1
 			if has_torps:
 				var th := tu & th_mask
-				while th_uid[th] != -1 and th_uid[th] != tu:
+				while th_uid[th] != -1:
+					if th_uid[th] == tu:
+						ti = th_idx[th]
+						break
 					th = (th + 1) & th_mask
-				if th_uid[th] == tu:
-					ti = th_idx[th]
 			f = (ti + 1) << TORP_SHIFT
 			if ti < 0:
 				f |= F_LOST
 			else:
 				var rel1 := p1 - t_pos[ti]
-				var rel0 := (p1 - v * dt) - t_prev[ti]
+				var rel0 := (p1 - p_vel[i] * dt) - t_prev[ti]
 				var drel := rel1 - rel0
 				var d1_2 := rel1.length_squared()
 				var drel2 := drel.length_squared()
@@ -654,20 +658,17 @@ func _scan_range(sc: Scan) -> void:
 							d_sq = (rel0 + drel * t_p).length_squared()
 						if d_sq < TORP_HIT_R2:
 							f |= F_TORP
-		var enemy := 1 - p_fac[i]
-		var step_len := p_vstep[i]
-		if step_len > GRID_STEP:
-			hit_j = _long_sweep(enemy, p1 - v * dt, p1, step_len)
+		if p_vstep[i] > GRID_STEP:
+			hit_j = _long_sweep(1 - p_fac[i], p1 - p_vel[i] * dt, p1, p_vstep[i])
 			if hit_j >= 0:
 				f |= F_NEAR
 		else:
-			var cx := floori(p1.x * INV_CELL)
-			var cy := floori(p1.y * INV_CELL)
-			var cz := floori(p1.z * INV_CELL)
-			var cell := enemy * GRID_VOLUME | ((cx & GRID_MASK) << (2 * GRID_BITS)) | ((cy & GRID_MASK) << GRID_BITS) | (cz & GRID_MASK)
-			var e := heads[cell]
+			var e := heads[(1 - p_fac[i]) * GRID_VOLUME
+				| ((floori(p1.x * INV_CELL) & GRID_MASK) << (2 * GRID_BITS))
+				| ((floori(p1.y * INV_CELL) & GRID_MASK) << GRID_BITS)
+				| (floori(p1.z * INV_CELL) & GRID_MASK)]
 			if e >= 0:
-				var p0 := p1 - v * dt
+				var step_len := p_vstep[i]
 				while e >= 0:
 					var j := bodies[e]
 					e = links[e]
@@ -676,7 +677,7 @@ func _scan_range(sc: Scan) -> void:
 					var reach := rad + step_len + s_move[j]
 					if p1.distance_squared_to(sp) > reach * reach:
 						continue
-					var pa := p0 + (sp - s_prev[j])
+					var pa := (p1 - p_vel[i] * dt) + (sp - s_prev[j])
 					var ab := p1 - pa
 					var abl2 := ab.length_squared()
 					var ps_d2: float

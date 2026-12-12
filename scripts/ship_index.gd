@@ -27,6 +27,14 @@ var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat3
 
 # Preserve the original order within each side of the motion snapshot.
 # The AI uses the original packed buffers and only needs these indices.
+# IDs follow a shot through projectile-pool compaction. The positions
+# being indexed were published at the end of the previous physics tick.
+var motion_slots: Dictionary[int, int] = {}
+var motion_time := 0.0
+var motion_newest := 0
+var motion_visible := 0
+const MOTION_MIN_DELAY := 0.20
+var _last_tick := 0.0
 var filter_motions := false
 var motion_dir := PackedVector3Array()
 var motion_ids: Array[PackedInt32Array] = [PackedInt32Array(), PackedInt32Array()]
@@ -235,6 +243,8 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 	# battle still supports all ordinary spatial queries.
 	var first: Ship = ships[0] if not ships.is_empty() else null
 	if first != null and first.battle != null and first.battle.projectiles != null:
+		motion_time = _last_tick
+		_last_tick = now
 		_pack_motions(first.battle.projectiles)
 	else:
 		motion_dir.clear()
@@ -249,6 +259,20 @@ func _pack_motions(pm: ProjectileManager) -> void:
 	var team_1 := motion_ids[1]
 	team_0.clear()
 	team_1.clear()
+	motion_slots.clear()
+	motion_newest = 0
+	motion_visible = 0
+	if not filter_motions and vel.size() >= 12:
+		# IDs increase in launch order. Guard against a fresh shot already
+		# old enough to matter, even if physics time jumps between updates.
+		var ids := pm.rail_uid
+		var ages := pm.rail_age
+		for k in ids.size():
+			var uid := ids[k]
+			motion_slots[uid] = k
+			motion_newest = maxi(motion_newest, uid)
+			if ages[k] >= MOTION_MIN_DELAY:
+				motion_visible = maxi(motion_visible, uid)
 	for k in vel.size():
 		var v := vel[k]
 		motion_dir[k] = v / maxf(v.length(), 1.0)
