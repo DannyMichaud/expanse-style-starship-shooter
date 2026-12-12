@@ -34,7 +34,7 @@ void vertex() {
 		float extent = scale*(0.74 + 1.22*age);
 		float back = min(reach, extent);
 		float f = VERTEX.x + 0.5;
-		float base_width = scale*(0.17 + 1.51*sqrt(age));
+		float base_width = scale*(0.13 + 1.39*sqrt(age));
 		float taper = mix(mix(0.24,1.0,1.0-stretch),1.0,smoothstep(0.0,extent,reach-back));
 		float width = base_width*mix(taper,1.0,f);
 		vec3 offset = mix(-back,extent,f) * axis + (along*VERTEX.x + side*VERTEX.y)*width;
@@ -68,9 +68,19 @@ void fragment() {
 	vec3 flow = mat3(INV_VIEW_MATRIX)*q;
 	vec2 uv = flow.xy*vec2(0.19,0.23) + vec2(0.08,-0.17)*flow.z + vec2(plume.y-plume.x*0.18,plume.y);
 	vec2 shear = vec2(flow.z-flow.x,flow.y+flow.x)*0.49;
-	float folds = texture(vapor,uv).r + texture(vapor,uv+shear).r*0.44;
+	// Stretch the small folds along the stream and break them up
+	// as the jet expands. Keep the narrow core denser than the wake.
+	float along = dot(q, jet_axis);
+	vec3 rim = q - jet_axis * along;
+	float core = exp(-9.0 * dot(rim, rim)) * (1.0 - smoothstep(0.02, 0.36, plume.x));
+	vec3 swirls = mat3(INV_VIEW_MATRIX) * rim;
+	vec2 strands = swirls.xy + swirls.z * vec2(0.53, -0.84);
+	float trails = texture(vapor, uv * 0.33 + strands * 0.87 + vec2(plume.y, along * 0.11)).r;
+	float folds = texture(vapor,uv).r + texture(vapor,uv+shear).r*0.33 + 0.13 * trails;
 	float wisp = smoothstep(0.58,0.95,folds);
 	ALBEDO = mix(vec3(0.69,0.87,1.0),vec3(0.48,0.67,0.91),plume.x)*(0.54 + 0.45*wisp);
-	ALPHA = density*0.75*(1.0-plume.x)*fade*volume*volume*(0.10+wisp*0.52)*plume.w;
+	float fine = smoothstep(0.31, 0.67, trails);
+	ALPHA = density * (1.0 - plume.x) * fade * volume * volume * plume.w
+		* (0.035 + 0.33 * wisp + 0.21 * core * fine);
 	ALPHA *= min(path,1.42)*(0.45+0.55*plume.z)*(1.0-smoothstep(0.12,0.97,plume.x));
 }

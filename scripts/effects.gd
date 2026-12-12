@@ -47,6 +47,7 @@ const VAPOR_LIFE := 0.87
 const VAPOR_COUNT := 28
 const SCARS_MIN := 48            # per-ship scar ring buffer, scaled with hull length
 const SCARS_MAX := 160
+const OPEN_SCARS := 4            # newest full breaches with recessed wall geometry
 const SCAR_COOL_TIME := 12.0
 const SCAR_SHADER := preload("res://shaders/hull_scar.gdshader")
 const EJECTA_SHADER := preload("res://shaders/ejecta.gdshader")
@@ -82,8 +83,9 @@ var _vents: Array[Vent] = []
 var _vapor: GpuPool
 var _vapor_left := 0.0
 var _mist_rng := RandomNumberGenerator.new()
+var _pierced_shader: Shader
 var _scar_mesh: ArrayMesh
-var _scars: Dictionary = {}        # Ship -> {"mm": MultiMesh, "mmi": MultiMeshInstance3D, "next": int}
+var _scars: Dictionary = {}        # Ship -> mark ring and active aperture materials
 var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
 var _scar_prune_t := 0.0
 var _sparks: GpuPool
@@ -155,6 +157,11 @@ func _ready() -> void:
 	_vapor = GpuPool.new(self, vent_mesh, MAX_VENTS * VAPOR_COUNT)
 	_vapor.clear_cycle()
 	_scar_mesh = _scar_disc()
+	if DisplayServer.get_name() != "headless":
+		_pierced_shader = Shader.new()
+		_pierced_shader.code = "#define PIERCED_HULL\n" + NOISE.SHADER.code
+		# Compile the variant during load so the first hit does not stall.
+		_pierced_shader.get_rid()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256
 	var n_glitter := MAX_GLITTER if large_battle else 128
@@ -268,6 +275,8 @@ func clear_all() -> void:
 	_vapor_left = 0.0
 	_vents.clear()
 	for k in _scars:
+		if is_instance_valid(k):
+			_close_apertures(k, _scars[k])
 		var mmi: Node = (_scars[k] as Dictionary).get("mmi")
 		if mmi != null and is_instance_valid(mmi):
 			mmi.queue_free()
@@ -580,15 +589,15 @@ func _add_vent(parent: Node3D, length: float, local_p: Vector3, local_n: Vector3
 	_vents.append(v)
 
 
-## Concentrate the same triangle budget on the cut face and crest. A
+## Concentrate the triangles on the cut face and crest. A
 ## single broad ring carries the soot falloff out onto intact material.
 static func _scar_disc() -> ArrayMesh:
-	const SEGMENTS := 27
+	const SEGMENTS := 20
 	var points := PackedVector3Array([Vector3.ZERO])
 	var normals := PackedVector3Array([Vector3.BACK])
 	var tex := PackedVector2Array([Vector2.ZERO])
 	var indices := PackedInt32Array()
-	for radius: float in [0.194, 0.258, 0.332, 0.505, 1.0]:
+	for radius: float in [0.121, 0.194, 0.258, 0.332, 0.505, 1.0]:
 		var start := points.size()
 		for i in SEGMENTS:
 			var p := Vector2.from_angle(i * TAU / SEGMENTS) * radius
@@ -601,11 +610,30 @@ static func _scar_disc() -> ArrayMesh:
 				indices.append_array(PackedInt32Array([0, b, a]))
 			else:
 				indices.append_array(PackedInt32Array([a - SEGMENTS, b, a, a - SEGMENTS, b - SEGMENTS, b]))
+	# Independent strips off the inner lip. The second UV encodes
+	# distance along a strip and which corner is being peeled up.
+	var strips := PackedVector2Array()
+	strips.resize(points.size())
+	for i: int in [0, 2, 5, 9, 14, 15]:
+		var root := points.size()
+		for j in 3:
+			for k in 2:
+				var p := Vector2.from_angle((i + k) * TAU / SEGMENTS) * 0.258
+				points.append(Vector3(p.x, p.y, 0) * 0.5)
+				normals.append(Vector3.BACK)
+				tex.append(p)
+				strips.append(Vector2(j * 0.5, (i + 1) * (1 if k else -1)))
+		for j in 2:
+			var a := root + 2 * j
+			# Both sides of the folded sheet can be seen.
+			indices.append_array(PackedInt32Array([a, a + 1, a + 2, a + 1, a + 3, a + 2,
+				a, a + 2, a + 1, a + 1, a + 2, a + 3]))
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = points
 	arrays[Mesh.ARRAY_NORMAL] = normals
 	arrays[Mesh.ARRAY_TEX_UV] = tex
+	arrays[Mesh.ARRAY_TEX_UV2] = strips
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -613,7 +641,7 @@ static func _scar_disc() -> ArrayMesh:
 	material.shader = SCAR_SHADER
 	material.set_shader_parameter(&"damage_noise", preload("res://scripts/hull_finish.gd").noise_map())
 	mesh.surface_set_material(0, material)
-	mesh.custom_aabb = AABB(Vector3(-0.5, -0.5, 0.0), Vector3(1.0, 1.0, 0.18))
+	mesh.custom_aabb = AABB(Vector3(-0.5, -0.5, -0.25), Vector3(1.0, 1.0, 0.46))
 	return mesh
 
 
@@ -639,7 +667,13 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = clampf(ship.length * 45.0, 5000.0, 12000.0)
 		ship.add_child(mmi)
-		entry = {"mm": mm, "mmi": mmi, "next": 0}
+		# The renderer may still return the last interpolated frame when a
+		# plate detaches. Keep its fixed transforms and flat-mark data here.
+		var poses: Array[Transform3D] = []
+		poses.resize(mm.instance_count)
+		var marks := PackedColorArray()
+		marks.resize(mm.instance_count)
+		entry = {"mm": mm, "mmi": mmi, "next": 0, "cuts": {}, "materials": [], "poses": poses, "marks": marks}
 		_scars[ship] = entry
 	var n := local_n.normalized()
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
@@ -655,17 +689,93 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 	var idx: int = entry.next % mm.instance_count   # ring buffer: oldest scars are reused
 	entry.next += 1
 	mm.visible_instance_count = mini(entry.next, mm.instance_count)
-	mm.set_instance_transform(idx, Transform3D(b, local_p + n * clampf(0.007 * size, 0.008, 0.045)))
+	entry.poses[idx] = Transform3D(b, local_p + n * clampf(0.007 * size, 0.008, 0.045))
+	mm.set_instance_transform(idx, entry.poses[idx])
 	var seed := _vfx_rng.randf()
 	# A negative cooling interval enables the brief internal discharge
 	# on full cut-throughs. It follows this mark onto any released piece.
 	var cooling := minf(SCAR_COOL_TIME, size * 4.0)
 	if absf(hole) >= 1.0 and not travel.is_zero_approx():
 		cooling = -cooling
-	mm.set_instance_custom_data(idx, Color(battle.time, seed, hole, cooling))
+	if entry.cuts.erase(idx):
+		if entry.cuts.is_empty():
+			_close_apertures(ship, entry)
+		else:
+			_write_apertures(entry)
+	var data := Color(battle.time, seed, hole, cooling)
+	entry.marks[idx] = data
+	if absf(hole) >= 1.0 and _pierce(ship, entry, idx, local_p, b):
+		# The integer part flags a recess. The fraction still seeds the folds.
+		data.g += 2.0
+	mm.set_instance_custom_data(idx, data)
 	# Scars are fixed in ship space: no interpolating in from whatever the
 	# recycled slot held before.
 	mm.reset_instance_physics_interpolation(idx)
+
+
+# Only surfaces of the struck ship use a shader with discard. The normal
+# fleet material keeps its early depth test. Marks on wrecks, unsupported
+# corners, small impacts and older marks use the analytic liner instead.
+func _pierce(ship: Ship, entry: Dictionary, idx: int, p: Vector3, b: Basis) -> bool:
+	if _pierced_shader == null or not ship.alive or ship.hull_tri == null:
+		return false
+	if ship.structure.attached != (1 << ship.structure.layout.sections.size()) - 1:
+		return false
+	var radius := b.z.length() * 0.17
+	if radius < 0.20 or b.y.length() < radius * 4.8:
+		return false
+	# A socket must sit on continuous plating. Never punch an unsupported
+	# mark through open space beyond the edge of the supporting fitting.
+	var probe := b.z * 0.055
+	for tangent: Vector3 in [b.x, b.y, -b.x, -b.y]:
+		var q := p + tangent.normalized() * radius
+		if _mesh_hit(ship, q + probe, q - probe).is_empty():
+			return false
+	var cuts: Dictionary = entry.cuts
+	if entry.materials.is_empty():
+		var hull := ship.hull_mesh
+		for i in hull.mesh.get_surface_count():
+			var mat := hull.mesh.surface_get_material(i) as ShaderMaterial
+			if mat == null or mat.shader != NOISE.SHADER or hull.get_surface_override_material(i) != null:
+				continue
+			var local := mat.duplicate() as ShaderMaterial
+			local.shader = _pierced_shader
+			hull.set_surface_override_material(i, local)
+			entry.materials.append(local)
+		if entry.materials.is_empty():
+			return false
+	if cuts.size() >= OPEN_SCARS:
+		var oldest: int = cuts.keys()[0]
+		_flatten(entry, oldest)
+	cuts[idx] = Vector4(p.x, p.y, p.z, radius * radius)
+	_write_apertures(entry)
+	return true
+
+
+func _write_apertures(entry: Dictionary) -> void:
+	var apertures := PackedVector4Array(entry.cuts.values())
+	apertures.resize(OPEN_SCARS)
+	for mat: ShaderMaterial in entry.materials:
+		mat.set_shader_parameter(&"apertures", apertures)
+
+
+func _flatten(entry: Dictionary, idx: int) -> void:
+	var mm: MultiMesh = entry.mm
+	mm.set_instance_custom_data(idx, entry.marks[idx])
+	mm.reset_instance_physics_interpolation(idx)
+	entry.cuts.erase(idx)
+
+
+func _close_apertures(ship: Ship, entry: Dictionary) -> void:
+	if entry.materials.is_empty():
+		return
+	for idx: int in entry.cuts.keys():
+		_flatten(entry, idx)
+	var hull := ship.hull_mesh
+	for i in hull.get_surface_override_material_count():
+		if hull.get_surface_override_material(i) in entry.materials:
+			hull.set_surface_override_material(i, null)
+	entry.materials.clear()
 
 
 ## First point where the ship-local segment from→to meets the drawn hull, with
@@ -814,18 +924,18 @@ func _move_scars(ship: Ship, mask: int, body: Node3D) -> void:
 	var entry: Dictionary = _scars.get(ship, {})
 	if entry.is_empty():
 		return
+	_close_apertures(ship, entry)
 	var mm: MultiMesh = entry.mm
-	var moved := {}   # slot on the ship -> slot on the piece
 	var xfs: Array[Transform3D] = []
 	var data: Array[Color] = []
 	for i in mm.visible_instance_count:
-		var t := mm.get_instance_transform(i)
+		var t: Transform3D = entry.poses[i]
 		if t.basis.x == Vector3.ZERO or mask & (1 << ship.structure.section_at(t.origin)) == 0:
 			continue
-		moved[i] = xfs.size()
 		xfs.append(t)
-		data.append(mm.get_instance_custom_data(i))
-		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), t.origin))
+		data.append(entry.marks[i])
+		entry.poses[i] = Transform3D(Basis.from_scale(Vector3.ZERO), t.origin)
+		mm.set_instance_transform(i, entry.poses[i])
 		mm.reset_instance_physics_interpolation(i)
 	if xfs.is_empty():
 		return
@@ -975,6 +1085,8 @@ func _step_scars(dt: float) -> void:
 			for s in _scars:
 				if not is_instance_valid(s):
 					_dead_keys.append(s)
+				elif not s.alive:
+					_close_apertures(s, _scars[s])
 			for s in _dead_keys:
 				_scars.erase(s)
 

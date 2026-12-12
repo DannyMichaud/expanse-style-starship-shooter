@@ -20,6 +20,12 @@ varying vec3 face_normal;
 varying vec3 edge_distance;
 varying flat vec3 bend;
 
+#ifdef PIERCED_HULL
+// Bounded to the newest four supported holes on this particular ship.
+// Centre and squared radius are both in the ship's local frame.
+uniform vec4 apertures[4];
+#endif
+
 void vertex() {
 	point = VERTEX;
 	face_normal = NORMAL;
@@ -43,6 +49,14 @@ void vertex() {
 }
 
 void fragment() {
+#ifdef PIERCED_HULL
+	for (int i = 0; i < 4; i++) {
+		vec3 delta = point - apertures[i].xyz;
+		if (dot(delta, delta) < apertures[i].w) {
+			discard;
+		}
+	}
+#endif
 	vec3 n = abs(face_normal);
 	vec2 side = n.z > max(n.x, n.y) ? point.xy : vec2(n.x > n.y ? point.y : point.x, point.z);
 	vec2 uv = side / finish.z + vec2(0.37, 0.61);
