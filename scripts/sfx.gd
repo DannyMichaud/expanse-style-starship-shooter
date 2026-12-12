@@ -14,7 +14,7 @@ const LINING_SECONDS := 2.31
 const INTAKES := [preload("res://assets/suit/intake_a.wav"), preload("res://assets/suit/intake_b.wav")]
 const RETURNS := [preload("res://assets/suit/return_a.wav"), preload("res://assets/suit/return_b.wav")]
 const HITS := ["hull_hit", "hull_hit_skin", "hull_hit_brace"]
-const DISCHARGES := ["railgun", "railgun_b", "railgun_c"]
+const DISCHARGES := ["railgun", "railgun_b", "railgun_c", "railgun_d"]
 const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
 const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate", "rail_pen_seam"]
 const BURSTS := ["explosion_small", "explosion_sharp", "explosion_heavy", "explosion_vent"]
@@ -100,7 +100,7 @@ const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS +
 	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
 	"explosion_small", "explosion_sharp", "explosion_heavy", "hull_groan", "rail_ricochet", "rail_pen", "hull_hit", "explosion_large",
 	"hull_hit_skin", "hull_hit_brace",
-	"railgun_b", "railgun_c", "torpedo_launch_b", "torpedo_launch_c", "rail_pen_skin", "rail_pen_plate",
+	"railgun_b", "railgun_c", "railgun_d", "torpedo_launch_b", "torpedo_launch_c", "rail_pen_skin", "rail_pen_plate",
 	"rail_pen_seam", "explosion_vent",
 ]
 
@@ -143,6 +143,12 @@ var _stern_bearing := 0.0
 var _stern_gain := 1.0
 var _vent_onset := 0.0
 var _clatter_offset := 0.0
+var _clatter_next: AudioStreamPlayer
+var _clatter_rng := RandomNumberGenerator.new()
+var _clatter_hold := 0.0
+var _clatter_blend := 0.0
+var _clatter_rate := 1.0
+var _next_rate := 1.0
 var _impact_load := 0.0
 var _impact_duck := 0.0
 var _fan_bearing := 0.0
@@ -199,6 +205,10 @@ func _ready() -> void:
 	_breath.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	_breath.bus = SUIT_BUS
 	add_child(_breath)
+	_clatter_next = AudioStreamPlayer.new()
+	_clatter_next.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+	_clatter_next.bus = HULL_BUS
+	add_child(_clatter_next)
 	for i in POOL_SIZE:
 		var p := AudioStreamPlayer.new()
 		p.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -235,6 +245,8 @@ func _notification(what: int) -> void:
 		var paused := what == NOTIFICATION_PAUSED
 		if _breath != null:
 			_breath.stream_paused = paused
+		if _clatter_next != null:
+			_clatter_next.stream_paused = paused
 		for p in _pool:
 			p.stream_paused = paused
 		for n in _loops:
@@ -295,6 +307,7 @@ func _process(dt: float) -> void:
 					# Resume the sequence of contacts where this burst
 					# ended instead of repeating the same opening group.
 					_clatter_offset = fmod(p.get_playback_position(), p.stream.get_length())
+					_clatter_next.stop()
 				p.stop()
 			continue
 		if p.stream == null:
@@ -305,8 +318,11 @@ func _process(dt: float) -> void:
 		var pitch: float = _loop_pitch[n]
 		if _tracking and not _inside and n == "vent_loop":
 			pitch *= 0.64 + 0.19 * _vent_onset + 0.23 * tg
-		if _tracking and not _inside and n == "pdc_loop":
-			pitch *= lerpf(1.09, 0.82, _hull_scale)
+		if n == "pdc_loop":
+			if _tracking and not _inside:
+				pitch *= lerpf(1.09, 0.82, _hull_scale)
+			_clatter(p, target_db, pitch, dt)
+			continue
 		if n == "mount_loop":
 			pitch = lerpf(1.28, 0.68, _hull_scale) * (0.87 + 0.17 * _thrust)
 		if n == "heartbeat_loop" and _breathing:
@@ -315,8 +331,7 @@ func _process(dt: float) -> void:
 		if not p.playing:
 			p.volume_db = target_db
 			p.pitch_scale = pitch
-			var offset := _lining_offset if n == "lining_loop" else 0.0
-			p.play(_clatter_offset if n == "pdc_loop" else offset)
+			p.play(_lining_offset if n == "lining_loop" else 0.0)
 		elif absf(p.volume_db - target_db) > 0.15:
 			p.volume_db = target_db
 		if n == "flow_loop" or n == "mount_loop" or (_tracking and n == "drive_loop"):
@@ -329,6 +344,46 @@ func _process(dt: float) -> void:
 				p.pitch_scale = move_toward(p.pitch_scale, pitch, slew * dt)
 		elif absf(p.pitch_scale - pitch) > 0.008:
 			p.pitch_scale = pitch
+
+
+## Read different runs of contacts from the cached recording. Overlap only
+## during the handoff, with enough separation to avoid comb filtering.
+## The independent random sequence leaves suit and impact choices intact.
+func _clatter(playing: AudioStreamPlayer, level_db: float, pitch: float, dt: float) -> void:
+	if not playing.playing:
+		_clatter_rate = _clatter_rng.randf_range(0.89, 1.10)
+		_clatter_hold = _clatter_rng.randf_range(0.32, 0.79)
+		playing.pitch_scale = pitch * _clatter_rate
+		playing.volume_db = level_db
+		playing.play(_clatter_offset)
+		return
+	playing.pitch_scale = pitch * _clatter_rate
+	_clatter_hold -= dt
+	if _clatter_hold > 0.0:
+		playing.volume_db = level_db
+		return
+	if not _clatter_next.playing:
+		var length := playing.stream.get_length()
+		var jump := length * _clatter_rng.randf_range(0.31, 0.69)
+		_clatter_blend = 0.0
+		_next_rate = _clatter_rng.randf_range(0.86, 1.14)
+		_clatter_next.stream = playing.stream
+		_clatter_next.bus = playing.bus
+		_clatter_next.pitch_scale = pitch * _next_rate
+		_clatter_next.volume_db = -80.0
+		_clatter_next.play(fmod(playing.get_playback_position() + jump, length))
+		return
+	_clatter_blend = minf(1.0, _clatter_blend + dt / 0.17)
+	var angle := _clatter_blend * PI * 0.5
+	_clatter_next.pitch_scale = pitch * _next_rate
+	_clatter_next.volume_db = level_db + linear_to_db(maxf(0.0001, sin(angle)))
+	playing.volume_db = level_db + linear_to_db(maxf(0.0001, cos(angle)))
+	if _clatter_blend >= 1.0:
+		playing.stop()
+		_loops.pdc_loop = _clatter_next
+		_clatter_next = playing
+		_clatter_rate = _next_rate
+		_clatter_hold = _clatter_rng.randf_range(0.28, 0.82)
 
 
 # --- Public API --------------------------------------------------------------
@@ -349,6 +404,7 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 		for n in ["rcs_loop", "vent_loop", "rail_charge_loop"]:
 			_loops[n].bus = TRACK_BUS if active else HULL_BUS
 		_loops.pdc_loop.bus = MOUNT_BUS if active else HULL_BUS
+		_clatter_next.bus = _loops.pdc_loop.bus
 		_loops.drive_loop.bus = MOUNT_BUS if active else HULL_BUS
 		_loops.flow_loop.bus = STERN_BUS if active else HULL_BUS
 	if active:
@@ -476,6 +532,8 @@ func _pulse_cadence(dt: float) -> float:
 func stop_all() -> void:
 	_thrust = 0.0
 	_clatter_offset = 0.0
+	if _clatter_next != null:
+		_clatter_next.stop()
 	if _breath != null:
 		_breath.stop()
 	_breathing = false
@@ -512,7 +570,7 @@ func _alternate(kind: String, choices: Array = [], distant := false) -> String:
 	var previous: int = _last_take.get(key, -1)
 	var step := _variation.randi_range(1, choices.size() if previous < 0 else choices.size() - 1)
 	var index := (previous + step) % choices.size()
-	if kind == "rail_pen" or kind == "explosion_small":
+	if kind in ["rail_pen", "explosion_small", "railgun"]:
 		# With four materials we can keep two in reserve. Avoid returning
 		# to the same crack every other beat during a sustained barrage.
 		var prior: int = _prior_impact.get(key, -1)
@@ -941,7 +999,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
 		"pdc_loop": st = _gen_pdc_loop()
-		"railgun", "railgun_b", "railgun_c": st = _to_stream(_gen_railgun(DISCHARGES.find(kind)))
+		"railgun", "railgun_b", "railgun_c", "railgun_d": st = _gen_railgun(DISCHARGES.find(kind))
 		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
 		"explosion_small", "explosion_sharp", "explosion_heavy", "explosion_vent":
 			var take := BURSTS.find(kind)
@@ -1135,54 +1193,78 @@ static func _gen_pdc_loop() -> AudioStreamWAV:
 			if cursor >= left.size():
 				break
 		cursor += int(rng.randf_range(0.009, 0.048) * RATE)
+	# Short, dark returns through the frame bridge the gaps between
+	# groups. Read the dry cache across the seam, without feedback.
+	var delay := 341
 	for channel: PackedFloat32Array in [left, right]:
+		var frame := channel.duplicate()
+		_lowpass_wrap(frame, 730.0)
+		var count := frame.size()
 		for i in channel.size():
-			channel[i] = tanh(1.17 * channel[i])
+			var near := frame[(i + count - delay) % count]
+			var far := frame[(i + count - 1247 + delay) % count]
+			channel[i] = tanh(1.14 * channel[i] + 0.29 * near + 0.16 * far)
 		_lowpass_wrap(channel, 2020.0)
+		delay = 406
 	return _to_stream(left, true, right)
 
 
-## Keep the pilot's charge tone on its own loop. Distant ships leave a short
-## snap, a low shudder and a succession of darker, uneven returns through
-## the structure. All of these layers travel through one positional voice.
-static func _gen_railgun(take: int) -> PackedFloat32Array:
+## Keep the leading edge in the centre. The loaded structure responds
+## later and spreads across the hull. Each take has its own time to peak,
+## material and decay, so a volley need not sound like a row of echoes.
+static func _gen_railgun(take: int) -> AudioStreamWAV:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 10391 + 137 * take
-	var size: float = [1.0, 0.82, 1.21][take]
-	var b := _buf(1.36 * size)
-	var edge: float = [0.56, 1.09, 0.30][take]
-	var snap_decay: float = [93.0, 57.0, 145.0][take]
+	var size: float = [1.0, 0.82, 1.21, 0.92][take]
+	var left := _buf(1.25 * size)
+	var edge: float = [0.54, 1.48, 0.19, 0.74][take]
+	var bite: float = [218.0, 131.0, 280.0, 190.0][take]
+	var lag: float = [0.002, 0.023, 0.029, 0.004][take]
+	var weight: float = [1.0, 0.76, 1.16, 0.85][take]
+	var rise: float = [275.0, 151.0, 67.0, 372.0][take]
+	var decay: float = [9.8, 8.1, 5.7, 13.8][take]
 	var low := 0.0
 	var mid := 0.0
 	var high := 0.0
 	var phase := 0.0
 	var frame := 0.0
-	for i in b.size():
-		var t := float(i) / (RATE * size)
+	for i in left.size():
+		var t := float(i) / RATE
+		var age := maxf(0.0, t - lag)
 		var w := rng.randf_range(-1.0, 1.0)
 		low += 0.037 * (w - low)
 		mid += 0.162 * (w - mid)
 		high += 0.55 * (w - high)
-		phase += TAU * (39.0 + 50.0 * exp(-t * 20.0)) / (RATE * size)
 		frame += 0.056 * (low - frame)
-		var shock := sin(phase) * (1.0 - exp(-t * 270.0)) * exp(-t * 8.0)
-		var snap := (w - high) * exp(-t * 2.4 * snap_decay) + (high - mid) * exp(-t * snap_decay)
-		var body := 2.8 * frame + 1.95 * (low - frame) + 0.69 * (mid - low) * exp(-t * 5.6)
-		b[i] = 0.63 * shock + edge * snap + body * exp(-t * 4.4)
-	_fragment(b, CONTACTS[take].data, 0.0, 0.01, 0.35 * size, 1.28 / size, 0.94)
-	_fragment(b, CONTACTS[(take + 1) % 3].data, 0.074 * size, 0.019, 0.36 * size, 0.68 / size, 0.57)
-	# Feed progressively darker copies of the initial transient into the
-	# delayed frame response. Read only from the original attack.
-	for j in 5:
-		var delay := (0.034 + 0.031 * j + 0.011 * j * j) * size * rng.randf_range(0.83, 1.15)
-		var start := roundi(RATE * delay)
-		var gain := rng.randf_range(0.27, 0.49) * exp(-delay * 6.0)
-		var return_sample := 0.0
-		var count := roundi(RATE * 0.023 * size)
-		for i in count:
-			return_sample += (0.53 / (j + 1.0)) * (b[i] - return_sample)
-			b[start + i] += return_sample * gain * (1.0 - float(i) / count)
-	return b
+		phase += TAU * (42.0 + 31.0 * exp(-age * 31.0)) / (RATE * size)
+		var movement := (1.0 - exp(-age * rise)) * exp(-age * decay)
+		var modes := 0.48 * sin(phase) + 0.21 * sin(phase * 1.672)
+		var snap := (w - high) * exp(-t * bite) + (high - mid) * exp(-t * 71.0)
+		var body := 3.2 * frame + 1.92 * low + 0.75 * (mid - low) * exp(-age * 6.0)
+		left[i] = (modes + body) * movement * weight + edge * snap
+	# A tight kick, a short double crack, a slower rolling load and a
+	# deep return after release. Keep even the secondary return dry.
+	match take:
+		0:
+			_fragment(left, CONTACTS[2].data, 0.0, 0.013, 0.21, 1.13, 1.12)
+		1:
+			_fragment(left, CONTACTS[1].data, 0.0, 0.05, 0.09, 1.64, 1.23)
+			_fragment(left, CONTACTS[0].data, 0.031, 0.019, 0.14, 1.28, 0.89)
+		2:
+			_fragment(left, STRAIN.data, 0.0, 0.136, 0.49, 0.73, 1.13)
+		3:
+			_fragment(left, CONTACTS[0].data, 0.0, 0.023, 0.16, 1.58, 0.86)
+			_fragment(left, CONTACTS[2].data, 0.113, 0.03, 0.29, 0.60, 1.51)
+	var right := left.duplicate()
+	for channel: PackedFloat32Array in [left, right]:
+		var travel := rng.randf_range(0.016, 0.049) * size + lag
+		var steel: PackedByteArray = CONTACTS[(take + 1) % CONTACTS.size()].data
+		_fragment(channel, steel, travel, rng.randf_range(0.009, 0.116),
+			0.31 * size, rng.randf_range(0.62, 1.22) / size, 0.81)
+		var settle: float = [0.31, 0.52, 0.89, 0.42][take]
+		_fragment(channel, STRAIN.data, travel + rng.randf_range(0.068, 0.153),
+			rng.randf_range(0.14, 0.36), settle, rng.randf_range(0.55, 0.96), 0.49)
+	return _to_stream(left, false, right)
 
 
 static func _gen_torpedo(take: int) -> PackedFloat32Array:

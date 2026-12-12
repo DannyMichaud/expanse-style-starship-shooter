@@ -93,7 +93,9 @@ func _check_pulse() -> void:
 # Find when the first half of the energy has arrived. A selector tap
 # should be over before the cuff locks and the wheel reaches full load.
 func _half_energy(kind: String) -> float:
-	var pcm: PackedByteArray = mix.stream(kind).data
+	var stream: AudioStreamWAV = mix.stream(kind)
+	var pcm := stream.data
+	var stride := 4 if stream.stereo else 2
 	var power := 0.0
 	for i in range(0, pcm.size(), 2):
 		var sample := pcm.decode_s16(i)
@@ -102,7 +104,7 @@ func _half_energy(kind: String) -> float:
 		var sample := pcm.decode_s16(i)
 		power -= 2.0 * sample * sample
 		if power <= 0.0:
-			return i / (2.0 * mix.RATE)
+			return i / (float(stride) * mix.RATE)
 	return -1.0
 
 
@@ -167,6 +169,44 @@ func _surface_ratio(kind: String) -> float:
 		lows += low * low
 		clicks += (broad - low) * (broad - low)
 	return clicks / maxf(1.0, lows)
+
+
+func _check_clatter_motion() -> void:
+	mix.stop_all()
+	mix._clatter_rng.seed = 5260
+	var state: int = mix._variation.state
+	mix.set_pdc_firing(true, 0.72)
+	var original: AudioStreamPlayer = mix._loops.pdc_loop
+	var switches := 0
+	var checked_overlap := false
+	var lowest := INF
+	var highest := 0.0
+	for i in 120:
+		mix._process(0.05)
+		var active: AudioStreamPlayer = mix._loops.pdc_loop
+		var next: AudioStreamPlayer = mix._clatter_next
+		_check(active.playing, "Gap in a continuous burst")
+		if active != original:
+			switches += 1
+			original = active
+		lowest = minf(lowest, active.pitch_scale)
+		highest = maxf(highest, active.pitch_scale)
+		if next.playing and next.volume_db > -40.0:
+			var expected: float = db_to_linear(mix.LOOP_DB.pdc_loop) * mix._loop_gain.pdc_loop
+			var gain := Vector2(db_to_linear(active.volume_db), db_to_linear(next.volume_db)).length()
+			_check(absf(gain - expected) < 0.002, "Clatter overlap changed power")
+			if not checked_overlap:
+				mix._notification(Node.NOTIFICATION_PAUSED)
+				_check(active.stream_paused and next.stream_paused, "Clatter continued during pause")
+				mix._notification(Node.NOTIFICATION_UNPAUSED)
+				checked_overlap = true
+	_check(checked_overlap and switches >= 5, "Repeating uninterrupted clatter loop")
+	_check(highest - lowest > 0.08, "Clatter voices all at one pitch")
+	_check(mix._variation.state == state, "Clatter consumed suit or impact variation")
+	mix.set_pdc_firing(false)
+	mix._process(0.45)
+	_check(not mix._clatter_next.playing and not mix._loops.pdc_loop.playing, "Clatter survived release")
+	mix.stop_all()
 
 
 func _check_tracking() -> void:
@@ -255,7 +295,7 @@ func _process(_dt: float) -> bool:
 			kinds.append_array(family)
 		for kind in kinds:
 			var stream: AudioStreamWAV = mix.stream(kind)
-			var impact: bool = kind in mix.BURSTS or kind in mix.PUNCHES or kind == "explosion_large"
+			var impact: bool = kind in mix.BURSTS or kind in mix.PUNCHES or kind in mix.DISCHARGES or kind == "explosion_large"
 			var stereo: bool = impact or kind == "pdc_loop"
 			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and stream.stereo == stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
@@ -273,6 +313,7 @@ func _process(_dt: float) -> bool:
 		_check_clatter()
 		for family in [mix.BURSTS, mix.PUNCHES, mix.DISCHARGES]:
 			_check_attacks(family)
+		_check(_half_energy("railgun_c") > 1.8 * _half_energy("railgun"), "Missing slower frame response")
 		_check_pulse()
 		_check_steps(mix.LEFT_STEPS)
 		_check_steps(mix.RIGHT_STEPS)
@@ -321,11 +362,11 @@ func _process(_dt: float) -> bool:
 		var prior: Dictionary = {}
 		for i in 32:
 			for kind in mix.VARIANTS:
-				if kind in ["rail_pen", "explosion_small"]:
+				if kind in ["rail_pen", "explosion_small", "railgun"]:
 					mix._alternate(kind, [], true)
 				var take: String = mix._alternate(kind)
 				_check(take in mix.VARIANTS[kind] and take != previous.get(kind, ""), "Repeated take for " + kind)
-				if kind in ["rail_pen", "explosion_small"]:
+				if kind in ["rail_pen", "explosion_small", "railgun"]:
 					_check(take != prior.get(kind, ""), "Alternating pair of impacts for " + kind)
 					prior[kind] = previous.get(kind, "")
 				previous[kind] = take
@@ -547,6 +588,7 @@ func _process(_dt: float) -> bool:
 		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
 		_check_tracking()
+		_check_clatter_motion()
 		_check_busy_pool()
 	if frames == 225:
 		_finish()
