@@ -203,13 +203,7 @@ func _ready() -> void:
 	streak_quad.size = Vector2.ONE
 	streak_quad.material = streak_mat
 	_streaks = GpuPool.new(self, streak_quad, n_streaks, true)
-	var foil := BoxMesh.new()
-	foil.subdivide_depth = 1
-	foil.subdivide_width = 1
-	var foil_mat := ShaderMaterial.new()
-	foil_mat.shader = preload("res://shaders/metal_spray.gdshader")
-	foil.material = foil_mat
-	_spray_pool = GpuPool.new(self, foil, 1536 if large_battle else 768)
+	_spray_pool = GpuPool.new(self, _spray_mesh(), 1536 if large_battle else 768)
 	var puff_mat := spark_mat.duplicate() as ShaderMaterial
 	puff_mat.set_shader_parameter(&"color", Vector3(0.76, 0.88, 1.0))
 	puff_mat.set_shader_parameter(&"peak", 2.2)
@@ -409,10 +403,46 @@ func rail_charging(rg: Railgun) -> void:
 	_arc_guns[rg] = v
 
 
+# Replace the subdivided box with a folded laminate and four splinters.
+# Both meshes cost 32 triangles per slot. The chip id in UV.x lets each
+# small fragment spin and depart separately without per-frame CPU work.
+static func _spray_mesh() -> ArrayMesh:
+	var vertices := PackedVector3Array([
+		Vector3(-0.46,0.0,-0.37), Vector3(-0.12,0.0,-0.5), Vector3(0.43,0.0,-0.41),
+		Vector3(0.5,0.0,0.09), Vector3(0.39,0.0,0.35), Vector3(0.17,0.0,0.5),
+		Vector3(-0.43,0.0,0.42), Vector3(-0.5,0.0,-0.08),
+		Vector3(0.0,0.5,0.0), Vector3(0.0,-0.5,0.0)])
+	var ids := PackedVector2Array()
+	ids.resize(vertices.size())
+	var indices := PackedInt32Array()
+	for i in 8:
+		var j := (i + 1) % 8
+		indices.append_array(PackedInt32Array([8, i, j, 9, j, i]))
+	for i in 4:
+		var start := vertices.size()
+		vertices.append_array(PackedVector3Array([Vector3(-0.47,-0.35,-0.5), Vector3(0.49,-0.35,-0.31),
+			Vector3(0.1,-0.35,0.5), Vector3(-0.29,0.5,0.12)]))
+		for j in 4:
+			ids.append(Vector2(i + 1, 0))
+		for j in [0,2,1, 0,1,3, 1,2,3, 2,0,3]:
+			indices.append(start + j)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_TEX_UV] = ids
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/metal_spray.gdshader")
+	mesh.surface_set_material(0, mat)
+	return mesh
+
+
 ## Folds of incandescent foil, chips and dark plate fragments. Compute once
 ## on impact, then leave the ballistic travel and spin to the GPU. Only
 ## cosmetic material comes off here. The joint graph owns actual sections.
-func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count: int, speed: float) -> void:
+func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count: int, speed: float, shedding := false) -> void:
 	var pos := ship.global_transform * local
 	var axis := (ship.global_basis * normal).normalized()
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
@@ -430,8 +460,13 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 		var spin := (radial + axis * _vfx_rng.randf_range(-0.8, 0.8)) * _vfx_rng.randf_range(2.5, 21.0)
 		var start := pos + (axis * 0.092 + radial * _vfx_rng.randf_range(0.03, 0.16)) * diameter
 		var heat := _vfx_rng.randf_range(0.24, 1.09) if i % 3 else 0.0
-		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start),
-			Color(battle.time, _vfx_rng.randf_range(0.74, 2.48), angle, heat))
+		var span := _vfx_rng.randf_range(0.74, 2.48)
+		# Metal from the failed joint is visible in reflected light
+		# after it cools. Ordinary hits keep their brief spray.
+		if shedding:
+			span *= 3.6
+			scale *= 1.46
+		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(battle.time, span, angle, heat))
 
 
 func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced: bool) -> void:
@@ -1009,7 +1044,7 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		var span := size * (0.14 + hot * 0.51)
 		if near and k % 3 == 0:
 			_add_light(burst, Color(1.0,0.58,0.29), size * 0.95, size * size * 0.51, 0.32, 2.3, null, Vector3.ZERO, local_drift)
-		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0)
+		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0, near)
 		_spawn_flash(burst, local_drift, span, span * 0.85, Color(1.0, 0.68 + 0.21 * hot, 0.49),
 			0.065 + hot * 0.11, 1.3 + hot * 2.9, 2.6)
 		if near and hot > 0.27:
@@ -1121,6 +1156,9 @@ func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float,
 		var dir := (outward + escape * _vfx_rng.randf_range(-0.36, 1.48) + lateral * _vfx_rng.randf_range(-0.94, 0.94)).normalized()
 		var scale := size * _vfx_rng.randf_range(0.59, 1.35)
 		var extent := Vector3(_vfx_rng.randf_range(0.8, 1.12), 1.0, _vfx_rng.randf_range(0.81, 1.29)) * scale
+		if panel:
+			extent.x *= lerpf(0.46, 1.15, pick)
+			extent.y *= 0.67 + 1.3 * absf(sin(theta))
 		var kick := (1.8 + 4.17 * sqrt(span)) * _vfx_rng.randf_range(0.52, 1.64) * sqrt(size / scale)
 		var rot := Basis(lateral, outward, axial).rotated(outward, _vfx_rng.randf_range(-0.63, 0.63))
 		rot = rot.rotated(lateral, 0.87 * dir.dot(escape))
@@ -1340,7 +1378,7 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	var capacity := MAX_DEBRIS_PER_LIVERY / 12
 	if shape <= Scrap.DUCT:
 		capacity = MAX_DEBRIS_PER_LIVERY * 3 / (8 if shape == Scrap.PLATE else 16)
-	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity)
+	var mm := ShipBuilder.pooled_multimesh(_debris_mesh(livery, shape), capacity, false, shape >= Scrap.SHROUD)
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = "Debris_" + key
 	mmi.multimesh = mm
@@ -1392,9 +1430,18 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 	var mm: MultiMesh = pool.mm
 	mm.visible_instance_count = pool.count
 	mm.set_instance_transform(idx, Transform3D(rot.scaled_local(scl), p))
+	if mm.use_colors:
+		mm.set_instance_color(idx, _scorch(pool.dur[idx]))
 	var mmi: MultiMeshInstance3D = pool.mmi
 	if not mmi.visible:
 		mmi.visible = true
+
+
+# Use the existing random lifetime to vary scorching without changing
+# the RNG stream. Alpha holds the original stock and finish id.
+static func _scorch(lifetime: float) -> Color:
+	var soot := sin(lifetime * 14.76)
+	return Color(0.97, 0.98, 1.0).lerp(Color(0.44, 0.38, 0.33), soot * soot)
 
 
 func _random_direction() -> Vector3:
@@ -1490,6 +1537,8 @@ func _step_debris(dt: float) -> void:
 					scl_arr[i] = scl_arr[cnt]
 					age_arr[i] = age_arr[cnt]
 					dur_arr[i] = dur_arr[cnt]
+					if mm.use_colors:
+						mm.set_instance_color(i, _scorch(dur_arr[i]))
 				continue
 			age_arr[i] = a
 			var p := pos_arr[i] + vel_arr[i] * dt
@@ -2046,18 +2095,25 @@ static func _scrap_bar(scrap: Dictionary, key: String, a: Vector3, b: Vector3, w
 
 
 static func _scrap_shroud(scrap: Dictionary) -> void:
-	# A curled fairing holds two lengths of torn rail and a partial
-	# livery band. The fold pulls away from its inner return sheet.
-	ShipBuilder._emit_loft(scrap, {"sections": [[-0.77,0.35,0.07,0.24,-0.27], [-0.45,1.14,0.085,0.06,-0.07],
-		[0.34,1.07,0.1,0.01,0.03], [0.59,0.87,0.095,-0.076,0.12], [0.71,0.36,0.053,-0.23,0.1]],
-		"xf": Transform3D.IDENTITY, "chamfer": 0.34, "round": 0, "mat": "hull3"})
-	ShipBuilder._emit_loft(scrap, {"sections": [[-0.56,0.28,0.038,0.185,-0.31], [-0.45,0.29,0.04,0.108,-0.29],
-		[0.34,0.29,0.05,0.064,-0.22], [0.59,0.155,0.042,-0.021,-0.13]],
-		"xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 0, "mat": "accent"})
+	# The stiffener folds inward while one finger of skin peels the
+	# other way. Leave the split open all the way to the torn return.
+	ShipBuilder._emit_loft(scrap, {"sections": [[-0.79,0.12,0.042,0.31,-0.46], [-0.48,0.61,0.083,0.09,-0.28],
+		[-0.33,1.12,0.11,0.05,-0.04], [0.13,0.97,0.092,0.01,0.0], [0.23,0.61,0.09,-0.04,-0.18],
+		[0.52,0.41,0.075,-0.15,-0.23], [0.66,0.16,0.047,-0.37,-0.35]],
+		"xf": Transform3D.IDENTITY, "chamfer": 0.34, "round": 0, "mat": "hull"})
+	ShipBuilder._emit_loft(scrap, {"sections": [[0.1,0.31,0.092,0.01,0.29], [0.32,0.29,0.074,0.08,0.36],
+		[0.53,0.23,0.061,0.25,0.29], [0.62,0.092,0.04,0.47,0.19]],
+		"xf": Transform3D.IDENTITY, "chamfer": 0.0, "round": 0, "mat": "hull3"})
+	_scrap_bar(scrap, "accent", Vector3(-0.32,0.135,-0.47), Vector3(-0.25,0.076,-0.04), 0.15, 0.031)
+	_scrap_bar(scrap, "hull3", Vector3(-0.26,0.047,-0.38), Vector3(-0.57,0.16,-0.56), 0.048, 0.051)
+	_scrap_bar(scrap, "hull2", Vector3(-0.54,0.035,-0.38), Vector3(-0.48,0.016,0.13), 0.074, 0.036)
+	_scrap_bar(scrap, "hull3", Vector3(-0.48,0.022,0.13), Vector3(-0.55,-0.21,0.55), 0.047, 0.026)
+	_scrap_bar(scrap, "hull2", Vector3(0.33,-0.13,0.48), Vector3(0.14,-0.35,0.65), 0.027, 0.038)
+	_scrap_bar(scrap, "hull", Vector3(0.14,-0.35,0.65), Vector3(0.22,-0.37,0.81), 0.024, 0.029)
 	for side: float in [-1.0, 1.0]:
-		_scrap_bar(scrap, "hull2", Vector3(side * 0.35, 0.01, -0.45), Vector3(side * 0.32, -0.13, 0.53), 0.079, 0.13)
+		_scrap_bar(scrap, "hull2", Vector3(side * 0.35, 0.01, -0.37), Vector3(side * 0.32, -0.13, 0.53), 0.079, 0.13)
 	_scrap_bar(scrap, "hull", Vector3(-0.41,-0.10,-0.26), Vector3(0.53,-0.12,-0.2), 0.13, 0.09)
-	_scrap_bar(scrap, "hull3", Vector3(0.35,0.01,-0.45), Vector3(0.46,-0.17,-0.79), 0.071, 0.11)
+	_scrap_bar(scrap, "hull3", Vector3(0.35,0.01,-0.37), Vector3(0.57,-0.23,-0.72), 0.071, 0.11)
 	_scrap_bar(scrap, "hull2", Vector3(-0.34,-0.13,0.24), Vector3(0.23,-0.17,0.26), 0.085, 0.064)
 	_scrap_bar(scrap, "hull", Vector3(0.22,-0.17,0.26), Vector3(0.35,-0.26,0.32), 0.052, 0.046)
 	_scrap_bar(scrap, "hull2", Vector3(0.23,0.09,-0.42), Vector3(0.31,0.07,0.23), 0.072, 0.035)
