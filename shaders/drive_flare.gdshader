@@ -12,6 +12,7 @@ instance uniform float source_phase = 0.0;
 varying flat float transmission;
 varying flat float streak;
 varying flat float aperture;
+varying flat float field;
 varying flat float pulse;
 varying flat vec2 projected_axis;
 
@@ -29,17 +30,21 @@ void vertex() {
 	streak = step(2.0 * sz.y, sz.x);
 	// The glow tint carries throttle, from idle blue 2.8 to 6.2 at
 	// full brightness. Leave the liner visible during a low burn.
-	aperture = smoothstep(0.80, 1.0, cosine) * smoothstep(2.0, 6.15, tint.b);
+	aperture = smoothstep(0.82, 0.995, cosine) * smoothstep(2.0, 6.15, tint.b);
 	transmission = mix(0.74 * smoothstep(-0.05, 0.73, cosine),
 		0.34 * smoothstep(0.67, 0.99, cosine), streak);
 	// Both images start at the column root. Slide along the sightline,
 	// with the same angular size, to clear the rim when looking into it.
 	float diameter = sz.x;
+	// Include the scattered light just beyond the liner at high thrust.
+	// Keep the angular diameter of the source independent of this margin.
+	field = 1.0 + (1.0 - streak) * 1.11 * aperture;
+	sz *= field;
 	if (streak > 0.5) {
 		diameter = 15.0 * sz.y;
 		sz *= vec2(0.72, 4.7);
 	}
-	float shift = min(0.8, 0.32 * smoothstep(0.75, 0.97, cosine) * diameter / distance_to_eye);
+	float shift = min(0.8, 1.21 * smoothstep(0.89, 0.978, cosine) * diameter / distance_to_eye);
 	center *= 1.0 - shift;
 	sz *= 1.0 - shift;
 	// Modulate the glints independently for a cluster of drives.
@@ -67,9 +72,10 @@ void fragment() {
 	} else {
 		// Looking up the column, its light fills the throat and makes
 		// the hot core broader than when seen from the side.
+		p *= field;
 		float r2 = dot(p, p);
 		float core = exp(-r2 * 334.0);
-		float scatter = texture(glow, UV).a;
+		float scatter = texture(glow, 0.5 * p + 0.5).a;
 		float halo = scatter * (0.17 + 0.29 * scatter);
 		light = vec3(0.44, 0.72, 1.0) * halo
 				+ vec3(1.14, 0.97, 0.79) * core * (0.39 + 0.60 * aperture);
@@ -79,27 +85,35 @@ void fragment() {
 			float detail = 1.0 - smoothstep(0.009, 0.040, fwidth(p.x));
 			// Rays diverge about the column. Stretch the turbulence in
 			// that direction and let it expand across the cooler lining.
-			vec2 path = p * inversesqrt(0.004 + r2);
-			float age = log(1.0 + 43.0 * r2);
-			vec2 stream = vec2(source_phase, age * 0.072 - battle_now * 0.41);
-			float drift = texture(flow, path * 0.28 + stream).r - 0.5;
-			float wisp = texture(flow, path * 0.61 + 0.07 * drift + stream * 1.39).r - 0.5;
-			float eddy = clamp(1.0 + detail * (1.25 * drift + 0.94 * wisp), 0.16, 1.84);
+			vec2 plume = p - 2.94 * projected_axis;
+			vec2 path = plume * inversesqrt(0.056 + dot(plume, plume));
+			float age = log(1.0 + 13.0 * r2);
+			vec2 stream = vec2(source_phase, age * 0.037) - battle_now * vec2(0.023, 0.105);
+			float drift = texture(flow, path * 0.11 + stream).r - 0.5;
+			float wisp = texture(flow, path * 0.41 + 0.07 * drift + stream * 1.39).r - 0.5;
+			float eddy = clamp(1.0 + detail * (1.68 * drift + 0.92 * wisp), 0.18, 1.99);
 			// A compact aperture and a long low-energy scattering tail.
 			// The broad component falls continuously across the liner
 			// even when the source itself is smaller than a pixel.
-			float flare = 1.0 / (1.0 + 69.0 * r2);
+			float flare = 1.0 / (1.0 + 34.0 * r2);
 			// Integrate a few radii of flowing gas along the projected
 			// axis. The outer plume takes over as we see it side-on.
 			float column = 0.0;
 			for (int i = 0; i < 4; ++i) {
-				float d = float(i) * 0.40;
+				float d = float(i) * 0.56;
 				vec2 q = p - d * projected_axis;
-				column += exp(-dot(q,q) * (112.0 - 32.0 * d)) * (1.0 - 0.63 * d);
+				column += exp(-dot(q,q) * (78.0 - 34.0 * d)) * (1.0 - 0.38 * d);
 			}
-			column = (0.49 * column + 0.63 * flare * flare) * eddy;
-			column += 0.054 * eddy * eddy * exp(-r2 * 8.6);
-			column *= 1.0 - smoothstep(0.50, 0.96, r2);
+			column = (0.72 * column + 0.69 * flare * flare) * eddy;
+			// More distant parcels obscure different portions of the rim
+			// as they flow through the sightline towards the camera.
+			float lobe = texture(flow, vec2(source_phase, 0.12) + plume * 0.057 + stream * 0.42).r;
+			float veil = exp(-dot(plume, plume) * 2.23);
+			vec2 downstream = p - 5.7 * projected_axis;
+			float spill = exp(-dot(downstream, downstream) * 4.25);
+			column += (0.012 + 0.139 * smoothstep(0.19, 0.82, lobe) * eddy * eddy)
+					* (0.69 * veil + 1.38 * spill);
+			column *= 1.0 - smoothstep(0.61, 0.98, r2 / (field * field));
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
 					dot(p, vec2(0.67, -0.74)));
