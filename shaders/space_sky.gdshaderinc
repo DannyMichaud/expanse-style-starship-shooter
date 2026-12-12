@@ -176,13 +176,20 @@ vec3 through_air(vec3 behind, float path, float sun_height, float phase, float a
 // small cells around the larger ones in Earth space so that lighting,
 // ground shadow and the sky bake all see the same cloud edges.
 float cell_height(vec3 n) {
-	vec3 q = n * 590.0;
-	float roll = vnoise(q * 0.23);
-	q += vec3(3.2, -5.4, 2.3) * roll;
-	float billow = vnoise(q);
-	float small = vnoise(q * 2.74 + 1.74 * billow);
-	float ridge = abs(2.0 * vnoise(q * 4.35 + small) - 1.0);
-	return (0.64 * billow + 0.36 * small - 0.50) + 0.19 * (0.29 - ridge);
+	// Shear two different scales of cloud along a front. A changing
+	// mixture of the two avoids scaling world coordinates by noise,
+	// which would stretch streaks across the edges of weather systems.
+	float regime = smoothstep(0.24, 0.78, vnoise(n * 36.0));
+	vec3 wind = cross(vec3(0.19, 1.0, 0.43), n);
+	vec3 q = n * 274.0;
+	float roll = vnoise(q * 0.34) - 0.5;
+	q += wind * roll * (0.96 + 1.74 * regime);
+	float bank = vnoise(q) - 0.5;
+	vec3 curl = cross(wind, n) * bank + wind * roll;
+	float tower = vnoise(q.zxy * 3.19 + curl.zxy * 1.45) - 0.5;
+	float cap = vnoise(q.yzx * 6.27 + 2.18 * curl.yzx + tower) - 0.5;
+	return mix(0.68 * bank + 0.32 * tower, 0.28 * bank + 0.72 * tower, regime)
+			+ cap * (0.25 + 0.15 * regime);
 }
 
 // The deep Atlantic in the source is almost uniformly RGB(2,5,20).
@@ -285,15 +292,19 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	wind += (vnoise(upper * 19.0) - 0.5) * cross(upper, wind);
 	float ahead = cover(normalize(upper - 0.007 * wind), level + 1.0);
 	float cirrus = vnoise(upper * 282.0 - wind * (14.0 * vnoise(upper * 28.0)));
-	float overhang = smoothstep(0.31, 0.74, ahead) * (0.14 + 0.56 * cirrus);
-	float crest_height = cell_height(upper) * (1.0 - overcast * 0.61);
+	// Thin, advected ice spreads past the upwind edge. Weight it by
+	// the neighbouring bank rather than repeating the same noisy rim.
+	float downwind = cover(normalize(upper - 0.015 * wind), level + 1.8);
+	float overhang = smoothstep(0.31, 0.72, 0.58 * ahead + 0.42 * downwind)
+			* (0.10 + 0.65 * cirrus) * (1.0 - 0.43 * overcast);
+	float crest_height = cell_height(upper) * (1.0 - overcast * 0.74);
 	float windward = cell_height(cloud_point(lower, sd, 0.00031));
 	float wind_density = cover(normalize(lower + sd * 0.00084), level);
 	float fine_shadow = (micro - windward + 1.65 * (low - wind_density)) * detail;
 	micro *= mix(0.31, 1.0, detail) * (1.0 - 0.56 * overcast);
 	float thick = 1.0 / (nv * 0.72 + 0.28);
-	float base = clamp(low + micro * 2.64 * low * (1.0 - low), 0.0, 1.0);
-	float top = smoothstep(0.43, 0.93, high + (0.08 + 0.29 * detail) * crest_height);
+	float base = clamp(low + micro * 2.08 * low * (1.0 - low), 0.0, 1.0);
+	float top = smoothstep(0.4, 0.89, high + (0.08 + 0.29 * detail) * crest_height);
 	float veil = 1.0 - exp(-base * base * 2.35 * thick);
 	float canopy = 1.0 - exp(-(top * 2.55 + overhang) * thick);
 	vec3 diffuse = skylight + vec3(0.0018, 0.0032, 0.0064);
@@ -307,9 +318,9 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	float lee = cover(normalize(upper - sd * 0.0012), level);
 	float relief = clamp(1.66 * (lee - rim) + 0.50 * crest_height, -0.41, 0.58);
 	float shade = 1.0 - 0.69 * smoothstep(0.39, 0.91, over);
-	float low_light = max(0.0, incidence * (0.54 + 0.55 * low + 0.57 * micro)
+	float low_light = max(0.0, incidence * (0.55 + 0.71 * low + 0.54 * micro)
 			+ slope * clamp(fine_shadow * 1.24, -0.44, 0.46));
-	float high_light = max(0.0, incidence * (0.90 + 0.55 * high + 0.86 * crest_height) + slope * relief);
+	float high_light = max(0.0, incidence * (0.95 + 0.64 * high + 0.73 * crest_height) + slope * relief);
 	vec3 deck = sun * low_light * shade + diffuse;
 	vec3 crest = sun * high_light + diffuse;
 	color = mix(mix(color, deck, veil), crest, canopy);
