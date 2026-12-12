@@ -145,7 +145,7 @@ const PARALLEL_THRESHOLD := 16
 # The short integration pass benefits from fewer thread wakeups.
 const PARALLEL_CHUNKS := 32
 const SIM_WORKERS := 7
-const BODY_WORKERS := 4
+const BODY_WORKERS := 3
 var _use_threads: bool = not OS.has_feature("web")
 var _ai_list: Array[Ship] = []
 var _ai_dt := 0.0
@@ -577,18 +577,24 @@ func _physics_process(dt: float) -> void:
 		_body_dt = dt
 		_body_chunks = mini(PARALLEL_CHUNKS, (sn + 3) >> 2)
 		var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, mini(_body_chunks, BODY_WORKERS), true, "ShipBody")
+		# The roster, network weights and in-flight objects are fixed for
+		# the kinematics pass. Capture them while the workers integrate motion.
+		_snapshot_roster()
 		WorkerThreadPool.wait_for_group_task_completion(body_gid)
-		for s in ships:
+		for i in sn:
+			var s := ships[i]
+			sh_pos[i] = s.sim_pos
+			sh_vel[i] = s.velocity
 			s.transform = Transform3D(s.sim_basis, s.sim_pos)
-			if s.alive and not s.is_player and s.owner_peer_id == 0:
-				_wpn_list.append(s)
 	else:
 		for s in ships:
 			s.step_body(dt)
-			if s.alive and not s.is_player and s.owner_peer_id == 0:
-				_wpn_list.append(s)
+		_snapshot_roster()
+		for i in sn:
+			sh_pos[i] = ships[i].sim_pos
+			sh_vel[i] = ships[i].velocity
 	t_sh = Prof.end(&"sh.body", t_sh)
-	_snapshot_weapons_state()
+	_refresh_faces(sn)
 	t_sh = Prof.end(&"sh.snap", t_sh)
 	var wpn_n := _wpn_list.size()
 	if _use_threads and wpn_n >= PARALLEL_THRESHOLD:
@@ -690,7 +696,7 @@ func _body_worker(c: int) -> void:
 		ships[i].step_kinematics_parallel(dt)
 
 
-func _snapshot_weapons_state() -> void:
+func _snapshot_roster() -> void:
 	var sn := ships.size()
 	if sh_pos.size() != sn:
 		sh_pos.resize(sn)
@@ -700,8 +706,8 @@ func _snapshot_weapons_state() -> void:
 		sh_vip_w.resize(sn)
 	for i in sn:
 		var s := ships[i]
-		sh_pos[i] = s.sim_pos
-		sh_vel[i] = s.velocity
+		if s.alive and not s.is_player and s.owner_peer_id == 0:
+			_wpn_list.append(s)
 		sh_fac[i] = s.faction_id
 		sh_out[i] = 1 if s.is_out() else 0
 		var cl := s.pdc_net_node
@@ -714,19 +720,6 @@ func _snapshot_weapons_state() -> void:
 			sh_vip_w[i] = 1.0
 			s._ally_pri_scale = 1.45
 			s._net_spread_penalty = 1.5
-	# Budgeted round-robin rake-face rebuilds (1 face every 2 ticks = 30 faces/s, zero spikes).
-	_rake_tick += 1
-	if sn > 0 and (_rake_tick & 1) == 0:
-		var rake_budget := 1
-		for step_k in sn:
-			var idx := (_rake_rr + step_k) % sn
-			var s := ships[idx]
-			if s._rake_want_mask != 0:
-				var built := s.rebuild_rake_faces(time, rake_budget)
-				rake_budget -= built
-				if rake_budget <= 0:
-					_rake_rr = (idx + 1) % sn
-					break
 	var tn_max := torpedoes.size()
 	tp_list.clear()
 	tp_pos.resize(tn_max)
@@ -759,6 +752,22 @@ func _snapshot_weapons_state() -> void:
 	tp_tgt_idx.resize(tn)
 	tp_net_cnt0.resize(tn)
 	tp_net_cnt1.resize(tn)
+
+
+func _refresh_faces(sn: int) -> void:
+	# Budgeted round-robin rake-face rebuilds (1 face every 2 ticks = 30 faces/s, zero spikes).
+	_rake_tick += 1
+	if sn > 0 and (_rake_tick & 1) == 0:
+		var rake_budget := 1
+		for step_k in sn:
+			var idx := (_rake_rr + step_k) % sn
+			var s := ships[idx]
+			if s._rake_want_mask != 0:
+				var built := s.rebuild_rake_faces(time, rake_budget)
+				rake_budget -= built
+				if rake_budget <= 0:
+					_rake_rr = (idx + 1) % sn
+					break
 
 
 func _wpn_worker(c: int) -> void:

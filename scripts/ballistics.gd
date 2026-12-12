@@ -90,6 +90,25 @@ static func clamp_to_cone(v: Vector3, axis: Vector3, cos_limit: float) -> Vector
 ## returns the first hit: {"point", "dir", "normal", "frac" (0..1 along the
 ## segment), "box", "box_i"}; {} on a miss.
 static func sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: AABB) -> Dictionary:
+	return _sweep_boxes(la, lb, boxes, bounds, {}, Vector3.ZERO)
+
+
+## The ship and its fragments share cached plating in original ship
+## coordinates. A fragment's local coordinates are relative to its centre.
+static func sweep_plating(la: Vector3, lb: Vector3, hull_boxes: Array[AABB], hull_bounds: AABB,
+		armor_mesh: TriangleMesh, origin := Vector3.ZERO) -> Dictionary:
+	if armor_mesh == null:
+		return {}
+	# The native mesh query rejects grazing misses without walking every box.
+	# Still test the boxes for contacts to preserve the original section choice.
+	var contact := armor_mesh.intersect_segment(la + origin, lb + origin)
+	if contact.is_empty():
+		return {}
+	return _sweep_boxes(la, lb, hull_boxes, hull_bounds, contact, origin)
+
+
+static func _sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: AABB,
+		contact: Dictionary, origin: Vector3) -> Dictionary:
 	var seg := lb - la
 	var seg_len2 := seg.length_squared()
 	if seg_len2 < 1e-12:
@@ -178,34 +197,20 @@ static func sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: AA
 	if best_i < 0:
 		return {}
 	var best_b := boxes[best_i]
-	var point := la + dir * best_t
-	return {"point": point, "dir": dir, "normal": aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
-
-
-## The ship and its fragments share cached plating in original ship
-## coordinates. A fragment's local coordinates are relative to its centre.
-static func sweep_plating(la: Vector3, lb: Vector3, hull_boxes: Array[AABB], hull_bounds: AABB,
-		armor_mesh: TriangleMesh, origin := Vector3.ZERO) -> Dictionary:
-	var hit := sweep_boxes(la, lb, hull_boxes, hull_bounds)
-	if hit.is_empty():
-		return {}
-	# A box can include empty space at a tapered prow or chamfer. Resolve
-	# the actual contact and incidence on the loft, not the enclosing slab.
-	var contact := armor_mesh.intersect_segment(la + origin, lb + origin)
 	if contact.is_empty():
-		return {}
+		var point := la + dir * best_t
+		return {"point": point, "dir": dir, "normal": aabb_normal(point, best_b), "frac": best_t * inv_len, "box": best_b, "box_i": best_i}
+	# The box identifies the section, but incidence is on the plating.
 	var p: Vector3 = contact.position - origin
 	var n: Vector3 = contact.normal
-	hit.point = p
-	hit.normal = -n if n.dot(hit.dir) > 0.0 else n
-	hit.frac = la.distance_to(p) / la.distance_to(lb)
-	if not (hit.box as AABB).grow(0.001).has_point(p):
-		for i in hull_boxes.size():
-			if hull_boxes[i].grow(0.001).has_point(p):
-				hit.box = hull_boxes[i]
-				hit.box_i = i
+	if not best_b.grow(0.001).has_point(p):
+		for i in boxes.size():
+			if boxes[i].grow(0.001).has_point(p):
+				best_b = boxes[i]
+				best_i = i
 				break
-	return hit
+	return {"point": p, "dir": dir, "normal": -n if n.dot(dir) > 0.0 else n,
+		"frac": la.distance_to(p) / la.distance_to(lb), "box": best_b, "box_i": best_i}
 
 
 ## Outward normal of the face of `b` nearest `p` (first in -x,+x,-y,+y,-z,+z on ties).
