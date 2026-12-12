@@ -8,7 +8,6 @@ const TROUSER := 0.5
 const GASKET := Color("151a20")
 const ALLOY := Color("778088")
 const CARBON := Color("363b40")
-const CAP := PAINT + 0.008
 const SHOULDER := PAINT + 0.025
 static var _pattern: ArrayMesh
 static var _digits: ImageTexture
@@ -63,12 +62,15 @@ func fitted(plate: Color, cloth: Color, trim: Color, stripe := Color.WHITE, slot
 		"captain", "gunner": facing = plate.darkened(0.35)
 	m.set_shader_parameter(&"facing",facing)
 	m.set_shader_parameter(&"command",role == "captain")
-	m.set_shader_parameter(&"cloth",cloth)
+	# Use the same fit for the wearer's liner and outer garment. Older
+	# liners fade toward grey on the creases.
+	var fit := cos(slot*1.51+1.4)
+	m.set_shader_parameter(&"cloth",cloth.lightened(0.027*(1.0-fit)))
 	m.set_shader_parameter(&"trim",trim)
 	m.set_shader_parameter(&"digits",_labels())
 	m.set_shader_parameter(&"badge",stripe)
 	m.set_shader_parameter(&"roster",float(slot+1))
-	m.set_shader_parameter(&"fit",sin(slot*2.37+0.51))
+	m.set_shader_parameter(&"fit",fit)
 	var part := MeshInstance3D.new()
 	part.mesh = _pattern
 	part.material_override = m
@@ -138,7 +140,7 @@ func _sleeve(side: float, bone: int, leg: bool) -> void:
 
 
 ## Profile tuples contain the distance from the articulation and the
-## two cross-section radii. The shoulder shell slopes down on the outside.
+## two cross-section radii. A signed slope follows the toe of the boot.
 func _shell(profile: Array, color: Color, shift := Vector3.ZERO, slope := 0.0) -> void:
 	var rings: Array[PackedVector3Array] = []
 	if shift.z > 0.0:
@@ -261,30 +263,38 @@ func _tri_sole(center: Vector3, a: Vector3, b: Vector3) -> void:
 	_idx.append_array(PackedInt32Array([i,i+2,i+1]))
 
 
+## A padded yoke runs over the deltoid and tapers into the upper sleeve.
+## Cut the hem high in the armpit and longer over the outside of the arm.
+## Keep the shoulder contact surface and the outboard rank patch fixed.
+func _yoke(side: float) -> void:
+	var rings: Array[PackedVector3Array] = []
+	# Height, half-width, depth and lateral offset, in millimetres.
+	var pattern := [Vector4(89,1,1,1),Vector4(88,20,23,1),Vector4(83,42,48,2),
+		Vector4(74,61,68,4),Vector4(61,74,82,6),Vector4(46,85,94,9),
+		Vector4(33,91,101,10),Vector4(23,94,104,10),Vector4(16,95,105,10),
+		Vector4(5,96,105,10),Vector4(-13,97,104,9),Vector4(-34,96,101,9),
+		Vector4(-47,95,97,8),Vector4(-55,94,94,8),Vector4(-59,95,95,8),
+		Vector4(-64,95,95,8),Vector4(-68,92,93,8),Vector4(-71,86,86,7),
+		Vector4(-72,73,72,6)]
+	for p: Vector4 in pattern:
+		var pts := PackedVector3Array()
+		var skirt := smoothstep(-38.0,42.0,-p.x)
+		for i in SIDES+1:
+			var a := TAU*i/SIDES
+			var x := cos(a)
+			var z := sin(a)
+			var sweep := x*side*(0.21+0.055*skirt)
+			var hem := skirt*(7.0*sin(2.0*a*side+0.66)-5.0*z)
+			var ease := skirt*(1.2*cos(a*5.0+p.x*0.03)+0.78*sin(8.0*a+p.x*0.047))
+			pts.append(Vector3(side*p.w+x*(p.y+ease),p.x-p.y*sweep+hem,
+				z*(p.z+ease)-skirt*2.0)*0.001)
+		rings.append(pts)
+	_loft(rings,Color(Color.WHITE,SHOULDER))
+
+
 func _cut(side: float, bone: int) -> void:
 	_sleeve(side,bone,false)
-	var offset := Vector3(0.016*side,0,0)
-	# The rounded cap overlaps the cuff, with a compressed welt between
-	# the plates. The overlap keeps the joint closed on a raised arm.
-	_shell([Vector3(-0.089,0.004,0.004),Vector3(-0.085,0.037,0.045),
-		Vector3(-0.075,0.060,0.076),Vector3(-0.056,0.078,0.096),
-		Vector3(-0.038,0.086,0.105),Vector3(-0.031,0.088,0.107),
-		Vector3(-0.028,0.082,0.102)],Color(Color.WHITE,CAP),offset,side*0.26)
-	_shell([Vector3(-0.04,0.080,0.100),Vector3(-0.032,0.086,0.105),
-		Vector3(-0.020,0.086,0.105),Vector3(-0.013,0.080,0.100)],Color(GASKET,RUBBER),offset,side*0.26)
-	_shell([Vector3(-0.024,0.081,0.101),Vector3(-0.023,0.087,0.107),
-		Vector3(-0.019,0.088,0.108),Vector3(0.03,0.088,0.108),
-		Vector3(0.042,0.087,0.106),Vector3(0.056,0.086,0.106),
-		Vector3(0.059,0.087,0.107),Vector3(0.063,0.083,0.105),
-		Vector3(0.066,0.076,0.096)],Color(Color.WHITE,SHOULDER),offset,side*0.26)
-	_shell([Vector3(0.058,0.078,0.10),Vector3(0.065,0.082,0.104),
-		Vector3(0.075,0.084,0.103),Vector3(0.083,0.066,0.084)],Color(GASKET,RUBBER),offset,side*0.26)
-	for turn: float in [-0.61,0.61]:
-		var n := Vector3(sin(turn),0,cos(turn))
-		var at := offset+Vector3(n.x*0.096,-0.021-0.025*side*n.x,n.z*0.113)
-		pipe(at-n*0.012,at+n*0.003,0.006,GASKET,RUBBER,12,true)
-		pipe(at,at+n*0.004,0.004,ALLOY,STEEL,8,true)
-		pipe(at+n*0.004,at+n*0.0045,0.002,GASKET,RUBBER,6,true)
+	_yoke(side)
 	_bind(bone)
 	_collar(0.229,0.078,side)
 	# Low forearm guard, articulated clear of the cuff.

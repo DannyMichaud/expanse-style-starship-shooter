@@ -23,12 +23,23 @@ void vertex() {
 	mat3 frame = mat3(x.xyz,y.xyz,z.xyz);
 	vec3 offset = vec3(x.w,y.w,z.w);
 	local = VERTEX;
-	// Sleeve ease and the angle of the overlapping plates vary with
+	// Sleeve ease and the cut of the shoulder covering vary with
 	// the wearer. Leave the sockets and glove contact points in place.
 	if (k == 0 || k == 15) {
 		float size = fit*(1.0-smoothstep(0.10,0.24,-local.y));
 		VERTEX.y += size*local.x*(k == 0 ? 0.07 : -0.07);
-		VERTEX.z *= 1.0+size*0.035;
+		VERTEX.z *= 1.0+size*0.061;
+		if (COLOR.a > 0.015 && COLOR.a < 0.05) {
+			// Lifting the upper arm bunches the skirt toward the torso.
+			// Keep the dome, badge mount and inner hem fixed.
+			float raise = 1.0-smoothstep(0.0,0.98,y.y);
+			float skirt = smoothstep(0.36,0.68,UV.y)*(1.0-smoothstep(0.84,1.0,UV.y));
+			float wave = UV.y*21.0 + 3.8*sin(TAU*UV.x) + fit;
+			float draw = skirt*raise*abs(sin(TAU*UV.x));
+			VERTEX.y += 0.008*draw;
+			VERTEX.z += 0.0022*draw*sin(wave);
+			NORMAL.y += 0.18*draw*cos(wave)*NORMAL.z;
+		}
 	}
 	if (COLOR.a > 0.35) {
 		// Gather cloth along the inside of a bent joint while drawing
@@ -38,6 +49,10 @@ void vertex() {
 		float d = -local.y;
 		float dist = abs(d-(leg ? 0.410 : 0.302));
 		float zone = 1.0-smoothstep(0.08,0.212,dist);
+		// Allow different amounts of ease over the biceps and thigh.
+		// Fade out before the wrist, shoulder and boot seals.
+		float ease = smoothstep(0.05,0.19,d)*(1.0-smoothstep(0.20,0.36,d));
+		VERTEX.xz *= 1.0+0.082*fit*ease;
 		float tape = 1.0-smoothstep(0.014,0.038,abs(d-(leg ? 0.676 : 0.126)));
 		vec3 radial = normalize(vec3(local.x,0.0,local.z));
 		vec3 distal = palette[k+4].xyz;
@@ -134,20 +149,39 @@ void fragment() {
 		ROUGHNESS = 0.77-0.21*worn+grain*0.19;
 		METALLIC = 0.0;
 	} else if (COLOR.a < 0.05) {
-		bool cap = COLOR.a > 0.004 && COLOR.a < 0.015;
-		float cut = cap ? 0.0 : seam(UV.y-0.74,0.009,fwidth(UV.y));
-		vec3 pigment = cap ? facing.rgb : plate.rgb;
-		ALBEDO = pigment*(0.99 + 0.53*grain + 0.39*stain)*(1.0-0.8*cut);
+		ALBEDO = plate.rgb*(0.99 + 0.53*grain + 0.39*stain);
 		ROUGHNESS = clamp(0.46 + 0.28*grain + 0.15*stain,0.24,0.75);
 		METALLIC = 0.36;
 		if (COLOR.a > 0.015) {
-			// Shoulder plates carry a recessed color band and the stable
-			// manifest slot. The lettering wraps onto the curved shell.
-			vec2 label = vec2((0.25-UV.x)*26.0, (UV.y-0.315)*8.0);
+			// The abrasion panel turns under the shoulder pad. Its diagonal
+			// top seam and double-stitched hem follow the cut of the yoke.
+			vec2 fabric = vec2(UV.x*0.64,UV.y*0.20);
+			vec2 yarn = texture(twill,fabric*2.7).rg-0.5;
+			float side = UV2.x > 4.5 ? 1.0 : -1.0;
+			float crown = UV.y - 0.395 + 0.068*side*cos(TAU*UV.x) + 0.033*sin(2.0*TAU*UV.x);
+			float panel = 1.0-smoothstep(-0.014,0.014,crown);
+			float join = min(abs(crown),abs(UV.y-0.766));
+			float pixel = fwidth(UV.y);
+			float piping = seam(join,0.009,pixel*0.43);
+			float thread = seam(join-0.022,0.003,pixel*0.37)
+				* (1.0-smoothstep(0.007,0.024,pixel));
+			float stitch = cos(TAU*203.0*fabric.x)*(1.0-smoothstep(0.001,0.003,fwidth(fabric.x)));
+			ALBEDO = mix(mix(cloth.rgb,plate.rgb,0.47),facing.rgb,panel)
+				* (1.0 + 0.65*grain + 0.39*stain + 0.81*yarn.x);
+			ALBEDO *= (1.0-0.66*piping)*(1.0-0.42*smoothstep(0.77,0.79,UV.y));
+			ALBEDO += vec3(0.116,0.102,0.083)*thread*(0.63+0.37*stitch);
+			vec3 along = cross(NORMAL,fibre);
+			along *= inversesqrt(max(dot(along,along),1e-9));
+			NORMAL = normalize(NORMAL + along*(1.36*yarn.x) +
+				cross(along,NORMAL)*(1.36*yarn.y+0.29*piping*sign(crown)));
+			ROUGHNESS = 0.78 + 0.19*grain - 0.12*panel;
+			METALLIC = 0.0;
+			vec2 label = vec2((0.25-UV.x)*24.0, (UV.y-0.546)*7.1);
 			vec2 ext = abs(label);
 			vec2 px = fwidth(label);
 			float field = seam(max(ext.x*0.8,ext.y*1.55),1.0,max(px.x,px.y)*0.55);
-			float signal = seam(UV.y-0.56,0.055,fwidth(UV.y)*0.55);
+			float signal = seam(UV.y-0.686,0.030,pixel*0.55)
+				* (1.0-smoothstep(0.093,0.105,abs(UV.x-0.25)));
 			float number = label.x < 0.0 ? floor(roster*0.1) : mod(roster,10.0);
 			vec2 glyph = vec2((number+fract(label.x))*0.1,label.y+0.5);
 			vec2 span = vec2(0.1,1.0);
@@ -159,8 +193,9 @@ void fragment() {
 				ALBEDO = mix(ALBEDO,vec3(0.012,0.016,0.021),field*0.89);
 				ALBEDO = mix(ALBEDO,vec3(0.56,0.55,0.48),ink*(1.0-0.75*chips));
 				ROUGHNESS += 0.13*field;
-				METALLIC *= 1.0-0.9*field;
 			}
+		} else {
+			ALBEDO *= 1.0-0.8*seam(UV.y-0.74,0.009,fwidth(UV.y));
 		}
 	} else if (COLOR.a < 0.15) {
 		ROUGHNESS = 0.36 + grain*0.28;

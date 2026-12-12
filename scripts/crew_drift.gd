@@ -83,7 +83,9 @@ func _balance_pose() -> Transform3D:
 		tuck += 2.0 * ((leg - center).cross(axis).length_squared() - (boot - center).cross(axis).length_squared())
 	turn += spin.limit_length(1.8) * (0.18 * tuck)
 	var angle := turn.length()
-	var rotation := Basis(turn / angle, minf(angle, 0.32) * weight) if angle > 0.0001 else Basis.IDENTITY
+	# Round off the recoil at full extension to avoid a hard stop.
+	var response := 0.32 * tanh(angle / 0.32)
+	var rotation := Basis(turn / angle, response * weight) if angle > 0.0001 else Basis.IDENTITY
 	return Transform3D(rotation, center - rotation * (center + shift * weight))
 
 

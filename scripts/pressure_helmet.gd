@@ -51,12 +51,15 @@ func model(role := "crew") -> ArrayMesh:
 	_idx.clear()
 	var flight := pattern == "flight"
 	# Radius across, height, depth and fore/aft offset in millimetres.
+	# Flight helmets need less clearance above the headrest. The
+	# engineer carries a thicker impact liner under the tool mount.
+	var rise := 0.088 if flight else (0.108 if pattern == "engineer" else 0.101)
 	var body := [[102,-156,109,-8],[112,-145,114,-9],[125,-107,127,-12],[135,-62,137,-13],[139,15,142,-13]]
 	for i in 17:
 		var a := minf(1.569, i * PI / 32.0)
-		body.append([135*cos(a),67+101*sin(a),141*cos(a),-14])
+		body.append([135*cos(a),67+1000.0*rise*sin(a),141*cos(a),-14])
 	_shell(body,SHELL,ENAMEL)
-	_crown()
+	_crown(rise)
 	_shell([[112,-154,115,-6],[123,-151,125,-6],[124,-143,125,-6],[116,-139,118,-6]],SEAL,RUBBER)
 	_shell([[118,-159,121,-6],[122,-157,124,-6],[122,-153,124,-6]],ALLOY,STEEL)
 	# Each band has a separate profile for the front and temples.
@@ -99,7 +102,7 @@ func model(role := "crew") -> ArrayMesh:
 			box(Vector3((i-3.5)*0.011,-0.119,0.194),Vector3(0.005,0.028,0.005),RAIL,STEEL,0.002,Basis(Vector3.RIGHT,-0.33))
 	for side: float in [-1.0,1.0]:
 		_hardware(side,pattern)
-	_crown_lock()
+	_crown_lock(rise)
 	var mesh := build()
 	_models[pattern] = mesh
 	return mesh
@@ -139,7 +142,7 @@ func _band(profile: Array, tint: Color, kind: float, limit := 1.48) -> void:
 
 ## Replaceable strip over the crown, swept on the same ellipsoid as
 ## the top of the helmet. Both ends turn down into the shell.
-func _crown() -> void:
+func _crown(rise: float) -> void:
 	var profile := [[-0.255,-0.003],[-0.25,0.002],[-0.22,0.002],[-0.185,0.006],
 		[-0.153,0.006],[-0.139,0.0035],[0.139,0.0035],[0.153,0.006],
 		[0.185,0.006],[0.22,0.002],[0.25,0.002],[0.255,-0.003]]
@@ -162,7 +165,7 @@ func _crown() -> void:
 			normals.clear()
 			for p in [a, b]:
 				var n := Vector3.RIGHT * sin(p[0]) + arc * cos(p[0])
-				var pos := Vector3(0,0.067,-0.014) + n * Vector3(0.135,0.101,0.141)
+				var pos := Vector3(0,0.067,-0.014) + n * Vector3(0.135,rise,0.141)
 				points.append(pos + n * (p[1] - drop))
 				normals.append((normal + n * 0.35).normalized())
 			row(points, normals, tint, u, i == 0)
@@ -239,10 +242,10 @@ func _case(center: Vector3, size: Vector3, color: Color, kind: float, radius: fl
 
 ## Captive release for the interchangeable crown strip. The two feet
 ## follow the fore and aft radii of the dome.
-func _crown_lock() -> void:
+func _crown_lock(rise: float) -> void:
 	for theta: float in [0.72,2.56]:
-		var p := Vector3(0,0.067+0.101*sin(theta),-0.014+0.141*cos(theta))
-		var normal := Vector3(0,sin(theta)/0.101,cos(theta)/0.141).normalized()
+		var p := Vector3(0,0.067+rise*sin(theta),-0.014+0.141*cos(theta))
+		var normal := Vector3(0,sin(theta)/rise,cos(theta)/0.141).normalized()
 		var rot := Basis(Vector3.RIGHT,normal.cross(Vector3.RIGHT),normal)
 		_case(p+normal*0.003,Vector3(0.035,0.031,0.005),SEAL,RUBBER,0.005,rot)
 		_case(p+normal*0.0055,Vector3(0.031,0.025,0.004),RAIL,STEEL,0.004,rot)
@@ -257,11 +260,12 @@ func _hardware(s: float, pattern: String) -> void:
 	var rot := Basis(Vector3.UP,s*PI*0.5)
 	# Inset the visor pivot into the side wall. The flight kit omits the
 	# deep bearing needed to carry lamps and the inspection camera.
-	var scale_r := 0.69 if pattern == "flight" else 0.82
+	var flight := pattern == "flight"
+	var scale_r := 0.69 if flight else 0.82
 	var port := Vector3(s*0.135,-0.007,-0.014)
 	_case(port,Vector3(0.136,0.147,0.032),SHELL,ENAMEL,0.044,rot)
 	_case(port+rot.z*0.016,Vector3(0.123,0.129,0.006),SEAL,RUBBER,0.041,rot)
-	_case(port+rot.z*0.020,Vector3(0.111,0.117,0.006),RAIL,STEEL,0.039,rot)
+	_case(port+rot.z*0.020,Vector3(0.111,0.117,0.006),RAIL,PAINT if flight else STEEL,0.039,rot)
 	var disk := port + rot.z*0.023
 	_bearing(disk,rot,scale_r)
 	for i in 6:

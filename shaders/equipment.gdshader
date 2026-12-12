@@ -64,6 +64,14 @@ vec3 instrument(vec2 uv, float id) {
 	float row = floor(q.y * 16.0);
 	float length_bar = 1.21 + 0.25 * sin(row * 82.0 + id + TIME * 0.18);
 	float bars = step(0.99, q.x) * step(q.x, length_bar) * line(fract(q.y * 16.0) - 0.5, 0.13);
+	if (cabin) {
+		// Differentiate before wrapping, so one row doesn't bleed
+		// across the channel boundary into the next one.
+		float pixel = max(0.001,0.48*fwidth(q.y*16.0));
+		float band = abs(fract(q.y * 16.0) - 0.5);
+		bars = step(0.99,q.x)*step(q.x,length_bar)*step(0.12,q.y)*step(q.y,0.88);
+		bars *= 1.0-smoothstep(0.13-pixel,0.13+pixel,band);
+	}
 	float rule = line(abs(q.y - 0.5) - 0.427, 0.005);
 	vec3 blue = vec3(0.21, 0.69, 1.0);
 	vec3 amber = vec3(1.0, 0.38, 0.048);
@@ -121,23 +129,38 @@ float velocity_digits(vec2 p, float velocity) {
 	return lit * step(-1.0,place) * step(place,4.0) * (1.0 - smoothstep(0.32,0.7,pixel));
 }
 
-// Local horizon with a fixed boresight, ten-degree pitch marks and
-// a load strip. At the poles the sky or ground fills the whole display.
+// Local horizon inside a fixed bank scale. The amber triangle follows
+// orbital up until its projection disappears at either pole.
 vec3 horizon(vec2 uv) {
 	vec2 q = (uv - 0.5) * vec2(1.67, -1.0);
 	vec2 up = attitude.xy / max(0.0001, length(attitude.xy));
 	float altitude = dot(q, up) - asin(clamp(attitude.z, -1.0, 1.0)) * 0.57;
 	float across = abs(dot(q, vec2(up.y, -up.x)));
-	vec3 field = mix(vec3(0.084, 0.033, 0.021), vec3(0.009, 0.071, 0.13), step(0.0, altitude));
+	float radius = length(q);
+	float card = 1.0 - smoothstep(0.379, 0.385, radius);
+	vec3 field = mix(vec3(0.103, 0.040, 0.019), vec3(0.009, 0.076, 0.161), step(0.0, altitude));
+	field *= 1.24 - 0.49 * smoothstep(0.0, 0.45, abs(altitude)) - radius * 0.59;
+	field = mix(vec3(0.005,0.024,0.043),field,card);
+	float angle = atan(q.x,q.y) / TAU;
+	float bank = ruling(angle*36.0,0.036)*line(radius-0.401,0.009);
+	bank += ruling(angle*12.0,0.019)*line(radius-0.413,0.019);
+	bank *= step(0.0,q.y);
 	float ticks = ruling(altitude * 10.0, 0.016) * (1.0 - step(0.17, across));
 	ticks += ruling(altitude * 20.0, 0.018) * (1.0 - step(0.073, across));
 	float marker = line(q.y, 0.007) * step(0.06, abs(q.x)) * (1.0 - step(0.26, abs(q.x)));
 	marker += line(length(q) - 0.025, 0.005);
-	float rail = line(abs(q.x) - 0.663, 0.002) + line(abs(q.x) - 0.71, 0.002);
-	float load = line(q.x - 0.686, 0.017) * step(q.y, -0.401 + 0.8 * clamp(attitude.w / 12.0, 0.0, 1.0));
-	float scale = ruling(q.y * 15.0 - 0.5, 0.02) * line(q.x + 0.683, 0.018);
-	vec3 white = vec3(0.53, 0.83, 1.0) * (line(altitude, 0.003) + ticks + rail + scale);
-	return field + white + vec3(1.5, 0.53, 0.093) * (marker + load);
+	float pointer = dot(q,up)-0.35;
+	marker += step(0.0,pointer)*step(pointer,0.042)*step(across,0.68*pointer)*smoothstep(0.01,0.12,length(attitude.xy));
+	// Six 2g intervals at right, fixed ten-degree pitch scale at left.
+	float h = q.y + 0.3;
+	float scale = ruling(h * 10.0,0.019)*line(abs(q.x)-0.583,0.033);
+	scale += 0.46*ruling(h * 50.0,0.047)*line(abs(q.x)-0.60,0.012);
+	scale *= step(abs(q.y),0.307);
+	float load = line(q.x-0.65,0.019)*step(abs(q.y),0.3)*step(h,0.6*clamp(attitude.w/12.0,0.0,1.0));
+	float pitch = asin(clamp(attitude.z,-1.0,1.0))*0.57;
+	marker += line(q.y-clamp(pitch,-0.3,0.3),0.006)*line(q.x+0.621,0.04);
+	float marks = (line(altitude,0.003)+ticks)*card + 0.71*(line(radius-0.382,0.002)+bank+scale);
+	return field + vec3(0.53,0.83,1.0)*marks + vec3(1.5,0.53,0.093)*(marker+load);
 }
 
 // The three signed velocity components share a scale. The bottom pair
@@ -160,9 +183,13 @@ vec3 motion_bars(vec2 uv) {
 	float digit = velocity_digits(vec2(q.x - 0.431,q.y + 0.293 - row*0.163) / 0.057, motion[int(row)]);
 	float turn = line(q.y - 0.218, 0.017) * step(q.x, -0.62 + 1.24 * clamp(motion.w, 0.0, 1.0));
 	float thrust = line(q.y - 0.302, 0.017) * step(q.x, -0.62 + 1.24 * clamp(attitude.w / 12.0, 0.0, 1.0));
-	return vec3(0.19,0.68,1.0) * (0.033 + 0.13 * grid + 0.18 * tracks + signal)
+	float ruler = step(abs(axis),0.51) * line(q.y-0.125,0.019) * ruling(axis*20.0,0.056);
+	ruler += line(axis,0.002)*line(q.y+0.137,0.242);
+	float divisions = 1.0 - 0.58*ruling((q.x+0.62)*25.0,0.034);
+	float strip = line(abs(q.y-0.26)-0.042,0.017)*step(abs(q.x),0.62);
+	return vec3(0.19,0.68,1.0) * (0.024 + 0.054 * grid + 0.084 * tracks + signal + 0.38*ruler + 0.16*strip*divisions)
 		+ vec3(0.68,0.91,1.0) * digit
-		+ vec3(1.0,0.41,0.07) * (turn + thrust) * step(-0.62, q.x);
+		+ vec3(1.0,0.41,0.07) * (turn + thrust) * step(-0.62, q.x)*divisions;
 }
 
 // The upper bar is oxygen, the lower bar is suit integrity. Their
@@ -338,6 +365,11 @@ void fragment() {
 			SPECULAR = 0.26;
 			ROUGHNESS = clamp(0.82 + smudge, 0.65, 0.94);
 		}
+	} else if (cabin && id > 0.32 && id < 0.35) {
+		// Etched legends share power with the monitor under the cover.
+		EMISSION = COLOR.rgb * bench_level() * 0.61;
+		ALBEDO = vec3(0.007,0.013,0.021);
+		ROUGHNESS = 0.29;
 	} else if (id < 0.35) {
 		vec3 lamp = mix(vec3(1.0, 0.065, 0.012), COLOR.rgb, smoothstep(0.03, 0.54, pressure));
 		if (cabin && part.y > 2.4 && part.y < 2.69 && part.z < -1.42) {
@@ -348,7 +380,10 @@ void fragment() {
 		}
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
 	} else if (id < 0.45) {
-		vec3 screen = id > 0.429 ? motion_bars(UV) : (id > 0.41 ? horizon(UV) : instrument(UV, floor(part.x * 1.7)));
+		// Keep the waveform phase continuous across the entire display,
+		// including when a six-bay run is rebased under the camera.
+		float channel = cabin ? floor((part.x + aisle)/1.6 + 0.5) : floor(part.x * 1.7);
+		vec3 screen = id > 0.429 ? motion_bars(UV) : (id > 0.41 ? horizon(UV) : instrument(UV, channel));
 		if (cabin && part.z < -2.0) {
 			if (id < 0.385) {
 				screen = pressure_gauge(UV);
@@ -362,10 +397,17 @@ void fragment() {
 		if (cabin && bridge && part.z < -2.0) {
 			// The anti-reflective cover keeps the top row of numbers
 			// readable when the crew passes under the ceiling panels.
-			EMISSION *= bench_level();
-			SPECULAR = 0.17;
+			// A grazing reflection catches the raised seal. Filter the
+			// fine row structure as soon as the monitor recedes.
+			float rows = UV.y * 149.0;
+			float film = 1.0 + 0.092*cos(rows*TAU)*(1.0-smoothstep(0.29,0.52,fwidth(rows)));
+			float rim = smoothstep(0.41,0.497,border);
+			float graze = pow(1.0-clamp(dot(NORMAL,VIEW),0.0,1.0),2.0);
+			EMISSION *= bench_level()*film*(1.0-0.35*rim-0.30*graze);
+			EMISSION += vec3(0.016,0.065,0.104)*graze*(0.8+rim);
+			SPECULAR = 0.24;
 			METALLIC = 0.02;
-			ROUGHNESS = 0.29;
+			ROUGHNESS = clamp(0.22+0.53*smudge+0.11*rim,0.16,0.39);
 		}
 	} else if (id < 0.55 && !cabin) {
 		vec2 cell = fract(uv * vec2(26.0, 46.0)) - 0.5;

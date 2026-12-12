@@ -129,13 +129,25 @@ func _check_free_balance(ship) -> bool:
 		"start": Vector3.ZERO, "exit": Vector3.RIGHT, "rotation": Basis.IDENTITY,
 		"coast": Vector3.ZERO, "velocity": Vector3.RIGHT * 8.0, "spin": spin,
 	})
+	# This isolated sweep advances many poses in a single rendered frame.
+	drift.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	current_scene.add_child(drift)
 	drift.follow(true)
 	var last := Quaternion.IDENTITY
 	var maximum := 0.0
 	var valid := true
-	for i in 180:
+	var wrists := PackedVector3Array()
+	var late_reach := Vector2.ZERO
+	for i in 330:
 		drift.step(1.0 / 30, Vector3.ZERO)
+		# Sample in rig space: the overall tumble cannot count as a reach.
+		if i == 210:
+			for glove in drift._rig._gloves:
+				wrists.append(glove.position)
+		elif i > 210:
+			for j in 2:
+				var travel := wrists[j].distance_to(drift._rig._gloves[j].position)
+				late_reach[j] = maxf(late_reach[j], travel)
 		var visual: Transform3D = drift._rig.transform
 		var rotation := visual.basis.get_rotation_quaternion()
 		maximum = maxf(maximum, rotation.get_angle())
@@ -151,7 +163,7 @@ func _check_free_balance(ship) -> bool:
 	drift.step(1.0 / 30, Vector3.ZERO)
 	valid = valid and drift._rig.transform.is_equal_approx(Transform3D.IDENTITY)
 	drift.free()
-	return valid and maximum > 0.05 and maximum < 0.33
+	return valid and maximum > 0.05 and maximum < 0.33 and minf(late_reach.x, late_reach.y) > 0.35
 
 
 ## Check the full automatic orbit without delaying the live light cleanup.
@@ -160,7 +172,7 @@ func _check_flight_orbit(view) -> bool:
 	var start: Vector3 = body._rotation * view._deck_direction(false, 0.0)
 	var previous := start
 	var valid := true
-	for frame in 181:
+	for frame in 331:
 		var t := frame / 30.0
 		var dir: Vector3 = view._flight_direction(body, t, 0.0)
 		valid = valid and dir.is_normalized() and previous.angle_to(dir) < deg_to_rad(3.0)
@@ -223,7 +235,9 @@ func _check_work_orbit(view) -> bool:
 		rig.aboard(Vector3.ZERO, Vector3.ZERO, "station", false, 0.75, 0.0, 1.0/30, false)
 		for i in 60:
 			rig.aboard(Vector3.ZERO, Vector3.ZERO, job, false, 0.75, i/30.0, 1.0/30, false)
+			var previous: Vector2 = view._work_orbit
 			view._compose_work(rig, true, null, 1.0/30)
+			valid = valid and view._work_orbit.distance_to(previous) < 0.036
 		if job == "brace_joint":
 			valid = valid and view._work_orbit.x > 0.3
 		elif job == "seal":

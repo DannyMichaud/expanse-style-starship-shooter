@@ -48,7 +48,9 @@ var _angle := 0.28
 var _work_orbit := Vector2.ZERO
 var _work_aim := Vector3.ZERO
 var _work_weight := 1.0
+var _turn_weight := 1.0
 var _walk_lead := 0.0
+var _push := 0.0
 const Deck := preload("res://scripts/crew_deck.gd")
 var _deck: Deck
 var _key: DirectionalLight3D
@@ -380,6 +382,12 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# drifter. A short pan catches up as the initial burst subsides.
 	var lead := smoothstep(0.12, 1.12, clear) * (1.0 - 0.28 * smoothstep(1.24, 2.71, clear))
 	focus += normal.slide(dir) * (lead * minf(0.36 * _span, 1.24))
+	# Keep the opening in shot as the wearer coasts past. Leave a
+	# little transverse motion instead of matching the belt exactly.
+	var pass_by := smoothstep(2.44, 7.42, clear)
+	var travel := minf(_span * 0.43, 1.48) * (1.0 - portrait)
+	focus += up.cross(dir).normalized() * (_orbit_sign * pass_by * travel)
+	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.31 * pass_by))
 	# Carry the lens across a breach, then ease into the wider orbit.
 	var fov := 48.0
 	var dist := _span * 1.18
@@ -418,6 +426,7 @@ func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector
 	# Let the chase camera settle toward the illuminated side after
 	# the first swing. Keep the deck axis as the horizon during the roll.
 	var rise := up.dot(sun) * 0.42 * smoothstep(0.44, 4.8, clear)
+	rise += 0.21 * smoothstep(4.32, 10.8, clear)
 	dir = (dir + up * rise).normalized()
 	if _matched and clear < 4.0:
 		var shoulder := body._rotation * _deck_direction(false, portrait)
@@ -539,7 +548,7 @@ func _deck_fov() -> float:
 func _deck_direction(seated: bool, portrait: float) -> Vector3:
 	# Leave the ends of the player's manual orbit unchanged.
 	var room := 1.0 - absf(_angle) / 0.81
-	var orbit := _work_orbit * _work_weight
+	var orbit := _work_orbit * _turn_weight
 	var azimuth := _angle + (lerpf(0.12, 0.36, portrait) if seated else room * orbit.x)
 	var elevation := lerpf(0.28, 0.72, portrait) if seated else 0.078 + orbit.y
 	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
@@ -552,30 +561,45 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		neighbor: CrewRig = null) -> void:
 	# The tool has left the hands. Follow the launch timing instead of
 	# chasing its new position or snapping straight back to the helmet.
-	if active and body != null and _listener == _focus:
+	if body != null and _listener == _focus and (active or body == _tracked_body):
+		# Let the pan coast through the opening after releasing focus.
+		_turn_weight = 1.0 - smoothstep(0.0, 1.14, body.age)
 		_work_weight = 1.0 - smoothstep(0.0, minf(0.24, body._duration), body.age)
 		return
 	_work_weight = 1.0
+	_turn_weight = 1.0
 	var orbit := Vector2.ZERO
 	var aim := Vector3.ZERO
+	var push := 0.0
 	if active and body == null and person._work > 0.0:
 		var side := clampf(-person.partner_offset.y / 0.8, -1.0, 1.0)
+		# Change shoulder and elevation as the instrument comes into use.
+		# The work clock stops with the hands under heavy acceleration.
+		var read := smoothstep(0.05, 3.2, person._testing_time)
+		var offset := 0.0
 		match person._job:
 			"brace_joint":
-				orbit = Vector2(0.49, -0.18) # look past the jack column
+				orbit = Vector2(0.66 - 0.24*read, 0.12 - 0.36*read)
+				offset = -0.29
 			"seal":
-				orbit = Vector2(-0.4, 0.41) # see the top of the roller bed
+				orbit = Vector2(-0.45 + 0.37*read, 0.68 + 0.34*read)
+				offset = 0.19
 			"patch_suit":
-				orbit = Vector2(-0.51, 0.18)
+				orbit = Vector2(-0.49 - 0.22*read, 0.38 - 0.29*read)
+				offset = 0.29
+				push = 0.08 + 0.12*read
 			"triage":
-				orbit = Vector2(0.31 * side, 0.06)
+				orbit = Vector2((0.58 - 0.27*read) * side, 0.27 - 0.20*read)
 			"transfer":
-				orbit = Vector2(-0.25 * side, 0.2)
+				orbit = Vector2((-0.28 - 0.34*read) * side, 0.16 + 0.25*read)
 			"repair":
-				orbit = Vector2(0.12, 0.12)
+				orbit = Vector2(0.14 + 0.32*read, 0.14 + 0.16*read)
+				offset = -0.25
+				push = 0.1*read
+		push *= smoothstep(0.21, 0.95, person._work)
 		# A technician approaching along the passage may still be facing
 		# down the aisle. Favour that shoulder without crossing the wall.
-		orbit.x = clampf(orbit.x + person.basis.z.y * 0.55, -0.58, 0.58)
+		orbit.x = clampf(orbit.x + person.basis.z.y * 0.55, -0.72, 0.72)
 		orbit *= smoothstep(0.03, 0.91, person._work)
 		var grip := (person._gloves[0].position + person._gloves[1].position) * 0.5
 		var target := person._helmet.position.lerp(grip, 0.47)
@@ -586,10 +610,8 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		target.x *= 0.65
 		target.y = clampf(target.y - 0.052, 0.33, 0.48)
 		aim = person.basis * (target - Vector3.UP * 0.685)
-		aim += person.partner_offset * 0.4
-		# Make room for the technician's dominant hand and equipment.
-		if person._job not in ["triage", "transfer"]:
-			aim.y += clampf(orbit.x * 0.42 - 0.17, -0.23, 0.19)
+		aim += person.partner_offset * 0.46
+		aim.y += offset * lerpf(0.54, 1.0, smoothstep(0.84, 1.18, _span))
 		aim *= smoothstep(0.04, 0.9, person._work)
 	# A new crew selection is a cut. Do not slew there from another bay.
 	var reset := not active or _listener != _focus
@@ -609,9 +631,12 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		if neighbor != null and neighbor.visible:
 			lead += clampf((neighbor.position.y - person.position.y) * 0.34, -0.33, 0.33)
 		aim.y += clampf(lead, -0.42, 0.42) * (1.0 - follow)
-	var turn_speed := lerpf(0.55, 3.4, follow)
-	var aim_speed := lerpf(2.25, 7.2, follow)
-	_work_orbit = orbit if reset else _work_orbit.lerp(orbit, 1.0 - exp(-turn_speed * dt))
+	var turn_speed := lerpf(0.55, 2.75, follow)
+	# Settle onto the fitting, then let the arms move through the frame.
+	var aim_speed := lerpf(2.25, 6.4, follow) - 4.9 * smoothstep(0.0, 0.46, person._testing_time) * follow
+	_push = push if reset else lerpf(_push, push, 1.0 - exp(-2.4 * dt))
+	var pan := _work_orbit.lerp(orbit, 1.0 - exp(-turn_speed * dt))
+	_work_orbit = orbit if reset else _work_orbit.move_toward(pan, 1.06 * dt)
 	_work_aim = aim if reset else _work_aim.lerp(aim, 1.0 - exp(-aim_speed * dt))
 
 
@@ -796,6 +821,8 @@ func _process(dt: float) -> void:
 		if close:
 			fov = _deck_fov()
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
+		if close:
+			dist *= 1.0 - _push * _work_weight * smoothstep(0.74, 1.25, _span) * (1.0 - smoothstep(1.28, 1.9, _span))
 		if close and _focus.buckled:
 			dist *= 1.0 - 0.085 * smoothstep(1.82, 2.58, _span)
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)

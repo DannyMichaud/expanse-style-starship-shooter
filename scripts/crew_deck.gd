@@ -15,6 +15,7 @@ const WARM := Color("ffa250")
 const VESSEL := 0.014
 const HATCH_SKIN := 0.031
 const WEBBING := 0.231
+const LEGEND := 0.337
 const PRESSURE := 0.37
 const ATTITUDE := 0.418
 const MOTION := 0.438
@@ -79,6 +80,8 @@ func _init(trim: Color) -> void:
 				var id := Vector3(side*x-BAY_WIDTH-0.313,2.132,-3.032)
 				_legend(cases,id,"01" if side < 0 else "02",0.091,SKIN)
 				_decal(cases,id+Vector3(0,-0.072,0),0.156,0.014,Color("70b9ab") if side < 0 else WARM)
+				if side > 0:
+					_inspection_card(cases,Vector3(side*x-BAY_WIDTH+0.319,1.392,-3.034))
 			_bridge_stores.append(cases.build())
 			# The lower shelf belongs to this run. Keep its contents in
 			# the same place as the deck rebases one bay group over.
@@ -441,7 +444,7 @@ static func _calf_rest(m: Parts, side: float) -> void:
 
 ## Small painted legends. The hull stencil alphabet also gives the service
 ## markings a consistent physical height. One face per stroke, no text nodes.
-static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Color, rot := Basis.IDENTITY) -> void:
+static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Color, rot := Basis.IDENTITY, kind := Parts.PAINT) -> void:
 	var scale := height/5.0
 	var origin := p - rot*Vector3((label.length()*4.5-1.5)*0.5,2.5,0)*scale
 	for ch in label:
@@ -451,7 +454,7 @@ static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Col
 			var b := origin+rot*Vector3(strokes[i+2],strokes[i+3],0)*scale
 			var step := (b-a).normalized()*scale*0.34
 			var width := rot.z.cross(step)
-			m.quad(a-step-width,a-step+width,b+step+width,b+step-width,Color(ink,Parts.PAINT),rot.z)
+			m.quad(a-step-width,a-step+width,b+step+width,b+step-width,Color(ink,kind),rot.z)
 		origin += rot.x*4.5*scale
 
 
@@ -939,6 +942,43 @@ static func _jumper(m: Parts) -> void:
 				Color(INK if k == 2 else ink,Parts.RUBBER),6 if k == 1 else 8)
 
 
+## The face of the glass sits below two clamping strips. The scales
+## on the laminate use the same height-relative units as the shader.
+static func _monitor(m: Parts, p: Vector3, rot: Basis, w: float, readout: float) -> void:
+	var h := w/1.67
+	var glass := p+rot.z*0.095
+	var x := rot.x*w*0.5
+	var y := rot.y*h*0.5
+	m.quad(glass-x+y,glass+x+y,glass+x-y,glass-x-y,Color(SEAL,readout),rot.z)
+	for side: float in [-1.0,1.0]:
+		var rail := glass+rot.x*side*(w*0.5-0.002)
+		m.box(rail,Vector3(0.049,h-0.012,0.047),INK,Parts.RUBBER,0.011,rot)
+		m.box(rail+rot.z*0.022,Vector3(0.023,h-0.089,0.012),FACE,Parts.STEEL,0,rot)
+		for end: float in [-1.0,1.0]:
+			var pin := rail+rot*Vector3(0,(h*0.5-0.088)*end,0.028)
+			m.pipe(pin,pin+rot.z*0.005,0.009,EDGE,Parts.STEEL,6,true)
+	# Blackened sunshade with short returns over the upper corners.
+	var lip := glass+rot*Vector3(0,h*0.5,0.031)
+	m.box(lip,Vector3(w+0.044,0.021,0.095),INK,Parts.PAINT,0.008,rot)
+	for side: float in [-1.0,1.0]:
+		var cheek := lip+rot.x*(w*0.5+0.011)*side
+		m.box(cheek+rot*Vector3(0,-0.066,-0.021),Vector3(0.016,0.146,0.079),FACE,Parts.PAINT,0,rot)
+	var film := glass+rot.z*0.001
+	if readout == ATTITUDE:
+		_legend(m,film+rot*Vector3(-0.61,0.37,0)*h,"PITCH",0.025,COOL,rot,LEGEND)
+		_legend(m,film+rot*Vector3(0.61,0.37,0)*h,"LOAD",0.025,COOL,rot,LEGEND)
+		for i in 4:
+			var tick := film+rot*Vector3(0.49,i*0.2-0.3,0)*h
+			_legend(m,tick,str(4*i),0.023,COOL,rot,LEGEND)
+	elif readout == MOTION:
+		_legend(m,film+rot*Vector3(0.57,0.394,0)*h,"MPS",0.023,COOL,rot,LEGEND)
+		for i in 3:
+			var row := film+rot*Vector3(-0.744,0.293-i*0.163,0)*h
+			_legend(m,row,["R","U","A"][i],0.026,COOL,rot,LEGEND)
+		_legend(m,film+rot*Vector3(-0.703,-0.218,0)*h,"TURN",0.017,COOL,rot,LEGEND)
+		_legend(m,film+rot*Vector3(-0.703,-0.302,0)*h,"G",0.018,COOL,rot,LEGEND)
+
+
 ## The watch can read all three screens together. The wings turn in toward
 ## the navigator, with the live attitude and velocity displays at eye level.
 ## Keep the outer bezel and wrist rail behind the machinery bay's envelope.
@@ -956,14 +996,12 @@ static func _bridge_console(m: Parts, index: int) -> void:
 	m.box(screen-panel.z*0.08,Vector3(w-0.172,h-0.141,0.265),FACE,Parts.STEEL,0.047,panel)
 	m.box(screen,Vector3(w+0.113,h+0.106,0.143),EDGE,Parts.PAINT,0.054,panel)
 	m.box(screen+panel.z*0.071,Vector3(w+0.063,h+0.06,0.044),INK,Parts.RUBBER,0.029,panel)
-	m.box(screen+panel.z*0.095,Vector3(w,h,0.012),SEAL,readout,0.018,panel)
+	_monitor(m,screen,panel,w,readout)
 	for side: float in [-1.0,1.0]:
 		var lower := screen + panel*Vector3(side*(w*0.5-0.067),-h*0.5-0.014,0.094)
 		for k in 3:
 			var key := lower+panel.x*((k-1)*0.031)
 			m.box(key,Vector3(0.023,0.009,0.004),EDGE if k else COOL,Parts.PAINT if k else Parts.LIGHT,0,panel)
-	if wing == 1:
-		_legend(m,screen+panel*Vector3(0.485,-h*0.5-0.014,0.094),"MPS",0.019,SKIN,panel)
 	if wing < 0:
 		var hook := wall+Vector3(-0.608,0.126,0.348)
 		m.box(hook-Vector3.BACK*0.213,Vector3(0.212,1.064,0.387),FACE,Parts.PAINT,0.034)
@@ -1083,6 +1121,26 @@ static func _bridge_controls(m: Parts, at: Vector3, rot: Basis, wing: int) -> vo
 		m.row(vertices,normals,Color(Color("b9894c"),Parts.PAINT),float(i)/7.0,i==0)
 
 
+## Two patch leads link the navigation recorder and its standby. Each
+## jack locks into a socket in the front panel. Keep the loops clear of
+## adjacent drawer handles and the horizontal status lamps.
+static func _patch_panel(m: Parts, rack: Vector3) -> void:
+	for i in 2:
+		var tint := Color("c77e39") if i == 0 else Color("6a96aa")
+		var a := rack+Vector3(0.091+0.106*i,0.407,0.264)
+		var b := a-Vector3.UP*(0.221*(3-i))
+		for plug: Vector3 in [a,b]:
+			m.pipe(plug,plug+Vector3.BACK*0.018,0.043,INK,Parts.RUBBER,10,true)
+			m.pipe(plug,plug+Vector3.BACK*0.049,0.032,EDGE,Parts.STEEL,8,true)
+			m.pipe(plug+Vector3.BACK*0.048,plug+Vector3.BACK*0.086,0.023,tint,Parts.RUBBER,8,true)
+		var loop := PackedVector3Array()
+		for k in 15:
+			var u := float(k)/14.0
+			var bow := sin(PI*u)
+			loop.append(a.lerp(b,smoothstep(0.0,1.0,u))+Vector3((i-0.5)*0.184*bow,0,0.083+0.108*bow))
+		_hose(m,loop,0.012,Vector3.RIGHT,Color(tint,Parts.RUBBER))
+
+
 static func _ops() -> ArrayMesh:
 	if _operations != null:
 		return _operations
@@ -1118,12 +1176,13 @@ static func _ops() -> ArrayMesh:
 				var end := pull+Vector3.RIGHT*0.134*side
 				m.pipe(end-Vector3.BACK*0.05,end,0.016,EDGE)
 			var slot_face := tray+Vector3(0.145,0,0.081)
-			if j in [0,4]:
+			if j in [0,5]:
 				m.box(slot_face,Vector3(0.227,0.108,0.021),INK,Parts.RUBBER,0.007)
 				_tag(m,slot_face+Vector3.BACK*0.012,"NAV" if j == 0 else "LOG")
 			else:
 				m.box(slot_face,Vector3(0.24,0.097,0.014),INK,Parts.GRILLE,0)
 			m.box(tray+Vector3(0.367,0,0.082),Vector3(0.05,0.024,0.021),COOL if j % 3 else WARM,Parts.LIGHT)
+		_patch_panel(m,rack)
 	_operations = m.build()
 	return _operations
 
@@ -1181,8 +1240,8 @@ static func _coolant(m: Parts, at: Vector3) -> void:
 		var points := PackedVector3Array()
 		var normals := PackedVector3Array()
 		var slope := stations[mini(i+1,stations.size()-1)] - stations[maxi(i-1,0)]
-		for j in 25:
-			var a := TAU*j/24
+		for j in 33:
+			var a := TAU*j/32
 			var radial := Vector3(cos(a),0,sin(a))
 			points.append(body+radial*stations[i].x+Vector3.UP*stations[i].y)
 			normals.append((radial*slope.y-Vector3.UP*slope.x).normalized())
@@ -1254,26 +1313,35 @@ static func _circulator(m: Parts, at: Vector3) -> void:
 		var bend := hub + Vector3(side*0.38,side*0.146,0)
 		var end := bend + Vector3.UP * (0.97*side - side*0.146)
 		var r := 0.081 if side < 0 else 0.109
-		m.pipe(bend, end, r, EDGE, Parts.STEEL, 16, true)
-		m.pipe(bend, bend-Vector3.RIGHT*side*0.29, r, FACE, Parts.PAINT, 14)
-		for t: float in [0.04,0.16,0.51,0.92]:
+		var elbow := PackedVector3Array([bend-Vector3.RIGHT*side*0.29])
+		var sweep := r*1.42
+		for j in 7:
+			var angle := PI*j/12.0
+			elbow.append(bend+Vector3(sin(angle)-1.0,1.0-cos(angle),0)*sweep*side)
+		elbow.append(end)
+		_hose(m,elbow,r,Vector3.BACK,Color(EDGE,Parts.STEEL),16)
+		m.pipe(end-Vector3.UP*side*0.021,end+Vector3.UP*side*0.021,r+0.015,FACE,Parts.STEEL,16,true)
+		for t: float in [0.24,0.51,0.92]:
 			var p := bend.lerp(end,t)
 			m.pipe(p-Vector3.UP*0.026,p+Vector3.UP*0.026,r+0.029,INK,Parts.RUBBER,16)
 			m.pipe(p-Vector3.UP*0.013,p+Vector3.UP*0.013,r+0.032,EDGE,Parts.STEEL,16)
 		var bracket := bend.lerp(end,0.73)
 		m.box(bracket,Vector3(0.31,0.072,0.31),FACE,Parts.PAINT,0.02)
 		m.box(bracket+Vector3.BACK*0.16,Vector3(0.26,0.043,0.014),WARM,Parts.TRIM,0)
-	m.pipe(hub-Vector3.BACK*0.14,hub+Vector3.BACK*0.081,0.387,FACE,Parts.PAINT,32,true)
+	m.pipe(hub-Vector3.BACK*0.14,hub+Vector3.BACK*0.081,0.387,FACE,Parts.PAINT,48)
 	for band in [[0.08,0.409,EDGE],[0.118,0.412,INK],[0.134,0.409,FACE],
 			[0.176,0.302,INK],[0.198,0.276,EDGE],[0.219,0.252,FACE],[0.24,0.134,INK],[0.265,0.103,EDGE]]:
 		var front: Vector3 = hub + Vector3.BACK * band[0]
-		m.pipe(front,front+Vector3.BACK*0.044,band[1],band[2],Parts.STEEL,32,true)
+		m.pipe(front,front+Vector3.BACK*0.044,band[1],band[2],Parts.STEEL,48 if band[1]>0.24 else 28,true)
 	for j in 16:
 		var axis := Basis(Vector3.BACK, TAU * j / 16)
-		var bolt := hub + axis * Vector3(0.357,0,0.22)
-		m.pipe(bolt,bolt+Vector3.BACK*0.029,0.026,EDGE,Parts.STEEL,6,true)
+		var stud := hub + axis * Vector3(0.357,0,0.177)
+		m.pipe(stud,stud+Vector3.BACK*0.011,0.038,INK,Parts.STEEL,10,true)
+		m.pipe(stud,stud+Vector3.BACK*0.038,0.026,EDGE,Parts.STEEL,6,true)
+		m.pipe(stud+Vector3.BACK*0.037,stud+Vector3.BACK*0.046,0.013,FACE,Parts.STEEL,8,true)
 		if j % 2 == 0:
-			m.box(hub+axis*Vector3(0.18,0,0.272),Vector3(0.133,0.017,0.022),EDGE,Parts.STEEL,0,axis)
+			# Cast ribs taper down towards the outer edge of the housing.
+			m.box(hub+axis*Vector3(0.187,0,0.261),Vector3(0.133,0.021,0.046),EDGE,Parts.STEEL,0,axis*Basis(Vector3.UP,0.21))
 	# Recessed inspection plug with a paint witness mark across the cap.
 	var plug := hub+Vector3.BACK*0.309
 	m.pipe(plug,plug+Vector3.BACK*0.006,0.064,INK,Parts.RUBBER,20,true)
@@ -1421,6 +1489,23 @@ static func _rescue(m: Parts, at: Vector3) -> void:
 	m.box(at+Vector3(0.171,0.61,0.392),Vector3(0.163,0.071,0.032),INK,Parts.RUBBER,0.009)
 
 
+## A spring clip holds the seal inspection record on alternate hatches.
+## Stand the bottom edge away from the metal, clear of the throw rod.
+static func _inspection_card(m: Parts, base: Vector3) -> void:
+	var tilt := Basis(Vector3.RIGHT,-0.113)*Basis(Vector3.BACK,0.084)
+	var pad := base+Vector3.BACK*0.021
+	m.box(pad,Vector3(0.159,0.21,0.011),FACE,Parts.PAINT,0.007,tilt)
+	m.box(pad+tilt.z*0.006,Vector3(0.143,0.197,0.003),Color("dcc89e"),Parts.PAINT,0,tilt)
+	_legend(m,pad+tilt*Vector3(0,0.052,0.008),"SEAL",0.026,INK,tilt)
+	for j in 5:
+		var row := pad+tilt*Vector3(-0.048,0.015-j*0.022,0.008)
+		m.box(row,Vector3(0.012,0.012,0.0006),INK if j < 3 else EDGE,Parts.PAINT,0,tilt)
+		m.box(row+tilt.x*0.057,Vector3(0.077 if j%2 else 0.089,0.004,0.0006),INK,Parts.PAINT,0,tilt)
+	var clamp_at := base+Vector3(0,0.087,0.011)
+	m.box(clamp_at,Vector3(0.087,0.028,0.026),INK,Parts.RUBBER,0)
+	m.pipe(clamp_at+Vector3(-0.051,0,0.015),clamp_at+Vector3(0.051,0,0.015),0.01,EDGE,Parts.STEEL,8,true)
+
+
 static func _service(m: Parts, base: Vector3) -> void:
 	m.box(base+Vector3(0,1.757,0.166),Vector3(1.101,1.095,0.154),INK,Parts.RUBBER,0.027)
 	for side: float in [-1.0,1.0]:
@@ -1433,7 +1518,12 @@ static func _service(m: Parts, base: Vector3) -> void:
 		m.box(at+Vector3(0.04*side,-0.322,0.114),Vector3(0.294,0.109,0.012),FACE,Parts.GRILLE,0)
 		m.box(at+Vector3(0,0.313,0.112),Vector3(0.517,0.119,0.005),WARM,Parts.TRIM,0)
 		m.box(at+Vector3(-side*0.18,-0.06,0.121),Vector3(0.074,0.31,0.018),INK,Parts.RUBBER)
-		m.box(at+Vector3(-side*0.18,-0.06,0.136),Vector3(0.031,0.183,0.034),EDGE,Parts.STEEL)
+		var pull := at+Vector3(-side*0.18,-0.06,0.19)
+		m.pipe(pull-Vector3.UP*0.103,pull+Vector3.UP*0.103,0.016,EDGE,Parts.STEEL,10)
+		for dy: float in [-0.105,0.105]:
+			var foot := pull+Vector3.UP*dy
+			m.pipe(foot-Vector3.BACK*0.067,foot+Vector3.BACK*0.018,0.024,FACE,Parts.STEEL,10,true)
+			m.pipe(foot+Vector3.BACK*0.017,foot+Vector3.BACK*0.023,0.011,EDGE,Parts.STEEL,6,true)
 		for y: float in [-0.31,0.29]:
 			var hinge := at+Vector3(side*0.243,y,0.105)
 			m.pipe(hinge-Vector3.UP*0.066,hinge+Vector3.UP*0.066,0.019,FACE,Parts.STEEL,8)

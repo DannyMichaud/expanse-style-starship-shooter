@@ -66,10 +66,17 @@ void fragment() {
 		ALBEDO *= 1.0 + 0.73 * patch + 0.86 * weave.x;
 		ALBEDO += vec3(0.083, 0.068, 0.047) * seam;
 	} else if (kind > 0.55) {
+		// Flexible rubber ribs over a stitched knuckle gusset. Abrasion
+		// exposes the lighter binding around the loaded edge.
+		vec2 flap = abs(UV - 0.5);
+		float edge = length(max(flap - vec2(0.20,0.24),vec2(0.0)));
+		float border = band(edge-0.15,0.024,fwidth(edge));
 		float slot = band(abs(UV.y - 0.5) - 0.133, 0.052, fwidth(UV.y));
 		float lip = band(abs(UV.y - 0.52) - 0.133, 0.057, fwidth(UV.y));
 		float mask = band(UV.x - 0.5, 0.299, fwidth(UV.x));
-		ALBEDO *= 1.0 + (0.61*lip-1.14*slot) * mask;
+		ALBEDO *= 0.86 + (0.61*lip-1.14*slot) * mask + 0.53*weave.x;
+		ALBEDO += vec3(0.061,0.046,0.031)*border*(0.65+rub);
+		ALBEDO *= 1.0-0.51*smoothstep(0.17,0.22,edge);
 		ROUGHNESS = 0.55 + 0.28 * rub + 0.17*slot*mask;
 	} else if (kind < 0.15) {
 		METALLIC = kind < 0.05 ? 0.31 : 0.81;

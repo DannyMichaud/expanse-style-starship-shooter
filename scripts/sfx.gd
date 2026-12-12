@@ -36,15 +36,16 @@ const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen"
 ## Relative strength of the cloth heard inside the suit. The hand that
 ## works the jack travels considerably further than one tapping a slate.
 const HANDLING := {
-	"tester_clip": -2.0, "tester_draw": -5.0, "tester_seat": -6.0, "slate_click": -5.0,
-	"brace_ratchet": 1.0, "seal_roller": -2.0, "cuff_press": 3.5, "glove_rub": 2.0,
-	"boot": -1.0, "boot_r": -1.0,
+	"tester_clip": -6.0, "tester_draw": -5.0, "tester_seat": -12.0, "slate_click": -16.0,
+	"brace_ratchet": -1.0, "seal_roller": -5.0, "cuff_press": -5.5, "glove_rub": -8.0,
+	"boot": -8.0, "boot_r": -8.0,
 }
 const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
 	preload("res://assets/hull/brace.wav")]
 const STRAIN := preload("res://assets/hull/strain.wav")
 const MIX_BUS := &"SfxMix"
 const SUIT_BUS := &"SfxSuit"
+const SLEEVES := [&"SfxLeftSleeve", &"SfxRightSleeve"]
 const HULL_BUS := &"SfxHull"
 const TOOL_BUS := &"SfxTools"
 const FAN_BUS := &"SfxFan"
@@ -55,7 +56,7 @@ const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
-	"tester_clip": -14.0, "tester_draw": -13.0, "tester_seat": -14.5, "sleeve": -19.0,
+	"tester_clip": -14.0, "tester_draw": -14.0, "tester_seat": -14.5, "sleeve": -18.0,
 	"brace_ratchet": -9.0, "seal_roller": -15.0, "slate_click": -15.0, "cuff_press": -14.5,
 	"glove_rub": -15.0,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
@@ -76,7 +77,7 @@ const RATE_LIMIT := {
 }
 const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop", "lining_loop"]
 const LOOP_DB := {
-	"cabin_loop": -24.0, "lining_loop": -20.5,
+	"cabin_loop": -25.5, "lining_loop": -20.5,
 	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -11.0, "flow_loop": -13.5,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
@@ -319,8 +320,9 @@ func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 	if handling:
 		# Preserve the separate acoustic paths. A fold against a shoulder
 		# pad reaches the microphone directly, the tool rings in the cabin.
+		var left := kind in ["brace_ratchet", "tester_seat", "boot_r"]
 		_play("sleeve", volume_db + float(HANDLING[kind]) + _variation.randf_range(-2.0, 2.0),
-			pitch * _variation.randf_range(0.81, 1.18), SUIT_BUS)
+			minf(pitch, 1.1) * _variation.randf_range(0.81, 1.18), SLEEVES[0 if left else 1])
 		pitch *= _variation.randf_range(0.94, 1.05)
 		volume_db += _variation.randf_range(-1.4, 1.2)
 	if kind == "cuff_press" or kind == "glove_rub":
@@ -735,6 +737,14 @@ func _setup_buses() -> void:
 	if AudioServer.get_bus_effect_count(_suit_bus) == 0:
 		AudioServer.add_bus_effect(_suit_bus, AudioEffectLowPassFilter.new())
 	_mask = AudioServer.get_bus_effect(_suit_bus, 0)
+	# Keep the shoulder that moved slightly off centre. Separate paths
+	# prevent a new movement from dragging the preceding fold across.
+	for i in SLEEVES.size():
+		var shoulder := _bus(SLEEVES[i], SUIT_BUS)
+		if AudioServer.get_bus_effect_count(shoulder) == 0:
+			var pan := AudioEffectPanner.new()
+			pan.pan = -0.34 if i == 0 else 0.34
+			AudioServer.add_bus_effect(shoulder, pan)
 	_suit_db = AudioServer.get_bus_volume_db(_suit_bus)
 	_hull_bus = _bus(HULL_BUS, MIX_BUS)
 	var track := _bus(TRACK_BUS, HULL_BUS)
@@ -1649,29 +1659,44 @@ static func _friction(b: PackedFloat32Array, rng: RandomNumberGenerator, start: 
 		at += maxi(1, int(spacing * RATE * rng.randf_range(0.4, 1.6)))
 
 
-## The palm seats against a padded garment. Grip ridges drag across the
-## weave in uneven groups, then break free as the fingers straighten.
+## Reuse the uneven surface noise of the roller and airy sections of
+## the mask recording. Remove the wheel rumble, let the weave brighten
+## as the pad accelerates, and let it bunch up before it slips free.
+static func _brush(b: PackedFloat32Array, rng: RandomNumberGenerator, at: float,
+		duration: float, gain: float, speed: float) -> void:
+	var grain := preload("res://assets/hull/roller.wav").data
+	var air: PackedByteArray = INTAKES[rng.randi_range(0, 1)].data
+	var offset := rng.randf_range(0.24, 0.55) * RATE
+	var hiss := int(rng.randf_range(0.26, 0.79) * RATE)
+	var first := int(at * RATE)
+	var length := int(duration * RATE)
+	var bass := 0.0
+	var surface := 0.0
+	var nap := 0.0
+	var grip := rng.randf_range(0.26, 0.56)
+	for i in mini(b.size() - first, length):
+		var t := float(i) / length
+		var load := smoothstep(0.0, grip, t) * (1.0 - smoothstep(grip, 1.0, t))
+		var j := int(offset)
+		var v := lerpf(grain.decode_s16(2 * j), grain.decode_s16(2 * j + 2), offset - j) / 32768.0
+		offset += speed * (0.48 + 0.63 * load)
+		bass += 0.24 * (v - bass)
+		surface += (0.21 + 0.33 * load) * (v - bass - surface)
+		nap += 0.58 * (air.decode_s16(2 * (hiss + i)) / 32768.0 - nap)
+		b[first + i] += gain * load * (surface + (0.13 + 0.27 * load) * nap)
+
+
+## A padded palm lands, slides against the weave, then lifts clear.
 static func _gen_glove(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 6173 + take
 	var b := _buf(0.48)
 	var drag: float = [0.228, 0.145, 0.311][take]
-	_tap(b, 0.004, 137.0 + 19.0 * take, 70.0, 0.064)
-	var t := 0.012
-	while t < drag:
-		var progress := t / drag
-		var load := sin(PI * progress)
-		var interval := rng.randf_range(0.011, 0.022) / (0.44 + load)
-		_friction(b, rng, t, interval * 1.8, 0.0013, load * rng.randf_range(0.11, 0.32))
-		t += interval
-	# A quieter return when the weight comes off the pads.
-	_friction(b, rng, drag + 0.022, 0.118, 0.0022, 0.09)
-	var low := 0.0
-	var soft := 0.0
-	for i in b.size():
-		soft += 0.44 * (b[i] - soft)
-		low += 0.071 * (soft - low)
-		b[i] = soft * 1.08 - 0.30 * low
+	_fragment(b, CONTACTS[1].data, 0.002, 0.027 * take, 0.088, 0.84, 0.14)
+	_brush(b, rng, 0.006, drag, 1.3, 0.72)
+	_brush(b, rng, drag * 0.49, drag * 0.54, 0.92, 1.18)
+	_brush(b, rng, drag + 0.018, 0.129, 0.45, 0.53)
+	_lowpass_wrap(b, 1720.0)
 	return b
 
 
@@ -1680,12 +1705,13 @@ static func _gen_cuff(take: int) -> PackedFloat32Array:
 	rng.seed = 4715 + take
 	var b := _buf(0.4)
 	var lock: float = [0.162, 0.233, 0.126][take]
-	_tap(b, 0.003, 152.0, 60.0, 0.085)
-	_friction(b, rng, 0.0, lock, 0.0025, 0.33)
-	_fragment(b, preload("res://assets/hull/ratchet_b.wav").data, lock - 0.044, 0.172, 0.135, 0.53, 0.77)
-	_fragment(b, preload("res://assets/hull/slate.wav").data, lock, 0.003, 0.097, 0.74, 0.88)
-	_tap(b, lock + rng.randf_range(0.018, 0.045), 289.0, 96.0, 0.12)
-	_friction(b, rng, lock, 0.104, 0.004, 0.16)
+	_brush(b, rng, 0.0, lock, 0.99, 1.16)
+	# The sprung bail folds over the catch and rebounds against the hard stop.
+	var spring := preload("res://assets/hull/ratchet_b.wav").data
+	_fragment(b, spring, lock - 0.037, 0.17, 0.058, 0.68, 1.22)
+	_fragment(b, preload("res://assets/hull/slate.wav").data, lock, 0.005, 0.092, 0.79, 1.40)
+	_fragment(b, spring, lock + 0.032, 0.266, 0.072, 0.43, 0.77)
+	_brush(b, rng, lock + 0.053, 0.102, 0.49, 0.71)
 	return b
 
 
@@ -1753,46 +1779,25 @@ static func _gen_lining() -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 78108
 	var b := _buf(LINING_SECONDS)
-	for n in 32:
-		var at := n * 0.066 + rng.randf_range(0.0, 0.037)
-		_friction(b, rng, at, rng.randf_range(0.085, 0.213), rng.randf_range(0.0011, 0.0029),
-			rng.randf_range(0.31, 0.83))
-	var body := 0.0
-	var bass := 0.0
-	for i in b.size():
-		body += 0.36 * (b[i] - body)
-		bass += 0.061 * (body - bass)
-		b[i] = tanh(3.9 * (body - 0.72 * bass))
+	for n in 21:
+		var at := n * 0.10 + rng.randf_range(0.0, 0.052)
+		_brush(b, rng, at, rng.randf_range(0.125, 0.243), rng.randf_range(0.55, 1.15), rng.randf_range(0.48, 0.84))
+	_lowpass_wrap(b, 1360.0)
 	return b
 
 
-## A sleeve creases in several short groups as webbing slides past the
-## shoulder plate. Each fold releases in a new spot in the woven layer.
+## A quick crease as the elbow folds, followed by a slower scrape as
+## the sleeve slides across the padded shoulder and loses tension.
 static func _gen_sleeve(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 6613 + 41 * take
-	var b := _buf(0.67)
-	var at := int(RATE * rng.randf_range(0.008, 0.043))
-	for crease in 7 + take:
-		var length := int(RATE * rng.randf_range(0.016, 0.073))
-		var gain := rng.randf_range(0.16, 0.9) * (1.0 - float(at) / b.size())
-		var cutoff := _lp_coef(rng.randf_range(840, 5100))
-		var coarse := 0.0
-		var fine := 0.0
-		var rub := 0.0
-		for i in mini(length, b.size() - at):
-			var t := float(i) / length
-			if i % 48 == 0:
-				rub = rng.randf_range(0.36, 1.0)
-			fine += cutoff * (rng.randf_range(-1.0, 1.0) - fine)
-			coarse += 0.115 * (fine - coarse)
-			var fold := smoothstep(0.0, 0.21, t) * (1.0 - smoothstep(0.22, 1.0, t))
-			b[at + i] += gain * rub * fold * (fine - coarse)
-		at += int(RATE * rng.randf_range(0.009, 0.051))
-	# The sleeve unloads after the hand stops. The fabric settles with
-	# a wider, darker brush beneath the hard contact.
-	_friction(b, rng, 0.08 + 0.059 * take, rng.randf_range(0.25, 0.44), 0.0017, 0.46)
-	_lowpass_wrap(b, 2450.0)
+	var b := _buf(0.63)
+	var slip: float = [0.087, 0.162, 0.114][take]
+	_brush(b, rng, 0.0, slip + 0.03, 0.91, 1.09)
+	_brush(b, rng, slip, 0.17 + 0.062 * take, 1.13, 0.72)
+	_brush(b, rng, slip + 0.19, 0.146, 0.38, 0.56)
+	for crease in 4:
+		_brush(b, rng, rng.randf_range(0.024, slip + 0.12), rng.randf_range(0.013, 0.041), 0.94, 1.27)
 	return b
 
 
@@ -1835,24 +1840,19 @@ static func _pull(take: int, short_throw := false) -> PackedFloat32Array:
 	# Triggered 6% into the stroke. The rig sets playback speed for the
 	# operator and the shorter second throw.
 	var drag: float = [0.498, 0.477, 0.507][take]
-	var low := 0.0
-	var band := 0.0
-	var air := 0.0
-	var turbulence := 0.0
+	var air: PackedByteArray = INTAKES[take % 2].data
+	var start := int(RATE * (0.26 + 0.14 * take))
+	var valve := 0.0
 	for i in b.size():
 		var t := float(i) / RATE
 		var speed := smoothstep(0.008, 0.093, t) * (1.0 - smoothstep(0.54 * drag, drag, t))
-		var w := rng.randf_range(-1.0, 1.0)
-		air += 0.46 * (w - air)
-		turbulence += 0.09 * (air - turbulence)
-		# State-variable bandpass driven by the same turbulence as the valve.
-		var f := TAU * (385.0 + 79.0 * take + 246.0 * speed) / RATE
-		low += f * band
-		band += f * (air - low - 0.54 * band)
-		var bleed := exp(-28.0 * absf(t - 0.94 * drag))
-		b[i] = speed * (0.11 * band + 0.15 * turbulence) + 0.18 * (air - turbulence) * bleed
-	_tap(b, 0.004, 331.0, 76.0, 0.13)
-	_friction(b, rng, 0.023, drag * 0.56, 0.0028, 0.12)
+		# The valve opens with the handle, then spits a little air across
+		# the closing gasket. Keep its recorded hiss out of the housing.
+		var air_sample := air.decode_s16(2 * (start + i)) / 32768.0
+		valve += (0.15 + 0.34 * speed) * (air_sample - valve)
+		var bleed := exp(-29.0 * absf(t - 0.91 * drag))
+		b[i] = 0.32 * speed * valve + 0.36 * (air_sample - valve) * bleed
+	_tap(b, 0.004, 331.0, 76.0, 0.095)
 	# Short sections of individual steel clicks. Slow down only the
 	# recorded tooth to bring its edge into the cabin's pass band.
 	var steel := preload("res://assets/hull/ratchet_a.wav").data
@@ -1864,11 +1864,11 @@ static func _pull(take: int, short_throw := false) -> PackedFloat32Array:
 		# Inverse smoothstep gives the time at each tooth position.
 		var distance := (tooth + 0.5) / teeth
 		var at := drag * (0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0))
-		var force := rng.randf_range(0.62, 1.18) * (0.94 + 0.13 * distance)
+		var force := rng.randf_range(0.52, 1.08) * (1.11 - 0.22 * distance)
 		var offset := 0.044 + 0.0204 * ((tooth + 2 * take) % 6)
-		_fragment(b, steel, at, offset, 0.043 / speed_scale, rng.randf_range(0.33, 0.52) * speed_scale, force)
-		_fragment(b, STRAIN.data, at + 0.003, rng.randf_range(0.17, 0.38), 0.073, 1.51 * speed_scale, force * 0.18)
-	_fragment(b, CONTACTS[0].data, drag, 0.038 * take, 0.118, 1.64, 0.31)
+		_fragment(b, steel, at, offset, 0.026 / speed_scale, rng.randf_range(0.41, 0.60) * speed_scale, force)
+		_fragment(b, STRAIN.data, at + 0.003, rng.randf_range(0.17, 0.38), 0.046, 1.51 * speed_scale, force * 0.09)
+	_fragment(b, CONTACTS[0].data, drag, 0.038 * take, 0.108, 1.64, 0.25)
 	_tap(b, drag + 0.018, 733.0, 115.0, 0.068)
 	# Limit only the sharpest steel peaks before normalisation so a hard
 	# contact doesn't bury all the quieter teeth in the hull vibration.
@@ -1880,28 +1880,20 @@ static func _pull(take: int, short_throw := false) -> PackedFloat32Array:
 ## The belt clip has a second spring contact and a short metallic rattle.
 static func _gen_clip() -> PackedFloat32Array:
 	var b := _buf(0.23)
-	_tap(b, 0.002, 554.0, 74.0, 0.29)
-	_tap(b, 0.046, 902.0, 87.0, 0.24)
 	var metal := preload("res://assets/hull/ratchet_b.wav").data
-	for i in mini(b.size(), metal.size() >> 1):
-		var t := float(i) / RATE
-		b[i] += metal.decode_s16(i * 2) / 32768.0 * exp(-28.0 * absf(t - 0.114))
+	_fragment(b, metal, 0.001, 0.061, 0.084, 0.67, 1.2)
+	_fragment(b, metal, 0.069, 0.173, 0.086, 0.58, 1.02)
+	_fragment(b, CONTACTS[0].data, 0.074, 0.02, 0.125, 1.74, 0.28)
 	return b
 
 
 ## The plunger returns against a much lower stop, expelling air past the gasket.
 static func _gen_stop(take: int) -> PackedFloat32Array:
 	var b := _buf(0.23)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 4732 + take
-	_fragment(b, CONTACTS[0].data, 0.001, 0.015 * take, 0.19, 1.54, 0.46)
-	_tap(b, 0.017 + 0.005 * take, 367.0, 91.0, 0.085)
+	_fragment(b, CONTACTS[0].data, 0.001, 0.015 * take, 0.19, 1.54, 0.39)
 	var release := 0.064 + 0.016 * take
-	_friction(b, rng, 0.005, release * 1.4, 0.0009, 0.16)
-	# The catch closes after the last puff of air, above the low stop.
-	_fragment(b, preload("res://assets/hull/slate.wav").data, release, 0.018, 0.064, 1.0, 0.63)
-	_fragment(b, preload("res://assets/hull/ratchet_b.wav").data, release, 0.174, 0.08, 0.44, 0.97)
-	_tap(b, release + 0.013, 1161.0, 102.0, 0.11)
+	_fragment(b, INTAKES[take % 2].data, 0.013, 0.38 + 0.18 * take, release * 1.8, 0.79, 0.66)
+	_fragment(b, preload("res://assets/hull/ratchet_b.wav").data, release, 0.174, 0.057, 0.61, 0.68)
 	return b
 
 

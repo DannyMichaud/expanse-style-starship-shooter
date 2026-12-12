@@ -22,8 +22,13 @@ const COUCH := [Vector3(0.961,1.251,1.876),Vector3(1.060,1.329,2.020),
 # and the little finger turns back in. Angles are in palm space.
 const SPLAY := [Vector3(0.166,0.035,-0.104),Vector3(0.023,-0.038,-0.072),
 	Vector3(-0.046,-0.062,-0.029),Vector3(-0.163,-0.058,0.072)]
-const RELAXED := [Vector3(0.10,0.32,0.44),Vector3(0.25,0.64,0.87),
-	Vector3(0.36,0.85,1.16),Vector3(0.51,1.10,1.45)]
+const RELAXED := [Vector3(0.14,0.36,0.49),Vector3(0.32,0.74,0.94),
+	Vector3(0.43,0.94,1.26),Vector3(0.56,1.19,1.56)]
+# Compression under load is greatest on the two central pads. The
+# index and little finger can reach around the ends of a narrow bar.
+const PRESS := [Vector3(0.012,-0.006,0.164),Vector3(0.011,0.025,0.076),
+	Vector3(0.016,0.017,0.108),Vector3(0.036,0.042,0.211)]
+const BULK := [0.96,1.03,0.96,0.86]
 # The selector is tapped obliquely, on the inside of the index cap.
 const PROBE := Vector3(0.029,-0.18744,-0.001)
 const THUMB := Vector3(0.034,-0.022,0.012)
@@ -165,16 +170,23 @@ func _model(side: float) -> ArrayMesh:
 		box(Vector3(0,-0.046 - i * 0.006,-0.040), Vector3(0.038 - i * 0.006,0.003,0.003),
 			BOOT, RUBBER, 0.001, back)
 	box(Vector3(0.043 * side,-0.033,-0.011),Vector3(0.012,0.023,0.024),ALLOY,STEEL,0.004)
-	for finger in 4:
-		var p := knuckle(side, finger) + Vector3(0,0.012,-0.020)
-		var tilt := back * Basis(Vector3.RIGHT,0.34) * Basis(Vector3.UP,-p.x * 8.0)
-		var width := 0.024-0.003*maxf(0.0,finger-2)
-		_guard(p,tilt,Vector3(width,0.028,0.010),Color(BOOT,RUBBER))
-		_guard(p+tilt.z*0.0045,tilt,Vector3(width-0.004,0.022,0.005),Color("424950",KNUCKLE))
 	_bind(0)
+	# Sew the back end of each knuckle pad to the glove. The front
+	# rolls with the proximal phalanx as the fingers take the load.
 	for finger in 4:
-		var scale := 1.0 - 0.055 * maxf(0.0,finger-1)
-		_digit(knuckle(side,finger),1+3*finger,LENGTHS[finger],scale)
+		var p := knuckle(side, finger) + Vector3(0,0.013,-0.020)
+		var tilt := back * Basis(Vector3.RIGHT,0.29) * Basis(Vector3.UP,-p.x * 9.0)
+		var width: float = 0.024*BULK[finger]
+		var start := _v.size()
+		_guard(p,tilt,Vector3(width,0.032,0.010),Color(BOOT,RUBBER))
+		_guard(p+tilt.z*0.0045,tilt,Vector3(width-0.004,0.026,0.005),Color("424950",KNUCKLE))
+		_bind(1+3*finger,0.0,true)
+		for j in range(start,_v.size()):
+			var roll := 0.30*smoothstep(-0.013,0.014,p.y-_v[j].y)
+			_weights[4*j] = roll
+			_weights[4*j+1] = 1.0-roll
+	for finger in 4:
+		_digit(knuckle(side,finger),1+3*finger,LENGTHS[finger],BULK[finger])
 	_digit(Vector3(THUMB.x*side,THUMB.y,THUMB.z),13,Vector3(0.043,0.035,0),1.35)
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
@@ -226,7 +238,10 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 			elif j < 7:
 				radius *= [0.99,1.0,1.022,1.038,1.024,1.005,0.99][j]
 			var taper := smoothstep(0.007,length,d) * (0.14 if tip else 0.09)
-			var guard := smoothstep(-0.002,0.013,d)*(1.0-smoothstep(end-0.006,length,d))
+			var guard := smoothstep(0.001,0.009,d)*(1.0-smoothstep(end-0.005,length-0.003,d))
+			# A raised pad over each phalanx tapers into gathered leather
+			# at the joint. Stagger the seams along the knuckle line.
+			var tuck := 1.0-smoothstep(0.0,0.007,absf(d)) if i > 0 else 0.0
 			var first_vertex := _v.size()
 			for k in RING+1:
 				var angle := TAU*k/RING
@@ -234,21 +249,21 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 				var z := sin(angle)
 				var seam := absf(z) < 0.02
 				var back := smoothstep(0.13,0.72,-z)
-				var shield := guard * back
+				var shield := guard * back * smoothstep(0.29,0.82,-z)
 				var width := radius*(1.0-taper)+(0.0007*cos(arc) if seam else 0.0)
-				var depth := radius*(1.0+0.063*shield+0.047*back)
+				var depth := radius*(1.0+0.154*shield+0.046*back)
+				depth += 0.00071*tuck*back*cos(d*970.0+first+0.8*x)
 				var point := Vector3(width*signf(x)*pow(absf(x),0.75),-start-d,
 					depth*signf(z)*pow(absf(z),0.63))
 				var normal := Vector3(x*absf(x),-sin(arc),z*absf(z))
 				normal.x *= cos(arc)
 				normal.z *= cos(arc)
-				normal.y += 0.086*shield*(1.0-2.0*smoothstep(0.0,end,d))
-				var ink := Color("48423c") if seam else BOOT.lerp(SHELL,0.56*back+0.29*shield)
+				normal.y += 0.22*shield*(1.0-2.0*smoothstep(0.0,end,d))
+				var ink := Color("48423c") if seam else BOOT.lerp(SHELL,0.32*back+0.67*shield)
 				# The outer gusset flexes without a break between its panels.
 				if i > 0 and j < 7 and z < 0.0:
-					var tuck := smoothstep(0.0,0.006,absf(d))
-					ink = ink.darkened((1.0-tuck)*back*0.17)
-					normal.y += 0.11*back*sin(465.0*d)*(1.0-tuck)
+					ink = ink.darkened(tuck*back*0.32)
+					normal.y -= 0.38*back*sin(d*970.0+first+0.8*x)*tuck
 				if z > 0.35 and d > 0.005:
 					ink = Color("323337")
 				# A single run of thread follows the whole finger through
@@ -274,20 +289,30 @@ static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, s
 	# Carry the loose selector pose into the reach. Otherwise the fingers
 	# briefly close around an empty grip before the palm opens.
 	point = minf(1.0,point + smoothstep(0.025,0.43,palm))
+	var wrist := clampf(fore.z,-0.58,0.58)
+	var squeeze := smoothstep(0.92,1.09,grip)
 	for finger in 4:
 		var rest := knuckle(side,finger)
 		var joint := rest
 		var closed: Vector3 = COUCH[finger] if seated else TOOL[finger]
 		var lengths: Vector3 = LENGTHS[finger]
 		var grasp := smoothstep((3-finger)*0.10,1.0-finger*0.037,hold)
+		# Wrist extension tensions the finger flexors. Keep the response
+		# on the unloaded digits as each pad comes free of the handle.
+		var tension := grip + wrist*0.18*smoothstep(0.11,0.34,grip)*(1.0-grasp)
 		# First flex at the middle joint. The index remains loose as the
 		# ring and little fingers fold across the palm, then seats last.
-		var angles: Vector3 = RELAXED[finger] * smoothstep(-0.08,0.4,grip)
-		var fold := smoothstep(0.39-finger*0.064,1.06-finger*0.05,grip)
+		var angles: Vector3 = RELAXED[finger] * smoothstep(-0.08,0.45,tension)
+		var fold := smoothstep(0.39-finger*0.064,1.06-finger*0.05,tension)
 		angles = angles.lerp(Vector3(0.86,1.97,2.59),fold).lerp(closed,grasp)
-		angles.z += maxf(0.0,grip-1.0)*grasp*0.77
+		angles += (PRESS[finger] as Vector3) * (squeeze-0.56)*grasp
 		var fan := (1.5-finger)*lerpf(0.137,0.015,fold)
 		var spread := (SPLAY[finger] as Vector3).lerp(Vector3.ONE*fan,1.0-grasp)
+		# Only the outer digits fan into the space beyond the central pair.
+		# As the grip tightens, draw both back toward the shaft.
+		if finger == 0 or finger == 3:
+			var outward := 1.0 if finger == 0 else -1.0
+			spread += outward*Vector3(0.106,0.056,-0.013)*grasp*(0.94-squeeze*0.72)
 		if finger == 0:
 			angles *= 1.0-point
 			spread *= 1.0-point

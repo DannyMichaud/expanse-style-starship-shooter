@@ -212,6 +212,11 @@ func _ratchet(hz: int, g: float) -> bool:
 	var lead := 0.0
 	var cycles := 0
 	var returning := false
+	var leftmost := INF
+	var rightmost := -INF
+	var descending := Basis.IDENTITY
+	var recovery := 0.0
+	var last_y := INF
 	for i in 6 * hz:
 		var t := float(i) / hz
 		rig.aboard(Vector3.ZERO, Vector3.ZERO, "station" if i == 0 else "brace_joint",
@@ -223,6 +228,16 @@ func _ratchet(hz: int, g: float) -> bool:
 		# Look for the beginning of a squat before the first bar motion.
 		var hips := (_joint(p,6) + _joint(p,21)) * 0.5
 		var bar := duty.transform * duty._moving.transform * CrewRig.Work.LEVER
+		# Compare the visible pose at the same bar height on the way
+		# down and back up. A rigid reversal would retrace the stroke.
+		leftmost = minf(leftmost, hips.x)
+		rightmost = maxf(rightmost, hips.x)
+		var pivot := CrewRig.Work.PIVOT.y
+		if cycles == 0 and bar.y <= pivot and last_y > pivot:
+			descending = rig._helmet.basis
+		elif cycles == 1 and bar.y > pivot and last_y <= pivot:
+			recovery = descending.get_rotation_quaternion().angle_to(rig._helmet.quaternion)
+		last_y = bar.y
 		if cycles == 0 and bar.y > 0.428:
 			initial = maxf(initial, hips.y)
 			lead = maxf(lead, initial - hips.y)
@@ -244,7 +259,9 @@ func _ratchet(hz: int, g: float) -> bool:
 	rig.free()
 	print("Ratchet %.2f g at %d Hz, gap %.3f mm, wrist %.1f deg, chest travel %.1f mm, hip lead %.1f mm" %
 		[g,hz,gap * 1000,rad_to_deg(flex),(high - low) * 1000,lead * 1000])
-	return cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.165 and lead > 0.01
+	print("  Lateral weight transfer %.1f mm, return angle %.1f deg" % [1000*(rightmost-leftmost), rad_to_deg(recovery)])
+	return (cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.165 and lead > 0.01
+		and rightmost - leftmost > 0.12 and recovery > deg_to_rad(8.0))
 
 
 func _walk(hz: int, g: float) -> bool:
@@ -336,6 +353,12 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var furthest := INF
 	var transfer := 0.0
 	var following := 0.0
+	var rest_shoulder := 0.0
+	var rest_angle := Quaternion.IDENTITY
+	var yield_distance := 0.0
+	var yield_time := 0.0
+	var turn := 0.0
+	var turn_time := 0.0
 	for frame in 7 * hz:
 		var t := frame * dt
 		var helping := t > 1.0 and t < 5.3
@@ -363,9 +386,23 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		var pad := _joint(p, 9 + front * 15) + Vector3(-0.033 if front == 0 else 0.033, 0.116, -0.011)
 		var glove := patient._gloves[front].transform * CrewRig.Glove.GRIP
 		gap = maxf(gap, glove.distance_to(pad))
+		var shoulder := _joint(p, 15 if side < 0.0 else 0).y
 		if absf(patient._load) < 0.005 and contacts == 0:
 			rest_head = patient._helmet.position
+			rest_shoulder = shoulder
+			rest_angle = patient._helmet.quaternion
 			rest_height = hips.y
+		# A sinking pelvis alone can fake contact. Measure the shoulder
+		# relative to it, then check the actual helmet follows later.
+		if contacts > 0 and helping:
+			var compress := rest_shoulder - shoulder - (rest_height - hips.y)
+			if compress > yield_distance:
+				yield_distance = compress
+				yield_time = t
+			var angle := rest_angle.angle_to(patient._helmet.quaternion)
+			if angle > turn:
+				turn = angle
+				turn_time = t
 		if absf(patient._load) > 0.5:
 			lowest_hips = minf(lowest_hips, hips.y)
 			travel = maxf(travel, rest_head.distance_to(patient._helmet.position))
@@ -385,7 +422,10 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		[side, hz, contacts, 1000 * gap, 1000 * wobble, 1000 * drop, 1000 * travel])
 	print("  Patient before contact %.1f mm, helper hip transfer %.1f mm, release %.1f to %.1f deg" %
 		[1000 * (nearest - furthest), 1000 * transfer, rad_to_deg(asin(following)), rad_to_deg(asin(helper._controls.basis.y.z))])
+	print("  Shoulder compression %.1f mm, helmet turn %.1f deg, delay %.0f ms" %
+		[1000 * yield_distance, rad_to_deg(turn), 1000 * (turn_time - yield_time)])
 	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
+		and yield_distance > 0.032 and turn > deg_to_rad(14.0) and turn_time - yield_time > 0.07
 		and nearest - furthest > 0.055 and transfer > 0.09 and following > 0.06 and absf(helper._controls.basis.y.z) < 0.01
 		and rest_height < -0.16 and drop > 0.025 and rebound > 0.025 and travel > 0.043 and travel < 0.18)
 

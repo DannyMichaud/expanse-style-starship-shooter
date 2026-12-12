@@ -237,6 +237,11 @@ func _process(_dt: float) -> bool:
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.FAN_BUS)) == mix.HULL_BUS, "Fan bypassed hull filter")
 		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.TOOL_BUS)) == mix.HULL_BUS, "Work sounds bypassed hull filter")
+		for i in mix.SLEEVES.size():
+			var shoulder := AudioServer.get_bus_index(mix.SLEEVES[i])
+			_check(AudioServer.get_bus_send(shoulder) == mix.SUIT_BUS, "Sleeve bypassed helmet microphone")
+			var side: float = AudioServer.get_bus_effect(shoulder, 0).pan
+			_check(side < -0.2 if i == 0 else side > 0.2, "Lost left or right shoulder")
 		_check(mix._reflections.tap1_delay_ms < mix._reflections.tap2_delay_ms and mix._reflections.tap2_delay_ms < 25.0
 				and not mix._reflections.feedback_active, "Cabin echoes repeat the tool contact")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
@@ -350,7 +355,7 @@ func _process(_dt: float) -> bool:
 		_check(absf(pull.pitch_scale - 1.48) < 0.10, "Tester ignored the faster return stroke")
 		var cloth := false
 		for voice: AudioStreamPlayer in mix._pool:
-			if voice.playing and voice.bus == mix.SUIT_BUS:
+			if voice.playing and voice.bus == mix.SLEEVES[1]:
 				for fold in mix.FOLDS:
 					if voice.stream == mix.stream(fold):
 						cloth = true
