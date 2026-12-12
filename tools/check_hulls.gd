@@ -74,10 +74,22 @@ func _check_director(battle) -> bool:
 	cam.far = battle.camera.far
 	battle.add_child(cam)
 	director.update_camera(cam, 1.0 / 60.0)
+	_check(not director._pass_reverse and cam.global_basis.z.y > 0.33, "Opening shot lost the horizon")
+	var pass_dir: Vector3 = director._pass_axis
+	director.update_camera(cam, 1.0 / 30.0)
+	_check(director._pass_axis == pass_dir, "Tracking pass changed shoulder between cuts")
 	var heading := cam.global_basis.z
 	director._start_linger(first, 0.7)
 	director.update_camera(cam, 1.0 / 60.0)
 	_check(heading.angle_to(cam.global_basis.z) < deg_to_rad(1.0), "Camera jumped at joint failure")
+	director.reset(first)
+	director._float_t = director.CLOSE_HOLD + 0.1
+	director._shot_start = director._float_t
+	director.update_camera(cam, 1.0 / 30.0)
+	_check(director._pass_reverse and cam.fov > director.FOV_TIGHT + 11.9,
+			"Reverse pass did not change focal length")
+	_check(director._pass_slide.length() > 0.4 and absf(director._pass_slide.dot(director._pass_axis)) < 0.001,
+			"Tracking pass lost its transverse motion")
 	director.reset(first)
 	director._start_linger(second, 0.7)
 	director.update_camera(cam, 1.0 / 60.0)
@@ -285,7 +297,7 @@ func _check_liners(spec: Dictionary, builder: Script) -> bool:
 func _check_framing(id: String, box: AABB) -> bool:
 	var director := load("res://scripts/observer_camera.gd")
 	for aspect: float in [0.75, 16.0 / 9.0, 2.4]:
-		for lens: float in [35.0, 50.0]:
+		for lens: float in [35.0, 47.0, 50.0, 62.0]:
 			var projection := Projection.create_perspective(lens, aspect, 0.5, 400000.0)
 			for i in 24:
 				var rot := Basis.from_euler(Vector3(0.35 * i, 0.68 * i, -0.19 * i))

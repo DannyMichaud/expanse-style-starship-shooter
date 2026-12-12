@@ -61,8 +61,9 @@ var _tele_push := 0.0
 var _float_t := 0.0
 var _establishing := false
 var _shot_start := 0.0
-var _shot_yaw := 0.98
-var _shot_pitch := BASE_PITCH
+var _pass_axis := Vector3.FORWARD
+var _pass_slide := Vector3.ZERO
+var _pass_reverse := false
 var _view_yaw := BASE_YAW
 var _view_pitch := BASE_PITCH
 var _flip_bias := 0.0
@@ -102,7 +103,8 @@ func reset(s: Ship) -> void:
 	_flip_bias = 0.0
 	_float_t = 0.0
 	_shot_start = 0.0
-	_shot_pitch = BASE_PITCH
+	_pass_slide = Vector3.ZERO
+	_pass_reverse = false
 	_establishing = false
 	_shock = 0.0
 	_scene.clear()
@@ -438,24 +440,36 @@ func _opponent(s: Ship) -> Ship:
 	return best
 
 
-## Pick a shoulder once per cut. A raking sun reveals the relief between
-## plates, and an oblique view keeps the length of the hull readable.
-func _choose_yaw(aim: Vector3) -> float:
+## Choose a straight tracking pass at the cut. Prefer an oblique view
+## across the plating to a plan view of two symmetric banks of pods.
+## Keep the first shot high enough to put the limb of Earth in frame.
+func _choose_pass(aim: Vector3) -> void:
+	_pass_reverse = _sequence_time() >= CLOSE_HOLD
 	var heading := atan2(aim.x, aim.z)
-	var elev := clampf(asin(clampf(aim.y, -1.0, 1.0)) + _shot_pitch, -1.3, 1.3)
 	var sun: Vector3 = battle.SUN_DIR.normalized()
-	var axis := subject.get_global_transform_interpolated().basis.z
+	var hull := subject.get_global_transform_interpolated().basis
+	# A short lead avoids setting up broadside just as a ship rolls away.
+	var spin := subject.ang_vel.length()
+	if spin > 0.001:
+		hull = Basis(subject.ang_vel / spin, minf(0.37, 1.7 * spin)) * hull
 	var best := -INF
-	var angle := 0.98
-	for yaw: float in [0.98, -0.98, 1.96, -1.96]:
-		var h := heading + yaw + sin(_drift) * DRIFT_YAW
-		var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
-		var end_on := absf(view.dot(axis))
-		var score := -absf(view.dot(sun) + 0.45) - 1.6 * end_on * end_on
-		if score > best:
-			best = score
-			angle = yaw
-	return angle
+	var elevations := [-0.29, -0.12, 0.16, 0.35] if _pass_reverse else [-0.48, -0.43]
+	for i in 16:
+		var h := heading + TAU * (i + 0.5) / 16.0
+		for elev: float in elevations:
+			var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
+			var local := hull.transposed() * view
+			var score := -absf(view.dot(sun) + 0.33)
+			score -= 1.45 * absf(absf(local.z) - (0.48 if _pass_reverse else 0.32))
+			score -= 0.79 * absf(absf(local.y) - 0.37)
+			score -= 0.28 * absf(view.dot(aim))
+			if score > best:
+				best = score
+				_pass_axis = view
+	# Move parallel to the projected long axis. The camera translates
+	# through the midpoint instead of pivoting with every target change.
+	var track := hull.z.slide(_pass_axis).normalized()
+	_pass_slide = track * (0.43 if _pass_reverse else -0.26)
 
 
 ## Solve each frustum plane for the camera distance. Include the depth
@@ -641,21 +655,19 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			# Frame relative to real hull size, even for a small escort.
 			# The optical push tightens the shot when combat picks up.
 			var extent := maxf(subject.length, 1.8 * subject.radius)
-			want_dist = extent * 1.09
 			if opp != null:
 				var aim := sp.direction_to(_pos(opp))
 				if aim != Vector3.ZERO:
 					want_dir = aim
-					want_off = aim * (0.11 * extent)
+					want_off = aim * (0.065 * extent)
 			if _snap and _idle > IDLE_DRIFT:
-				# Establish the orbital horizon on the first close shot.
-				# Leave the reverse angle free to follow the engagement.
-				_shot_pitch = BASE_PITCH
-				if _sequence_time() < CLOSE_HOLD:
-					_shot_pitch = clampf(-0.43 - asin(clampf(want_dir.y, -1.0, 1.0)), -0.68, 0.12)
-				_shot_yaw = _choose_yaw(want_dir)
-			base_yaw = _shot_yaw
-			base_pitch = _shot_pitch
+				_choose_pass(want_dir)
+			var phase := clampf((_float_t - _shot_start) / CLOSE_HOLD, 0.0, 1.0) - 0.5
+			var sight := _pass_axis + phase * _pass_slide
+			want_dir = sight.normalized()
+			want_dist = extent * (0.68 if _pass_reverse else 0.86) * sight.length()
+			base_yaw = 0.0
+			base_pitch = 0.0
 		elif opp != null:
 			var op := _pos(opp)
 			var sep := sp.distance_to(op)
@@ -684,6 +696,8 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		push_target = maxf(push_target, 0.35 * _flip_bias)
 	_tele_push = push_target if _snap or dt <= 0.0 else lerpf(_tele_push, push_target, minf(1.0, dt * 1.1))
 	var fov_want := lerpf(FOV, FOV_TIGHT, _tele_push)
+	if _pass_reverse and not manual and not lingering:
+		fov_want += 12.0
 	_fov = fov_want if _snap or dt <= 0.0 else lerpf(_fov, fov_want, minf(1.0, dt * 1.6))
 	_snap = false
 
