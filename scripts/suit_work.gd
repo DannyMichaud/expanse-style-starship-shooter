@@ -33,6 +33,8 @@ var _detail := MeshInstance3D.new()
 var _kind := ""
 var _throw := 0.0
 var _unroll := 0.0
+var _finish: Material
+var _socket: ShaderMaterial
 var _surface: ShaderMaterial
 var _shift := Vector3.ZERO
 var left := Transform3D.IDENTITY
@@ -57,6 +59,7 @@ var port := Vector3.ZERO
 func _init(finish: Material) -> void:
 	# The casing receives its own contact state. The hand grips and
 	# rotating drum still share the suit panel's original material.
+	_finish = finish
 	_surface = finish.duplicate() as ShaderMaterial
 	material_override = _surface
 	_moving.material_override = finish
@@ -90,13 +93,25 @@ func _equip(task: String) -> void:
 			add_child(stage)
 	for stage in _ram:
 		stage.visible = task == "brace_joint"
-	material_override = _surface if task in ["seal","patch_suit"] else _moving.material_override
+	material_override = _surface if task in ["seal","patch_suit"] else _finish
+	_surface.set_shader_parameter(&"fixture_socket",Vector2.ZERO)
 	_surface.set_shader_parameter(&"roller",Vector3.ZERO)
 	_surface.set_shader_parameter(&"cuff_travel",-1.0)
 	_kind = task
 	var fixture := task in ["brace_joint","seal","repair"]
+	# The same deck cut applies to the head, moving handle and sleeves.
+	# Keep the roller and cuff parameters on their own casing material.
+	if fixture and not _socket:
+		_socket = _finish.duplicate() as ShaderMaterial
+	if task != "seal" and fixture:
+		material_override = _socket
+	_moving.material_override = _socket if fixture else _finish
+	_detail.material_override = _moving.material_override
 	for section in _mast:
 		section.visible = fixture
+		section.material_override = _socket
+	for stage in _ram:
+		stage.material_override = _socket
 	if fixture:
 		_mount(task)
 
@@ -137,6 +152,18 @@ func _mount(task: String) -> void:
 # Leave a visible shoulder on each sleeve at full retraction. The head
 # and both grip targets travel together. The sole plate never moves.
 func _raise_head(deck: Transform3D, head: Transform3D, travel: float) -> Transform3D:
+	# The nested fixture is still almost a metre tall at zero stroke.
+	# Bring it out of its deck socket before the gloves engage. The
+	# material moves only exposed vertices, leaving the foot planted.
+	var height := 0.972 if _kind == "brace_joint" else (0.63 if _kind == "seal" else 0.548)
+	var drop := height * (1.0-smoothstep(0.0,0.39,travel))
+	var socket := Vector2.ZERO
+	if drop > 0.0 and is_inside_tree() and get_parent_node_3d():
+		var foot := get_parent_node_3d().global_transform * deck * FOOT
+		socket = Vector2(foot.z,drop)
+	_socket.set_shader_parameter(&"fixture_socket",socket)
+	if _kind == "seal":
+		_surface.set_shader_parameter(&"fixture_socket",socket)
 	var overlap := (_pitch - 0.025)*(1.0-travel)
 	var seat := deck.translated_local(Vector3.DOWN*(STAGES-1)*overlap)
 	transform = seat * head

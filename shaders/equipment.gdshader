@@ -25,12 +25,22 @@ uniform mat4 helmet_to_tester;
 uniform vec3 roller = vec3(0.0);
 uniform vec2 bonded_to = vec2(0.21);
 uniform float cuff_travel = -1.0;
+// World deck Z and remaining travel through a retractable fixture socket.
+uniform vec2 fixture_socket = vec2(0.0);
+varying float inside_socket;
 varying vec3 part;
 varying vec3 face;
 #include "res://shaders/helmet_interior.gdshaderinc"
 
 void vertex() {
 	part = VERTEX;
+	inside_socket = 0.0;
+	if (fixture_socket.y > 0.0) {
+		vec3 down = transpose(mat3(MODEL_MATRIX))*vec3(0.0,0.0,1.0);
+		float height = fixture_socket.x-MODEL_MATRIX[3].z-dot(VERTEX,down);
+		VERTEX += down*min(fixture_socket.y,height);
+		inside_socket = step(height,fixture_socket.y);
+	}
 	face = NORMAL;
 	// The sleeve wrap is concertina-folded inside the rigid wrist seal.
 	// Feed the cloth toward the elbow, keeping the wrist end anchored.
@@ -227,6 +237,9 @@ float bench_level() {
 }
 
 void fragment() {
+	if (inside_socket > 0.9999) {
+		discard;
+	}
 	vec3 n = abs(face);
 	vec2 uv = (n.z > max(n.x,n.y) ? part.xy : vec2(n.y > n.x ? part.x : part.y, part.z)) * detail_scale;
 	bool helmet = dot(shell_frame.xy, shell_frame.xy) > 0.5;
