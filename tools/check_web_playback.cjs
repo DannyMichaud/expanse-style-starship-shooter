@@ -36,11 +36,9 @@ async function start(failures, delays, success, wasm = WebAssembly) {
 	if (!success) assert.match(errors[0], /missing/);
 }
 
-function mix(channels, quantum, silent, stall, rate, interrupt = false) {
+function createMixer(rate, samples) {
 	const pending = [];
-	let processor, sent = 0, heard = 0, gaps = 0;
-	const samples = 4096 * channels, block = quantum * channels;
-	const output = Array.from({ length: channels }, () => new Float32Array(quantum));
+	let processor;
 	const runtime = {
 		AudioWorkletProcessor: class {
 			constructor() {
@@ -55,6 +53,14 @@ function mix(channels, quantum, silent, stall, rate, interrupt = false) {
 		registerProcessor(name, Type) { processor = new Type(); },
 	};
 	vm.runInNewContext(worklet, runtime);
+	return { processor, pending };
+}
+
+function mix(channels, quantum, silent, stall, rate, interrupt = false) {
+	const samples = 4096 * channels, block = quantum * channels;
+	const { processor, pending } = createMixer(rate, samples);
+	const output = Array.from({ length: channels }, () => new Float32Array(quantum));
+	let sent = 0, heard = 0, gaps = 0;
 	function signal(size) {
 		const data = new Float32Array(size);
 		if (!silent) for (let i = 0; i < size; i++) data[i] = (++sent % 1000000) + 1;
@@ -104,6 +110,56 @@ function mix(channels, quantum, silent, stall, rate, interrupt = false) {
 	assert.equal(processor.process([], [output], {}), false);
 }
 
+// Reproduce a silent launch stall, a short burst of audible output and
+// another stalled frame. Count both in-flight requests and queued samples.
+function launch(rate, delay) {
+	const samples = 4096 * 2;
+	const { processor, pending } = createMixer(rate, samples);
+	const output = [new Float32Array(128), new Float32Array(128)];
+	processor.parse_message('start_nothreads', [new Float32Array(samples), samples]);
+	let lead, gaps = 0;
+	function tick(blocked, audible) {
+		if (processor.output.data_left() < 256) gaps++;
+		processor.process([], [output], {});
+		if (!blocked) {
+			while (pending.length) {
+				const pcm = new Float32Array(pending.shift());
+				if (audible) pcm.fill(0.125);
+				processor.parse_message('chunk', pcm);
+			}
+		}
+		lead = processor.output.data_left() + pending.reduce((a, b) => a + b, 0);
+		assert(lead >= samples && lead <= samples * 2.5);
+	}
+	// Six quanta between refills model a busy but smooth 60 Hz frame.
+	for (let i = 0; i < 90; i++) tick(i % 6 !== 5, true);
+	assert.equal(gaps, 0);
+	assert.equal(lead, samples);
+
+	// Drain audible samples before the silent load screen.
+	for (let i = 0; i < 40; i++) tick(false, false);
+	for (let i = 0; i < 300; i++) tick(true, false);
+	assert(gaps > 0);
+	assert.equal(lead, samples);
+	for (let i = 0; i < delay; i++) tick(false, false);
+	for (let i = 0; i < 100; i++) tick(false, true);
+	if (delay > 0) {
+		assert.equal(lead, samples, 'Old gaps should not delay new audio');
+		return;
+	}
+	assert.equal(lead, samples * 1.75);
+	gaps = 0;
+	// With 16 blocks still queued after these requests, the low-water
+	// guard alone would not grow the buffer.
+	for (let i = 0; i < 40; i++) tick(true, true);
+	assert.equal(gaps, 0, 'Launch recovery did not cover the second stall');
+	assert(lead > samples * 1.75, 'A full buffer of pending requests did not trigger a refill');
+	tick(false, true);
+	for (let i = 0; i < rate * 13 / 128; i++) tick(i % 6 !== 5, true);
+	assert.equal(gaps, 0);
+	assert.equal(lead, samples);
+}
+
 (async () => {
 	await start([], [], true);
 	await start([[gl]], [250], true);
@@ -125,8 +181,12 @@ function mix(channels, quantum, silent, stall, rate, interrupt = false) {
 		}
 	}
 	for (const rate of [44100, 48000]) {
+		for (const delay of [0, 200]) {
+			launch(rate, delay);
+			runs++;
+		}
 		mix(2, 128, false, 180, rate, true);
 		runs++;
 	}
-	console.log('PASS 8 browser startup cases and ' + runs + ' ordered audio streams');
+	console.log('PASS 8 browser startup cases and ' + runs + ' playback cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });
