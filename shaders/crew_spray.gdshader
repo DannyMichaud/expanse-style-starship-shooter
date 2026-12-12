@@ -35,10 +35,10 @@ vec3 handoff(vec2 uv, vec3 cabin, vec3 space) {
 	// depths. The latter two remain visible through the near lip.
 	float metal = 1.0 - smoothstep(0.94,1.16,frame);
 	float inside = 1.0 - smoothstep(0.65,0.93,length(jamb));
-	float exposure = 1.0 - smoothstep(0.0,0.67,progress);
+	float exposure = 1.0 - smoothstep(0.09,0.87,progress);
 	float opening = 1.0 - smoothstep(0.21,0.86,progress);
 	float suit = texture(wearer,uv).a;
-	float rider = 1.0 - smoothstep(0.08,0.72,progress);
+	float rider = 1.0 - smoothstep(0.11,0.83,progress);
 	// A wide lens already sees beyond the finite panel on the
 	// first exterior frame. Ease its margins into the wreck as the
 	// camera clears the jamb, retaining the full cabin at time zero.

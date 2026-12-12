@@ -241,16 +241,20 @@ static func coast(body: CrewDrift, pose: Transform3D, through := false) -> void:
 	if cloud.shell != null:
 		# The freed sheet keeps the launch frame until the trailing boots
 		# clear. Its slow roll continues as the camera arcs over the rim.
-		var roll := maxf(0.0, clear - 0.24)
-		cloud.shell.basis = Basis(Vector3(-0.38,0.9,0.25).normalized(), roll*roll*0.48)
-		cloud.shell.position = Vector3(-0.88,-0.74,-0.28) * roll
+		var elapsed := maxf(0.0, clear - 0.24)
+		var drift := elapsed - 0.16 * (1.0 - exp(-elapsed / 0.16))
+		cloud.shell.basis = Basis(Vector3(-0.38,0.9,0.25).normalized(), drift*0.56)
+		cloud.shell.position = Vector3(-0.88,-0.74,-0.28) * drift
 	cloud.mist.set_shader_parameter(&"mouth",mouth)
 	cloud.mist.set_shader_parameter(&"clearance",clear)
 	cloud.mist.set_shader_parameter(&"speed",relative.length())
 	_fragments(cloud.shreds,body.age,1.0,clear)
-	# Brief cool scatter from sunlit condensate as the warm rim drops out.
-	cloud.scatter.position = Vector3(-0.68,1.38,0.88 + 0.94*clear*relative.length())
-	cloud.scatter.light_energy = 5.8*smoothstep(0.0,0.49,clear)*(1.0-smoothstep(0.71,1.9,clear))
+	# The first flakes pick up the red work lamps. As the plume
+	# expands beyond the shadow of the hull it scatters daylight.
+	var clear_hull := smoothstep(0.12,0.97,clear)
+	cloud.scatter.light_color = Color("ff8151").lerp(Color("b3dafe"),clear_hull)
+	cloud.scatter.position = Vector3(-0.68,1.38,0.88 + (0.58+0.36*clear_hull)*clear*relative.length())
+	cloud.scatter.light_energy = 6.2*smoothstep(0.0,0.39,clear)*(1.0-smoothstep(0.88,2.16,clear))
 	cloud.scatter.visible = cloud.scatter.light_energy > 0.005
 
 

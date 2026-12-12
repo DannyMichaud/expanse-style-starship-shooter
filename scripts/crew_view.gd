@@ -53,6 +53,7 @@ var _pair_offset := 0.0
 var _work_weight := 1.0
 var _turn_weight := 1.0
 var _walk_lead := 0.0
+var _socket_drop := 0.0
 var _push := 0.0
 const Deck := preload("res://scripts/crew_deck.gd")
 var _deck: Deck
@@ -267,7 +268,7 @@ func _spill_light() -> OmniLight3D:
 	var lamp := OmniLight3D.new()
 	lamp.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	lamp.light_cull_mask = 1 << (SPILL_LAYER - 1)
-	lamp.omni_range = 4.0
+	lamp.omni_range = 9.8
 	_eva.add_child(lamp)
 	return lamp
 
@@ -276,7 +277,7 @@ func _light_opening(body: CrewDrift, pose: Transform3D) -> void:
 	# Measure separation from the coasting jamb, not distance travelled
 	# in the battle frame. Hold the lights at the opening as the suit spins.
 	var offset := (body.velocity - body._coast) * maxf(0.0, body.seconds_clear())
-	var gain := (1.0 - smoothstep(3.5, 5.0, _span)) * (1.0 - smoothstep(3.1, 5.8, offset.length()))
+	var gain := (1.0 - smoothstep(3.5, 5.0, _span)) * (1.0 - smoothstep(6.9, 10.4, offset.length()))
 	_spill.visible = gain > 0.001
 	_bounce.visible = _spill.visible
 	if body._rig == null:
@@ -288,7 +289,9 @@ func _light_opening(body: CrewDrift, pose: Transform3D) -> void:
 		return
 	var opening := pose.origin - offset
 	_spill.position = opening + body._rotation * KEY_MOUNT
-	_spill.light_energy = 4.4 * gain / (1.0 + 0.24 * offset.length_squared())
+	# Point lights already attenuate over distance. A second falloff
+	# here used to extinguish the warm spill almost at the sill.
+	_spill.light_energy = 5.1 * gain
 	_bounce.position = opening + body._rotation * RIM_MOUNT
 	_bounce.light_energy = 7.6 * gain
 
@@ -394,17 +397,19 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	focus += _release_offset(body, suit.basis.y, portrait)
 	# Once the lens has moved to the side, leave space ahead of the
 	# drifter. A short pan catches up as the initial burst subsides.
-	var lead := smoothstep(0.12, 1.12, clear) * (1.0 - 0.28 * smoothstep(1.24, 2.71, clear))
-	focus += normal.slide(dir) * (lead * minf(0.36 * _span, 1.24))
+	var lead := smoothstep(0.16, 1.59, clear) * (1.0 - 0.67 * smoothstep(2.24, 5.48, clear))
+	var wide := smoothstep(1.68, 3.28, _span)
+	focus += normal.slide(dir) * (lead * minf(_span * (0.27 + 0.18 * wide), 1.53))
 	# Keep the opening in shot as the wearer coasts past. Leave a
 	# little transverse motion instead of matching the belt exactly.
-	var pass_by := smoothstep(2.07, 6.25, clear)
-	var travel := minf(_span * 0.48, 1.59) * (1.0 - portrait)
+	var pass_by := smoothstep(2.42, 6.13, clear)
+	var travel := minf(_span * (0.32 + 0.14 * wide), 1.58) * (1.0 - portrait)
 	# Let the suit cross back into the frame as the lens falls behind.
 	# This is a single correction following the roll, with no idle sway.
-	var settle := smoothstep(5.83, 11.6, clear)
-	focus += up.cross(dir).normalized() * (_orbit_sign * (pass_by - 0.76 * settle) * travel)
-	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.33 * pass_by + 0.31 * settle))
+	var settle := smoothstep(5.97, 10.46, clear)
+	var across := up.cross(dir).normalized()
+	focus += across * (_orbit_sign * (pass_by - 0.95 * settle) * travel)
+	focus += up * (travel * (0.13 * smoothstep(0.97, 2.47, clear) - 0.31 * pass_by + 0.29 * settle))
 	# After the debris has passed, tighten a full-length view on the
 	# wearer. Leave manual close-ups and fleet-scale views unchanged.
 	var follow := smoothstep(0.92, 3.4, clear) * smoothstep(2.15, 3.3, _span)
@@ -450,7 +455,7 @@ func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector
 	# Preserve the launch angle and ease into the first turn as the
 	# suit clears the debris. Compress positive mouse travel near the
 	# hull tangent so even the last few degrees remain controllable.
-	var sweep := smoothstep(0.0, 3.15, clear)
+	var sweep := smoothstep(0.0, 4.06, clear)
 	var tangent := 1.12 + (_angle * 0.48 if _angle > 0.0 else _angle)
 	var turn := lerpf(0.065 + _angle, tangent, sweep)
 	# With the sun behind the breach the first swing leaves a silhouette.
@@ -459,12 +464,12 @@ func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector
 	var separation := (body.velocity - body._coast).length() * clear
 	var sun: Vector3 = _battle.SUN_DIR
 	var azimuth := atan2(absf(up.cross(normal).dot(sun)), normal.dot(sun))
-	var arc := smoothstep(1.33, 5.93, clear) * smoothstep(1.25, 2.1, separation / _span)
+	var arc := smoothstep(1.84, 7.22, clear) * smoothstep(1.25, 2.1, separation / _span)
 	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
 	var dir := normal.rotated(up, _orbit_sign * turn)
 	# Let sunlight rake across the suit. Keep the deck axis as the
 	# horizon during the roll.
-	var rise := up.dot(sun) * 0.30 * smoothstep(0.44, 3.2, clear)
+	var rise := up.dot(sun) * 0.30 * smoothstep(0.55, 3.94, clear)
 	rise += 0.46 * smoothstep(2.62, 7.85, clear)
 	dir = (dir + up * rise).normalized()
 	if _matched and clear < 4.0:
@@ -693,6 +698,12 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 	if active and neighbor != null and neighbor.visible:
 		across = clampf((neighbor.position.y - person.position.y) * 0.48, -0.46, 0.46)
 	_pair_offset = across if reset else lerpf(_pair_offset, across, 1.0 - exp(-4.2 * dt))
+	# Leave room for both leaves of the jack socket to open under
+	# the near edge of the frame. Come back up with the rising mast.
+	var socket := 0.0
+	if active and _focus.task == "brace_joint" and person._job == "brace_joint":
+		socket = 0.132 * smoothstep(2.0, 2.38, _span) * (1.0 - smoothstep(0.19, 0.56, person._work))
+	_socket_drop = socket if reset else lerpf(_socket_drop, socket, 1.0 - exp(-15.0 * dt))
 	var travel := 0.0
 	if active and _focus.task in ["transit", "brace"]:
 		var right := Vector3.FORWARD.cross(_deck_direction(false, 0.0)).normalized()
@@ -910,7 +921,7 @@ func _process(dt: float) -> void:
 				focus += Vector3.FORWARD * (0.16 * grips - 0.062)
 			else:
 				focus += Vector3.FORWARD.cross(dir).normalized() * (_walk_lead * _span * _work_weight)
-				focus += Vector3.FORWARD * 0.052
+				focus += Vector3.FORWARD * (0.052 - _socket_drop * _work_weight)
 		# A long lens at deck scale gives depth without bending the room
 		# layout. Pull back toward an elevation for a whole-ship view.
 		var fov := lerpf(34.0, 12.0, smoothstep(5.0, 22.0, _span))
@@ -919,6 +930,8 @@ func _process(dt: float) -> void:
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
 		if close:
 			dist *= 1.0 - _push * _work_weight * smoothstep(0.74, 1.25, _span) * (1.0 - smoothstep(1.28, 1.9, _span))
+		if close:
+			dist *= 1.0 + 0.53 * _socket_drop * _work_weight
 		if close and _focus.buckled:
 			dist *= 1.0 - 0.085 * smoothstep(1.82, 2.58, _span)
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
@@ -1053,7 +1066,10 @@ func _draw() -> void:
 		draw_texture_rect((_eva if is_instance_valid(_drifter) and _eva != null else _viewport).get_texture(), _frame, false)
 	draw_rect(_frame, Color(color, 0.48), false, 1.5)
 	draw_string(font, at - Vector2(0, 34), "CREW   /   %s     ·     %02d / %02d" % [_subject.ship_name.to_upper(), roster.find(_focus) + 1, roster.size()], HORIZONTAL_ALIGNMENT_LEFT, inner, 14, CYAN)
-	draw_string(font, at, "%s    /    %s" % [_focus.title().to_upper(), _focus.task_label], HORIZONTAL_ALIGNMENT_LEFT, inner * 0.6, 22, TEXT)
+	# The crew roster says "Overboard" as soon as the suit is released.
+	# The camera still follows it through the cabin for a few frames.
+	var task := "Caught in breach" if crossing else _focus.task_label
+	draw_string(font, at, "%s    /    %s" % [_focus.title().to_upper(), task], HORIZONTAL_ALIGNMENT_LEFT, inner * 0.6, 22, TEXT)
 	draw_string(font, at - Vector2(0, 34), "%s    ·    %.2f ATM" % [section, pressure], HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)
 	draw_string(font, at, "%s    ·    O₂ %d%%    ·    SUIT %d%%" % [_focus.status_text(), roundi(_focus.oxygen * 100), roundi(_focus.suit_integrity * 100)], HORIZONTAL_ALIGNMENT_RIGHT, inner, 17, TEXT)
 	var footer := Vector2(safe, size.y - 31)

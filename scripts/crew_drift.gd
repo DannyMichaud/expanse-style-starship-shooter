@@ -46,22 +46,37 @@ func step(dt: float, camera_pos: Vector3) -> void:
 	member.update_medical(dt, true)
 	if _rig != null and (_tracked or _rig._close or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
 		_rig.set_closeup(_tracked, member)
-		_rig.pose(age, "adrift" if member.capable() else "down", false, false, basis.transposed() * _spin)
-		_rig.transform = _balance_pose() if _tracked else Transform3D.IDENTITY
+		var spin := basis.transposed() * _spin
+		var weight := smoothstep(0.44, 1.01, seconds_clear()) if _tracked else 0.0
+		var tilt := _precession(spin) if weight > 0.0 else Vector3.ZERO
+		# Give the hands and gaze the apparent spin in the tilted frame.
+		# The rate stays the same, so reacquiring the hull does not skip.
+		var local_spin := spin
+		if tilt.length_squared() > 0.000001:
+			local_spin = spin.rotated(tilt.normalized(), -weight * tilt.length())
+		_rig.pose(age, "adrift" if member.capable() else "down", false, false, local_spin)
+		_rig.transform = _balance_pose(spin, tilt, weight) if weight > 0.0 else Transform3D.IDENTITY
+
+
+func _precession(spin: Vector3) -> Vector3:
+	var axis := spin.normalized()
+	# The principal inertia along the spine is smaller than across
+	# the pack. An oblique launch couples the two rotations. Evaluate
+	# that bounded precession in the suit frame so swapping cameras
+	# mid-flight cannot restart it. A pure roll or flip has no wobble.
+	var tilt := axis.cross(Vector3.UP) * axis.y
+	var phase := spin.length() * (seconds_clear() - 0.44)
+	var precession := tilt * (1.0 - cos(phase)) + axis.cross(tilt) * sin(phase)
+	return precession * 0.38
 
 
 ## The rig pivots at the belt. After the boots clear the opening, move the
 ## belt opposite the weight of the moving limbs. Use the solved pose, so
 ## resuming a close view mid-tumble needs no previous frames. The launch
 ## transform, shared with the simulation and debris, stays untouched.
-func _balance_pose() -> Transform3D:
-	var weight := smoothstep(0.44, 1.16, seconds_clear())
-	if weight == 0.0:
-		return Transform3D.IDENTITY
+func _balance_pose(spin: Vector3, turn: Vector3, weight: float) -> Transform3D:
 	var center := Vector3(0, 0.07, 0.04)
 	var shift := Vector3.ZERO
-	var turn := Vector3.ZERO
-	var spin := basis.transposed() * _spin
 	var axis := spin.normalized()
 	var tuck := 0.0
 	var bones := _rig._palette
@@ -72,16 +87,19 @@ func _balance_pose() -> Transform3D:
 		var hand := _rig._gloves[side].position
 		var arm := Vector3(sign_x * 0.29, 0.32, 0.04)
 		var leg := Vector3(sign_x * 0.18, -0.74, 0.08)
-		# Lump the movable part of each limb at its end. Its lever arm
-		# about the trunk sets the direction of the counter-rotation.
-		shift += (hand - arm) * 0.037 + (boot - leg) * 0.074
+		# A folding thigh shifts mass even when the heel stays near
+		# the belt. Track both lever arms about the loaded pack.
+		var knee := Vector3(bones[i-3].w, bones[i-2].w, bones[i-1].w)
+		var thigh := Vector3(sign_x * 0.118, -0.40, 0.018)
+		shift += (hand - arm) * 0.037 + (boot - leg) * 0.064 + (knee - thigh) * 0.068
+		turn -= (thigh - center).cross(knee - thigh) * 0.43
 		turn -= (arm - center).cross(hand - arm) * 0.43
 		turn -= (leg - center).cross(boot - leg) * 0.37
 		# A tuck draws mass closer to the spin axis. Give the suit a
 		# small angular lead until the wearer extends again.
 		tuck += (arm - center).cross(axis).length_squared() - (hand - center).cross(axis).length_squared()
 		tuck += 2.0 * ((leg - center).cross(axis).length_squared() - (boot - center).cross(axis).length_squared())
-	turn += spin.limit_length(1.8) * (0.18 * tuck)
+	turn += spin.limit_length(1.8) * (0.23 * tuck)
 	var angle := turn.length()
 	# Round off the recoil at full extension to avoid a hard stop.
 	var response := 0.32 * tanh(angle / 0.32)
