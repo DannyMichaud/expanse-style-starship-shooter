@@ -10,6 +10,7 @@ static var _abrasion: ImageTexture
 static var _strakes: ImageTexture
 
 var _rng := RandomNumberGenerator.new()
+var _repair := RandomNumberGenerator.new()
 var _map := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 var _height := Image.create(SIZE, SIZE, false, Image.FORMAT_L8)
 
@@ -203,6 +204,7 @@ static func _strake_map() -> ImageTexture:
 func material(base: Color, roughness: float, metal: float, vertex_paint: bool, scale_m: float) -> ShaderMaterial:
 	if _surface == null:
 		_rng.seed = 1337
+		_repair.seed = 19016
 		_split(Rect2i(0, 0, SIZE, SIZE))
 		_abrasion = _abrasions()
 		_strakes = _strake_map()
@@ -234,6 +236,73 @@ func _stamp(r: Rect2i, color: Color, height: float) -> void:
 	_height.fill_rect(r, Color(height, height, height))
 
 
+# Clip the corners of the riveted doubler. Leave a fine witness line
+# where the new metal meets the original sheet.
+func _doubler(patch: Rect2i, along: int, fresh: Color, z: float) -> void:
+	var across := 1 - along
+	var length := patch.size[along]
+	var width := patch.size[across]
+	var start := patch.position[along]
+	var top := patch.position[across]
+	var row := Rect2i()
+	row.size[across] = 1
+	for i in width:
+		var inset := maxi(0, 4 - mini(i, width - 1 - i))
+		row.position[across] = top + i
+		row.position[along] = start + inset
+		row.size[along] = length - 2 * inset
+		_stamp(row, Color(0.17, 0.86, 0.02, 0.6), z - 0.05)
+		if i > 0 and i < width - 1:
+			row.position[along] += 1
+			row.size[along] -= 2
+			_stamp(row, fresh, z + 0.09)
+	for i in [top + 3, top + width - 4]:
+		for j in range(start + 5, start + length - 3, 9):
+			var head := Vector2i()
+			head[along] = j
+			head[across] = i
+			_stamp(Rect2i(head, Vector2i.ONE), Color(0.72, 0.43, 0.71), z + 0.12)
+
+
+# Local repairs follow the long dimension of the sheet. Build the sanded
+# margin first, then a run of overlapping paint passes with different ends.
+# Independent random state keeps the surrounding plate and bolt layout fixed.
+func _refinish(face: Rect2i, coat: Color, z: float) -> void:
+	var along := 0 if face.size.x > face.size.y else 1
+	var across := 1 - along
+	var length := _repair.randi_range(19, mini(76, face.size[along] - 6))
+	var width := _repair.randi_range(8, mini(34, face.size[across] - 4))
+	var start := _repair.randi_range(face.position[along] + 3, face.end[along] - length - 3)
+	var top := _repair.randi_range(face.position[across] + 2, face.end[across] - width - 2)
+	var fresh := Color(coat.r * _repair.randf_range(0.56, 0.86), 0.41, 0.0, 0.03)
+	var sanded := Color(coat.r * 0.85, 0.78, 0.014, 0.23)
+	var row := Rect2i()
+	if length >= 32 and width >= 16 and (start + width) % 4 == 0:
+		row.position[across] = top
+		row.position[along] = start
+		row.size[across] = width
+		row.size[along] = length
+		_doubler(row, along, fresh, z)
+		return
+	row.size[across] = 1
+	var left := 0
+	var right := 0
+	for i in range(-2, width + 2):
+		if i % 4 == 0:
+			left = _repair.randi_range(0, 5)
+			right = _repair.randi_range(0, 4)
+		row.position[across] = top + i
+		var taper := maxi(0, 3 - mini(i, width - i))
+		row.position[along] = start + left - 2 + taper
+		row.size[along] = maxi(3, length - left - right + 4 - 2 * taper)
+		_map.fill_rect(row, sanded)
+		if i >= 0 and i < width:
+			row.position[along] += _repair.randi_range(1, 3)
+			row.size[along] = maxi(1, row.size[along] - _repair.randi_range(3, 5))
+			var scuff := 0.24 if i % 4 == 0 else 0.0
+			_map.fill_rect(row, fresh.lerp(sanded, scuff))
+
+
 func _split(r: Rect2i) -> void:
 	var w := r.size.x
 	var h := r.size.y
@@ -253,8 +322,8 @@ func _split(r: Rect2i) -> void:
 	# sheets have a wider worn patch near the edge of the coating.
 	var age := smoothstep(0.36, 0.81, paint.g)
 	var rub := 0.18 + 0.75 * age
-	_stamp(r, Color(0.14, 0.94, 0), 0.18)
-	_stamp(r.grow(-1), Color(0.39, 0.57, 0.018), z - 0.16)
+	_stamp(r, Color(0.19, 0.89, 0), 0.24)
+	_stamp(r.grow(-1), Color(0.49, 0.57, 0.018), z - 0.13)
 	# A slightly proud pressed shoulder catches light beyond the recess.
 	_stamp(r.grow(-2), Color(paint.r, 0.36, 0.11 * rub, rub), z + 0.095)
 	_height.fill_rect(r.grow(-3), Color(z, z, z))
@@ -263,6 +332,8 @@ func _split(r: Rect2i) -> void:
 	var width := 3 + roundi(age * 8.0) + (w + h) % 5
 	for i in width + 1:
 		_map.fill_rect(r.grow(-3 - i), Color(paint, rub * pow(1.0 - float(i) / width, 2.0)))
+	if mini(w, h) > 62 and _repair.randf() < 0.46:
+		_refinish(r.grow(-15), paint, z)
 	var x := r.position.x
 	var y := r.position.y
 	# Pressed corner gussets and narrow fastener strips are part of the

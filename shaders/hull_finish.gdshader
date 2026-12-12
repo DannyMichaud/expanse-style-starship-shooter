@@ -125,6 +125,9 @@ void fragment() {
 	// Recover a linear luminance estimate on the compatibility renderer.
 	vec3 pigment = OUTPUT_IS_SRGB ? paint*paint : paint;
 	float pale = smoothstep(0.095, 0.42, dot(pigment, vec3(0.26, 0.67, 0.07)));
+	// Safety orange uses a high-build matte binder. Reserve the strong
+	// mirror return for exposed metal and the polished lip of a joint.
+	float safety = enamel * smoothstep(0.15, 0.45, pigment.r - max(pigment.g, pigment.b));
 	vec4 atlas = textureGrad(plates, uv, dx, dy);
 	vec3 panel = atlas.rgb;
 	// The generated relief stores forward differences. Its downwards
@@ -207,12 +210,12 @@ void fragment() {
 	// Outside the main spine, the coarse sheet pattern follows the
 	// plating. A raised cover interrupts both layers of seams.
 	float outrigger = smoothstep(7.5, 17.0, length(point.xy));
-	float bay_weight = plating * (1.0 - 0.27 * ceramic) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
+	float bay_weight = plating * (1.0 - 0.18 * ceramic) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
 		* (1.0 - smoothstep(68.0, 164.0, pixel));
 	float bay_gloss = 0.0;
 	vec2 bay_slope = vec2(0.0);
 	if (bay_weight > 0.0) {
-		vec2 span = vec2(62.0, 88.0);
+		vec2 span = vec2(47.0, 74.0);
 		vec2 bay = side / span + (depth < 0.0 ? vec2(0.26, 0.57) : vec2(0.74, 0.11));
 		// Stagger the next roll of sheet stock along the ship.
 		// A fixed offset at each longitudinal seam breaks repeated
@@ -245,7 +248,12 @@ void fragment() {
 	vec3 wash = texture(coating, overprint + vec2(0.52, 0.11)).rgb;
 	float sheen = texture(scuff, mill).r - 0.284;
 	vec2 tooth = (texture(rolled, mill).xy - 0.5) * vec2(2.0, -2.0);
+	// The scanned sheet carries two long scores. Interrupt them on
+	// cast returns and rough ceramic where the mill grain is absent.
+	float cast_surface = max(molded, curved);
+	float rolled_weight = 1.0 - 0.83 * cast_surface;
 	float chips = smoothstep(0.231, 0.45, sheet.r + 0.43 * (wash.r - 0.16) + 0.08 * (dust - 0.5));
+	chips *= rolled_weight;
 	float wear = smoothstep(0.42, 0.76, pits + 0.44 * (dust - 0.5));
 	// Wide rub marks and clusters of small surface defects. Keep them
 	// fixed in hull space so they continue through the painted legends.
@@ -300,7 +308,11 @@ void fragment() {
 			+ scratch * (0.045 + 0.44 * rub_zone + 0.38 * contact)) * detail + lip * 0.023
 			+ 0.38 * scoured * scoured + roll * (0.37 * rub_zone), 0.0, 1.0) * (1.0 - 0.76 * ceramic);
 	vec3 steel = OUTPUT_IS_SRGB ? vec3(0.59, 0.62, 0.65) : vec3(0.30, 0.34, 0.38);
+	// Use the color difference in the coating scan to find the patches
+	// where the top coat has thinned, independently of overall brightness.
+	float rubbed_paint = smoothstep(0.028, 0.088, sheet.r - sheet.b + 0.14 + 0.09 * (rub - 0.5)) * rolled_weight;
 	float age = 0.52 * dust + 0.39 * polish + 0.09 * pits;
+	float exposure = smoothstep(0.32, 0.72, 0.42 * dust + 0.43 * rub + 0.15 * polish);
 	float shelter = sky_access(point, face_normal);
 	// Older, matte sheets carry a cooler grey primer. Weathering is
 	// heaviest under projecting ledges and along the forward overlap.
@@ -312,7 +324,8 @@ void fragment() {
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
 	float residue = smoothstep(0.33, 0.71, 0.38 * dust + 0.36 * polish + 0.26 * pits);
-	float stain = 0.11 * smoothstep(0.51, 0.74, age);
+	float stain = 0.13 * smoothstep(0.51, 0.74, age);
+	stain += 0.28 * rubbed_paint * exposure * relief_scale;
 	stain += (0.39 + 0.47 * rub_zone) * trapped;
 	stain += (0.21 + 0.79 * residue) * contact * (1.0 - 0.68 * rub_zone);
 	stain = clamp(stain, 0.0, 1.0);
@@ -330,9 +343,18 @@ void fragment() {
 	float trace = texture(grain, stock_uv * vec2(0.59, 0.34)).r;
 	float deposit = smoothstep(0.43, 0.71, 0.68 * trace + 0.32 * dust)
 		* (0.036 + 0.53 * contact + 0.09 * weathered);
-	float binder = mix(0.20, 0.68, relief_scale) * (sheet.g - 0.244);
+	float binder = mix(0.20, 0.68, relief_scale) * (sheet.g - 0.244) * rolled_weight;
 	binder += clamp(0.48 * (wash.g - 0.244), -0.047, 0.043) + 0.09 * (age - 0.5);
-	float value = 1.0 + patina * clamp(1.52 * binder - deposit, -0.50, 0.24);
+	float value = 1.0 + patina * clamp(1.8 * binder - deposit, -0.53, 0.28);
+	// Pressure cycling polishes exposed lips. The sheltered recess
+	// beneath a molded return retains more of its original dark binder.
+	float oxide = smoothstep(0.19, 0.31, wash.g + 0.22 * (dust - 0.5));
+	value *= 1.0 + molded * (0.31 * (oxide - 0.5) - 0.15 * shoulder + 0.58 * roll);
+	// Adjacent lots of safety enamel differ in age and pigment. Keep
+	// the worn binder warmer and darker than its freshly abraded coat.
+	float binder_age = smoothstep(0.39, 0.8, panel.g + 0.24 * (oxide - 0.5));
+	paint *= mix(vec3(1.0), vec3(0.84, 0.58, 0.46), safety * binder_age);
+	value *= 1.0 - safety * (0.035 + 0.17 * exposure + 0.13 * rubbed_paint);
 	// Uneven powdering near the edges of previously refinished panels.
 	value -= enamel * (0.026 + 0.16 * wear * contact);
 	// Resolve the fine sprayed texture in gloss and slope. Directional
@@ -348,7 +370,7 @@ void fragment() {
 		paint = mix(paint, primer, lost);
 	}
 	vec3 temper = mix(vec3(1.0), vec3(0.87, 0.98, 1.11), ceramic * 0.65);
-	float brightness = marking ? 0.72 : 0.79 - 0.40 * pale - 0.25 * enamel;
+	float brightness = marking ? 0.72 : 0.76 - 0.414 * pale - 0.22 * enamel;
 	// The ceramic is a matte facing bonded to the darker pressure shell.
 	// The underside and rolled edges of each cap expose the backing.
 	brightness *= 1.0 - ceramic * (0.24 + 0.32 * shoulder + 0.44 * (0.5 - dust));
@@ -360,6 +382,7 @@ void fragment() {
 	// Desaturate the faded binder first, then scrub down to exposed
 	// primer. Strong safety pigments show this most on small craft.
 	float bleach = (0.025 + 0.24 * worn + 0.21 * contact) * (0.42 + 0.58 * relief_scale);
+	bleach += safety * (0.041 + 0.071 * exposure + 0.19 * rubbed_paint);
 	paint = mix(paint, vec3(dot(paint, vec3(0.26, 0.67, 0.07))), bleach * patina);
 	paint *= 0.94 - 0.39 * (1.0 - shelter) - 0.13 * contact;
 	// Leave heat tint on the refractory liner. Machined steel has
@@ -374,26 +397,27 @@ void fragment() {
 	// The coating scatters light in a broad lobe. Keep a separate
 	// smoother response for exposed alloy and freshly replaced pieces.
 	float coated = smoothstep(0.04, 0.45, panel_depth) * (1.0 - bare) * (1.0 - alloy);
-	float satin = mix(0.22 + finish.x * 0.52, 0.46, enamel);
+	float satin = mix(0.22 + finish.x * 0.52, 0.50 + 0.129 * safety, enamel);
 	satin = mix(satin, 0.81, ceramic);
 	satin = mix(satin, 0.46 - 0.20 * polish_line + 0.15 * brace - 0.24 * flange, alloy);
 	float rough = 0.13 * deposit + satin * (0.50 + panel.g * 0.80)
 		+ (0.94 * sheen + 0.17 * (0.5 - polish)) * patina;
 	rough -= bay_gloss * (0.64 - 0.27 * ceramic);
+	rough += 0.13 * (exposure - 0.5) * coated;
 	rough += detail * (0.14 * mill_line - 0.23 * scratch);
 	// Rolled panels have shallow waves between the ribs. Resolve the
 	// slopes up close and broaden their reflection at grazing incidence.
 	float facing = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float unresolved = (1.0 - facing) * (1.0 - facing) * (1.0 - 0.67 * detail);
 	ROUGHNESS = clamp(rough - 0.12 * bare + 0.12 * stain + 0.095 * (0.5 - rub_zone) + 0.039 * (1.0 - detail)
-		+ 0.12 * unresolved - 0.18 * lip - 0.08 * shoulder - 0.085 * roll, 0.235 + 0.17 * coated + 0.053 * unresolved, 0.92);
-	SPECULAR = mix(0.5, 0.295 + 0.065 * enamel - 0.106 * ceramic, coated) + 0.06 * shoulder;
+		+ 0.12 * unresolved - 0.18 * lip - 0.08 * shoulder - 0.085 * roll, 0.235 + (0.17 + 0.11 * safety) * coated + 0.053 * unresolved, 0.92);
+	SPECULAR = mix(0.5, 0.29 + 0.033 * enamel - 0.098 * safety - 0.106 * ceramic, coated) + 0.06 * shoulder;
 	METALLIC = mix(mix(finish.y * (1.0 - 0.82 * coated), 0.68 + raw * 0.24 - (0.14 - 0.1 * fitting) * brace, alloy), 0.90, bare);
 	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge) * shelter * mix(0.18, 1.0, shelter);
 	AO_LIGHT_AFFECT = 0.9;
 	vec2 camber = 0.144 * vec2(panel.g - 0.6, panel.r - 0.85)
 		+ (0.048 + 0.018*alloy) * (vec2(polish, dust) - 0.5);
-	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth + camber;
+	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth * rolled_weight + camber;
 	normal += 1.12 * bay_slope;
 	normal.x += 0.072 * alloy * mill_line;
 	normal += vec2(mill_line, pits - 0.5) * detail * (1.0 - alloy) * (0.045 + 0.16 * scoured);
