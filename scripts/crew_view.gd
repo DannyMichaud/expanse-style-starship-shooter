@@ -642,6 +642,22 @@ func _process(dt: float) -> void:
 				partner = patient
 				offset_to_partner = gap
 	person.partner_offset = person.partner_offset.lerp(offset_to_partner,1.0-exp(-8.0*dt))
+	# Keep the casualty in the same suit while the helper draws or puts
+	# away a tool. Only the actual job target gets a contact pose. Keep
+	# the budget at one detailed neighbor even in a crowded compartment.
+	var close_neighbor := partner
+	if close and body == null and partner == null and not climbing:
+		var nearest := 1.45
+		for c: CrewMember in roster:
+			if c == _focus or c.buckled or c.capable() or _battle.effects.adrift.has(c):
+				continue
+			var gap := c.pos - _focus.pos
+			if absf(gap.z) >= 0.43 or gap.x > 0.55 or gap.x <= -1.32:
+				continue
+			var distance := gap.length()
+			if distance < nearest:
+				close_neighbor = c
+				nearest = distance
 	# Pose the other suit first so the helper reaches its current shoulder,
 	# even when the helper comes first in the crew manifest.
 	var order := _suits.keys()
@@ -659,7 +675,7 @@ func _process(dt: float) -> void:
 			# The near bay ends at the adjacent decks and the cut plane.
 			var offset := c.pos - _focus.pos
 			rig.visible = rig.visible and not climbing and not c.buckled and absf(offset.z) < 0.43 and offset.x <= 0.55 and offset.x > -1.32 and absf(offset.y) < 4.0
-		rig.set_closeup(rig.visible and (c == _focus or c == partner) and close, c)
+		rig.set_closeup(rig.visible and (c == _focus or c == close_neighbor) and close, c)
 		if not rig.visible:
 			# Next time this sailor enters the bay, start at their live
 			# position without blending from a different deck.

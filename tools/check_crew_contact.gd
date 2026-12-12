@@ -31,6 +31,9 @@ func _run() -> void:
 	if not _release_tester():
 		push_error("Fingers should open before the wrists leave the tester")
 		failed = true
+	if not _roller_layers():
+		push_error("Repair sheet must sit above the backing on the roller contact plane")
+		failed = true
 	for job in ["brace_joint", "seal"]:
 		if not _fixture(job):
 			push_error("Deck fixture moved with the operator or snapped into place during " + job)
@@ -89,6 +92,24 @@ func _draw_tool(patient: CrewRig, side: float, item: String) -> bool:
 	print("%s side %d, belt drift %.3f mm, grip gap %.3f mm, contact cues %d" %
 		[item, side, drift * 1000, gap * 1000, rubs])
 	return drift < 0.001 and gap < 0.001 and draws >= 30 and returns >= 20 and rubs == 1
+
+
+func _roller_layers() -> bool:
+	const Parts = preload("res://scripts/close_mesh.gd")
+	const Work = preload("res://scripts/suit_work.gd")
+	var base := Parts.new()
+	Work._roller(base, Parts.new(), Parts.new())
+	var backing := -INF
+	var sheet := -INF
+	for i in base._v.size():
+		var v := base._v[i]
+		if v.x < -0.21 or absf(v.z) > 0.12:
+			continue
+		if is_equal_approx(base._c[i].a, Parts.TREAD):
+			backing = maxf(backing, v.y)
+		if is_equal_approx(base._c[i].a, Parts.RUBBER):
+			sheet = maxf(sheet, v.y)
+	return is_zero_approx(sheet) and is_finite(backing) and sheet - backing > 0.003
 
 
 func _fixture(job: String) -> bool:

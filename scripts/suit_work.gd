@@ -437,7 +437,9 @@ static func _roller(m: Parts, frame: Parts, drum: Parts) -> void:
 		for k in 3:
 			m.box(Vector3((k-1)*0.188,-0.044,side*0.185),Vector3(0.064,0.064,0.021),STEEL,Parts.STEEL,0.01)
 		m.box(Vector3(-0.259,0.052,side*0.068),Vector3(0.025,0.13,0.022),LOCK,Parts.PAINT)
-	m.box(Vector3(0.034,-0.008,0),Vector3(0.436,0.016,0.219),BOOT,Parts.TREAD,0.003)
+	# The roller touches the top of the 4 mm sheet at y = 0. Sink the
+	# tread under it so movement cannot expose alternating coplanar faces.
+	m.box(Vector3(0.034,-0.012,0),Vector3(0.436,0.016,0.219),BOOT,Parts.TREAD,0.003)
 	m.box(Vector3(0.034,-0.002,0),Vector3(0.394,0.004,0.182),PALE,Parts.RUBBER,0.001)
 	_handle(m,HANDLE)
 	m.box(HANDLE+Vector3.UP*0.069,Vector3(0.026,0.022,0.159),LOCK,Parts.PAINT)

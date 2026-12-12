@@ -46,6 +46,8 @@ func _process(_dt: float) -> bool:
 		# exercises the camera handoff independently of hull damage rolls.
 		var ship = current_scene.player
 		var member = view._focus
+		if ship.class_id == "corvette" and not _check_neighbor(view, ship, member):
+			return _fail("nearby patient lost suit detail after treatment")
 		if ship.class_id == "corvette" and not _check_decks(view._deck, ship):
 			return _fail("command instruments, plant or lift did not follow the crew member")
 		var start: Vector3 = ship.global_transform * member.pos
@@ -114,6 +116,39 @@ func _process(_dt: float) -> bool:
 
 ## Keep the camera on the useful side of the lever and above the roller.
 ## Sweeping the mouse must always turn the lens in the same direction.
+func _check_neighbor(view, ship, member: CrewMember) -> bool:
+	var patient: CrewMember = ship.crew[1] if ship.crew[1] != member else ship.crew[0]
+	var pos := patient.pos
+	var belted := patient.buckled
+	var down := patient.unconscious
+	var task := member.task
+	var jobs: Dictionary = ship.crew_sys._job_target
+	var assigned := jobs.has(member)
+	var previous: Variant = jobs.get(member)
+	patient.pos = member.pos + Vector3(0.15, -0.91, 0)
+	patient.buckled = false
+	patient.unconscious = true
+	jobs[member] = patient
+	member.task = "triage"
+	view._process(1.0 / 30.0)
+	var suit: CrewRig = view._suits[patient]
+	var valid := suit.visible and suit._close
+	member.task = "station"
+	jobs.erase(member)
+	view._process(1.0 / 30.0)
+	valid = valid and suit.visible and suit._close
+	patient.pos += Vector3.BACK
+	view._process(1.0 / 30.0)
+	valid = valid and not suit.visible and not suit._close
+	member.task = task
+	if assigned:
+		jobs[member] = previous
+	patient.pos = pos
+	patient.buckled = belted
+	patient.unconscious = down
+	return valid
+
+
 func _check_work_orbit(view) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	view._viewport.add_child(rig)
