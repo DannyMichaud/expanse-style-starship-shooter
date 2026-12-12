@@ -55,6 +55,46 @@ func _check_director(battle) -> bool:
 	_check(director._linger_subject == null, "A different breakup took over manual follow")
 	director.reset(first)
 	_check(director._heat.is_empty() and director._scene.is_empty(), "Stale scene after reset")
+	# The second ray is a constraint on the projected position, not the
+	# distance between the silhouettes. Try both shoulders and aspect ratios.
+	for aspect: float in [0.75, 16.0 / 9.0, 2.4]:
+		var tan_y := tan(deg_to_rad(director.FORMATION_FOV * 0.5))
+		for side: float in [-1.0, 1.0]:
+			var eye := Vector3(side * 0.39 * aspect * tan_y, -0.16 * tan_y, -1.0) * 420.0
+			var ray := Vector3(-side * 0.36 * aspect * tan_y, 0.18 * tan_y, -1.0).normalized()
+			for delta: Vector3 in [Vector3(-300, 450, 200), Vector3(750, -125, -4200)]:
+				var pose: Basis = director.formation_basis(delta, eye, ray)
+				var far := eye + pose.transposed() * delta
+				_check(is_equal_approx(pose.determinant(), 1.0) and far.z < eye.z and
+						far.normalized().is_equal_approx(ray), "Formation lost the second ship")
+			_check(director.formation_basis(Vector3.UP * 900.0, eye, ray) == director.NO_VIEW,
+					"Vertical pair has no stable horizon")
+	var cam := Camera3D.new()
+	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	cam.far = battle.camera.far
+	battle.add_child(cam)
+	director.update_camera(cam, 1.0 / 60.0)
+	var heading := cam.global_basis.z
+	director._start_linger(first, 0.7)
+	director.update_camera(cam, 1.0 / 60.0)
+	_check(heading.angle_to(cam.global_basis.z) < deg_to_rad(1.0), "Camera jumped at joint failure")
+	director.reset(first)
+	director._float_t = 2.0 * director.CLOSE_HOLD + 0.25
+	director.update_camera(cam, 1.0 / 60.0)
+	_check(director._establishing, "No automatic formation pass")
+	var hull: AABB = first.hull_mesh.mesh.get_aabb()
+	var to_eye: Transform3D = cam.global_transform.affine_inverse() * first.get_global_transform_interpolated()
+	var projection := Projection.create_perspective(cam.fov, cam.get_viewport().get_visible_rect().size.aspect(),
+			cam.near, cam.far)
+	for i in 8:
+		var point := to_eye * hull.get_endpoint(i)
+		var clip := projection * Vector4(point.x, point.y, point.z, 1.0)
+		_check(clip.w > 0.0 and maxf(absf(clip.x), absf(clip.y)) < clip.w and absf(clip.z) <= clip.w,
+				"Automatic formation pass clipped the foreground hull")
+	director.orbit(Vector2(10, 0))
+	director.update_camera(cam, 1.0 / 60.0)
+	_check(not director._establishing, "Manual orbit could not release the formation shot")
+	cam.free()
 	return not _failed
 
 

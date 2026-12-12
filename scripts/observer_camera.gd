@@ -3,16 +3,17 @@ extends RefCounted
 ## Spectator "director": instead of riding one ship, the camera frames where
 ## the fighting is. Every ship carries a decaying activity score (PDCs firing,
 ## railgun shots, torpedoes inbound, fresh damage, ships lost nearby). Hot
-## ships close together make a scene; the hottest scene is framed whole,
-## side-on to the line between the two sides in it, and held for a good while
-## before the director moves on to a clearly bigger fight. The camera rides
-## the scene's hottest ship (the subject, whose status the HUD shows) so it
+## ships close together make a scene. Alternate closer views with a shot
+## looking down the formation, keeping the current ship in the foreground.
+## The camera rides the subject (whose status the HUD shows) so it
 ## keeps up with ships moving at km/s. The viewer can orbit (mouse), zoom
 ## (wheel), follow one ship (T) or hand control back to the director (Y).
 
 const HOLD_MIN := 20.0        # s a scene is held before the director may move on
 const CLOSE_HOLD := 8.0       # s for each of two views inside the same engagement
-const WIDE_HOLD := 3.5        # s for the intervening view of the whole formation
+const WIDE_HOLD := 3.5        # s for a view along the formation
+const FORMATION_FOV := 24.0   # compress the range between foreground and escort
+const NO_VIEW := Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO)
 const TAKEOVER := 1.8         # a rival scene must be this much hotter to take the shot
 const LOSS_HOLD := 6.0        # s the camera stays on a followed ship that was just destroyed
 const HEAT_DECAY := 5.0       # s e-folding time of the activity score
@@ -22,9 +23,6 @@ const SCENE_RADIUS := 10000.0 # m: active ships this close together make one sce
 const SCENE_RADIUS_SQ := SCENE_RADIUS * SCENE_RADIUS
 const INV_SCENE_RADIUS := 1.0 / SCENE_RADIUS
 const SCENE_PERIOD := 1.0     # s between scene re-evaluations
-const SCENE_MAX_DIST := 22000.0  # m: farthest the camera pulls back to fit a scene
-const SCENE_YAW := 1.1        # rad: near side-on to the line between the sides
-const SCENE_MIN_DIST := 2000.0  # m: a scene is always a wide shot
 const SCENE_LIVE := 0.5       # scene heat below which it has died down
 const SMOOTH := 1.5           # 1/s approach rate of framing changes
 const CUT_FRAMES := 3.0       # cut instead of sweeping when the new focus is this many camera distances away
@@ -64,9 +62,12 @@ var _float_t := 0.0
 var _establishing := false
 var _shot_start := 0.0
 var _shot_yaw := 0.98
+var _shot_pitch := BASE_PITCH
+var _view_yaw := BASE_YAW
+var _view_pitch := BASE_PITCH
 var _flip_bias := 0.0
 var _shock := 0.0
-var _jitter := RandomNumberGenerator.new()
+var _shock_age := 0.0
 var _attached_mask: Dictionary = {}   # Ship -> last seen ShipStructure.attached bitmask
 var _linger_until := -1.0
 var _linger_pos := Vector3.ZERO
@@ -76,9 +77,11 @@ var _linger_subject: Ship = null
 var wide_focus := Vector3.ZERO
 var _wide_init := false
 
-# Reusable scratch buffers for single-pass scene framing & spatial scene picking.
-var _scene_pos := PackedVector3Array()
-var _scene_w := PackedFloat32Array()
+# A fixed lens and heading for one tracking pass. The escort can move
+# independently through the frame after the camera has picked its line.
+var _formation_basis := Basis.IDENTITY
+var _formation_side := 1.0
+var _formation_aspect := 0.0
 
 
 func _init(p_battle: Node) -> void:
@@ -99,6 +102,7 @@ func reset(s: Ship) -> void:
 	_flip_bias = 0.0
 	_float_t = 0.0
 	_shot_start = 0.0
+	_shot_pitch = BASE_PITCH
 	_establishing = false
 	_shock = 0.0
 	_scene.clear()
@@ -163,9 +167,12 @@ func _start_linger(s: Ship, shock_amt: float) -> void:
 	_linger_subject = s
 	_linger_pos = _pos(s)
 	_linger_vel = s.velocity
-	_linger_dist = clampf(s.radius * 5.2 + 240.0, 320.0, 1800.0)
+	# Leave room for separating pieces without losing small escorts
+	# inside a fixed, capital-sized margin.
+	_linger_dist = maxf(s.length, 1.8 * s.radius) * lerpf(1.52, 1.95, shock_amt) + 12.0
 	_linger_until = battle.time + LINGER_HOLD
 	_shock = maxf(_shock, shock_amt)
+	_shock_age = 0.0
 
 
 ## Follows `s`: sweeps over from the current shot if the new one is close
@@ -363,10 +370,12 @@ func _pick_scene() -> void:
 		return
 	if subject == null or subject.is_out():
 		_set_subject(top)
+	elif _establishing:
+		return  # The tracked ship may move into the adjacent cell mid-shot.
 	elif not _scene.has(subject):
 		# The hottest cluster can move on the very next heat sample after
 		# a cut. Don't show a handful of frames of the old group.
-		if _establishing or _float_t - _shot_start >= 0.5 * CLOSE_HOLD:
+		if _float_t - _shot_start >= 0.5 * CLOSE_HOLD:
 			_set_subject(top)
 	elif not _establishing and _idle > IDLE_DRIFT and _float_t - _shot_start >= CLOSE_HOLD:
 		# Leave time to read the shot before the next wide. A busy capital
@@ -433,7 +442,7 @@ func _opponent(s: Ship) -> Ship:
 ## plates, and an oblique view keeps the length of the hull readable.
 func _choose_yaw(aim: Vector3) -> float:
 	var heading := atan2(aim.x, aim.z)
-	var elev := clampf(asin(clampf(aim.y, -1.0, 1.0)) + BASE_PITCH, -1.3, 1.3)
+	var elev := clampf(asin(clampf(aim.y, -1.0, 1.0)) + _shot_pitch, -1.3, 1.3)
 	var sun: Vector3 = battle.SUN_DIR.normalized()
 	var axis := subject.get_global_transform_interpolated().basis.z
 	var best := -INF
@@ -459,6 +468,84 @@ static func fit_distance(box: AABB, to_eye: Transform3D, fov_y: float, aspect: f
 		var p := to_eye * box.get_endpoint(i)
 		required = maxf(required, p.z + maxf(absf(p.x) * inv_width, absf(p.y) * inv_height))
 	return required
+
+
+## Solve the two sight lines at the middle of the pass. The foreground
+## ship has a known position in camera space. Intersect the second ray
+## with a sphere around it whose radius is the actual ship separation.
+## Use the far root so that the escort always appears behind the subject.
+static func formation_basis(delta: Vector3, near_eye: Vector3, far_ray: Vector3) -> Basis:
+	var along := near_eye.dot(far_ray)
+	var d2 := delta.length_squared() - (near_eye - far_ray * along).length_squared()
+	if d2 <= 0.0:
+		return NO_VIEW
+	var far_eye := far_ray * (along + sqrt(d2))
+	if far_eye.z >= near_eye.z or absf(delta.y) > 0.96 * delta.length():
+		return NO_VIEW
+	var line := (far_eye - near_eye).normalized()
+	return Basis.looking_at(delta.normalized(), Vector3.UP) * Basis.looking_at(line, Vector3.UP).transposed()
+
+
+## Pick once per cut. Favour ships with visible length, good separation
+## and a low enough relative speed to stay in shot for several seconds.
+func _choose_formation(sp: Vector3, depth: float, tangent: Vector2) -> void:
+	var best := -INF
+	var sun: Vector3 = battle.SUN_DIR.normalized()
+	var axis := subject.get_global_transform_interpolated().basis.z
+	_formation_side = 1.0
+	# If there is no suitable second ship, hold a broadside above Earth.
+	var sideways := Vector3.UP.cross(axis)
+	if sideways.length_squared() < 0.001:
+		sideways = Vector3.RIGHT
+	if sideways.dot(sun) > 0.0:
+		sideways = -sideways
+	_formation_basis = Basis.looking_at(sideways.normalized() + Vector3.DOWN * 0.52, Vector3.UP)
+	for escort: Ship in _scene:
+		if escort == subject or not is_instance_valid(escort) or escort.is_out():
+			continue
+		var travel := (escort.velocity - subject.velocity) * (WIDE_HOLD * 0.5)
+		var delta := _pos(escort) - sp + travel
+		var gap := delta.length()
+		if gap < depth * tangent.x or travel.length() > (depth + gap) * tangent.y * 0.65:
+			continue
+		for side: float in [-1.0, 1.0]:
+			var foreground := Vector3(side * 0.39 * tangent.x, -0.16 * tangent.y, -1.0) * depth
+			var ray := Vector3(-side * 0.36 * tangent.x, 0.18 * tangent.y, -1.0).normalized()
+			var basis := formation_basis(delta, foreground, ray)
+			if basis == NO_VIEW:
+				continue
+			var seen := basis * ray
+			var distance := -(foreground + basis.transposed() * delta).z
+			var length_on_screen := escort.length * seen.cross(escort.global_basis.z).length() / (2.0 * tangent.x * distance)
+			var light := absf((-basis.z).dot(sun) + 0.42)
+			var end_on := (basis * foreground.normalized()).dot(axis)
+			var score := minf(length_on_screen, 0.24) * 7.0 - 0.8 * end_on * end_on - 0.36 * light
+			score -= 0.28 * absf(basis.z.y - 0.45)
+			if score > best:
+				best = score
+				_formation_basis = basis
+				_formation_side = side
+
+
+func _track_formation(cam: Camera3D, sp: Vector3) -> void:
+	var aspect := cam.get_viewport().get_visible_rect().size.aspect()
+	var tangent := Vector2(aspect, 1.0) * tan(deg_to_rad(FORMATION_FOV * 0.5))
+	var breadth := maxf(subject.length, 1.8 * subject.radius)
+	var depth := breadth / (0.62 * minf(tangent.x, 1.65 * tangent.y))
+	if _snap or not is_equal_approx(aspect, _formation_aspect):
+		_choose_formation(sp, depth, tangent)
+		_formation_aspect = aspect
+		_snap = false
+	# Truck past the foreground ship. The more distant hull slides at
+	# a different rate because the motion is a translation, not a pan.
+	var phase := (_sequence_time() - 2.0 * CLOSE_HOLD) / WIDE_HOLD - 0.5
+	var x := _formation_side * (0.39 - phase * 0.22)
+	_focus_off = _formation_basis * Vector3(-x * tangent.x, 0.16 * tangent.y, 0.0) * depth
+	_dir = -_formation_basis.z
+	_dist = depth * _zoom
+	_fov = FORMATION_FOV
+	cam.fov = _fov
+	cam.global_transform = Transform3D(_formation_basis, sp + _focus_off - _dir * _dist)
 
 
 ## Places `cam` for this frame (called every rendered frame).
@@ -502,11 +589,17 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			_shot_start = _float_t
 
 	var sp := _pos(subject)
+	if wide:
+		_track_formation(cam, sp)
+		_float_t += dt
+		_idle += dt
+		return
 	var near := subject.radius * 3.0 + 150.0
 	var want_dir := -subject.global_basis.z
 	var want_off := Vector3.ZERO
 	var want_dist := near * 1.3
 	var base_yaw := BASE_YAW
+	var base_pitch := BASE_PITCH
 	var opp := _opponent(subject)
 
 	# Detect high-rate flip-and-burn passes for dramatic three-quarter framing.
@@ -523,56 +616,17 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			_linger_pos += _linger_vel * dt
 		want_off = _linger_pos - sp
 		want_dist = _linger_dist
-		if opp != null:
-			var sep_v := _pos(opp) - _linger_pos
-			if sep_v.length_squared() > 1.0:
-				want_dir = sep_v.normalized()
-		base_yaw = 0.65
+		if not _snap:
+			# Stay on the same shoulder through the break. Reacquiring
+			# an opponent here can reverse the view on the impact frame.
+			want_dir = _dir
+			base_yaw = _view_yaw
+			base_pitch = _view_pitch
+		else:
+			want_dir = -_linger_subject.global_basis.z if is_instance_valid(_linger_subject) else _dir
+			base_yaw = 1.17
 	else:
-		# Single-pass scene center, side vectors, and spread (avoids calling _pos twice per ship).
-		var w := 0.0
-		var c_sum := Vector3.ZERO
-		var side0 := Vector3.ZERO
-		var side1 := Vector3.ZERO
-		var sw0 := 0.0
-		var sw1 := 0.0
-		var cnt := 0
-		if wide and not _scene.is_empty():
-			if _scene_pos.size() < _scene.size():
-				_scene_pos.resize(_scene.size())
-				_scene_w.resize(_scene.size())
-			for s in _scene:
-				if not is_instance_valid(s) or s.is_out():
-					continue
-				var sh: Ship = s
-				var h: float = float(_heat.get(sh, 0.0)) + 0.01
-				var p := _pos(sh)
-				_scene_pos[cnt] = p
-				_scene_w[cnt] = h
-				cnt += 1
-				c_sum += p * h
-				w += h
-				if sh.faction_id == 0:
-					side0 += p * h
-					sw0 += h
-				else:
-					side1 += p * h
-					sw1 += h
-		if w > 0.0:
-			var c := c_sum / w
-			var spread := 0.0
-			for i in cnt:
-				spread += _scene_pos[i].distance_squared_to(c) * _scene_w[i]
-			if sw0 > 0.0 and sw1 > 0.0:
-				var line := (side1 / sw1 - side0 / sw0) if subject.faction_id == 0 else (side0 / sw0 - side1 / sw1)
-				if line.length_squared() > 1.0:
-					want_dir = line.normalized()
-			elif opp != null:
-				want_dir = (_pos(opp) - sp).normalized()
-			want_off = c - sp
-			want_dist = clampf(sqrt(spread / maxf(w, 1e-3)) * 2.6 + near, maxf(near, SCENE_MIN_DIST), SCENE_MAX_DIST)
-			base_yaw = SCENE_YAW
-		elif not manual:
+		if not manual:
 			# Frame relative to real hull size, even for a small escort.
 			# The optical push tightens the shot when combat picks up.
 			var extent := maxf(subject.length, 1.8 * subject.radius)
@@ -583,8 +637,14 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 					want_dir = aim
 					want_off = aim * (0.11 * extent)
 			if _snap and _idle > IDLE_DRIFT:
+				# Establish the orbital horizon on the first close shot.
+				# Leave the reverse angle free to follow the engagement.
+				_shot_pitch = BASE_PITCH
+				if _sequence_time() < CLOSE_HOLD:
+					_shot_pitch = clampf(-0.43 - asin(clampf(want_dir.y, -1.0, 1.0)), -0.68, 0.12)
 				_shot_yaw = _choose_yaw(want_dir)
 			base_yaw = _shot_yaw
+			base_pitch = _shot_pitch
 		elif opp != null:
 			var op := _pos(opp)
 			var sep := sp.distance_to(op)
@@ -602,10 +662,9 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var k := 1.0 if _snap or dt <= 0.0 else 1.0 - exp(-dt * (SMOOTH * (0.85 if lingering else 1.0)))
 	_focus_off = _focus_off.lerp(want_off, k)
 	_dist = lerpf(_dist, want_dist, k)
-	# Either end of the line makes the same side-on shot: take the nearer.
-	if base_yaw == SCENE_YAW and not _snap and want_dir.dot(_dir) < 0.0:
-		want_dir = -want_dir
 	_dir = want_dir if _snap else _dir.slerp(want_dir, k).normalized()
+	_view_yaw = base_yaw if _snap else lerp_angle(_view_yaw, base_yaw, k)
+	_view_pitch = lerpf(_view_pitch, base_pitch, k)
 
 	var push_target := _cached_push
 	if lingering:
@@ -628,19 +687,23 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 	var micro_pitch := (sin(_float_t * 0.33 + 0.8) * 0.007 + sin(_float_t * 0.79 + 2.6) * 0.003) * float_amp
 	var micro_roll := (sin(_float_t * 0.27 + 2.1) * 0.015 + sin(_float_t * 0.61) * 0.005) * float_amp
 	if _shock > 0.0:
-		micro_yaw += _jitter.randf_range(-0.004, 0.004) * _shock
-		micro_pitch += _jitter.randf_range(-0.004, 0.004) * _shock
-		_shock = maxf(0.0, _shock - dt * 2.0)
+		# A damped displacement settles along the same path at any FPS.
+		var recoil := _shock * exp(-7.0 * _shock_age)
+		micro_yaw += sin(32.0 * _shock_age) * 0.005 * recoil
+		micro_pitch += sin(26.0 * _shock_age) * 0.008 * recoil
+		_shock_age += dt
+		if _shock_age > 0.9:
+			_shock = 0.0
 
 	# Spherical framing keeps the horizon mostly level with organic micro-drift.
-	var heading := atan2(_dir.x, _dir.z) + base_yaw + _yaw + sin(_drift) * DRIFT_YAW + micro_yaw
-	var elev := clampf(asin(clampf(_dir.y, -1.0, 1.0)) + BASE_PITCH + _pitch + micro_pitch, -1.3, 1.3)
+	var heading := atan2(_dir.x, _dir.z) + _view_yaw + _yaw + sin(_drift) * DRIFT_YAW + micro_yaw
+	var elev := clampf(asin(clampf(_dir.y, -1.0, 1.0)) + _view_pitch + _pitch + micro_pitch, -1.3, 1.3)
 	var cos_e := cos(elev)
 	var look := Vector3(sin(heading) * cos_e, sin(elev), cos(heading) * cos_e)
 	var focus := sp + _focus_off
 	cam.fov = _fov
 	var cam_b := (Basis.looking_at(look, Vector3.UP) * Basis(Vector3.FORWARD, micro_roll)).orthonormalized()
-	if not manual and not wide and not lingering:
+	if not manual and not lingering:
 		var size := cam.get_viewport().get_visible_rect().size
 		var xf := subject.get_global_transform_interpolated()
 		var to_eye := Transform3D(cam_b.transposed() * xf.basis, cam_b.transposed() * -_focus_off)
