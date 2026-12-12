@@ -137,6 +137,38 @@ static func _inner_lip(d: Dictionary, jaw: Array, dir: float) -> void:
 		_lamellae(d, rim, xf, side, 1.52 * dir + side * 0.71, 10 if dir > 0.0 else 7)
 
 
+# The blue light at the bow sits inside a cupped rosette. Its round
+# surface and the thin filaments share the same translucent mineral.
+# The leaves overlap at their roots and open towards the brightest end.
+static func _rosette(d: Dictionary) -> void:
+	_bell(d, Vector3.ZERO, [[-336.4, 0.1], [-336.2, 1.17], [-335.6, 2.19],
+			[-334.5, 2.95], [-332.8, 3.47], [-330.1, 3.94], [-328.4, 3.95]],
+			"cover_alien", Basis.IDENTITY, 36)
+	_bell(d, Vector3.ZERO, [[-331.1, 3.63], [-330.6, 4.24], [-328.7, 5.06],
+			[-325.6, 6.36], [-317.8, 9.37], [-314.0, 10.82]], "alien", Basis.IDENTITY, 36)
+	for i in 9:
+		var a := TAU * i / 9.0
+		var curl := sin(a * 3.0 + 0.91)
+		var xf := Transform3D(Basis(Vector3.BACK, a), Vector3.ZERO)
+		var petal: Array = []
+		var rim: Array = []
+		# Station, radius, width and thickness on a curve turning
+		# inwards where the growth meets the dark ridges behind it.
+		for key: Array in [[-334.7, 2.59, 0.21, 0.23], [-333.4, 3.46, 0.70, 0.69],
+				[-330.6, 4.28, 2, 0.92], [-327.2, 5.81, 3.95, 1.22],
+				[-321.9, 8.33, 5.13, 1.86], [-317.6, 9.67, 4.9, 1.76],
+				[-313.4, 11.2, 3.52, 1.54], [-308.6, 11.2, 0.14, 0.2]]:
+			var t := inverse_lerp(-334.7, -308.6, key[0])
+			var shift := 0.82 * curl * (1.0 - smoothstep(0.0, 0.43, t))
+			var z: float = key[0] + shift
+			var x: float = key[1] + shift * 0.39
+			var y := sin(t * PI) * (0.66 * curl + 1.89 * t)
+			petal.append(_sec(z, key[3], key[2], y, x))
+			rim.append(_sec(z, key[3] * 0.48, key[2] * 0.24, y + key[2] * 0.28, x + key[3] * 0.38))
+		_loft(d, petal, "alien2" if curl < 0.44 else "alien", xf, {"round": 8, "collide": false})
+		_loft(d, rim, "alien2", xf, {"round": 5, "collide": false})
+
+
 # The long side crease carries the converging scale tips. Follow the
 # changing radius of the flank when placing the paired lips. Taper each
 # one into the body before the base of the arch breaks the silhouette.
@@ -184,23 +216,30 @@ static func _comb(d: Dictionary, path: Array, xf: Transform3D, side: float, coun
 	var span: float = path.back()[0] - z0
 	for i in count:
 		var t := (i + 0.5) / count
-		var phase := 1.54 * i + 0.8 * side + 0.031 * z0
+		var phase := 1.83 * i + 0.8 * side + 0.031 * z0
 		var sign_y := 1.0 if i % 2 == 0 else -1.0
 		var bow := sin(phase)
 		var start := z0 + span * (0.044 + 0.79 * t) + 2.2 * bow
 		var depth := minf(z0 + span - start, span * (1.47 + 0.35 * cos(phase)) / count)
-		var size := 0.48 + 0.44 * sin(PI * t) + 0.16 * bow
+		var size := 0.47 + 0.49 * sin(PI * t) + 0.17 * bow
 		var rib: Array = []
+		var lip: Array = []
 		# The root runs down the fold and narrows to a hooked tip.
-		for key: Array in [[0, 8.2, -3.3, 0.2], [0.20, 6.8, -2.5, 3.8],
-				[0.39, 5.0, -1.4, 4.0], [0.62, 3.2, -0.91, 2.6],
-				[0.87, 1.7, -0.76, 1.4], [1, 1.3, -1.2, 0.08]]:
+		for key: Array in [[0, 8.2, -3.3, 0.2], [0.17, 6.9, -1.2, 3.2],
+				[0.36, 5.4, 0.22, 4.1], [0.61, 3.6, 0.54, 2.8],
+				[0.82, 2.2, 0.42, 1.59], [0.95, 1.6, -0.14, 0.68], [1, 1.3, -1.2, 0.08]]:
 			var z: float = start + depth * key[0]
 			var e := hull_extent(path, z)
 			var width: float = key[3] * size
-			var reach: float = key[1] + key[3] * 0.16 * bow
-			rib.append(_sec(z, width * 1.10, width * 1.35, e[2] + sign_y * reach, e[3] + side * key[2]))
-		_loft(d, rib, "alien" if i % 3 == 0 else "alien2", xf, {"round": 5, "collide": false, "open": true})
+			var reach: float = key[1] + key[3] * (0.19 * bow + 0.36 * cos(phase))
+			var x: float = e[3] + side * (key[2] + width * 0.21 * bow)
+			var y: float = e[2] + sign_y * maxf(reach, 0.67 * width + 0.5 * e[1] + 0.12)
+			rib.append(_sec(z, width * 1.10, width * 1.35, y, x))
+			lip.append(_sec(z, width * 0.41, width * 0.39, y + sign_y * width * 0.35,
+					x + side * width * 0.41))
+		_loft(d, rib, "alien" if bow < 0.51 else "alien2", xf, {"round": 6, "collide": false, "open": true})
+		if bow < 0.51:
+			_loft(d, lip, "alien2", xf, {"round": 5, "collide": false, "open": true})
 
 
 # At each exposed deck insert the living shell recedes into a dark
@@ -562,16 +601,24 @@ static func _shoulders(d: Dictionary, hull: Array, deck: Array, dir: float, rise
 # Each crest follows the curvature of the pressure hull, sweeping past
 # the raised human deck and leaving the centre of the deck clear.
 static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
+	# The forward crest rolls over in a single wave. The broader rear
+	# shoulder opens into two lobes, the larger wrapping up to the deck.
+	var profile := [
+		[-73,41,3,-4,3],[-52,35,16,2,16],[-39,30,22,10,20],
+		[-26,27,24,19,24],[-15,24,22,21,22],[-4,21,17,19,19],
+		[11,23,19,19,21],[23,24,21,20,23],[34,19,17,16,17],[56,9,3,-3,4]]
+	if z > 0.0:
+		profile = [
+			[-71,37,3,-4,3],[-47,30,15,6,14],[-34,26,18,14,21],
+			[-25,23,19,16,20],[-12,24,16,14,17],[1,30,20,16,20],
+			[17,29,22,22,23],[29,22,19,23,24],[45,12,14,13,18],[61,7,3,-3,4]]
 	for side: float in [-1.0, 1.0]:
 		var sweep := 0.99 + 0.08 * dir * side + 0.09 * sin(z)
-		var shoulder := 1.0 if z > 0.0 else -1.0
 		var root: Array = []
 		var fold: Array = []
 		var ridge: Array = []
 		# Station, lateral offset, width, height and thickness.
-		for p: Array in [[-73,43,3,-4,3],[-52,34,18,3,17],[-34,26,22,10,25],
-				[-21,21,23,16,23],[-8,22,21,18,16],[5,24,18,18,17],
-				[19,22,16,22,22],[31,18,16,22,23],[45,12,14,13,18],[61,7,3,-3,4]]:
+		for p: Array in profile:
 			var z_at: float = z + p[0] * sweep
 			var e := hull_extent(hull, z_at)
 			var x: float = e[3] + p[1] * side
@@ -579,10 +626,12 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 			# leaves them hanging above the curved shell.
 			var ratio: float = 2.0 * p[1] / e[0]
 			var bed: float = e[2] + dir * 0.5 * e[1] * sqrt(maxf(0.0, 1.0 - ratio * ratio))
-			var y: float = bed + p[3] * dir * (sweep - 0.15 + shoulder * 0.23 * sin(p[0] * 0.047))
+			var wave := sin(0.082 * z_at + 0.51 * side)
+			var y: float = bed + p[3] * dir * (sweep - 0.08 + 0.078 * wave)
 			root.append(_sec(z_at, p[2] * 1.15, p[4] * 1.34, y - dir * p[4] * 0.54, x + side * p[2] * 0.13))
 			fold.append(_sec(z_at, p[2], p[4], y, x))
-			ridge.append(_sec(z_at, p[2] * 0.3, p[4] * 0.39, y + dir * p[4] * 0.29, x + side * p[2] * 0.33))
+			ridge.append(_sec(z_at, p[2] * (0.27 + 0.10 * wave), p[4] * (0.33 + 0.11 * wave),
+					y + dir * p[4] * (0.29 - 0.08 * wave), x + side * p[2] * (0.31 + 0.095 * wave)))
 		var xf := Transform3D.IDENTITY
 		var base := _smooth(root, 2)
 		_loft(d, base, "cover_alien2", xf, {"round": 10, "collide": false})
@@ -600,29 +649,34 @@ static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: fl
 	var count := 8 if z > 0.0 else 5
 	for j in count:
 		var t := float(j) / (count - 1)
-		var axial := z + (-28.0 + 51.0 * t + 1.6 * sin(8.0 * t + sweep)) * sweep
+		var axial := z + (-28.0 + 52.0 * t + 2.8 * sin(8.0 * t + sweep)) * sweep
 		var shape := hull_extent(crest, axial)
 		var flute: Array = []
 		var edge: Array = []
-		var rake := (6.0 if z > 0.0 else 12.0) + 11.0 * t
+		var rake := 2.0 + 14.0 * t if z > 0.0 else 18.0 + 10.0 * t
 		var curve := sin(PI * t + 0.24 * dir * side)
-		var curl := cos(1.42 * j + 0.071 * z)
-		for k in 8:
-			var u := k / 7.0
+		var curl := cos(1.78 * j + 0.071 * z)
+		# The high end runs down the face of the rolled crest even
+		# if the sweep places it well forward of the flute's root.
+		var high := hull_extent(crest, axial - rake * 0.49)
+		var toe: float = dir * shape[2] - shape[1] * (0.66 + 0.25 * curve)
+		var tip: float = dir * high[2] + high[1] * (0.26 + 0.11 * curl)
+		for k in 11:
+			var u := k / 10.0
 			var amp := maxf(0.035, sin(u * PI))
-			var height: float = dir * shape[2] + shape[1] * lerpf(-0.57 - 0.30 * curve, 0.30, u)
 			var at_z := axial + rake * (0.51 - u) - (3.5 + 1.4 * curl) * amp
+			var height := lerpf(toe, tip, u)
 			var x := 0.0
 			for surface: Array in [base, crest]:
 				var e := hull_extent(surface, at_z)
 				var h: float = 2.0 * (height - e[2] * dir) / e[1]
 				x = maxf(x, e[3] * side + 0.5 * e[0] * sqrt(maxf(0.0, 1.0 - h * h)))
 			var y := (z - at_z) * side * dir
-			var width := amp * (6.7 + 1.5 * t + 1.4 * curve + 1.6 * curl)
-			var outer := x + (3.8 + 0.91 * curl) * amp - 1.4
+			var width := amp * (7.2 + 1.5 * t + 1.4 * curve + 2.1 * curl)
+			var outer := x + (4.5 + 1.29 * curl) * amp - 1.4
 			flute.append(_sec(height, width * 0.72, width, y, outer - width * 0.36))
-			edge.append(_sec(height, width * 0.40, width * 0.27,
-					y + side * dir * width * 0.34, outer - width * 0.08))
+			edge.append(_sec(height, width * 0.39, width * (0.14 + 0.18 * u),
+					y + side * dir * width * (0.38 - 0.2 * u), outer - width * 0.08))
 		_loft(d, flute, "cover_alien2", local, {"round": 5, "collide": false, "open": true})
 		_loft(d, edge, "alien2", local, {"round": 5, "collide": false, "open": true})
 
@@ -1070,7 +1124,7 @@ static func build() -> Dictionary:
 		var stripe := [_sec(z-depth-0.72, span-6.6, height-5.6),
 			_sec(z-depth, span-6.3, height-5.3)]
 		_loft(d, stripe, "glow", xf, {"round": 56, "open": true, "hollow": true, "collide": false})
-	_bell(d, Vector3.ZERO, [[-336.0, 2.0], [-330.0, 5.0]], "glow", Basis.IDENTITY, 40)
+	_rosette(d)
 	for i in 5:
 		var angle := TAU * i / 5.0 + 0.21
 		# Spiral webs meet every collar, emerging from the spindle and

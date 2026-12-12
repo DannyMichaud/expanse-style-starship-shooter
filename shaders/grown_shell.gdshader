@@ -39,7 +39,10 @@ void fragment() {
 	float weather = smoothstep(0.32, 0.71, bed + 0.28 * (crystal - 0.5));
 	// Fade fine threads first. Filter the edges over a pixel while
 	// retaining the broader layer undulations at middle distances.
-	float layer = strata * 0.43 + 0.91 * bed + 0.19 * crystal + 0.27 * enamel;
+	// Growth slows around dense inclusions. Pinch the contours together
+	// locally and let them open up again along the exposed flanks.
+	float inclusion = sin(0.41 * strata + 0.13 * flow.z + 3.2 * bed);
+	float layer = strata * 0.43 + 0.91 * bed + 0.19 * crystal + 0.27 * enamel + 0.51 * inclusion;
 	float width = max(fwidth(layer), 0.001);
 	float visible = 1.0 - smoothstep(0.17, 0.62, width);
 	float growth = abs(fract(layer) - 0.5);
@@ -61,7 +64,7 @@ void fragment() {
 	crack *= smoothstep(0.46, 0.72, bed + 0.22 * (pores - 0.5));
 	float relief = 0.023 * crystal + 0.004 * pores + 0.006 * flake
 			- 0.006 * pit - 0.007 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
-			+ 0.029 * band * (0.35 + 0.65 * weather);
+			+ 0.039 * band * (0.35 + 0.65 * weather);
 
 	// Surface gradients give the rotated lofts a physical bump scale
 	// without UV tangents. Fade the relief at grazing angles.
@@ -86,27 +89,35 @@ void fragment() {
 	float glaze = enamel * COLOR.a;
 	float polish = 0.06 + 0.35 * glaze + 0.34 * weather + 0.15 * flake;
 	vec3 carbon = mix(vec3(0.0014, 0.004, 0.007), vec3(0.018, 0.032, 0.054), glaze);
-	vec3 nacre = mix(vec3(0.006, 0.084, 0.105), vec3(0.077, 0.066, 0.118), rim);
+	vec3 nacre = mix(vec3(0.006, 0.084, 0.105), vec3(0.077, 0.066, 0.118),
+			clamp(rim + 0.22 * inclusion * flake, 0.0, 1.0));
 	vec3 mineral = mix(carbon, nacre, 0.032 + glaze * (0.15 * weather + 0.36 * rim));
 	// The exposed edges reveal a warmer substrate in thin broken lines.
 	float wear = (1.0 - weather) * glaze * smoothstep(0.41, 0.67, crystal);
-	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.32 * thread + 1.4 * lip)
-			+ vec3(0.014, 0.015, 0.015) * fleck;
+	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.48 * thread + 1.4 * lip)
+			+ vec3(0.014, 0.015, 0.015) * fleck * (0.52 + 0.48 * enamel);
 	float striation = (band - 0.52) * visible - 0.93 * lip + 0.42 * thread;
 	mineral *= (0.81 + 0.21 * crystal + 0.16 * pores - 0.27 * pit - 0.35 * crack)
-			* (1.0 + striation * (0.04 + 0.22 * weather));
+			* (1.0 + striation * (0.06 + 0.34 * weather));
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;
 
-	// Light leaks through thin patches of the recessed tissue. Most
-	// of the seam stays in shadow, broken by local translucent nodules.
-	float leak = 0.30 + 0.71 * weather + 0.26 * flake;
-	vec3 scatter = vec3(0.029, 0.258, 0.37) * bed_light * leak * leak * (1.0 - rim * 0.68);
+	// The luminous mineral shows its pale interior through the thickest
+	// part of a curved lens. The thin edges retain a blue absorption tint
+	// and the dark growth seams remain visible below the glassy surface.
+	float column = 1.0 - edge;
+	float vein = smoothstep(0.43, 0.74, crystal + 0.2 * (pores - 0.5));
+	float leak = 0.34 + 0.57 * weather + 0.34 * vein - 0.22 * crack;
+	float lumen = column * (0.4 + 1.75 * column) * leak * leak;
+	vec3 scatter = vec3(0.022, 0.24, 0.49) * (0.12 + lumen);
+	scatter += vec3(0.65, 1.1, 1.35) * lumen * lumen * 0.44;
+	scatter *= bed_light;
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
 	METALLIC = 0.19 + 0.47 * polish + 0.11 * fleck;
 	SPECULAR = 0.34;
 	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
-			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation, 0.26, 0.94);
+			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation
+			- 0.39 * bed_light, 0.26, 0.94);
 	CLEARCOAT = (0.018 + 0.43 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = sky_access(point, surface_normal);

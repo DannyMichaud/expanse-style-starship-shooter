@@ -35,7 +35,7 @@ void vertex() {
 	face_normal = NORMAL;
 	// One altitude per corner and three slopes packed by ShipBuilder.
 	// Other materials use this shader without the rolled armor profile.
-	int packed_bend = panel_depth > 0.99 ? int(UV.y + 0.5) : 0;
+	int packed_bend = panel_depth > 0.99 && UV.y > 0.0 ? int(UV.y + 0.5) : 0;
 	if (panel_depth < 0.05 && UV.y > 1.5) {
 		packed_bend = int(UV.y + 0.5) - 2;
 	}
@@ -55,6 +55,53 @@ void vertex() {
 		COLOR.rgb = mix(pow((COLOR.rgb + 0.055) / 1.055, vec3(2.4)), COLOR.rgb / 12.92, lessThan(COLOR.rgb, vec3(0.04045)));
 	}
 }
+
+// A carbon-ceramic facing is retained by a shallow lip around its bed.
+// Positions are in the local frame stamped on the four triangles of a
+// single tile. Filter the gasket and anchor seats down to subpixel size.
+void ceramic_facing(vec2 stamp, float footprint, float dust, float polish,
+		inout vec3 panel, inout vec2 bump, inout float handling) {
+	float lot = floor(stamp.x / 8.0 + 0.5);
+	vec2 p = stamp - vec2(lot * 8.0, -8.0);
+	float age = fract(lot * 0.618 + 0.24);
+	float width = max(0.008, footprint);
+	vec2 q = abs(p);
+	vec2 dist = vec2(1.98 - q.x, (3.30 - q.x - q.y) * 0.707107);
+	float d = min(dist.x, dist.y);
+	vec2 edge_dir = sign(p) * (dist.x < dist.y ? vec2(1.0, 0.0) : vec2(0.707107));
+	float bevel = (1.0 - smoothstep(0.0, 0.092 + width, d)) * min(1.0, 0.14 / width);
+	float joint = (1.0 - smoothstep(0.008, 0.044 + width, abs(d - 0.17))) * min(1.0, 0.082 / width);
+	// Replacement faces come in two or three smaller segments. One
+	// side of the joint can be newer than the rest of the module.
+	float split = mod(lot, 4.0);
+	float offset = 0.55 * (fract(lot * 0.413) * 2.0 - 1.0);
+	float along = split < 2.0 ? p.y - offset : q.y - 1.29;
+	float seam = (1.0 - smoothstep(0.006, 0.037 + width, abs(along))) * min(1.0, 0.066 / width);
+	seam *= step(0.5, split) * smoothstep(0.10, 0.18, d);
+	vec2 seat = q - vec2(1.44, 0.92);
+	float r = length(seat);
+	float anchor = (1.0 - smoothstep(0.036, 0.092 + width, r)) * min(1.0, 0.12 / width);
+	float head = (1.0 - smoothstep(0.017, 0.052 + width, r)) * min(1.0, 0.054 / width);
+	float replaced = smoothstep(-width, width, along) * step(0.5, split);
+	// A different batch of facing on the outer leaves. Narrow straps
+	// at the splices have a punched through-slot for removal.
+	float strap = step(2.5, split) * (1.0 - smoothstep(0.06, 0.12 + width, abs(along)))
+		* smoothstep(0.28, 0.56, d) * min(1.0, 0.21 / width);
+	float slot = (1.0 - smoothstep(0.02, 0.048 + width, length(vec2(max(q.x - 0.16, 0.0), along))))
+		* min(1.0, 0.072 / width);
+	float surface = 0.32 + 0.42 * age + 0.23 * (dust - 0.5);
+	surface = mix(surface, 0.24 + 0.47 * (1.0 - age), replaced * 0.81);
+	surface = mix(surface, 0.34 + 0.27 * polish, strap);
+	float groove = joint * (0.28 + 0.16 * age) + (1.0 - strap) * seam * 0.52;
+	panel.r = surface * (1.0 - groove) * (1.0 - 0.69 * anchor) * (1.0 - 0.86 * slot * strap);
+	panel.g = 0.4 + 0.34 * age + 0.1 * replaced - 0.08 * strap;
+	panel.b = 0.10 * bevel * polish + 0.46 * head + 0.17 * strap;
+	handling += 0.5 * (anchor + seam + joint) + 0.18 * bevel;
+	bump = edge_dir * (0.54 * bevel - 0.24 * joint * sign(d - 0.17));
+	bump.y -= 0.22 * seam * sign(along) * (split < 2.0 ? 1.0 : sign(p.y));
+	bump += seat * (4.0 * head - 2.3 * anchor);
+}
+
 
 void fragment() {
 #ifdef PIERCED_HULL
@@ -210,8 +257,11 @@ void fragment() {
 	// Outside the main spine, the coarse sheet pattern follows the
 	// plating. A raised cover interrupts both layers of seams.
 	float outrigger = smoothstep(7.5, 17.0, length(point.xy));
-	float bay_weight = plating * (1.0 - 0.18 * ceramic) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
+	float bay_weight = plating * (1.0 - 0.23 * ceramic) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
 		* (1.0 - smoothstep(68.0, 164.0, pixel));
+	if (UV.y < -4.0 && ceramic > 0.0) {
+		ceramic_facing(UV, pixel * finish.z / 1024.0, dust, polish, panel, bump, handling);
+	}
 	float bay_gloss = 0.0;
 	vec2 bay_slope = vec2(0.0);
 	if (bay_weight > 0.0) {
@@ -324,9 +374,9 @@ void fragment() {
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
 	float residue = smoothstep(0.33, 0.71, 0.38 * dust + 0.36 * polish + 0.26 * pits);
-	float stain = 0.13 * smoothstep(0.51, 0.74, age);
+	float stain = 0.15 * smoothstep(0.51, 0.74, age);
 	stain += 0.28 * rubbed_paint * exposure * relief_scale;
-	stain += (0.39 + 0.47 * rub_zone) * trapped;
+	stain += (0.52 + 0.47 * rub_zone) * trapped;
 	stain += (0.21 + 0.79 * residue) * contact * (1.0 - 0.68 * rub_zone);
 	stain = clamp(stain, 0.0, 1.0);
 	paint *= mix(vec3(1.0), vec3(0.36, 0.32, 0.30), stain);
@@ -341,20 +391,24 @@ void fragment() {
 	// Scattered deposits build up at the lee edge of a joint. Avoid
 	// stretching noise into parallel stripes across an entire return.
 	float trace = texture(grain, stock_uv * vec2(0.59, 0.34)).r;
-	float deposit = smoothstep(0.43, 0.71, 0.68 * trace + 0.32 * dust)
-		* (0.036 + 0.53 * contact + 0.09 * weathered);
+	float deposit = smoothstep(0.42, 0.69, 0.68 * trace + 0.32 * dust)
+		* (0.049 + 0.57 * contact + 0.11 * weathered);
 	float binder = mix(0.20, 0.68, relief_scale) * (sheet.g - 0.244) * rolled_weight;
 	binder += clamp(0.48 * (wash.g - 0.244), -0.047, 0.043) + 0.09 * (age - 0.5);
 	float value = 1.0 + patina * clamp(1.8 * binder - deposit, -0.53, 0.28);
 	// Pressure cycling polishes exposed lips. The sheltered recess
 	// beneath a molded return retains more of its original dark binder.
 	float oxide = smoothstep(0.19, 0.31, wash.g + 0.22 * (dust - 0.5));
-	value *= 1.0 + molded * (0.31 * (oxide - 0.5) - 0.15 * shoulder + 0.58 * roll);
+	value *= 1.0 + molded * (0.31 * (oxide - 0.5) - 0.07 * shoulder + 0.58 * roll);
 	// Adjacent lots of safety enamel differ in age and pigment. Keep
 	// the worn binder warmer and darker than its freshly abraded coat.
 	float binder_age = smoothstep(0.39, 0.8, panel.g + 0.24 * (oxide - 0.5));
+	value *= 1.0 - (0.17 * binder_age + 0.12 * exposure) * (1.0 - enamel) * (1.0 - alloy);
+	// A formed edge carries less of the colored top coat. Keep its
+	// dark ground visible where a frontal reflection would flatten it.
+	value *= 1.0 - (0.12 + safety * 0.21) * shoulder * (1.0 - alloy);
 	paint *= mix(vec3(1.0), vec3(0.84, 0.58, 0.46), safety * binder_age);
-	value *= 1.0 - safety * (0.035 + 0.17 * exposure + 0.13 * rubbed_paint);
+	value *= 1.0 - safety * (0.049 + 0.22 * exposure + 0.16 * rubbed_paint);
 	// Uneven powdering near the edges of previously refinished panels.
 	value -= enamel * (0.026 + 0.16 * wear * contact);
 	// Resolve the fine sprayed texture in gloss and slope. Directional
@@ -370,13 +424,13 @@ void fragment() {
 		paint = mix(paint, primer, lost);
 	}
 	vec3 temper = mix(vec3(1.0), vec3(0.87, 0.98, 1.11), ceramic * 0.65);
-	float brightness = marking ? 0.72 : 0.76 - 0.414 * pale - 0.22 * enamel;
+	float brightness = marking ? 0.72 : 0.71 - 0.39 * pale - 0.19 * enamel;
 	// The ceramic is a matte facing bonded to the darker pressure shell.
 	// The underside and rolled edges of each cap expose the backing.
-	brightness *= 1.0 - ceramic * (0.24 + 0.32 * shoulder + 0.44 * (0.5 - dust));
+	brightness *= 1.0 - ceramic * (0.25 + 0.08 * shoulder + 0.44 * (0.5 - dust));
 	// A fresh sheet keeps a tighter, less oxidized binder. The sheen
 	// remains visible even once the individual tool marks disappear.
-	brightness *= 1.0 + 0.48 * bay_gloss - 0.11 * weathered;
+	brightness *= 1.0 + 0.61 * bay_gloss - 0.14 * weathered;
 	temper *= (OUTPUT_IS_SRGB ? sqrt(brightness) : brightness)
 		* mix(vec3(1.0), vec3(1.0, 0.93, 0.83), residue * patina);
 	// Desaturate the faded binder first, then scrub down to exposed
@@ -391,7 +445,7 @@ void fragment() {
 	float raw = heat_treated ? 0.0 : max(fitting, brace);
 	vec3 surface = paint * temper * panel.r * value;
 	vec3 machined = steel * vec3(0.85, 0.95, 1.04) * (0.19 + 0.79 * polish_line);
-	machined *= 1.0 - (0.53 + 0.17 * fitting) * brace + 1.37 * flange;
+	machined *= 1.0 - (0.56 + 0.14 * fitting) * brace + (1.02 + 0.35 * fitting) * flange;
 	surface = mix(surface, machined * (1.0 - 0.81 * stain), raw);
 	ALBEDO = mix(surface, steel, bare);
 	// The coating scatters light in a broad lobe. Keep a separate
@@ -399,7 +453,7 @@ void fragment() {
 	float coated = smoothstep(0.04, 0.45, panel_depth) * (1.0 - bare) * (1.0 - alloy);
 	float satin = mix(0.22 + finish.x * 0.52, 0.50 + 0.129 * safety, enamel);
 	satin = mix(satin, 0.81, ceramic);
-	satin = mix(satin, 0.46 - 0.20 * polish_line + 0.15 * brace - 0.24 * flange, alloy);
+	satin = mix(satin, 0.46 - 0.20 * polish_line + (0.38 - 0.23 * fitting) * brace - 0.22 * flange, alloy);
 	float rough = 0.13 * deposit + satin * (0.50 + panel.g * 0.80)
 		+ (0.94 * sheen + 0.17 * (0.5 - polish)) * patina;
 	rough -= bay_gloss * (0.64 - 0.27 * ceramic);

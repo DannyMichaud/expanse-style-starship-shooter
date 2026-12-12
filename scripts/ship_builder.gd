@@ -29,7 +29,8 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	var lay := _layout(def)
 	var drive_cores: Dictionary[Vector3, Vector3] = {}
 	var armor_faces: Array[PackedVector3Array] = []
-	var sec_surf: Array = []   # per section: material -> [vertices, normals]
+	var sec_surf: Array = []   # material -> [vertices, normals, optional distant omissions]
+	var footprint: float = def.length / 72.0
 	for i in lay.sections.size():
 		sec_surf.append({})
 		armor_faces.append(PackedVector3Array())
@@ -46,6 +47,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	var strokes := []
 	var glazing: Array[int] = []
 	var fittings := []
+	var keep_detail := {}
 	for si in sec_surf.size():
 		fittings.append({})
 	for pi in def.parts.size():
@@ -96,12 +98,14 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.has("fleet_mark"):
 			_cover_mark(hardware, part.fleet_mark, part.xf.basis.y, "UNN", 4.85)
 		if part.has("saddle"):
+			keep_detail[lay.part_section[pi]] = true
 			_emit_saddles(hardware, part)
 			# This is a rolled jacket. Keep the armor grid and hatch
 			# stencils on the plate below it, clear of both end caps.
 			_emit_loft(hardware, part, true)
 			continue
 		if part.has("fin_pitch"):
+			keep_detail[lay.part_section[pi]] = true
 			_emit_fin(hardware, part, fabricated)
 			continue
 		if part.has("radiator"):
@@ -111,6 +115,14 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		_emit_loft(sf, part, fabricated and not part.collide)
 		if part.collide:
 			armor_faces[lay.part_section[pi]].append_array(PackedVector3Array(verts.slice(first)))
+		elif part.mat in ["alien", "alien2", "cover_alien", "cover_alien2"] and not part.hollow:
+			# Fine swept veins follow the larger uninterrupted shell. Only
+			# drop one if every cross section is narrower than one pixel.
+			var width := 0.0
+			for ring: Array in part.sections:
+				width = maxf(width, maxf(ring[1], ring[2]))
+			if width < footprint:
+				_mark_detail(sf[part.mat], first, verts.size())
 		if part.mat == "windows":
 			_emit_sills(sf, part)
 		if part.mat == "engine" and part.hollow and part.round > 0:
@@ -135,6 +147,15 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	for l: Dictionary in def.lights:
 		_emit_beacon(sec_surf[_item_section(lay, l, "pos")], l)
 	var exterior := _port_clearance(sec_surf, fittings)
+	# Keep the skin, lights, engine liners, radiator fins and rolled jackets
+	# at every distance. Only omit the surface fittings, as whole assemblies.
+	# Jets and glazing are added after these ranges and stay on the ship.
+	for si in fittings.size():
+		if keep_detail.has(si):
+			continue
+		for key: String in fittings[si]:
+			var src: Array = fittings[si][key]
+			src.append(src[0].size())
 	var ports := _emit_ports(def, lay, fittings, exterior)
 	if not glazing.is_empty():
 		_fit_windows(def, lay, glazing, fittings, exterior, ports)
@@ -144,6 +165,9 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		for key: String in fittings[si]:
 			var src: Array = fittings[si][key]
 			var dst := _surf(sec_surf[si], "cover_" + key if key in ["hull","hull2","hull3","accent"] else key)
+			if src.size() > 2:
+				var start: int = dst[0].size()
+				_mark_detail(dst, start, start + int(src[2]))
 			dst[0].append_array(src[0])
 			dst[1].append_array(src[1])
 	# Kept per section: once a ship loses sections, what is left and what
@@ -156,7 +180,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			# Compute once per class. Reusing a section in a new mask must
 			# never run edge matching on the frame that a joint gives way.
 			if _merge_bucket(def.livery, key)[0] in ["_hull_panel", "metal"]:
-				pk[key].append(_edge_profile(pk[key][0], pk[key][1], key == "metal"))
+				pk[key].append(_edge_profile(pk[key][0], pk[key][1], key == "metal", key == "hull2"))
 		packed.append(pk)
 	var boxes: Array[AABB] = lay.boxes
 	var radius := 0.0
@@ -167,7 +191,12 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
 		"drive_cores": drive_cores, "armor_faces": armor_faces, "armor_meshes": {}, "rcs_ports": ports, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
-	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
+	var full: int = (1 << lay.sections.size()) - 1
+	var mesh := ArrayMesh.new()
+	var merged := _merged(packed, def.livery, full, {})
+	_set_surfaces(mesh, def.livery, merged, _fleet_indices(sec_surf, def.livery), footprint)
+	g.masks[full] = mesh
+	g["mesh"] = mesh
 	_apply_visibility(g.mesh, def.id)
 	_geom_cache[def.id] = g
 	return g
@@ -477,7 +506,8 @@ static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary
 ## The armor is an unindexed triangle list. Match opposite half-edges by
 ## position and measure the change of slope across each convex fold. An
 ## interior diagonal, an open cut or a smooth tube needs no bevel.
-static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array, hardware := false) -> PackedVector2Array:
+static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array,
+		hardware := false, ceramic := false) -> PackedVector2Array:
 	var vertices: Dictionary[Vector3, int] = {}
 	var waiting: Dictionary[int, int] = {}
 	var folds := PackedInt32Array()
@@ -527,10 +557,57 @@ static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Arra
 		uv[i + 2] = Vector2(area / maxf(ab.length(), 0.00001), folds[t])
 	if hardware:
 		_finish.stamp_fasteners(uv, points, normals)
+	elif ceramic:
+		_finish.stamp_ceramic(uv, points, normals)
 	return uv
 
 
-static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -> void:
+static func _mark_detail(surface: Array, first: int, end: int) -> void:
+	if end <= first:
+		return
+	if surface.size() == 2:
+		surface.append([])
+	var spans: Array = surface[2]
+	if not spans.is_empty() and spans[-1].y == first:
+		spans[-1].y = end
+	else:
+		spans.append(Vector2i(first, end))
+
+
+## Build one shared index list per material in the same order as _merged.
+## The renderer picks it from projected size, so even a long lens at a
+## great distance can show the full ship. Contact queries and the visibility
+## baker always get the original triangles. Torn sections use full detail.
+static func _fleet_indices(sections: Array, livery: String) -> Dictionary:
+	var spans := {}
+	var counts := {}
+	for section: Dictionary in sections:
+		for key: String in section:
+			var src: Array = section[key]
+			var bucket: String = _merge_bucket(livery, key)[0]
+			var first: int = counts.get(bucket, 0)
+			counts[bucket] = first + src[0].size()
+			if src.size() > 2:
+				for span: Vector2i in src[2]:
+					spans.get_or_add(bucket, []).append(span + Vector2i(first, first))
+	var result := {}
+	for bucket: String in spans:
+		var total: int = counts[bucket]
+		var distant := PackedInt32Array()
+		var at := 0
+		for span: Vector2i in spans[bucket]:
+			if span.x > at:
+				distant.append_array(PackedInt32Array(range(at, span.x)))
+			at = span.y
+		if at < total:
+			distant.append_array(PackedInt32Array(range(at, total)))
+		if not distant.is_empty() and distant.size() < total * 0.85:
+			result[bucket] = distant
+	return result
+
+
+static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary,
+		fleet := {}, threshold := 0.0) -> void:
 	mesh.clear_surfaces()
 	for bkey_v in merged:
 		var bkey: String = bkey_v
@@ -547,7 +624,11 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -
 			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
 		elif bkey in ["_hull_panel", "metal"]:
 			arrays[Mesh.ARRAY_TEX_UV] = dst[3]
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var lods := {}
+		if fleet.has(bkey):
+			arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(range(dst[0].size()))
+			lods[threshold] = fleet[bkey]
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], lods)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
 
 
@@ -576,7 +657,7 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 		if src.size() > 2 and src[2] is PackedVector2Array:
 			uv.append_array(src[2])
 		else:
-			uv.append_array(_edge_profile(verts, norms, bkey == "metal"))
+			uv.append_array(_edge_profile(verts, norms, bkey == "metal", key == "hull2"))
 	if not use_vc:
 		return
 	var vc: PackedColorArray = dst[2]
@@ -909,10 +990,10 @@ static func _emit_ports(def: Dictionary, lay: Dictionary, fittings: Array, exter
 			# The steel retaining band wraps around the front
 			# of the pod above its transverse ports.
 			if side:
-				_emit_loft(sf, {"mat":"metal", "xf":frame, "round":0, "chamfer":0.34, "open":true, "sections":[
+				_emit_loft(sf, {"mat":"metal", "xf":frame, "round":16 if organic else 0, "chamfer":0.34, "open":true, "sections":[
 					[1.119*s,1.13*s,1.05*s,0,0],[1.179*s,1.13*s,1.05*s,0,0],
 					[1.218*s,1.06*s,0.98*s,0,0]]})
-			_emit_loft(sf, {"mat":"dark", "xf":frame, "round":0, "chamfer":0.34, "sections":[
+			_emit_loft(sf, {"mat":"dark", "xf":frame, "round":16 if organic else 0, "chamfer":0.34, "sections":[
 				[0.25*s,1.11*s,1.03*s,0,0],[height-0.11*s,1.11*s,1.03*s,0,0],
 				[height,0.90*s,0.83*s,0,0]]},true)
 			var torque := Vector3(axis.y,-axis.x,0)*sign_z
@@ -934,14 +1015,16 @@ static func _emit_outlet(sf: Dictionary, ports: Array[Dictionary], si: int, fore
 	var r := s*scale
 	var lip := 0.28*r
 	var mouth := 0.49*r
-	_emit_loft(sf, {"mat":"metal", "xf":frame, "round":8, "chamfer":0.0, "open":true, "sections":[
-		[-0.036*r,0.74*r,0.74*r,0,0],[lip,0.63*r,0.63*r,0,0]]})
-	_emit_loft(sf, {"mat":"dark", "xf":frame, "round":8, "chamfer":0.0, "hollow":true, "sections":[
+	# A turned shoulder catches a narrow highlight before the flat exit rim.
+	var sides := 20 if r > 1.5 else 12
+	_emit_loft(sf, {"mat":"metal", "xf":frame, "round":sides, "chamfer":0.0, "open":true, "sections":[
+		[-0.036*r,0.74*r,0.74*r,0,0],[0.247*r,0.69*r,0.69*r,0,0],[lip,0.63*r,0.63*r,0,0]]})
+	_emit_loft(sf, {"mat":"dark", "xf":frame, "round":sides, "chamfer":0.0, "hollow":true, "sections":[
 		[0.02*r,0.28*r,0.28*r,0,0],[lip,mouth,mouth,0,0]]})
 	var rim := _surf(sf,"metal")
-	for i in 8:
-		var u := Vector3(cos(TAU*i/8.0),sin(TAU*i/8.0),0.0)
-		var v := Vector3(cos(TAU*(i+1)/8.0),sin(TAU*(i+1)/8.0),0.0)
+	for i in sides:
+		var u := Vector3(cos(TAU*i/sides),sin(TAU*i/sides),0.0)
+		var v := Vector3(cos(TAU*(i+1)/sides),sin(TAU*(i+1)/sides),0.0)
 		var c := Vector3.BACK*lip
 		_tri(rim,frame,c+u*mouth*0.5,c+v*mouth*0.5,c+u*r*0.315,Vector3.BACK)
 		_tri(rim,frame,c+v*mouth*0.5,c+v*r*0.315,c+u*r*0.315,Vector3.BACK)

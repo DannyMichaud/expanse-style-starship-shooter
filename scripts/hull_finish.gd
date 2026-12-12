@@ -48,6 +48,34 @@ static func stamp_fasteners(uv: PackedVector2Array, points: PackedVector3Array, 
 			uv[j] = Vector2(offset + p.dot(u), p.dot(v))
 
 
+# The octagonal loft in ShipDefs._lace collapses to a hexagon at
+# full chamfer. Each flat top is four triangles sharing one corner.
+# Tag only intact outer faces, never the wider foot or a clipped fan.
+# UV.y below -4 distinguishes local metres from the usual fold code.
+static func stamp_ceramic(uv: PackedVector2Array, points: PackedVector3Array, normals: PackedVector3Array) -> void:
+	# A six-metre cell tapers from 1.8 to 1.1 cell lengths at the face.
+	const LENGTH := 6.0 * 1.1
+	const HEIGHT := 0.6 * LENGTH
+	for i in range(0, points.size() - 11, 3):
+		var a := points[i]
+		if points[i + 9] != a or points[i + 3] != a or points[i + 6] != a or absf(normals[i].x) < 0.999:
+			continue
+		var lo := a
+		var hi := a
+		for j in range(i + 1, i + 12):
+			lo = lo.min(points[j])
+			hi = hi.max(points[j])
+		var span := hi - lo
+		if span.x > 0.001 or absf(span.y - HEIGHT) > 0.01 or absf(span.z - LENGTH) > 0.01:
+			continue
+		var center := (lo + hi) * 0.5
+		# Winding, section order and mesh splits must not change the lot.
+		var lot := hash(Vector3i((center * 10.0).round())) & 15
+		for j in range(i, i + 12):
+			var local := points[j] - center
+			uv[j] = Vector2(local.y + lot * 8.0, local.z - 8.0)
+
+
 static func noise_map() -> ImageTexture:
 	if _noise == null:
 		var noise := FastNoiseLite.new()

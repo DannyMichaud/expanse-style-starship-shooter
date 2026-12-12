@@ -41,10 +41,13 @@ static func build() -> Dictionary:
 		_plate(d, head, -198.0, -150.0, f, -0.85, 0.85, 1.0, "hull2", ch)
 		_plate(d, annex, -186.0, -150.0, f, -0.8, 0.8, 0.8, "hull3", ch)
 		_plate(d, spine, -128.0, -32.0, f, -0.9, 0.9, 1.2, "hull2", ch)
+		if f in ["top", "bottom"]:
+			_spine_verges(d.parts[-1])
 	_windows(d, head, -226.0, -150.0, [0.55], 1.4, ch, 1)
 	_windows(d, spine, -130.0, -30.0, [0.78, 0.62], 1.4, ch, 2)
 	_strip(d, hull_point(head, -236.0, "top", 0.0, ch, 0.2), hull_point(head, -232.0, "top", 0.0, ch, 0.2),
 		Vector3(0, 1, -0.6), 0.5, 18.0, "window")
+	_bridge_frames(d.parts[-1])
 	for tx in [-14.0, -6.0, 2.0]:
 		for ty in [-2.0, 7.0]:
 			_box(d, Vector3(tx, ty, -237.4), Vector3(6.0, 6.0, 1.0), "dark")
@@ -163,6 +166,47 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(-4, -6, -180))
 	_crew(d, "crew", Vector3(6, 20, -10))
 	return d
+
+
+## The bridge strip is pitched with the nose. Divide the light behind
+## deep external mullions and a shading brow following that same pitch.
+static func _bridge_frames(glass: Dictionary) -> void:
+	var end: float = glass.sections[1][0]
+	for y: float in [-8.9, -6.5, -4.1, -1.7, 1.7, 4.1, 6.5, 8.9]:
+		_skin(glass, [_sec(-end, 0.67, 0.38, y, 0.24), _sec(end, 1.44, 0.59, y, 0.47)], "cover_hull2")
+	for z: float in [-end, 0, end]:
+		var reach := 1.93 if z == end else 0.94
+		_skin(glass, [_sec(z - 0.31, reach, 18.9, 0, reach * 0.38),
+			_sec(z + 0.31, reach, 18.9, 0, reach * 0.38)], "cover_hull3")
+
+
+## The long flat deck has two staggered rows of crew spaces. Projecting
+## brows shadow the glazing. The gaps between them expose the sill below.
+static func _spine_verges(plate: Dictionary) -> void:
+	for side: float in [-1, 1]:
+		var x := side * 25.4
+		_skin(plate, [_sec(-133, 5, 1.5, 38.5, x), _sec(-122, 13.8, 3.4, 40, x),
+			_sec(-57, 13.8, 3.4, 40, x), _sec(-34, 10, 3.4, 40, x),
+			_sec(-27, 6, 1.5, 38.5, x)], "cover_hull3")
+		var split := -82.0 if side > 0 else -69.0
+		for span: Vector2 in [Vector2(-121, split - 3), Vector2(split + 3, -37)]:
+			var a := span.x
+			var b := span.y
+			var y := 43.35 if a == -121 else 42.89
+			_skin(plate, [_sec(a, 8, 2.3, 41.5, x), _sec(a + 3, 10, 4.8, 42.2, x),
+				_sec(b - 2, 10, 4.8, 42.2, x), _sec(b, 8, 2.3, 41.5, x)], "dark")
+			_skin(plate, [_sec(a + 4, 10.2, 1.12, y - 0.34, x),
+				_sec(b - 3, 10.2, 1.12, y - 0.34, x)], "windows", 0)
+			_skin(plate, [_sec(a - 3, 6, 2, 41.3, x), _sec(a + 3, 13.2, 3.7, y + 2.4, x),
+				_sec(b - 3, 12.9, 2.7, y + 1.89, x), _sec(b + 1, 7.8, 1.9, 41.45, x)], "hull")
+			# Narrow copper conduit descending the inboard edge of the roof.
+			var tip := x - side * 3.8
+			_skin(plate, [_sec(a + 3, 1.7, 0.88, y + 4.22, tip),
+				_sec(b - 3, 1.7, 0.88, y + 3.19, tip)], "stripe")
+			for i in range(9, int(b - a) - 5, 7):
+				var z := a + i
+				_skin(plate, [_sec(z, 13.5, 0.72, 41.83, x), _sec(z + 0.52, 12.4, 2.87, 42.85, x),
+					_sec(z + 1, 11.5, 2.92, 42.86, x)], "metal")
 
 
 ## A pair of open service galleries flank the armored spine. The pressure

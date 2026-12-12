@@ -64,9 +64,16 @@ static func build() -> Dictionary:
 		_loft(d, ram, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "collide": true})
 		_chevrons(d, Vector3(side * 66.0, -13.0, -182.15), Vector3.FORWARD, Vector3.RIGHT, 18.0, 3.6, 7)
 		_plate(d, sp, -140.0, -40.0, outer, -0.8, 0.8, 2.2, "hull", 0.16)
+		_loading_bay(d.parts[-1])
 		_plate(d, sp, -35.0, 60.0, outer, -0.75, 0.55, 2.0, "hull3", 0.16)
+		var belt: Dictionary = d.parts[-1]
+		_skin(belt, [_sec(-32, 6, 3, 89, -side * 22), _sec(-19, 12, 7, 91, -side * 23),
+			_sec(14, 12, 7, 91, -side * 23), _sec(25, 6, 4, 90, -side * 22)], "hull")
+		belt.inspection_walks = [{"xf": belt.xf.translated_local(Vector3(-side * 23, 94.5, -2)),
+			"span": 32, "glazed": false}]
 		_plate(d, sp, 65.0, 130.0, outer, -0.8, 0.8, 2.2, "hull", 0.16)
 		_plate(d, sp, -140.0, 100.0, "top", -0.6, 0.6, 1.4, "hull", 0.16)
+		_foundry(d.parts[-1], side)
 		_band(d, sp, -120.0, -117.0, "stripe", 1.0, 0.16)
 		_band(d, sp, 135.0, 137.0, "accent", 1.0, 0.16)
 		_windows(d, sp, -130.0, 120.0, [0.45, 0.1, -0.3], 1.1, 0.16, 5 + int(side))
@@ -133,3 +140,96 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(-68.0, -6.0, -120.0))
 	_crew(d, "crew", Vector3(68.0, 6.0, -120.0))
 	return d
+
+
+## Both leaves carry a crew door within the cargo opening. The heavy
+## outboard runners project beyond the seal with a ramp at either end.
+static func _loading_bay(plate: Dictionary) -> void:
+	plate.shutter_frame = plate.xf.translated_local(Vector3(0, 90.3, -91))
+	_skin(plate, [_sec(-110, 22, 3.4, 90.68), _sec(-72, 22, 3.4, 90.68)], "dark")
+	for signum: float in [-1, 1]:
+		var x := signum * 11.8
+		_skin(plate, [_sec(-125, 3.2, 2, 89.4, x), _sec(-107, 6.4, 10, 94, x),
+			_sec(-76, 6.4, 10, 94, x), _sec(-64, 4.5, 2, 90.3, x)], "hull2")
+		_raceway(plate, plate.xf * Vector3(x, 99, -107), plate.xf * Vector3(x, 99, -76),
+			plate.xf.basis.y, 3.4, 1.27, "hull3", "accent")
+		var z := -91 + signum * 19.2
+		_skin(plate, [_sec(z - 1.9, 33, 7.5, 93.4), _sec(z + 1.9, 33, 7.5, 93.4)], "hull3")
+		_skin(plate, [_sec(z - 1.1, 21, 1.4, 97.5), _sec(z + 1.1, 21, 1.4, 97.5)], "accent")
+
+
+## The ore-handling bridges stayed on the two outer hulls after conversion.
+## Leave daylight through the girders above the hatch covers. Each hoist is
+## parked at a different point on its rails and leaves with its own hull.
+static func _foundry(plate: Dictionary, side: float) -> void:
+	var x := 69.0 * side
+	var hoist := -71.0 if side > 0 else -28.0
+	_skin(plate, [_sec(-137, 21, 1.6, 32, x), _sec(-123, 32, 4.3, 32.8, x),
+		_sec(34, 33, 4.8, 33.8, x), _sec(47, 29, 2, 33, x)], "dark")
+	for hatch: Vector2 in [Vector2(-117, -75), Vector2(-72, -46), Vector2(-43, 11), Vector2(14, 34)]:
+		var a := hatch.x
+		var b := hatch.y
+		_skin(plate, [_sec(a, 17, 2, 35.4, x), _sec(a + 3, 21, 4.5, 36.7, x),
+			_sec(b - 2, 21, 4.5, 36.7, x), _sec(b, 18, 2, 35.4, x)], "hull")
+		_skin(plate, [_sec(a + 2, 0.64, 1, 38.64, x), _sec(b - 2, 0.64, 1, 38.64, x)], "metal")
+	for edge: float in [-1, 1]:
+		var track := x + edge * 13.77
+		_skin(plate, [_sec(-142, 6, 3, 31, track), _sec(-126, 8, 9, 35, track),
+			_sec(-111, 7, 8, 35, track), _sec(33, 6, 6.5, 35, track),
+			_sec(58, 9, 8, 36, track)], "hull3")
+		_skin(plate, [_sec(-131, 4, 2, 35, track), _sec(-115, 5, 4, 46, track),
+			_sec(35, 5, 4, 46, track), _sec(49, 4, 3, 36, track)], "cover_hull2")
+		_skin(plate, [_sec(-115, 2.56, 0.94, 48.24, track),
+			_sec(35, 2.56, 0.94, 48.24, track)], "metal")
+		var lip := track + edge * 2.52
+		_skin(plate, [_sec(-115, 0.7, 0.47, 45, lip), _sec(35, 0.7, 0.47, 45, lip)], "metal")
+		for i in 15:
+			var z := -115.0 + i * 10
+			var offset := -3.8 if i % 2 == 0 else 3.8
+			_skin(plate, [_sec(z, 1.64, 1.65, 41.82 + offset, track),
+				_sec(z + 10, 1.64, 1.65, 41.82 - offset, track)], "metal", 0)
+			if i % 2 == 1:
+				_skin(plate, [_sec(z - 0.42, 1.12, 4, 45.85, lip),
+					_sec(z + 0.42, 1.12, 4, 45.85, lip)], "cover_hull")
+		# End stops and the carriage shoes pinch the running surface.
+		for z: float in [-115, 35, hoist - 6, hoist + 6]:
+			_skin(plate, [_sec(z - 2, 6.7, 5.8, 47.5, track),
+				_sec(z + 2, 6.7, 5.8, 47.5, track)], "stripe")
+		_skin(plate, [_sec(hoist - 9, 4.3, 3, 49, track), _sec(hoist - 4, 7, 7, 50, track),
+			_sec(hoist + 8, 5.4, 6.1, 49, track)], "hull3")
+	_skin(plate, [_sec(hoist - 5, 30, 4.4, 50.2, x), _sec(hoist + 5, 30, 4.4, 50.2, x)], "hull2")
+	_skin(plate, [_sec(hoist - 4, 14, 9, 52, x), _sec(hoist - 1, 17, 11, 52, x),
+		_sec(hoist + 7, 15, 11, 52, x), _sec(hoist + 10, 11, 6, 50, x)], "accent")
+	# Outboard glazed cab with a projecting sunshade.
+	var cab := x + 11 * side
+	_skin(plate, [_sec(hoist - 4, 7, 4, 54.4, cab), _sec(hoist + 5, 7, 4, 54.4, cab)], "dark")
+	for i in 4:
+		var z := hoist - 3.79 + 1.57 * i
+		_skin(plate, [_sec(z, 0.38, 0.79, 54.93, cab + side * 3.41),
+			_sec(z + 1.16, 0.38, 0.79, 54.93, cab + side * 3.41)], "window", 0)
+	_skin(plate, [_sec(hoist - 5, 8.4, 1.4, 56.61, cab),
+		_sec(hoist + 5, 8.4, 2.2, 56.87, cab)], "cover_hull3")
+	_foundry_tanks(plate, x)
+
+
+## A matched pair of jacketed pressure vessels under the rear manifold.
+## Their ends taper into smaller service lines inside the common saddle.
+static func _foundry_tanks(plate: Dictionary, x: float) -> void:
+	_skin(plate, [_sec(42, 28, 6, 34, x), _sec(61, 38, 10, 36, x),
+		_sec(108, 36, 9, 36, x), _sec(128, 23, 4, 32, x)], "hull2")
+	for edge: float in [-1, 1]:
+		var cx := x + edge * 8.39
+		var end := 105.0 if edge < 0 else 96.0
+		_skin(plate, [_sec(48, 6, 6, 36, cx), _sec(53, 6, 6, 44, cx),
+			_sec(58, 12.8, 12.8, 44, cx), _sec(65, 14, 14, 44, cx),
+			_sec(end, 14, 14, 44, cx), _sec(end + 5, 12.8, 12.8, 44, cx),
+			_sec(end + 9, 5, 5, 44, cx), _sec(end + 15, 5, 5, 35, cx)], "hull3")
+		plate.skins[-1].round = 14
+		for z: float in [66, 69, 85, end - 3]:
+			_skin(plate, [_sec(z, 15.5, 15.5, 44, cx), _sec(z + 1.7, 15.5, 15.5, 44, cx)],
+				"accent" if z == 69 else "metal")
+			plate.skins[-1].round = 14
+		_raceway(plate, Vector3(cx, 50.94, 72), Vector3(cx, 50.94, end), Vector3.UP, 3.7, 1.51, "hull2", "stripe")
+	_skin(plate, [_sec(74, 5.6, 10, 43, x), _sec(79, 5.6, 10, 43, x)], "metal")
+	_skin(plate, [_sec(76, 5.6, 7, 48, x), _sec(117, 5.6, 7, 48, x),
+		_sec(125, 4.7, 3, 32, x)], "hull")

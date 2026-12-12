@@ -220,6 +220,8 @@ static func _tower(d: Dictionary) -> void:
 			_sec(-91, 16, 4, 30)], "hull", xf, {"collide": false, "chamfer": 0.45})
 		_loft(d, [_sec(-124, 8, 1, 34), _sec(-116, 13, 4, 36), _sec(-101, 13, 4, 36),
 			_sec(-96, 11, 2, 35)], "accent", xf, {"collide": false, "chamfer": 0.7})
+		if sign_y > 0:
+			_chart_house(d.parts[-1])
 		_box(d, xf * Vector3(0, 29, -72), Vector3(20, 3, 38), "dark", false, b)
 		_radiator(d, xf * Vector3(0, 30, -72), b.y, Vector3.BACK, 12, 2.8, 3.5, 18)
 		for side: float in [-1, 1]:
@@ -250,6 +252,41 @@ static func _tower(d: Dictionary) -> void:
 			_sec(7, 9, 5, 39), _sec(15, 6, 4, 30)], "hull2", Transform3D(rb, Vector3.ZERO),
 			{"collide": false, "chamfer": 0.4})
 		_casting(d, rb * Vector3(0, 41.2, 1.5), Vector3(6, 1.3, 7.5), "hull", rb)
+		# Vented access panels tucked between the massive ring shoes.
+		var shoe: Dictionary = d.parts[-1]
+		var panel := Transform3D(Basis(Vector3.BACK, i * TAU / 12.0), Vector3.ZERO)
+		_skin(shoe, [_sec(1.3, 8.7, 1.8, 38.68), _sec(6.8, 8.7, 1.8, 38.68),
+			_sec(8, 6, 1.6, 37.4)], "dark")
+		shoe.skins[-1].xf = panel
+		for j in 3:
+			var z := 1.84 + 1.58 * j
+			_skin(shoe, [_sec(z, 7.51, 0.43, 39.52), _sec(z + 1.04, 7.51, 0.37, 40.19)], "cover_hull2")
+			shoe.skins[-1].xf = panel
+
+
+## A staggered communications watch above the blue dorsal cowling.
+## The lower band wraps past the front and under the projecting roof.
+static func _chart_house(plate: Dictionary) -> void:
+	_skin(plate, [_sec(-120, 5.2, 2, 35), _sec(-115, 15, 3.1, 38),
+		_sec(-103, 14.6, 3, 38), _sec(-98, 7.3, 2, 35.4)], "hull2")
+	_skin(plate, [_sec(-115, 12, 2.1, 40.15), _sec(-103, 12, 2.1, 40.15)], "dark")
+	_skin(plate, [_sec(-115.1, 12.21, 1.04, 40.14), _sec(-104, 12.21, 1.04, 40.14)], "windows", 0)
+	_skin(plate, [_sec(-116.6, 13, 1.12, 41.4), _sec(-114, 16, 2.2, 41.91),
+		_sec(-105, 15, 2.6, 42.1), _sec(-101, 10, 4, 39.4)], "cover_hull3")
+	_skin(plate, [_sec(-112, 6, 1.2, 42.74), _sec(-109, 9, 3, 44),
+		_sec(-105, 9, 3.2, 44.09), _sec(-103, 5, 1.4, 42.5)], "cover_hull")
+	for side: float in [-1, 1]:
+		var x := side * 6.3
+		for z: float in [-115, -110.8, -105]:
+			_skin(plate, [_sec(z, 1.27, 2.5, 40.3, x), _sec(z + 0.51, 1.27, 2.5, 40.3, x)], "metal")
+		var post := -108.2 if side < 0 else -105.8
+		var tip := 54.6 if side < 0 else 49.2
+		_skin(plate, [_sec(post - 1, 2.1, 3.7, 43.2, x), _sec(post, 2.1, 5.8, 44.68, x),
+			_sec(post + 1.8, 1.8, 4.7, 44.2, x)], "cover_accent")
+		_skin(plate, [_sec(post, 0.44, tip - 46, (tip + 46) / 2, x),
+			_sec(post + 0.42, 0.44, tip - 46, (tip + 46) / 2, x)], "metal")
+		_skin(plate, [_sec(post - 0.24, 1.31, 0.59, tip - 1.2, x),
+			_sec(post + 0.71, 1.31, 0.59, tip - 1.2, x)], "cover_hull3")
 
 
 ## The inspection walks alternate between the two shoulders. Flared
@@ -270,6 +307,21 @@ static func _cradle(d: Dictionary, rb: Basis, pod: int) -> void:
 		_loft(d, [_sec(74, 7, 16, 41, side * 16), _sec(84, 10, 24, 44, side * 17),
 			_sec(113, 9, 24, 45, side * 18), _sec(127, 6, 18, 46, side * 20),
 			_sec(145, 7, 22, 45, side * 18)], "hull", xf, shell)
+		# Two sizes of insulated line, running in the reveal under the
+		# deck edge. The narrower return drops back into the hull first.
+		var rail: Dictionary = d.parts[-1]
+		for line in 2:
+			var diameter := 3.45 if line == 0 else 1.82
+			var x := side * (17.87 + line * 2.39)
+			var stop := 137.0 - 24.0 * line
+			var y := 58.2 - line * 1.65
+			_skin(rail, [_sec(80, diameter, diameter, 51, x), _sec(87, diameter, diameter, y, x),
+				_sec(stop, diameter, diameter, y + 1.7, x), _sec(stop + 6, diameter, diameter, 54, x)],
+				"metal" if line == 0 else "cover_hull2", 0.59)
+		for z: float in [88, 92, 111, 134]:
+			var h := 58.2 + (z - 87) * 0.034
+			_skin(rail, [_sec(z, 5.2, 6.81, h - 1, side * 17.87),
+				_sec(z + 1.24, 5.2, 6.81, h - 1, side * 17.87)], "stripe" if z == 92 else "cover_hull3")
 		var seat := xf * Vector3(12 * side, 61, 90)
 		_strip(d, seat, seat + Vector3(0, 0, 53) + rb.y * 2, rb.y, 2, 6, "dark")
 		_loft(d, [_sec(88, 4, 3, 61, side * 12), _sec(96, 6, 5, 64, side * 12),
