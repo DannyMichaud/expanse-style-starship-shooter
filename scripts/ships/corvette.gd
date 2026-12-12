@@ -30,6 +30,7 @@ static func build() -> Dictionary:
 	_loft(d, waist, "hull2", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 34})
 	_in_section(d, "skirt")
 	_loft(d, skirt, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 8})
+	_skirt_petals(d.parts[-1])
 	_in_section(d, "")
 	var diag := ["top_left", "top_right", "bottom_left", "bottom_right"]
 	# Prow: black decks framed by orange on the outer facets and nose rim
@@ -80,6 +81,7 @@ static func build() -> Dictionary:
 			_sec(-6.0, 2.64, 7.48, 0, 5.78 * side), _sec(0.94, 2.64, 7.48, 0, 5.78 * side),
 			_sec(2.31, 2.2, 6.34, 0, 5.73 * side), _sec(3.18, 1.64, 3.94, 0, 5.26 * side)]
 		_loft(d, pad, "accent", Transform3D.IDENTITY, {"chamfer": 0.59, "collide": false})
+		_shoulder_return(d.parts[-1], side)
 		for sy: float in [-1, 1]:
 			var n := Vector3(side, sy, 0).normalized()
 			# Center on the pad's 45-degree face. Sink both flanges
@@ -235,3 +237,42 @@ static func _bow_covers(plate: Dictionary) -> void:
 static func _plate_top(plate: Dictionary, z: float) -> Vector2:
 	var size := hull_extent(plate.sections, z)
 	return Vector2(size[0], size[2] + size[1] * 0.5)
+
+
+## The orange shoe folds into a narrow stepped return, with a handhold
+## and two hinges set into the edge facing the machinery waist.
+static func _shoulder_return(pad: Dictionary, s: float) -> void:
+	_skin(pad, [_sec(0.98, 0.43, 4.54, 0, s * 7.03), _sec(1.23, 0.62, 5.25, 0, s * 7.15),
+		_sec(1.79, 0.57, 4.98, 0, s * 7.09), _sec(2.66, 0.42, 3.41, 0, s * 6.21)], "cover_accent", 0.56)
+	_skin(pad, [_sec(1.34, 0.18, 2.15, -0.13, s * 7.4), _sec(1.72, 0.19, 2.08, -0.13, s * 7.36)], "dark")
+	_skin(pad, [_sec(1.49, 0.09, 1.25, -0.13, s * 7.61), _sec(1.58, 0.09, 1.25, -0.13, s * 7.61)], "metal", 0.61)
+	for edge: float in [-1, 1]:
+		_skin(pad, [_sec(1.42, 0.24, 0.17, -0.13 + 0.58 * edge, s * 7.52),
+			_sec(1.65, 0.24, 0.17, -0.13 + 0.58 * edge, s * 7.52)], "cover_hull3")
+		_skin(pad, [_sec(1.14, 0.33, 0.46, 1.82 * edge, s * 7.26), _sec(1.6, 0.49, 0.44, 1.78 * edge, s * 7.27),
+			_sec(2.07, 0.42, 0.38, 1.68 * edge, s * 6.98)], "cover_hull2", 0.47)
+		_skin(pad, [_sec(1.26, 0.16, 0.16, 1.81 * edge, s * 7.46),
+			_sec(1.72, 0.16, 0.16, 1.78 * edge, s * 7.47)], "metal", 0.71)
+	# Turn the leading edge of the shoe back toward the flight deck.
+	_skin(pad, [_sec(-7.8, 0.45, 2.93, 0, s * 5.91), _sec(-6.49, 0.84, 5.05, 0, s * 6.97),
+		_sec(-5.81, 0.72, 4.74, 0, s * 7.08), _sec(-5.48, 0.42, 3.82, 0, s * 7.02)], "cover_hull2", 0.6)
+	_skin(pad, [_sec(-6.46, 0.33, 2.67, 0.07, s * 7.31), _sec(-5.96, 0.31, 2.73, 0.07, s * 7.36)], "cover_accent")
+
+
+## Four flared shields overlap the aft bevel. Stop short of the bell
+## struts so a strip of the illuminated inner flange remains visible.
+static func _skirt_petals(skirt: Dictionary) -> void:
+	for sx: float in [-1, 1]:
+		for sy: float in [-1, 1]:
+			var frame := Transform3D(Basis(Vector3.BACK, atan2(-sx, sy)), Vector3.ZERO)
+			_skin(skirt, [_sec(18.81, 2.45, 0.35, 6.2), _sec(19.32, 3.65, 0.64, 6.32),
+				_sec(20.13, 3.87, 1, 6.02), _sec(20.91, 3.63, 0.86, 5.46),
+				_sec(21.21, 3.08, 0.35, 5.13)], "cover_hull2", 0.62)
+			skirt.skins[-1].xf = frame
+			_skin(skirt, [_sec(19.36, 2.18, 0.22, 6.63), _sec(20.1, 2.74, 0.24, 6.55),
+				_sec(20.94, 2.38, 0.2, 5.88)], "cover_hull", 0.62)
+			skirt.skins[-1].xf = frame
+			for edge: float in [-1, 1]:
+				_skin(skirt, [_sec(19.64, 0.19, 0.14, 6.72, edge * 0.89),
+					_sec(20.09, 0.21, 0.18, 6.7, edge * 0.92), _sec(20.69, 0.16, 0.13, 6.23, edge * 0.88)], "metal")
+				skirt.skins[-1].xf = frame

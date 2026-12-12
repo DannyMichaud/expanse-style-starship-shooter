@@ -46,6 +46,7 @@ static func build() -> Dictionary:
 		_skin(d.parts[-1], [_sec(-6, 3.4, 1.5, 6.6, side * 8.78), _sec(-3, 5.1, 5.4, 6.9, side * 8.08),
 			_sec(2, 4.2, 3.8, 7.5, side * 7.6), _sec(10, 1.4, 1.8, 8.2, side * 5.85)], "hull2", 0.73)
 	_loft(d, hous, "hull", Transform3D.IDENTITY, {"chamfer": hc, "greeble": 16, "section": "aft"})
+	_drive_cheeks(d.parts[-1])
 	# Paired swept shoulders straddle the dorsal access run. Stand the
 	# upper rails off the housing on two feet so the sky shows through.
 	for side: float in [-1.0, 1.0]:
@@ -81,6 +82,7 @@ static func build() -> Dictionary:
 		# Top-side launcher boxes on the upper flanks, MCRN on their faces
 		var bx := [_sec(-20, 4, 5, 7.0, 8.8 * side), _sec(-4, 4, 5, 7.0, 8.8 * side)]
 		_loft(d, bx, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4})
+		_riding_hood(d.parts[-1], side)
 		_plate(d, bx, -19.0, -5.0, "top", -0.9, 0.9, 0.2, "hull3", 0.4)
 		_text(d, "MCRN", Vector3(10.95 * side, 7.0, -12.0), Vector3(side, 0, 0), Vector3.UP, 2.2)
 		_text(d, "72", hull_point(body, -10.2, f, -0.37, ch, 0.2), Vector3(side, 0, 0), Vector3.UP, 1.6)
@@ -160,3 +162,47 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(-2.0, -3.0, -8.0))
 	_crew(d, "crew", Vector3(2.0, -3.0, -5.0))
 	return d
+
+
+## A low chin ahead of the upper pod and an overhanging hood. The outer
+## flange follows the roof back down, framing the flat name panel.
+static func _riding_hood(pod: Dictionary, s: float) -> void:
+	_skin(pod, [_sec(-28.4, 1.7, 1.1, 3.82, 6.4 * s), _sec(-23.4, 3.6, 1.9, 4.3, 8.4 * s),
+		_sec(-19, 5.7, 2.35, 4.53, 9.15 * s), _sec(-14, 5.4, 2.1, 4.52, 9.16 * s),
+		_sec(-8, 4.5, 1.6, 4.7, 8.9 * s), _sec(-2.8, 2.8, 1.1, 5.12, 7.52 * s)], "hull", 0.7)
+	_skin(pod, [_sec(-21.4, 3.3, 0.9, 9.41, 8.4 * s), _sec(-18.5, 5.5, 2.5, 9.96, 8.83 * s),
+		_sec(-11, 6.3, 3.15, 10.26, 8.84 * s), _sec(-5.4, 5.4, 2.85, 10.08, 8.73 * s),
+		_sec(-1, 4, 1.72, 9.46, 7.66 * s), _sec(5.8, 1.5, 1.42, 8.52, 5.74 * s)], "hull", 0.7)
+	_skin(pod, [_sec(-19.5, 1, 0.71, 9.53, 10.64 * s), _sec(-16.1, 1.26, 1.16, 9.88, 11.5 * s),
+		_sec(-9, 1.54, 1.23, 10.38, 11.74 * s), _sec(-5.3, 1.28, 1.03, 10.1, 11.33 * s),
+		_sec(-1, 0.94, 0.55, 9.52, 9.46 * s)], "hull3", 0.61)
+	# An inset and two different shoes return the hood to the chin.
+	for z: float in [-18.05, -5.94]:
+		var spread := 1.42 if z < -10 else 0.81
+		_skin(pod, [_sec(z - spread, 1.2, 4.7, 6.85, 10.73 * s), _sec(z - 0.4, 2.1, 6.52, 7.2, 11.14 * s),
+			_sec(z + 0.41, 2.2, 6.18, 7.25, 11.16 * s), _sec(z + spread, 1.3, 4.6, 7.2, 10.7 * s)], "hull2", 0.67)
+		if z > -10:
+			continue
+		_skin(pod, [_sec(z - 0.28, 0.49, 1.64, 7, 12.22 * s),
+			_sec(z + 0.28, 0.49, 1.64, 7, 12.22 * s)], "accent")
+	_skin(pod, [_sec(-23.64, 0.62, 0.72, 4.41, s * 9.65), _sec(-20.24, 0.73, 1.07, 4.49, s * 11.54),
+		_sec(-17.75, 0.36, 0.51, 4.48, s * 11.93)], "accent")
+	_raceway(pod, Vector3(s * 11.96, 4.4, -19.5), Vector3(s * 11.3, 4.61, -9.2),
+		Vector3(s, 0, 0), 0.96, 0.33, "metal", "hull2")
+
+
+## Short outriggers carry a curved guard over the exposed return line.
+## Clear the two side thruster seats at the centre of each housing.
+static func _drive_cheeks(housing: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(housing, [_sec(15.2, 1.8, 2.9, 4.6, 7.9 * s), _sec(23, 4.4, 6.4, 5.7, 11 * s),
+			_sec(25, 4.6, 6.6, 5.94, 11.2 * s), _sec(27, 3.1, 4.8, 6.1, 11.05 * s)], "hull", 0.63)
+		_skin(housing, [_sec(35.4, 3.5, 3.2, 6.63, 11.5 * s), _sec(37.2, 4, 5.82, 6.05, 11.9 * s),
+			_sec(39.3, 4.34, 6.3, 5.96, 11.7 * s), _sec(42.8, 2.3, 3.9, 5, 9.82 * s)], "hull", 0.67)
+		_skin(housing, [_sec(19, 0.93, 1.28, 5.8, 11.15 * s), _sec(25, 2.7, 3.21, 6.51, 13.8 * s),
+			_sec(31.4, 2.56, 2.83, 6.96, 14.21 * s), _sec(38, 2.54, 3.22, 6.55, 13.9 * s),
+			_sec(42.15, 1.17, 2.1, 5.85, 11.26 * s)], "hull2", 0.69)
+		_skin(housing, [_sec(23.3, 0.52, 0.72, 6.31, 14.13 * s), _sec(26, 0.51, 1.1, 6.5, 15.22 * s),
+			_sec(31.4, 0.62, 1.11, 6.95, 15.43 * s), _sec(37.2, 0.37, 0.41, 6.7, 15.16 * s)], "hull3")
+		_raceway(housing, Vector3(11.64 * s, 5.35, 26.7), Vector3(11.64 * s, 5.35, 36.54),
+			Vector3(s, 0, 0), 1.66, 0.48, "metal", "accent")

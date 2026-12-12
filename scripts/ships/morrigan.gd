@@ -42,6 +42,7 @@ static func build() -> Dictionary:
 			_skin(d.parts[-1], [_sec(post.z - 0.43, 1, 1.74, post.y, post.x * s),
 				_sec(post.z + 0.43, 1, 1.74, post.y, post.x * s)], "metal", 0.57)
 	_loft(d, aft, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 30, "section": "aft"})
+	_side_frames(d.parts[-1])
 	_coupling(d.parts[-1], Vector3(-12.32, 2.6, 12.4), Vector3.LEFT)
 	# Taper the deep aft keel up into the annular drive shroud.
 	_skin(d.parts[-1], [_sec(15, 7, 2, -13.4), _sec(26, 18, 6, -14),
@@ -156,19 +157,38 @@ static func _gallery(part: Dictionary, side: float) -> void:
 	_skin(part, [_sec(-26, 2.3, 2, -11, 15 * side), _sec(-19, 4, 3.5, -12.6, 15.35 * side),
 		_sec(-9, 4.2, 3.8, -12.9, 15.45 * side), _sec(3, 3.5, 2.4, -11.1, 15.1 * side),
 		_sec(13, 2, 1.5, -9.5, 14.9 * side)], "hull3", 0.67)
+	# The outer jaw sits off the grille. Two narrow returns protect
+	# the corners without closing the deep channel above the blades.
+	_skin(part, [_sec(-34.8, 1.6, 2.33, -9.8, 13.44 * side), _sec(-30, 3.51, 6.32, -9.85, 15.36 * side),
+		_sec(-25, 3.93, 7.32, -9.92, 15.93 * side), _sec(-23, 3.2, 6.42, -9.62, 16.17 * side),
+		_sec(-21, 1.26, 3.8, -9.55, 16.52 * side)], "hull2", 0.61)
+	_skin(part, [_sec(-30, 0.66, 2.75, -9.85, 17.02 * side), _sec(-26, 0.71, 4.46, -9.91, 17.86 * side),
+		_sec(-23.6, 0.67, 3.58, -9.72, 17.68 * side)], "accent", 0.67)
+	_skin(part, [_sec(5, 1.92, 2.7, -8.22, 16.44 * side), _sec(10, 3.71, 6.14, -8.53, 16.2 * side),
+		_sec(17, 3.44, 5.25, -8.1, 15.62 * side), _sec(23, 2.07, 3.54, -7.36, 13.21 * side),
+		_sec(26, 1.3, 2.3, -7.22, 11.86 * side)], "hull", 0.7)
+	_skin(part, [_sec(-26.2, 1.4, 1.6, -7.2, 17.32 * side), _sec(-20, 1.71, 1.91, -6.55, 18.22 * side),
+		_sec(-11, 1.84, 1.67, -6.19, 18.25 * side), _sec(6, 1.6, 1.38, -6.22, 18.01 * side),
+		_sec(11.4, 1.33, 1.37, -7.09, 17.28 * side)], "hull3", 0.67)
+	_raceway(part, Vector3(18.18 * side, -6.52, -20), Vector3(17.99 * side, -6.1, 4),
+		Vector3.UP, 1.17, 0.78, "hull2", "metal")
 	# A cross-brace spans the gap between banks. The downturned
 	# sill covers the outer edges of the vanes when viewed from below.
-	_skin(part, [_sec(-11.9, 1.2, 5.4, -9.2, 16.8 * side), _sec(-10.9, 2, 6.7, -9.1, 17 * side),
-		_sec(-10.2, 2, 6.7, -9.1, 17 * side), _sec(-9.9, 1, 5.7, -9, 16.8 * side)], "hull2", 0.69)
+	_skin(part, [_sec(-11.9, 1.2, 5.4, -9.2, 16.8 * side), _sec(-10.9, 2.9, 7.8, -9.05, 17.9 * side),
+		_sec(-10.2, 2.9, 7.8, -9.05, 17.9 * side), _sec(-9.9, 1, 5.7, -9, 16.8 * side)], "hull2", 0.69)
 	_skin(part, [_sec(-22, 1, 1, -10.9, 16.13 * side), _sec(-18, 1.6, 1.2, -11.1, 16.96 * side),
 		_sec(-9, 1.7, 1.4, -11.39, 16.98 * side), _sec(2, 1.6, 1.2, -10.16, 16.61 * side),
 		_sec(7, 1, 1, -9.3, 15.77 * side)], "hull2", 0.51)
+	_skin(part, [_sec(-11.17, 0.8, 1.42, -8.8, 19.21 * side),
+		_sec(-10.33, 0.8, 1.42, -8.8, 19.21 * side)], "metal", 0.6)
+	_raceway(part, Vector3(17.97 * side, -8.43, 8.1), Vector3(17.15 * side, -8.14, 17.6),
+		Vector3(side, 0, 0), 1.54, 0.49, "hull2", "metal")
 	for i in 12:
-		var z := -19.75 + i * 1.67 + (2.34 if i > 4 else 0.0)
+		var z := -20.2 + i * 1.62 if i < 5 else -9.4 + (i - 5) * 1.94
 		var y := -9.15 + maxf(0, z + 7) * 0.067
 		var h := 4.2 - maxf(0, z + 7) * 0.15
 		_skin(part, [_sec(z, 0.48, h, y, 16.54 * side),
-			_sec(z + 0.78, 0.31, h, y, 17.46 * side), _sec(z + 0.96, 0.26, h, y, 17.42 * side)], "metal", 0.8)
+			_sec(z + 0.68, 0.64, h, y, 17.72 * side), _sec(z + 1.02, 0.43, h, y, 17.67 * side)], "hull3", 0.8)
 
 
 ## A fluted drum of overlapping heat shields. Four long saddles stand
@@ -196,3 +216,26 @@ static func _drum_jacket(drum: Dictionary) -> void:
 				_skin(drum, [_sec(z, 2.26, 0.17, 11.64), _sec(z + 0.41, 2.29, 0.19, 11.96)], "metal", 0.1)
 		for j in range(start, drum.skins.size()):
 			drum.skins[j].xf = frame
+
+
+## Wide bridge supports flank a recessed service trunk. The blade over
+## the gap is thinner in the middle, free of the shoulder below it.
+static func _side_frames(aft: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(aft, [_sec(-9.12, 1.2, 4.34, 4.5, s * 11.77), _sec(-5.26, 3.1, 8.67, 5.2, s * 12.62),
+			_sec(-2, 3.56, 9.5, 5.81, s * 12.9), _sec(5.58, 1.4, 4.7, 7.4, s * 12.2)], "hull3", 0.68)
+		_skin(aft, [_sec(17.3, 1.6, 3.63, 7.1, s * 12), _sec(22, 3.64, 7.3, 6.12, s * 12.75),
+			_sec(26, 4.63, 8.37, 5.89, s * 13.12), _sec(29.6, 3.25, 6.32, 6.21, s * 12.85),
+			_sec(32, 1.5, 3.61, 6.85, s * 11.76)], "hull2", 0.72)
+		_skin(aft, [_sec(-5.7, 1, 1.2, 5.1, s * 13.75), _sec(-1.6, 2.12, 3.7, 6.4, s * 14.58),
+			_sec(8, 1.8, 2.33, 7.1, s * 15.21), _sec(19.1, 1.9, 2.58, 7.2, s * 15.12),
+			_sec(26.6, 2.54, 4.34, 6.65, s * 14.89), _sec(30, 1.44, 2, 6.84, s * 13.61)], "hull", 0.62)
+		_skin(aft, [_sec(1, 0.46, 0.46, 6.55, s * 15.67), _sec(8, 0.64, 0.66, 7.12, s * 16.04),
+			_sec(19, 0.6, 0.75, 7.22, s * 16.05), _sec(24, 0.47, 0.46, 6.9, s * 15.99)], "accent")
+		_raceway(aft, Vector3(12.29 * s, 7, 1), Vector3(12.29 * s, 7, 22), Vector3(s, 0, 0), 2.85, 0.63, "metal")
+		# A stepped skirt fans out from the drum, ending below the side jets.
+		_skin(aft, [_sec(15, 1.1, 1.44, -11.5, s * 11.32), _sec(27, 3.4, 5, -10.36, s * 12.52),
+			_sec(36, 4.3, 6.55, -10.13, s * 12.85), _sec(44, 4.4, 6.73, -10.42, s * 12.2),
+			_sec(52, 1.71, 3.48, -8.73, s * 8.16)], "hull", 0.75)
+		_skin(aft, [_sec(26, 0.72, 1.1, -10.29, s * 13.82), _sec(36, 1, 3.08, -10.11, s * 14.82),
+			_sec(43.45, 0.84, 2.93, -10.33, s * 14.35), _sec(48, 0.74, 1.38, -9.5, s * 11.74)], "hull3")

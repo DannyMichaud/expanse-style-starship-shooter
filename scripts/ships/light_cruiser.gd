@@ -23,8 +23,11 @@ static func build() -> Dictionary:
 	_section(d, "hub", "Engineering Hub", "mid")
 	_in_section(d, "head")
 	_loft(d, head, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 14})
+	_crown(d.parts[-1])
 	_loft(d, chin, "hull2", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 4})
+	_keel_saddles(d.parts[-1])
 	_loft(d, mid, "hull", Transform3D.IDENTITY, {"chamfer": 0.45, "greeble": 12, "section": "mid"})
+	_neck(d.parts[-1])
 	_loft(d, hub, "hull2", Transform3D.IDENTITY, {"chamfer": 0.22, "greeble": 12, "section": "hub"})
 	_coupling(d.parts[-1], Vector3(-10.2, 1.3, 18.1), Vector3.LEFT)
 	_in_section(d, "")
@@ -151,3 +154,57 @@ static func build() -> Dictionary:
 	_crew(d, "crew", Vector3(-3.0, 1.0, -21.0))
 	_crew(d, "crew", Vector3(3.0, -1.0, -28.0))
 	return d
+
+
+## A high spine on staggered supports sits over the foredeck. Keep the
+## forward end low to clear the mast and the centre line beacon.
+static func _crown(head: Dictionary) -> void:
+	_skin(head, [_sec(-39, 1.4, 1.24, 9), _sec(-35, 6.5, 2.4, 10),
+		_sec(-24, 6, 2.67, 10), _sec(-21, 4, 1.7, 9.35)], "hull2", 0.62)
+	_raceway(head, Vector3(0, 11.19, -35.5), Vector3(0, 11.27, -24.4), Vector3.UP, 2.68, 0.76, "hull3")
+	for s: float in [-1, 1]:
+		var offset := 1.6 if s < 0 else 0.0
+		_skin(head, [_sec(-37 + offset, 2, 1.56, 8.78, s * 5.36), _sec(-31 + offset, 4.25, 4.52, 9.94, s * 5.85),
+			_sec(-28.8 + offset, 4.86, 5.2, 10.3, s * 6.01), _sec(-26 + offset, 3.4, 2, 9.11, s * 6.3)], "hull3", 0.69)
+		_skin(head, [_sec(-22, 3.84, 3.95, 9.9, s * 6.4), _sec(-18, 6.27, 5.71, 9.62, s * 6.52),
+			_sec(-15, 6.14, 4.25, 9.39, s * 6.42), _sec(-10, 2.91, 2.61, 7.3, s * 5.46)], "hull", 0.72)
+		_skin(head, [_sec(-34 + offset, 1.45, 1.1, 10.9, s * 5.84), _sec(-28 + offset, 3.86, 1.77, 12.6, s * 6.04),
+			_sec(-22, 3.9, 2.25, 13.32, s * 6.39), _sec(-19, 4.1, 2.1, 13.2, s * 6.45),
+			_sec(-14, 2.7, 1.55, 11.1, s * 6.65)], "hull2", 0.6)
+		_skin(head, [_sec(-28 + offset, 0.52, 0.54, 12.65, s * 7.84), _sec(-22, 0.57, 0.83, 13.28, s * 8.31),
+			_sec(-19, 0.58, 0.83, 13.2, s * 8.45), _sec(-16.2, 0.42, 0.4, 12, s * 8.17)], "metal")
+		# The cheek rolls into the foot of the rear support.
+		_skin(head, [_sec(-21, 1, 2, 5, s * 9.42), _sec(-18, 2.2, 6.26, 5, s * 9.78),
+			_sec(-15.7, 2.6, 6.88, 4.74, s * 9.76), _sec(-12.54, 1.91, 4.68, 3.62, s * 8.74),
+			_sec(-10.07, 0.78, 2, 2.87, s * 7.56)], "hull3", 0.64)
+		_raceway(head, Vector3(10.16 * s, -1.7, -28), Vector3(9.88 * s, -0.87, -16.52),
+			Vector3(s, 0, 0), 1.12, 0.57, "hull", "metal")
+
+
+## Broad overlapping skirts flare out from under the chin. The raised
+## strip on the rear half bridges the break between two shorter plates.
+static func _keel_saddles(chin: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(chin, [_sec(-43, 1.1, 2, -8.2, s * 5.55), _sec(-39, 3.3, 5.21, -9, s * 7.54),
+			_sec(-34, 3.73, 6.2, -9.52, s * 7.71), _sec(-30.1, 2.1, 4.17, -9.7, s * 7.2)], "hull", 0.61)
+		_skin(chin, [_sec(-29.5, 3.1, 5.4, -9.86, s * 7.38), _sec(-24.8, 4.16, 7.54, -10.14, s * 7.74),
+			_sec(-21.4, 4.06, 6.53, -9.73, s * 7.6), _sec(-16.3, 3.11, 3.84, -7.8, s * 6.65),
+			_sec(-12.9, 2.23, 1.81, -6.52, s * 5.11)], "hull3", 0.71)
+		_skin(chin, [_sec(-37, 0.91, 0.81, -9.84, s * 9.04), _sec(-32, 1.23, 1.59, -10.27, s * 9.31),
+			_sec(-25, 1.46, 1.73, -10.43, s * 9.9), _sec(-21.3, 1.29, 1.41, -9.91, s * 9.67),
+			_sec(-17.5, 1.04, 0.65, -8.44, s * 8.26)], "hull2")
+		_skin(chin, [_sec(-32, 0.32, 0.59, -10.27, s * 9.92),
+			_sec(-25, 0.36, 0.81, -10.44, s * 10.55), _sec(-21.7, 0.26, 0.48, -10, s * 10.31)], "accent")
+
+
+## Four separate strakes along the diagonal faces preserve the narrow
+## waist and leave the flat facets available for hatches and fittings.
+static func _neck(middle: Dictionary) -> void:
+	for sx: float in [-1, 1]:
+		for sy: float in [-1, 1]:
+			var xf := Transform3D(Basis(Vector3.BACK, atan2(-sx, sy)), Vector3(0, 0.5, 0))
+			_skin(middle, [_sec(-9.44, 2.5, 1.8, 7.35), _sec(-5.42, 4.87, 3.14, 8.63),
+				_sec(2.4, 3.69, 1.7, 8.57), _sec(8.99, 3.14, 2.25, 8.51)], "hull2", 0.72)
+			middle.skins[-1].xf = xf
+			_raceway(middle, xf * Vector3(0, 10.04, -5.61), xf * Vector3(0, 9.47, 8.94),
+				xf.basis.y, 2.14, 0.62, "metal", "hull")

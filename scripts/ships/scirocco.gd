@@ -28,6 +28,7 @@ static func build() -> Dictionary:
 	_skin(d.parts[-1], [_sec(-61, 8, 3, -17.5), _sec(-48, 16, 11, -22), _sec(-39, 15, 5, -30),
 		_sec(-35, 10, 3, -30)], "hull3", 0.69)
 	_loft(d, sh, "hull", Transform3D.IDENTITY, {"chamfer": shc, "greeble": 24, "section": "aft"})
+	_shoulder_folds(d.parts[-1])
 	# Livery: orange rails along the flank creases and the prow, grey spine deck
 	for side in [-1.0, 1.0]:
 		var f := "left" if side < 0 else "right"
@@ -51,13 +52,7 @@ static func build() -> Dictionary:
 		_text(d, "SCIROCCO", hull_point(body, -60.0, fu, 0.0, ch, 0.25), FACE_NORMALS[fu], Vector3.UP, 3.6)
 		_text(d, "32", hull_point(spine, -76.0, f, 0.2, 0.6, 0.3), Vector3(side, 0, 0), Vector3.UP, 4.0)
 		_text(d, "32", hull_point(sh, 40.0, f, 0.4, shc, 0.4), Vector3(side, 0, 0), Vector3.UP, 5.0)
-		# Six Mosquito breaching pods in a recessed rack along each flank
-		var rack := hull_point(body, -16.0, f, 0.25, ch, 0.0)
-		_box(d, rack + Vector3(side * 0.2, 0, 0), Vector3(0.8, 8.0, 56.0), "dark")
-		for i in 6:
-			var pz := -39.0 + i * 9.2
-			var pp := hull_point(body, pz, f, 0.25, ch, 0.0)
-			_bell(d, pp, [[0.0, 3.2], [1.0, 3.2], [1.5, 2.5]], "hull3", axes(Vector3.UP, Vector3(side, 0, 0)), 8)
+		_pod_gallery(d, side)
 		# Crew-deck ports on the upper flank
 		for i in 4:
 			var wz := -30.0 + i * 10.0
@@ -208,3 +203,77 @@ static func _upper_decks(spine: Dictionary) -> void:
 			_sec(23, 5.3, 8.3, 36.7, 7.5 * s), _sec(28, 3, 3, 34.8, 7.6 * s)], "hull2")
 		_skin(spine, [_sec(15, 3, 1.6, 41.4, 7.5 * s), _sec(21, 4, 1.9, 42.3, 6.8 * s),
 			_sec(28, 2, 1.4, 40.6, 7 * s)], "accent", 0.63)
+
+
+## Three independent two-place berths. The weather doors slide under the
+## upper sill, exposing the inner pressure collars at different stations.
+static func _pod_gallery(d: Dictionary, s: float) -> void:
+	const Y := 2.925
+	var n := Vector3(s, 0, 0)
+	var frame := axes(Vector3.UP, n)
+	_loft(d, [_sec(-45, 0.9, 5, Y, 31 * s), _sec(-42, 1.5, 10, Y, 31 * s),
+		_sec(10, 1.5, 10, Y, 31 * s), _sec(13, 0.9, 6, Y, 31 * s)], "dark",
+		Transform3D.IDENTITY, {"collide": false, "section": "fore"})
+	var bed: Dictionary = d.parts[-1]
+	# Lead in from the bow with staggered armor and a narrow cover
+	# over the service line that passes beneath the rack.
+	_skin(bed, [_sec(-73, 0.83, 1.86, 1, s * 31), _sec(-67, 2.64, 5.16, 1.36, s * 31.82),
+		_sec(-52, 3.62, 5.37, 1.2, s * 32.27), _sec(-45, 2.12, 4.3, 0.88, s * 32.14)], "hull", 0.68)
+	_raceway(bed, Vector3(33.06 * s, 1.59, -68), Vector3(33.88 * s, 1.35, -48), n, 1.8, 0.61, "hull2")
+	# Deep upper lintel and a thinner, continuous lower track. Roll
+	# both into the cheek of the hull at the forward end.
+	_skin(bed, [_sec(-62, 1, 1, 6, s * 31), _sec(-48, 4.1, 3.2, 6.6, s * 32.4),
+		_sec(-40, 5.2, 3, 7.4, s * 33.1), _sec(7, 4.5, 2.6, 7.3, s * 32.9),
+		_sec(14, 2.2, 2, 6.7, s * 31.6)], "hull2", 0.67)
+	_skin(bed, [_sec(-54, 0.8, 1.2, -1, s * 31.2), _sec(-42, 4.3, 1.9, -1.6, s * 32.9),
+		_sec(8, 4.1, 2, -1.5, s * 32.8), _sec(14, 2.1, 1, -0.9, s * 32)], "hull3")
+	_raceway(bed, Vector3(s * 34.94, -1.54, -41), Vector3(s * 34.8, -1.48, 8), n, 1.1, 0.47, "metal", "hull2")
+	for k in 4:
+		var z := -43.6 + k * 18.4
+		_skin(bed, [_sec(z - 1.4, 1, 7.8, Y, s * 32), _sec(z - 0.55, 4.5, 11, Y, s * 33),
+			_sec(z + 0.55, 4.5, 11, Y, s * 33), _sec(z + 1.4, 1, 7.8, Y, s * 32)], "hull2", 0.71)
+		_skin(bed, [_sec(z - 0.34, 0.54, 5, Y, s * 35.17),
+			_sec(z + 0.34, 0.54, 5, Y, s * 35.17)], "metal")
+	for i in 6:
+		var z := -39.0 + i * 9.2
+		var p := Vector3(31 * s, Y, z)
+		if i == 2 or i == (3 if s < 0 else 5):
+			if i != 2:
+				# One shutter is half stowed beneath the projecting lintel.
+				_skin(bed, [_sec(z - 3.91, 1.2, 1.8, 5.51, s * 33.48), _sec(z - 3.14, 1.78, 3.1, 5.36, s * 33.93),
+					_sec(z + 3.15, 1.78, 3.1, 5.36, s * 33.93), _sec(z + 3.91, 1.2, 1.8, 5.51, s * 33.48)], "hull3", 0.65)
+				_skin(bed, [_sec(z - 3.09, 0.38, 0.41, 4.4, s * 34.7),
+					_sec(z + 3.09, 0.38, 0.41, 4.4, s * 34.7)], "accent")
+			_ring(d, p, [[0.67, 3.34], [1.86, 3.25], [2.08, 2.93], [2.02, 2.52], [0.66, 2.14]], "metal", frame, 12)
+			# A recessed disc and paired catches sit behind the rolled rim.
+			var collar: Dictionary = d.parts[-1]
+			_skin(collar, [_sec(0.69, 3.66, 3.66), _sec(1.02, 3.28, 3.28)], "hull2", 0.63)
+			for edge: float in [-1, 1]:
+				_skin(collar, [_sec(1.44, 1.5, 1.25, edge * 3), _sec(2.38, 0.94, 0.83, edge * 2.92)], "accent")
+		else:
+			_loft(d, [_sec(z - 4, 1.3, 5.3, Y, s * 32.4), _sec(z - 3.1, 2.52, 7.25, Y, s * 32.85),
+				_sec(z + 3.15, 2.52, 7.25, Y, s * 32.85), _sec(z + 4, 1.6, 6.4, Y, s * 32.5)],
+				"hull" if i < 2 else "hull3", Transform3D.IDENTITY, {"collide": false, "section": "fore", "chamfer": 0.74})
+			var latch := z + (-1.6 if i % 2 else 1.6)
+			_skin(d.parts[-1], [_sec(latch - 0.93, 0.32, 1.2, Y - 1.47, s * 34.1),
+				_sec(latch + 0.93, 0.32, 1.2, Y - 1.47, s * 34.1)], "dark")
+			_skin(d.parts[-1], [_sec(latch - 0.52, 0.32, 0.36, Y - 1.47, s * 34.29),
+				_sec(latch + 0.52, 0.32, 0.36, Y - 1.47, s * 34.29)], "metal")
+
+
+## Wrapped skirt under the numbered panel, with a row of angled ribs
+## tying the outer ledge to the bulkhead beneath it.
+static func _shoulder_folds(shoulder: Dictionary) -> void:
+	for s: float in [-1, 1]:
+		_skin(shoulder, [_sec(15, 1.3, 3.2, -13.7, s * 31.04), _sec(22, 6.71, 9.2, -15.38, s * 34.18),
+			_sec(26, 6.23, 8.41, -15.24, s * 34.7), _sec(29, 2.24, 4.58, -14.64, s * 33.9)], "hull2", 0.73)
+		_skin(shoulder, [_sec(25, 1.71, 1.8, -14.15, s * 34.53), _sec(29, 2.84, 3.08, -14.37, s * 34.93),
+			_sec(43, 2.71, 5.27, -14.49, s * 34.61), _sec(49, 1.4, 3.11, -13.3, s * 33.54)], "dark")
+		_skin(shoulder, [_sec(21, 2.2, 2.1, -11.66, s * 36.31), _sec(29, 3.28, 3.46, -11.26, s * 36.54),
+			_sec(45, 3.15, 3.61, -10.53, s * 36.87), _sec(52.5, 3.32, 2.1, -10.1, s * 31.96)], "hull")
+		for i in 6:
+			var z := 28.35 + i * 3.02
+			_skin(shoulder, [_sec(z, 0.94, 4.22, -14.16, s * 35.61),
+				_sec(z + 1.03, 1.25, 3.84, -13.4, s * 36.45)], "hull3")
+		_skin(shoulder, [_sec(24, 1.36, 3.23, -17.3, s * 35.9), _sec(31, 3.56, 4.31, -17.08, s * 35.04),
+			_sec(44, 4.38, 4.84, -17.31, s * 34.4), _sec(51.9, 1.91, 2.74, -14.91, s * 31.41)], "hull2")
