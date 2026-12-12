@@ -28,8 +28,8 @@ const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen"
 ## Relative strength of the cloth heard inside the suit. The hand that
 ## works the jack travels considerably further than one tapping a slate.
 const HANDLING := {
-	"tester_clip": -2.0, "tester_draw": -3.0, "tester_seat": -6.0, "slate_click": -8.0,
-	"brace_ratchet": 0.0, "seal_roller": -1.5, "cuff_press": 1.0, "boot": -1.0, "boot_r": -1.0,
+	"tester_clip": -2.0, "tester_draw": -5.0, "tester_seat": -6.0, "slate_click": -8.0,
+	"brace_ratchet": 0.0, "seal_roller": -4.0, "cuff_press": 1.0, "boot": -1.0, "boot_r": -1.0,
 }
 const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
 	preload("res://assets/hull/brace.wav")]
@@ -103,6 +103,8 @@ var _detached := false
 var _pressure := 1.0
 var _pilot_stress := 0.0
 var _suit_stress := 0.0
+var _pulse_time := 0.0
+var _pulse_shift := 0.0
 var _room: AudioEffectReverb
 var _fan_pan: AudioEffectPanner
 var _fan_bearing := 0.0
@@ -217,13 +219,15 @@ func _process(dt: float) -> void:
 		var target_db: float = linear_to_db(g) + float(LOOP_DB[n])
 		if _inside and n == "rail_charge_loop":
 			target_db -= 11.0
+		var pitch: float = _loop_pitch[n]
+		if n == "heartbeat_loop" and _breathing:
+			pitch += _pulse_cadence(dt)
 		if not p.playing:
 			p.volume_db = target_db
-			p.pitch_scale = float(_loop_pitch[n])
+			p.pitch_scale = pitch
 			p.play()
 		elif absf(p.volume_db - target_db) > 0.15:
 			p.volume_db = target_db
-		var pitch: float = _loop_pitch[n]
 		if n == "flow_loop":
 			if p.pitch_scale != pitch:
 				p.pitch_scale = move_toward(p.pitch_scale, pitch, 0.43 * dt)
@@ -313,6 +317,16 @@ func _pulse() -> void:
 	_loop_pitch["heartbeat_loop"] = 0.92 + 0.63 * v
 
 
+## Follow the regulator's actual intake and release. Leave enough inertia
+## for the pulse to catch up after a rapid breath or a sudden loss of air.
+func _pulse_cadence(dt: float) -> float:
+	_pulse_time += dt
+	var shift := _wind * 0.16 + (0.046 if not _intake else -0.046)
+	shift += 0.025 * sin(_pulse_time * 3.7) + 0.031 * sin(_pulse_time * 1.51)
+	_pulse_shift = lerpf(_pulse_shift, shift, 1.0 - exp(-2.9 * dt))
+	return _pulse_shift
+
+
 func stop_all() -> void:
 	if _breath != null:
 		_breath.stop()
@@ -328,6 +342,8 @@ func stop_all() -> void:
 
 func _reset_respiration() -> void:
 	_wind = 0.0
+	_pulse_time = 0.0
+	_pulse_shift = 0.0
 	_breath_gain = 0.0
 	_breath_gap = 0.0
 	_intake = true
@@ -416,7 +432,8 @@ func set_crew_listener(active: bool, adrift := false, pressure := 1.0, effort :=
 	var fan := clampf(power, 0.0, 1.0)
 	_loop_target["cabin_loop"] = fan * sqrt(_pressure) if active and not adrift else 0.0
 	_loop_pitch["cabin_loop"] = 0.72 + 0.28 * fan
-	_suit_stress = stress if breathing else 0.0
+	var air_loss := 0.51 * (1.0 - smoothstep(0.0, 0.84, _pressure))
+	_suit_stress = clampf(maxf(stress, air_loss), 0.0, 1.0) if breathing else 0.0
 	_pulse()
 
 
@@ -1448,21 +1465,31 @@ static func _gen_cuff(take: int) -> PackedFloat32Array:
 static func _gen_roller(take: int) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5871 + take
-	var b := _buf(0.97)
+	var b := _buf(1.07)
 	var pcm := preload("res://assets/hull/roller.wav").data
 	var offset := int([0.0, 0.19, -0.135][take] * RATE)
 	var rumble := 0.0
 	var surface := 0.0
+	var panel := 0.0
+	var velocity := 0.0
+	var resonance := TAU * (114.0 + 7.0 * take) / RATE
 	for i in b.size():
 		var t := float(i) / RATE
 		var load := smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.65, 0.95, t))
 		var sample := pcm.decode_s16(2 * posmod(i + offset, pcm.size() >> 1)) / 32768.0
 		rumble += 0.093 * (sample - rumble)
 		surface += 0.12 * (rng.randf_range(-1.0, 1.0) - surface)
-		b[i] = load * (1.4 * rumble + 0.22 * surface)
-	_friction(b, rng, 0.08, 0.84, 0.004, 0.19)
-	_friction(b, rng, 0.74 + 0.025 * take, 0.18, 0.003, 0.18)
-	_tap(b, 0.006, 128.0 + 9.0 * take, 50.0, 0.17)
+		# The patch bows under the wheel and rings through the cassette.
+		panel += resonance * velocity
+		velocity += resonance * (load * (rumble + 0.44 * surface) - panel - 0.24 * velocity)
+		b[i] = 1.8 * velocity + load * (0.96 * rumble + 0.08 * surface)
+	_friction(b, rng, 0.08, 0.84, 0.007, 0.13)
+	for peel in 11:
+		var at := rng.randf_range(0.27, 0.9)
+		_friction(b, rng, at, rng.randf_range(0.008, 0.025), 0.001, 0.26)
+	_tap(b, 0.006, 128.0 + 9.0 * take, 39.0, 0.28)
+	_tap(b, 0.927 + 0.012 * take, 288.0, 74.0, 0.25)
+	_tap(b, 0.966 + 0.007 * take, 638.0, 121.0, 0.08)
 	return b
 
 
@@ -1492,13 +1519,13 @@ static func _gen_sleeve(take: int) -> PackedFloat32Array:
 	return b
 
 
-## A piston drawing against a dry seal. The narrow squeak follows
-## the changing slide speed. At full travel only the pressure hiss remains.
+## The pawl crosses evenly spaced teeth on the moving jaw. The clicks
+## bunch together at peak speed, then settle into the end stop.
 static func _pull(take: int) -> PackedFloat32Array:
-	var b := _buf(0.41)
+	var b := _buf(0.56)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 936 + take
-	var drag: float = [0.31, 0.235, 0.275][take]
+	var drag: float = [0.442, 0.362, 0.403][take]
 	var low := 0.0
 	var band := 0.0
 	var air := 0.0
@@ -1513,11 +1540,19 @@ static func _pull(take: int) -> PackedFloat32Array:
 		var f := TAU * (385.0 + 79.0 * take + 246.0 * speed) / RATE
 		low += f * band
 		band += f * (air - low - 0.54 * band)
-		var bleed := exp(-17.0 * absf(t - 0.90 * drag))
-		var drag_noise := 0.21 * band + 0.33 * turbulence
-		b[i] = speed * drag_noise + (0.44 + 0.15 * take) * (air - turbulence) * bleed
-	_tap(b, 0.004, 331.0, 96.0, 0.23)
-	_tap(b, drag, 544.0, 130.0, 0.22)
+		var bleed := exp(-28.0 * absf(t - 0.94 * drag))
+		b[i] = speed * (0.12 * band + 0.21 * turbulence) + 0.18 * (air - turbulence) * bleed
+	_tap(b, 0.004, 331.0, 76.0, 0.31)
+	var teeth := 9 - take
+	for tooth in teeth:
+		# Inverse smoothstep gives the time at each tooth position.
+		var distance := (tooth + 0.5) / teeth
+		var at := drag * (0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0))
+		var force := rng.randf_range(0.13, 0.21) * (0.78 + distance)
+		_tap(b, at, 655.0 + 37.0 * take, 113.0, force)
+		_tap(b, at + rng.randf_range(0.004, 0.009), 1577.0, 163.0, force * 0.43)
+	_tap(b, drag, 272.0, 55.0, 0.33)
+	_tap(b, drag + 0.018, 733.0, 115.0, 0.14)
 	return b
 
 

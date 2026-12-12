@@ -8,6 +8,8 @@ var first_channel := -1
 var maximum_lift := -INF
 var intake_rate := 0.0
 var changing_rate := false
+var slow_pulse := INF
+var fast_pulse := 0.0
 
 
 func _check(ok: bool, message: String) -> void:
@@ -62,7 +64,7 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		var kinds := ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
-				"rail_ricochet"]
+				"rail_ricochet", "heartbeat_loop"]
 		for family in mix.VARIANTS.values():
 			kinds.append_array(family)
 		for kind in kinds:
@@ -84,6 +86,9 @@ func _process(_dt: float) -> bool:
 			_check(lock > 0.05 and lock < 0.28, "Cuff lost the tightening stroke")
 		for roll in mix.ROLLS:
 			_check(_half_energy(roll) > 0.31, "Roller lost the sustained contact")
+		for draw in mix.PULLS:
+			var travel := _half_energy(draw)
+			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -146,6 +151,9 @@ func _process(_dt: float) -> bool:
 			mix._perspective(1.0)
 			_check(is_zero_approx(AudioServer.get_bus_volume_db(mix._suit_bus)), "Lost suit microphone on release")
 			_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
+			_check(mix._loop_target.heartbeat_loop > 0.5, "No pulse on pressure loss")
+			mix.set_crew_listener(true, true, 0.0, 0.9, false)
+			_check(mix._loop_target.heartbeat_loop == 0.0, "Pulse survived loss of crew member")
 			_finish()
 			return false
 		mix.set_pdc_firing(true, 0.15)
@@ -228,9 +236,15 @@ func _process(_dt: float) -> bool:
 		_check(changing_rate, "Missing change in regulator flow")
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
+	if frames > 92 and frames <= 131:
+		var pulse: AudioStreamPlayer = mix._loops.heartbeat_loop
+		_check(pulse.playing and pulse.bus == mix.MIX_BUS, "Missing internal pulse in vacuum")
+		slow_pulse = minf(slow_pulse, pulse.pitch_scale)
+		fast_pulse = maxf(fast_pulse, pulse.pitch_scale)
 	if frames == 121:
 		_check(mix._breath.stream in mix.RETURNS and mix._breath.playing, "No exhalation in vacuum")
 	if frames == 131:
+		_check(fast_pulse - slow_pulse > 0.02, "Pulse stayed locked to a fixed interval")
 		_check(mix.chest_lift() < 0.0, "Suit did not relax with the exhale")
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
 		_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
