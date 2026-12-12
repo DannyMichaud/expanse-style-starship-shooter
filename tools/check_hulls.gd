@@ -79,6 +79,18 @@ func _check_director(battle) -> bool:
 	director.update_camera(cam, 1.0 / 60.0)
 	_check(heading.angle_to(cam.global_basis.z) < deg_to_rad(1.0), "Camera jumped at joint failure")
 	director.reset(first)
+	director._start_linger(second, 0.7)
+	director.update_camera(cam, 1.0 / 60.0)
+	var eye := cam.global_position
+	var start: Vector3 = first.position
+	first.position += Vector3(230, -70, 300)
+	first.reset_physics_interpolation()
+	director.update_camera(cam, 1.0 / 60.0)
+	_check(cam.global_position.distance_to(eye) < 0.02 * director._dist,
+			"Motion of the previous subject dragged the camera off the wreck")
+	first.position = start
+	first.reset_physics_interpolation()
+	director.reset(first)
 	director._float_t = 2.0 * director.CLOSE_HOLD + 0.25
 	director.update_camera(cam, 1.0 / 60.0)
 	_check(director._establishing, "No automatic formation pass")

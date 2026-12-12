@@ -162,14 +162,14 @@ func _start_linger(s: Ship, shock_amt: float) -> void:
 	# from the first rupture, or away from a ship the viewer chose.
 	if s != subject and (manual or _idle < IDLE_DRIFT or battle.time < _linger_until):
 		return
-	if s != subject:
+	if s != subject or (_linger_subject != null and _linger_subject != s):
 		_snap = true
 	_linger_subject = s
 	_linger_pos = _pos(s)
 	_linger_vel = s.velocity
 	# Leave room for separating pieces without losing small escorts
 	# inside a fixed, capital-sized margin.
-	_linger_dist = maxf(s.length, 1.8 * s.radius) * lerpf(1.52, 1.95, shock_amt) + 12.0
+	_linger_dist = maxf(s.length, 1.8 * s.radius) * lerpf(1.18, 1.71, shock_amt) + 8.0
 	_linger_until = battle.time + LINGER_HOLD
 	_shock = maxf(_shock, shock_amt)
 	_shock_age = 0.0
@@ -614,7 +614,9 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			_linger_vel = _linger_subject.velocity
 		else:
 			_linger_pos += _linger_vel * dt
-		want_off = _linger_pos - sp
+		# Ride the failing ship itself. Smoothing a world-space offset
+		# from a different, accelerating ship leaves the wreck behind.
+		sp = _linger_pos
 		want_dist = _linger_dist
 		if not _snap:
 			# Stay on the same shoulder through the break. Reacquiring
@@ -622,9 +624,18 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			want_dir = _dir
 			base_yaw = _view_yaw
 			base_pitch = _view_pitch
-		else:
-			want_dir = -_linger_subject.global_basis.z if is_instance_valid(_linger_subject) else _dir
-			base_yaw = 1.17
+		elif is_instance_valid(_linger_subject):
+			# On a cut to another ship choose a lighted three-quarter
+			# angle once, then let the hull rotate through the frame.
+			var axis := -_linger_subject.get_global_transform_interpolated().basis.z
+			var backlight: Vector3 = -battle.SUN_DIR.normalized()
+			var side := backlight.slide(axis)
+			if side.length_squared() < 0.001:
+				side = _linger_subject.global_basis.x
+			side = side.normalized().rotated(axis, 0.67)
+			want_dir = (side + axis * (0.45 if axis.dot(backlight) > 0.0 else -0.45)).normalized()
+			base_yaw = 0.0
+			base_pitch = 0.0
 	else:
 		if not manual:
 			# Frame relative to real hull size, even for a small escort.
