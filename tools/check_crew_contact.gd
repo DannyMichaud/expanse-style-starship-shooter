@@ -51,6 +51,9 @@ func _run() -> void:
 		if not _turns(hz):
 			push_error("Turn motion or boot contact failed at %d Hz" % hz)
 			failed = true
+		if not _departure(hz):
+			push_error("Arm release or recovery step failed at %d Hz" % hz)
+			failed = true
 		if not _walk(hz, 0.55, true):
 			push_error("Lost footing while thrust changed at %d Hz" % hz)
 			failed = true
@@ -333,6 +336,71 @@ func _handoff(hz: int) -> bool:
 	return drift < 0.001 and gap < 0.001 and lean > 0.06 and carry > 0.21 and engaged >= hz
 
 
+func _departure(hz: int) -> bool:
+	# Enter the station on foot so the reversal starts on the same
+	# support leg as the corridor shot. Turn while both hands are
+	# still loaded, then double back with the pack on the outside.
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var dt := 1.0/hz
+	var site := Vector3.RIGHT*4.235
+	var route := site
+	var width := INF
+	var clearance := INF
+	var tread := INF
+	var reach := 0.0
+	var grip := false
+	var prior: Array[Vector3] = []
+	var peak := Vector3.ZERO
+	for frame in 9*hz:
+		var t := dt*frame
+		if t < 5.5:
+			var task := "transit" if t < 4.067 else "brace_joint"
+			rig.aboard(site*minf(t*0.25,1.0),site,task,false,0.75,t,dt,false)
+			if rig._work < 1.0:
+				continue
+			var bar := rig._duty.transform * rig._duty._moving.transform * CrewRig.Work.LEVER
+			grip = bar.distance_to(rig._gloves[0].transform * CrewRig.Glove.GRIP) < 0.001
+		else:
+			var elapsed := t-5.5
+			var direction := Vector3.UP if elapsed < 1.36 else Vector3.DOWN
+			route += direction*(0.96+0.24*sin(elapsed*3.7))*dt
+			rig.aboard(route,route+direction*2.0,"transit",false,1.3+0.72*sin(elapsed*2.0),t,dt,false)
+		var p := rig._palette
+		width = minf(width,_joint(p,24).x-_joint(p,9).x)
+		clearance = minf(clearance,_joint(p,12).distance_to(_joint(p,27)))
+		var soles := PackedVector3Array()
+		for side in 2:
+			var i := 15*side
+			var ankle := _joint(p,i+12)
+			var up := Vector3(p[i+13].x,p[i+13].y,p[i+13].z)
+			var forward := Vector3(p[i+14].x,p[i+14].y,p[i+14].z)
+			soles.append(ankle-0.067*up-0.085*forward)
+			soles.append(ankle-0.067*up+0.193*forward)
+			reach = maxf(reach,ankle.distance_to(_joint(p,i+6)))
+			# The wrist alone misses a flip of the elbow plane.
+			var points := [rig._gloves[side].position,_joint(p,i+3),ankle]
+			for j in 3:
+				var slot := 3*side+j
+				var world: Vector3 = rig.transform*points[j]
+				if slot == prior.size():
+					prior.append(world)
+				if t >= 5.5:
+					peak[j] = maxf(peak[j],prior[slot].distance_to(world)/dt)
+				prior[slot] = world
+		# Check the toe against the opposite heel, including tread
+		# width. Separated ankles can still hide overlapping boots.
+		var pair := Geometry3D.get_closest_points_between_segments(soles[0],soles[1],soles[2],soles[3])
+		tread = minf(tread,pair[0].distance_to(pair[1])-0.13)
+	rig.free()
+	print("Departure %d Hz, peak wrist %.2f elbow %.2f boot %.2f m/s, knee width %.3f m, ankles %.3f m" %
+		[hz,peak.x,peak.y,peak.z,width,clearance])
+	print("  Tread clearance %.1f mm" % (1000*tread))
+	return grip and peak.x < 6.0 and peak.y < 6.0 and peak.z < 6.8 \
+		and width > 0.21 and clearance > 0.18 and tread > 0.0 and reach < 0.814
+
+
 func _turns(hz: int) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	root.add_child(rig)
@@ -601,7 +669,7 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 		and longest - shortest > 0.14 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
 		and yaw_max-yaw_min > deg_to_rad(25.0) \
 		and drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
-		and clearance > 0.055 and support > 0.058 and is_finite(support) and lean > 9.0 and lean < 22.0
+		and clearance > 0.055 and support > 0.072 and is_finite(support) and lean > 9.0 and lean < 22.0
 
 
 # The hard face of the rear knee cup is 117 mm in front of the shin.
