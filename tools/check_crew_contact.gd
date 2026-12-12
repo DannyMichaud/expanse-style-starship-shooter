@@ -45,6 +45,9 @@ func _run() -> void:
 			push_error("Deck fixture moved with the operator or snapped into place during " + job)
 			failed = true
 	for hz: int in [30, 60, 120]:
+		if not _walk(hz, 0.55, true):
+			push_error("Lost footing while thrust changed at %d Hz" % hz)
+			failed = true
 		for g: float in [0.55, 2.8]:
 			if not _walk(hz, g):
 				push_error("Boot contact failed at %.2f g and %d Hz" % [g, hz])
@@ -283,7 +286,7 @@ func _ratchet(hz: int, g: float) -> bool:
 		and rightmost - leftmost > 0.12 and recovery > deg_to_rad(8.0))
 
 
-func _walk(hz: int, g: float) -> bool:
+func _walk(hz: int, g: float, variable := false) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	root.add_child(rig)
 	rig.set_closeup(true)
@@ -312,17 +315,25 @@ func _walk(hz: int, g: float) -> bool:
 	var shortest := INF
 	var longest := 0.0
 	var last_contact := INF
+	var narrowest := INF
+	var widest := 0.0
+	var stop_width := INF
 	var samples := 0
-	var site := Vector3.RIGHT * 4.544
+	var site := Vector3.RIGHT * (4.235 if variable else 4.544)
 	for frame in 6 * hz:
 		var t := float(frame) / hz
-		# Stop to press the tester, then walk on from staggered feet.
-		var testing := t >= 4.0 and t < 5.0
-		var at := Vector3.RIGHT * 1.136 * (t - clampf(t - 4.0, 0.0, 1.0))
-		rig.aboard(at, site if t < 5.0 else site * 2.0, "repair" if testing else "transit",
-			false, g, t, 1.0 / hz, false)
+		# Stop to press the tester or deploy the brace, then walk on
+		# from staggered feet. The brace arrives just after braking.
+		var testing := t >= (4.067 if variable else 4.0) and t < 5.0
+		var task := ("brace_joint" if variable else "repair") if testing else "transit"
+		var at := site * 0.25 * (t - clampf(t - 4.0, 0.0, 1.0))
+		# Vary thrust in the middle of a step, including during braking.
+		var thrust := 1.68 + 1.12*sin(2.0*t) if variable else g
+		rig.aboard(at, site if t < 5.0 else site * 2.0, task, false, thrust, t, 1.0 / hz, false)
 		var p := rig._palette
 		var lowest := INF
+		if t >= 4.15 and t < 4.5:
+			stop_width = minf(stop_width, _joint(p,24).x - _joint(p,9).x)
 		if t > 0.6 and t < 3.6:
 			# The pack moves forward with the stride even when the helmet
 			# stays level. Measure pitch independently of side-to-side roll.
@@ -384,6 +395,8 @@ func _walk(hz: int, g: float) -> bool:
 					# and the opposite glove is ahead of the breastplate.
 					if end == 0 and t > 0.6 and t < 3.6 and forward.y*0.278 > 0.044:
 						heel_strikes[side] += 1
+						narrowest = minf(narrowest, absf(ankle.x))
+						widest = maxf(widest, absf(ankle.x))
 						var hand := rig._gloves[1-side].position
 						arm_lead = minf(arm_lead, hand.z - rig._controls.position.z)
 						# On the same beat of successive strides the free glove
@@ -403,8 +416,8 @@ func _walk(hz: int, g: float) -> bool:
 	var sway := head_max - head_min
 	var spread := wrist_max - wrist_min
 	var change := maxf(spread.x,spread.y)
-	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm, lean %.1f deg" %
-		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
+	print("Walk %s g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm, lean %.1f deg" %
+		["variable" if variable else "%.2f" % g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
 		clearance * 1000.0, support * 1000.0, lean])
 	print("  Heel strikes %s, toe offs %s, step %.3f–%.3f m, arm lead %.3f m, pitch range %.1f deg" %
 		[heel_strikes,push_offs,shortest,longest,arm_lead,rad_to_deg(lean_max-lean_min)])
@@ -412,7 +425,10 @@ func _walk(hz: int, g: float) -> bool:
 	print("  Head travel %.1f mm, peak bank %.1f deg, free wrist variation %.1f mm, ankle roll %.1f deg" %
 		[sway * 1000.0, rad_to_deg(bank), change * 1000.0, roll])
 	print("  Chest turn %.1f deg" % rad_to_deg(yaw_max-yaw_min))
+	print("  Heel offset %.1f–%.1f mm, braking knee separation %.1f mm" %
+		[narrowest * 1000.0, widest * 1000.0, stop_width * 1000.0])
 	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
+		and stop_width > 0.26 and (not variable or widest - narrowest > 0.02) \
 		and sway > 0.03 and sway < 0.13 and bank < 0.05 and change > 0.16 and roll > 3.0 \
 		and longest - shortest > 0.14 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
 		and yaw_max-yaw_min > deg_to_rad(25.0) \
@@ -579,6 +595,10 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 	var near := 0 if side < 0.0 else 1
 	var far := 1 - near
 	var contacts := 0
+	var presses := 0
+	var retained := 0
+	var release := 0.0
+	var band: MeshInstance3D
 	var gap := 0.0
 	var lead := INF
 	var drop := 0.0
@@ -600,21 +620,48 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 		var handle := duty.transform * (Vector3.UP * 0.157)
 		var grip := helper._gloves[far].transform * CrewRig.Glove.GRIP
 		gap = maxf(gap, handle.distance_to(grip))
+		var bail := duty.transform * (duty._moving.transform * CrewRig.Work.BAIL)
+		var probe := helper._gloves[near].transform * CrewRig.Glove.GRIP
+		gap = maxf(gap, bail.distance_to(probe))
+		var shoulder := 15 * far
+		var sleeve := _joint(patient._palette, shoulder)
+		var axis := patient._palette[shoulder + 1]
+		sleeve -= Vector3(axis.x, axis.y, axis.z) * CrewRig.Work.BAND
+		var target := helper.transform.affine_inverse() * (patient.transform * sleeve)
+		if helper.work_contact == "cuff_press":
+			presses += 1
+			band = patient._arm_patch
+			if not is_instance_valid(band) or band.get_parent() != patient._garment:
+				return false
+		if band != null:
+			if not is_instance_valid(band) or not band.visible:
+				return false
+			gap = maxf(gap, sleeve.distance_to(band.position))
+			if duty.presenting < 0.01:
+				retained += 1
+				release = maxf(release, target.distance_to(duty.transform * CrewRig.Work.DIE))
 		if duty.presenting < 0.999:
 			continue
 		contacts += 1
 		drop = maxf(drop, rest_height - hips.y)
-		# The back of the near glove rests on the patient's sleeve.
-		var sleeve := helper._sleeve * Vector3(-0.083, -0.148, 0)
-		sleeve.x *= side
-		var pad := helper._gloves[near].transform * Vector3(0, -0.046, -0.040)
-		gap = maxf(gap, sleeve.distance_to(pad))
+		# The applicator must seat centrally on the actual upper arm.
+		gap = maxf(gap, target.distance_to(duty.transform * CrewRig.Work.DIE))
 		# At full reach the supporting arm passes in front of the chest.
 		# Allow for the 20 cm deep pressure panel and the sleeve radius.
 		var p := helper._palette
 		var elbow := Vector3(p[elbow_row].w, p[elbow_row+1].w, p[elbow_row+2].w)
 		var chest := helper._controls.transform.affine_inverse()
 		lead = minf(lead, minf((chest * elbow).z, (chest * helper._gloves[far].position).z))
+	# The fitted band stays behind through withdrawal, then clears
+	# when this close-up procedure has finished stowing the tool.
+	for frame in hz + 2:
+		var t := 5.0 + frame * dt
+		patient.aboard(offset, offset, "down", false, 0.75, t, dt, false)
+		helper.aboard(Vector3.ZERO, Vector3.ZERO, "station", false, 0.75, t, dt, false)
+	if is_instance_valid(band) and band.visible:
+		return false
 	print("Collar %d at %d Hz, %d contacts, max gap %.3f mm, forearm depth %.3f m, hip drop %.1f mm" %
 		[side, hz, contacts, gap * 1000.0, lead, drop * 1000.0])
-	return contacts > hz / 4 and gap < 0.001 and lead > 0.26 and drop > 0.023
+	print("  Cuff presses %d, retained %d frames, release %.3f m" % [presses, retained, release])
+	return contacts > hz / 4 and gap < 0.001 and lead > 0.26 and drop > 0.023 \
+		and presses == 1 and retained > hz / 2 and release > 0.22

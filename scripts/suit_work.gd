@@ -17,6 +17,21 @@ const WEB := Parts.RUBBER - 0.025
 const KEY := Vector3(0.063,0.083,-0.012)
 const CLASP := Vector3(0,-0.043,0.088)
 const BAIL := Vector3(0,0.045,0.056)
+const DIE := Vector3(0,-0.225,0)
+const BAND := 0.156
+const ARC := TAU/3.0
+static var _jaws: Array[ArrayMesh] = []
+
+class ArmPatch extends MeshInstance3D:
+	var socket := 0
+	var mount := Transform3D.IDENTITY
+
+var _collar: ArmPatch
+var _installed: ArmPatch
+var _spent := false
+var _cycle_start := 0.0
+var _last_age := 0.0
+var locked := false
 const PORT := Vector3(-0.044,0.244,0.524)
 const GAUGE := Vector3(-0.193,-0.103,0.121)
 static var _cache := {}
@@ -68,7 +83,27 @@ func _init(finish: Material) -> void:
 	_moving.add_child(_detail)
 
 
+# The band stays on during withdrawal and stowage. Once the helper
+# switches jobs or leaves close view this visual procedure is over.
+func _reset_patch() -> void:
+	if is_instance_valid(_installed):
+		_installed.hide()
+		_installed.queue_free()
+		_installed = null
+	_spent = false
+	_cycle_start = 0.0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and not visible:
+		_reset_patch()
+
+
 func _equip(task: String) -> void:
+	_reset_patch()
+	if _collar != null:
+		_collar.queue_free()
+		_collar = null
 	if not _cache.has(task):
 		var shell := Parts.new()
 		var moving := Parts.new()
@@ -114,6 +149,40 @@ func _equip(task: String) -> void:
 		stage.material_override = _socket
 	if fixture:
 		_mount(task)
+
+
+static func _upper_arm(palette: PackedVector4Array, i: int) -> Transform3D:
+	var a := palette[i]
+	var b := palette[i+1]
+	var c := palette[i+2]
+	return Transform3D(Basis(Vector3(a.x,a.y,a.z),Vector3(b.x,b.y,b.z),Vector3(c.x,c.y,c.z)),
+		Vector3(a.w,b.w,c.w))
+
+
+# Hand the physical part over to the patient's garment. Keep its roll
+# relative to the arm so that it still follows a turn after the job ends.
+func bond(garment: MeshInstance3D, palette: PackedVector4Array, side: float, previous: MeshInstance3D) -> MeshInstance3D:
+	if is_instance_valid(previous):
+		previous.queue_free()
+	var patch := _collar
+	# The slightly recessed status windows light only after closure.
+	_hinge(0.0)
+	for i in 2:
+		var wing := patch.get_child(i) as MeshInstance3D
+		wing.mesh = _jaws[2+i*2]
+	patch.reparent(garment,true)
+	patch.socket = 0 if side < 0.0 else 15
+	patch.mount = _upper_arm(palette,patch.socket).affine_inverse() * patch.transform
+	_collar = null
+	_installed = patch
+	_spent = true
+	locked = false
+	return patch
+
+
+static func follow_patch(part: MeshInstance3D, palette: PackedVector4Array) -> void:
+	var patch := part as ArmPatch
+	patch.transform = _upper_arm(palette,patch.socket) * patch.mount
 
 
 func _mount(task: String) -> void:
@@ -259,6 +328,7 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 	contact = ""
 	presenting = 0.0
 	pressure_on_suit = 0.0
+	locked = false
 	probe_side = -1.0 if opposite else 1.0
 	if opposite:
 		shift.x *= -1
@@ -394,59 +464,77 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				right.origin += shift-_shift
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
-			if task == "patch_suit":
-				_unroll = lift
-				_surface.set_shader_parameter(&"cuff_travel",_unroll)
 			_throw = stroke(t,0.24,0.95,2.12,2.73)
-			# The index finger finds the end of the bail just before the
-			# other three fingers take the load, then eases off first.
-			pointing = 0.42*stroke(t,0.04,0.29,0.42,0.72) + 0.48*stroke(t,1.83,2.12,2.23,2.76)
-			extension = stroke(t,0.59,0.94,1.07,1.68)
-			if _throw >= 0.975:
-				contact = "cuff_press"
-			elif t >= 2.45 and t < 2.63:
-				contact = "glove_rub"
-			var twist := 0.16*drift-0.21*_throw
-			var palm := Basis(Vector3.BACK,1.77+twist)*Basis(Vector3.UP,PI-0.32)
-			left = Transform3D(palm,Vector3(0.021+0.019*check,0.264+0.078*_throw,0.373+0.017*drift))
 			shoulder_l = Vector2(-0.008+0.024*_throw,0.024)
 			shoulder_r = Vector2(0.01-0.022*_throw,0.032+0.009*_throw)
 			attitude = Vector3(-0.085+0.075*_throw,0.143-0.112*_throw,0.035-0.085*_throw-0.023*check)
 			look = Vector2(-0.14+0.052*drift,0.28-0.046*_throw)
-			if task == "transfer":
-				# Prepare a separate collar for a crewmate in the free hand.
-				var collar := Basis(Vector3.UP,1.52*(1.0-lift))*Basis(Vector3.BACK,PI*0.5+twist)
-				var at := _draw(Vector3(-0.287,0.052,-0.109),Vector3(-0.032,0.274+0.027*check,0.418),lift)
+			if task == "patch_suit":
+				_unroll = lift
+				_surface.set_shader_parameter(&"cuff_travel",_unroll)
+				# The index finger finds the end of the bail just before the
+				# other three fingers take the load, then eases off first.
+				pointing = 0.42*stroke(t,0.04,0.29,0.42,0.72) + 0.48*stroke(t,1.83,2.12,2.23,2.76)
+				extension = stroke(t,0.59,0.94,1.07,1.68)
+				if _throw >= 0.975:
+					contact = "cuff_press"
+				elif t >= 2.45 and t < 2.63:
+					contact = "glove_rub"
+				var twist := 0.16*drift-0.21*_throw
+				var palm := Basis(Vector3.BACK,1.77+twist)*Basis(Vector3.UP,PI-0.32)
+				left = Transform3D(palm,Vector3(0.021+0.019*check,0.264+0.078*_throw,0.373+0.017*drift))
+			else:
+				# The carrying hand keeps the applicator. Its split collar is
+				# a consumable, so only the first complete stroke delivers it.
+				if age < _last_age:
+					_reset_patch()
+				_last_age = age
+				if not _spent and _collar == null:
+					_load_collar()
+				if not _spent:
+					_cycle_start = age - t
+				var phase := age - _cycle_start
+				var offer := stroke(phase,0.34,1.13,1.93,2.68)
+				var collar := Basis(Vector3.UP,1.52*(1.0-lift))*Basis(Vector3.BACK,PI*0.5+0.13*drift)
+				var at := _draw(Vector3(-0.287,0.052,-0.109),Vector3(-0.064,0.254+0.027*check,0.417),lift)
+				var available := 0.0
 				if near:
-					var offer := stroke(t,0.88,1.57,1.95,2.69)
-					look = look.lerp(Vector2(turn*0.84,0.327-0.5*partner.y),stroke(t,0.72,1.34,1.94,2.52))
-					attitude.y += 0.12*turn*offer
-					at += Vector3(0.057*turn,0.018,0.037)*offer
-					# Turn the closed clamp to the sleeve for a size check.
-					# Keep the grip and buckle in both hands throughout.
-					var sleeve_at := arm * Vector3(-0.083,-0.148,0.0)
-					var reach := sleeve_at.x + 0.083
-					presenting = lift * offer * smoothstep(0.0,1.0,sleeve_weight)
-					presenting *= smoothstep(0.39,0.48,reach) * (1.0-smoothstep(0.73,0.83,reach))
-					presenting *= 1.0 - smoothstep(0.145,0.25,absf(sleeve_at.z-0.22))
-					presenting *= 1.0 - smoothstep(0.084,0.178,absf(partner.y))
-					# The padded back of the buckle hand bears against the
-					# sleeve while the helper checks the collar's diameter.
-					var bearing := arm.basis * Basis(Vector3.UP,PI*0.5-0.87) * Basis(Vector3.BACK,PI*0.5)
-					var back := Vector3(0,-0.046,-0.040)
-					var contact_at := CLASP + BAIL + Basis(Vector3.RIGHT,PI+0.87)*(back-Glove.GRIP)
-					var target := sleeve_at - bearing * contact_at
+					var sleeve_at := arm*(Vector3.DOWN*BAND)
+					available = smoothstep(0.0,1.0,sleeve_weight)
+					available *= smoothstep(0.39,0.46,sleeve_at.x)*(1.0-smoothstep(0.757,0.83,sleeve_at.x))
+					available *= 1.0 - smoothstep(0.145,0.25,absf(sleeve_at.z-0.22))
+					available *= 1.0 - smoothstep(0.084,0.178,absf(partner.y))
+					presenting = lift*offer*available
+					look = look.lerp(Vector2(turn*0.84,0.34-0.5*partner.y),stroke(phase,0.06,0.8,2.28,2.94))
+					# The open jaws straddle the arm before the lever can
+					# close. Both handles travel with the die until release.
+					# The free hanging arm has room for a diagonal approach.
+					# On the braced side stay closer to the elbow plane.
+					var roll := 0.17 if opposite else 0.46
+					var bearing := arm.basis*Basis(Vector3.UP,roll)*Basis(Vector3.BACK,PI*0.5)
+					var target := sleeve_at-bearing*DIE
 					at = at.lerp(target-shift,presenting)
 					collar = collar.slerp(bearing,presenting)
-					pressure_on_suit = 0.79*stroke(t,1.55,1.77,1.85,1.99)*smoothstep(0.95,1.0,presenting)
-					# Turn to the patient, bringing the far shoulder forward.
-					attitude.x -= 0.151*presenting
-					attitude.y += 0.21*presenting
+					_shift += Vector3(0.048,-0.019,0.032)*presenting
+					attitude.x -= 0.134*presenting
+					attitude.y += (0.21+0.12*turn)*presenting
 					attitude.z -= 0.13*presenting
 					shoulder_l.y += 0.04*presenting
 					shoulder_r.y -= 0.021*presenting
+				_throw = stroke(phase,1.12,1.61,1.87,2.42)
+				pressure_on_suit = smoothstep(0.97,1.0,presenting)*(
+					0.53*stroke(phase,1.08,1.23,1.30,1.52)+stroke(phase,1.34,1.61,1.77,2.03))
+				pointing = 0.54*stroke(phase,0.0,0.08,0.28,0.55)+0.38*stroke(phase,1.91,2.17,2.33,2.6)
+				contact = ""
+				if _collar != null:
+					var spread := smoothstep(0.06,0.42,phase)*(1.0-smoothstep(2.27,2.9,phase))
+					_hinge(spread*(1.0-_throw)*available)
+					locked = presenting > 0.999 and _throw >= 1.0
+					if locked:
+						contact = "cuff_press"
+					elif presenting > 0.99 and phase < 1.25:
+						contact = "glove_rub"
 				transform = Transform3D(collar,at+shift)
-				# Roll the palm around the handle as the forearm swings out.
 				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.58-0.34*presenting)
 				_latch()
 	if opposite:
@@ -632,7 +720,7 @@ static func _slate(m: Parts, key: Parts, reserve: Parts) -> void:
 # Revolve the rubber liner, woven band and two folded beads together.
 # Closing the profile around the inside of the cuff matters when the
 # helper turns the empty collar end-on to check its fit.
-static func _web(m: Parts) -> void:
+static func _web(m: Parts, start := 0.0, sweep := TAU, scale_y := 1.0) -> void:
 	var section := [
 		[-69,81,BOOT],[-70,85,BOOT],[-70,92,BOOT],[-68,94,BOOT],[-61,94,BOOT],
 		[-59,91,STEEL],[-43,91,PALE],[-41,93,LOCK],[-34,93,LOCK],[-32,91,LOCK],
@@ -644,17 +732,27 @@ static func _web(m: Parts) -> void:
 		for p in [a,b]:
 			var points := PackedVector3Array()
 			var normals := PackedVector3Array()
-			for k in 41:
-				var angle := TAU*k/40.0
+			var count := ceili(40.0*sweep/TAU)
+			for k in count+1:
+				var angle := start+sweep*k/count
 				var radial := Vector3(sin(angle),0,cos(angle))
-				points.append((radial*p[1]+Vector3.UP*p[0])*0.001)
+				points.append((radial*p[1]+Vector3.UP*p[0]*scale_y)*0.001)
 				normals.append((radial*(b[0]-a[0])+Vector3.UP*(a[1]-b[1])).normalized())
 			m.row(points,normals,Color(b[2],WEB),0.0 if p == a else 1.0,p == a)
 
 
 static func _wrap(m: Parts, clasp: Parts, transfer: bool) -> void:
-	_web(m)
-	if transfer:
+	if not transfer:
+		_web(m)
+	else:
+		# Cartridge shoe and a pair of guide rails behind the removable
+		# web. The empty shoe returns to the helper after the press.
+		m.box(Vector3(0,-0.008,0.0),Vector3(0.118,0.158,0.153),CASE,Parts.PAINT,0.018)
+		m.box(Vector3(0,-0.096,0),Vector3(0.102,0.056,0.085),LOCK,Parts.PAINT,0.009)
+		m.box(Vector3(0,-0.121,0),Vector3(0.094,0.019,0.080),BOOT,Parts.RUBBER)
+		for side: float in [-1.0,1.0]:
+			m.box(Vector3(0.056*side,-0.015,0),Vector3(0.016,0.139,0.126),PALE,Parts.PAINT)
+			m.box(Vector3(0.060*side,-0.015,0),Vector3(0.011,0.112,0.083),BOOT,Parts.RUBBER)
 		var grip := Vector3.UP*0.157
 		m.pipe(grip-Vector3.RIGHT*0.073,grip+Vector3.RIGHT*0.073,0.016,BOOT,Parts.TREAD,20)
 		for side: float in [-1.0,1.0]:
@@ -684,3 +782,44 @@ static func _wrap(m: Parts, clasp: Parts, transfer: bool) -> void:
 		m.box(CLASP + Vector3.RIGHT*side*0.064,Vector3(0.022,0.039,0.058),CASE,Parts.PAINT)
 	clasp.pipe(Vector3.LEFT*0.08,Vector3.RIGHT*0.08,0.013,STEEL,Parts.STEEL)
 	clasp.pipe(BAIL-Vector3.RIGHT*0.071,BAIL+Vector3.RIGHT*0.071,0.016,LOCK,Parts.TREAD,24)
+
+
+# A three-piece band can close around a sleeve without passing through
+# the hand. Each leaf rolls about a pin on the central saddle.
+func _load_collar() -> void:
+	if _jaws.is_empty():
+		for side: float in [0.0,-1.0,1.0]:
+			var m := Parts.new()
+			var start := -PI*0.5+(side-0.5)*ARC
+			_web(m,start,ARC,0.78)
+			if side == 0.0:
+				for s: float in [-1.0,1.0]:
+					var pin := Basis(Vector3.UP,-PI*0.5+s*ARC*0.5).z*0.093
+					m.pipe(pin-Vector3.UP*0.055,pin+Vector3.UP*0.055,0.009,STEEL,Parts.STEEL,12,true)
+			else:
+				var rot := Basis(Vector3.UP,-PI*0.5+side*ARC*0.75)
+				m.box(rot.z*0.093,Vector3(0.076,0.059,0.015),BOOT,Parts.RUBBER,0.008,rot)
+				m.box(rot.z*0.101,Vector3(0.066,0.045,0.008),LOCK,Parts.PAINT,0.005,rot)
+				m.box(rot.z*0.105,Vector3(0.054,0.023,0.004),BOOT,Parts.RUBBER,0.002,rot)
+				_jaws.append(m.build())
+				m.box(rot.z*0.108,Vector3(0.044,0.013,0.003),Color("5ae8ca"),Parts.LIGHT,0.001,rot)
+			_jaws.append(m.build())
+	_collar = ArmPatch.new()
+	_collar.mesh = _jaws[0]
+	_collar.material_override = _finish
+	add_child(_collar)
+	_collar.transform = Transform3D(Basis(Vector3.BACK,-PI*0.5),DIE)
+	for i in [1,3]:
+		var wing := MeshInstance3D.new()
+		wing.mesh = _jaws[i]
+		wing.material_override = _finish
+		_collar.add_child(wing)
+
+
+func _hinge(spread: float) -> void:
+	for i in 2:
+		var side := -1.0 if i == 0 else 1.0
+		var pin := Basis(Vector3.UP,-PI*0.5+side*ARC*0.5).z*0.093
+		var rot := Basis(Vector3.UP,-side*1.34*spread)
+		var wing := _collar.get_child(i) as MeshInstance3D
+		wing.transform = Transform3D(rot,pin-rot*pin)
