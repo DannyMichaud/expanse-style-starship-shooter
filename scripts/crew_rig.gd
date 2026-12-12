@@ -654,9 +654,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_shift = _duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen,
 			basis.inverse() * partner_offset, _sleeve, _sleeve_weight, _opposite)
 		if fixture:
-			# Let the column clear the deck before reaching across it.
+			# Reach across the mast while the lever swings into place.
 			# Keep the base planted when the operator starts to walk away.
-			_duty.deploy(transform.affine_inverse() * _station, smoothstep(0.0,0.68,_work))
+			_duty.deploy(transform.affine_inverse() * _station, minf(1.0,_work/0.89))
 			engagement = smoothstep(0.36,0.98,_work)
 			if _job == "brace_joint":
 				var hip_turn := _duty.hip_turn * engagement
@@ -701,7 +701,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			_station = transform
 		var seating := smoothstep(0.94,1.0,_work) * (1.0-smoothstep(0.0,0.08,t) if dropping else 1.0)
 		var sink := seating * (0.012 - 0.009*brace + 0.016*seat)
-		_duty.test_station(transform.affine_inverse()*_station,smoothstep(0.1,0.79,_work),sink,seating*pressure)
+		_duty.test_station(transform.affine_inverse()*_station,smoothstep(0.0,0.79,_work),sink,seating*pressure)
 	elif _duty != null:
 		_duty.hide()
 	var tool := Transform3D.IDENTITY

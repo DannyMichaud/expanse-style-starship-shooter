@@ -22,6 +22,12 @@ const GAUGE := Vector3(-0.193,-0.103,0.121)
 static var _cache := {}
 static var _jack_parts: Array[ArrayMesh] = []
 var _ram: Array[MeshInstance3D] = []
+# The deck socket and nested collars stay below the moving head.
+const FOOT := Vector3(0.366,-0.94,0.529)
+const STAGES := 5
+static var _lifts := {}
+var _mast: Array[MeshInstance3D] = []
+var _pitch := 0.0
 var _moving := MeshInstance3D.new()
 var _detail := MeshInstance3D.new()
 var _kind := ""
@@ -88,6 +94,56 @@ func _equip(task: String) -> void:
 	_surface.set_shader_parameter(&"roller",Vector3.ZERO)
 	_surface.set_shader_parameter(&"cuff_travel",-1.0)
 	_kind = task
+	var fixture := task in ["brace_joint","seal","repair"]
+	for section in _mast:
+		section.visible = fixture
+	if fixture:
+		_mount(task)
+
+
+func _mount(task: String) -> void:
+	var jack := task == "brace_joint"
+	var gauge := task == "repair"
+	var base := FOOT if jack else Vector3(PORT.x+0.01,-0.94,PORT.z) if gauge else Vector3(-0.003,-0.94,0.52)
+	var top := 0.186 if jack else (PORT.y-0.214 if gauge else 0.026)
+	_pitch = (top-base.y-0.043)/STAGES
+	if not _lifts.has(task):
+		var pieces: Array[ArrayMesh] = []
+		var rails := [0.0] if jack else ([-0.132,0.132] if gauge else [-0.246,0.246])
+		for i in STAGES:
+			var m := Parts.new()
+			if i == 0:
+				var width := 0.29 if jack else (0.48 if gauge else 0.65)
+				m.box(base+Vector3.UP*0.014,Vector3(width,0.028,0.247),BOOT,Parts.RUBBER,0.012)
+				m.box(base+Vector3.UP*0.035,Vector3(width-0.042,0.019,0.204),CASE,Parts.STEEL,0.008)
+			for x: float in rails:
+				var a := base + Vector3(x,0.043+_pitch*i,0)
+				var b := a + Vector3.UP*_pitch
+				var r := (0.09 if jack else 0.073)-0.009*i
+				m.pipe(a-Vector3.UP*0.017,b,r,CASE if i == 0 else STEEL,Parts.STEEL,24)
+				m.pipe(b-Vector3.UP*0.021,b-Vector3.UP*0.003,r+0.007,LOCK,Parts.PAINT,24,true)
+				m.pipe(b-Vector3.UP*0.004,b,r+0.005,BOOT,Parts.RUBBER,24,true)
+			pieces.append(m.build())
+		_lifts[task] = pieces
+	for i in STAGES:
+		if i >= _mast.size():
+			var section := MeshInstance3D.new()
+			section.material_override = _moving.material_override
+			_mast.append(section)
+			add_child(section)
+		_mast[i].mesh = _lifts[task][i]
+
+
+# Leave a visible shoulder on each sleeve at full retraction. The head
+# and both grip targets travel together. The sole plate never moves.
+func _raise_head(deck: Transform3D, head: Transform3D, travel: float) -> Transform3D:
+	var overlap := (_pitch - 0.025)*(1.0-travel)
+	var seat := deck.translated_local(Vector3.DOWN*(STAGES-1)*overlap)
+	transform = seat * head
+	var upright := head.affine_inverse()
+	for i in STAGES:
+		_mast[i].transform = upright.translated_local(Vector3.UP*(STAGES-1-i)*overlap)
+	return seat
 
 
 static func stroke(t: float, a: float, b: float, c: float, d: float) -> float:
@@ -100,24 +156,13 @@ func test_station(deck: Transform3D, deploy: float, compression: float, pressure
 	if _kind != "repair":
 		_equip("repair")
 	show()
-	transform = deck.translated_local(PORT - Vector3.UP * 1.2 * (1.0-deploy))
+	_raise_head(deck, Transform3D(Basis.IDENTITY,PORT), deploy)
 	_moving.transform = Transform3D(Basis.IDENTITY, Vector3.DOWN * compression)
 	port = deck * (PORT + _moving.position)
 	_detail.transform = Transform3D(Basis(Vector3.BACK,2.04-3.68*pressure), GAUGE-_moving.position)
 
 
 func _manifold(shell: Parts, socket: Parts, needle: Parts) -> void:
-	# Two pressure lines inside a reinforced riser, with bolted end flanges.
-	var foot := Vector3(0.01,-0.94-PORT.y,0)
-	shell.box(foot+Vector3.UP*0.022,Vector3(0.48,0.044,0.247),CASE,Parts.STEEL,0.014)
-	shell.box(foot+Vector3.UP*0.49,Vector3(0.155,0.98,0.165),BOOT,Parts.RUBBER,0.021)
-	for side: float in [-1.0,1.0]:
-		var a := foot + Vector3(side*0.132,0.043,0)
-		shell.pipe(a,a+Vector3.UP*0.99,0.042,STEEL,Parts.STEEL,20)
-		for height: float in [0.0,0.09,0.69,0.78,0.891]:
-			var p := a + Vector3.UP*height
-			shell.pipe(p,p+Vector3.UP*0.054,0.055,CASE,Parts.PAINT,12,true)
-			shell.pipe(p+Vector3.UP*0.013,p+Vector3.UP*0.028,0.056,LOCK,Parts.PAINT,16)
 	shell.box(Vector3(0.017,-0.156,0),Vector3(0.584,0.153,0.178),Color("516876"),Parts.PAINT,0.026)
 	shell.box(Vector3(0.017,-0.154,0.089),Vector3(0.54,0.111,0.018),BOOT,Parts.RUBBER,0.014)
 	shell.box(Vector3(0.078,-0.154,0.099),Vector3(0.334,0.093,0.008),CASE,Parts.PAINT,0.01)
@@ -395,29 +440,24 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 	return _shift
 
 
-## Slide the brace or service cassette up from below the deck. The handles
-## are already posed by present(), relative to the unshifted shoulders.
+## Extend the mast, unfold the lever, then fit the upper shoe.
 func deploy(deck: Transform3D, travel: float) -> void:
-	var drop := 1.39*(1.0-travel)
 	if _kind == "brace_joint":
-		# Keep the socket on the deck while the pump emerges. Each piston
-		# slips inside its parent, reversing in order as the load comes off.
-		drop = 1.68*(1.0-smoothstep(0.0,0.775,travel))
-		_ram[0].position.y = drop-0.148*(1.0-smoothstep(0.0,0.095,travel))
-		var first := 0.685*(1.0-smoothstep(0.40,0.84,travel))
-		var second := 0.606*(1.0-smoothstep(0.66,0.985,travel))
-		_ram[1].position.y = -first
-		_ram[2].position.y = -first-second
-		# Park the handle upright alongside the barrel after both gloves
+		# The outer plunger has to clear the bottom of the socket
+		# before the lower mast can finish retracting.
+		var first := 0.48*(1.0-smoothstep(0.08,0.83,travel))
+		var second := 0.606*(1.0-smoothstep(0.33,1.0,travel))
+		_ram[0].position.y = -first
+		_ram[1].position.y = -first-second
+		# Park the handle down alongside the barrel after both gloves
 		# are clear. Keep its target on the handle throughout the fold.
-		if travel < 0.54:
+		if travel < 0.84:
 			var angle := _moving.rotation.z
-			var fold := Basis(Vector3.BACK,(-1.47-angle)*(1.0-smoothstep(0.12,0.54,travel)))
+			var fold := Basis(Vector3.BACK,(1.32-angle)*(1.0-smoothstep(0.18,0.84,travel)))
 			_moving.basis = fold*_moving.basis
 			var pivot := PIVOT-_shift
 			left = Transform3D(fold,pivot-fold*pivot)*left
-	var seat := deck.translated_local(Vector3.DOWN*drop)
-	transform = seat * transform
+	var seat := _raise_head(deck,transform,travel)
 	var grips := seat.translated_local(_shift).translated(-_shift)
 	left = grips * left
 	right = grips * right
@@ -461,16 +501,11 @@ static func _handle(m: Parts, at: Vector3) -> void:
 
 static func _jack(m: Parts, arm: Parts) -> void:
 	var center := Vector3(0.366,0,0.529)
-	var foot := Parts.new()
 	var outer := Parts.new()
 	var inner := Parts.new()
-	foot.box(center+Vector3.DOWN*0.916,Vector3(0.29,0.051,0.248),BOOT,Parts.RUBBER,0.016)
-	foot.box(center+Vector3.DOWN*0.883,Vector3(0.236,0.032,0.22),CASE,Parts.STEEL,0.012)
-	foot.pipe(center+Vector3.DOWN*0.874,center+Vector3.DOWN*0.82,0.085,CASE,Parts.PAINT,28,true)
-	foot.pipe(center+Vector3.DOWN*0.825,center+Vector3.DOWN*0.812,0.072,BOOT,Parts.RUBBER,28,true)
 	# Stepped wipers surround the rods. The smaller diameters leave room
 	# for both sections to nest inside the pump barrel with the shoe down.
-	m.pipe(center+Vector3.DOWN*0.912,center+Vector3.UP*0.451,0.058,CASE,Parts.PAINT,28)
+	m.pipe(center+Vector3.UP*0.173,center+Vector3.UP*0.451,0.058,CASE,Parts.PAINT,28)
 	outer.pipe(center+Vector3.UP*0.404,center+Vector3.UP*1.182,0.045,STEEL,Parts.STEEL,28)
 	inner.pipe(center+Vector3.UP*1.113,center+Vector3.UP*1.829,0.033,STEEL,Parts.STEEL,28)
 	for i in 2:
@@ -483,9 +518,7 @@ static func _jack(m: Parts, arm: Parts) -> void:
 	inner.pipe(center+Vector3.UP*1.793,center+Vector3.UP*1.831,0.047,LOCK,Parts.PAINT,24,true)
 	inner.box(center+Vector3.UP*1.821,Vector3(0.169,0.041,0.16),STEEL,Parts.STEEL,0.007)
 	inner.box(center+Vector3.UP*1.858,Vector3(0.22,0.051,0.18),BOOT,Parts.RUBBER,0.008)
-	_jack_parts = [foot.build(),outer.build(),inner.build()]
-	for y: float in [-0.44,0.089]:
-		m.pipe(center+Vector3.UP*y,center+Vector3.UP*(y+0.041),0.067,LOCK,Parts.PAINT,24,true)
+	_jack_parts = [outer.build(),inner.build()]
 	m.box(center+Vector3.UP*0.29,Vector3(0.138,0.289,0.143),CASE,Parts.PAINT,0.029)
 	m.box(PIVOT+Vector3(0.086,0,0.076),Vector3(0.225,0.142,0.065),BOOT,Parts.RUBBER,0.024)
 	m.pipe(PIVOT+Vector3.FORWARD*0.045,PIVOT+Vector3.BACK*0.116,0.046,STEEL,Parts.STEEL,20)
@@ -505,13 +538,9 @@ static func _jack(m: Parts, arm: Parts) -> void:
 
 static func _roller(m: Parts, frame: Parts, drum: Parts) -> void:
 	# One exposed cassette in the deck, tilted up on its maintenance legs.
-	var upright := Basis(Vector3.RIGHT,-0.18)
 	var top := Basis(Vector3.RIGHT,-PI*0.5)
 	m.box(Vector3(0,-0.073,0),Vector3(0.651,0.121,0.355),CASE,Parts.PAINT,0.026)
 	for side: float in [-1.0,1.0]:
-		var post := Vector3(side*0.246,-0.09,0)
-		m.pipe(post,post-upright.y*0.966,0.039,CASE,Parts.PAINT,14)
-		m.box(post-upright.y*0.944,Vector3(0.146,0.049,0.184),BOOT,Parts.RUBBER,0.01,upright)
 		m.box(Vector3(0,-0.061,side*0.178),Vector3(0.574,0.067,0.008),BOOT,Parts.RUBBER)
 		for k in 3:
 			var latch := Vector3((k-1)*0.188,-0.044,side*0.185)

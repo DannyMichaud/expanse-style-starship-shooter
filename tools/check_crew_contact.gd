@@ -37,7 +37,7 @@ func _run() -> void:
 	if not _roller_layers():
 		push_error("Repair sheet must sit above the backing on the roller contact plane")
 		failed = true
-	for job in ["brace_joint", "seal"]:
+	for job in ["brace_joint", "seal", "repair"]:
 		if not _fixture(job):
 			push_error("Deck fixture moved with the operator or snapped into place during " + job)
 			failed = true
@@ -128,6 +128,7 @@ func _fixture(job: String) -> bool:
 	var initial := Vector3.ZERO
 	var last := 0.0
 	var jump := 0.0
+	var lowest := INF
 	for frame in range(1, 122):
 		var walking := frame > 60
 		var at := start + Vector3.UP * maxf(0, frame-60) * dt
@@ -135,7 +136,17 @@ func _fixture(job: String) -> bool:
 			false, 0.75, frame * dt, dt, false)
 		if rig._duty == null or not rig._duty.visible:
 			break
-		var base := mount.affine_inverse() * rig.transform * rig._duty.position
+		var fixture := mount.affine_inverse() * rig.transform * rig._duty.transform
+		var base := fixture.origin
+		# The lowest collar carries the sole plate. Check it directly
+		# even while the operator is translating and turning away.
+		var sole := fixture * rig._duty._mast[0].transform
+		off_axis = maxf(off_axis, sole.origin.length())
+		lowest = minf(lowest, (fixture * rig._duty.mesh.get_aabb()).position.y)
+		var moving := rig._duty._moving
+		lowest = minf(lowest, (fixture * moving.transform * moving.mesh.get_aabb()).position.y)
+		for stage in rig._duty._ram:
+			lowest = minf(lowest, (fixture * stage.transform * stage.mesh.get_aabb()).position.y)
 		if frame == 1:
 			initial = base
 		else:
@@ -146,9 +157,14 @@ func _fixture(job: String) -> bool:
 		if walking:
 			off_axis = maxf(off_axis, Vector2(base.x - initial.x, base.z - initial.z).length())
 	var stowed := rig._duty != null and not rig._duty.visible
+	# The base stays at deck level, so only the four sliding joints
+	# contribute stroke. Allow one frame of motion at either end.
+	var stroke := (rig._duty._pitch - 0.025) * (CrewRig.Work.STAGES - 1)
 	rig.free()
-	print("%s rise %.2f m, lateral drift %.3f mm" % [job, rise, off_axis * 1000.0])
-	return stowed and off_axis < 0.001 and rise > 1.25 and absf(last - initial.y) < 0.02 and jump < 0.14
+	print("%s stroke %.2f m, base drift %.3f mm, floor clearance %.1f mm" %
+		[job, rise, off_axis * 1000.0, (lowest+0.94)*1000])
+	return (stowed and off_axis < 0.001 and rise > 0.60 and absf(rise-stroke) < 0.03 and lowest > -0.94
+		and absf(last - initial.y) < 0.02 and jump < 0.06)
 
 
 func _release_tester() -> bool:
