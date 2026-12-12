@@ -334,11 +334,11 @@ func _check_tracking() -> void:
 	ship.origin.z = -6000.0
 	mix.set_observer_focus(eye, ship, 210.0)
 	mix._process(0.5)
-	_check(mix._loop_gain.drive_loop < near_level * 0.4 and mix._track_filter.cutoff_hz < 1650.0,
+	_check(mix._loop_gain.drive_loop < near_level * 0.17 and mix._track_filter.cutoff_hz < 750.0,
 		"Drive did not recede with the hull")
 	mix.play("rcs_burst")
 	var puff: AudioStreamPlayer = mix._pool[mix._rr - 1]
-	_check(puff.bus == mix.TRACK_BUS and puff.volume_db < near_puff - 8.0,
+	_check(puff.bus == mix.TRACK_BUS and puff.volume_db < near_puff - 15.0,
 		"Thruster puff left behind at the camera")
 	mix.play_at("explosion_small", Vector3.BACK * 100, Vector3.ZERO)
 	mix._process(0.07)
@@ -428,7 +428,7 @@ func _process(_dt: float) -> bool:
 				var load := _half_energy(stroke)
 				earliest = minf(earliest, load)
 				latest = maxf(latest, load)
-			_check(latest - earliest > 0.02, "Repeated ratchet take-up " + throws[0])
+			_check(latest - earliest > 0.04, "Repeated ratchet take-up " + throws[0])
 		for draw in mix.PULLS:
 			var travel := _half_energy(draw)
 			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")

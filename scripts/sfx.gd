@@ -148,6 +148,7 @@ var _hull_scale := 0.0
 var _thrust := 0.0
 var _tracking := false
 var _stand_off := 0.0
+var _range_gain := 1.0
 var _stern_bearing := 0.0
 var _stern_gain := 1.0
 var _vent_onset := 0.0
@@ -276,7 +277,7 @@ func _process(dt: float) -> void:
 		# narrower source at the exhaust. Let the casing occlude the
 		# high end as the camera crosses to the nose of the ship.
 		var near := 1.0 - _stand_off
-		_track_filter.cutoff_hz = 490.0 + 5200.0 * near * near
+		_track_filter.cutoff_hz = 365.0 + 6650.0 * near * near
 		_stern_filter.cutoff_hz = 165.0 + _exposure * (840.0 + 3000.0 * _thrust)
 		_stern_pan.pan = move_toward(_stern_pan.pan, _stern_bearing, 3.8 * dt)
 		_mount_pan.pan = move_toward(_mount_pan.pan, _mount_bearing, 3.8 * dt)
@@ -306,7 +307,7 @@ func _process(dt: float) -> void:
 				tg *= _stern_gain * (0.32 + 0.31 * _exposure)
 			elif n == "mount_loop":
 				tg = _thrust * (0.57 + 0.30 * _hull_scale) * (0.71 + 0.50 * _exposure)
-			tg *= (1.0 - 0.89 * _stand_off) * (1.0 - 0.43 * _impact_duck)
+			tg *= _range_gain * (1.0 - 0.43 * _impact_duck)
 		if n == "vent_loop" and _inside:
 			tg *= sqrt(_pressure)
 		if n == "pdc_loop":
@@ -441,6 +442,9 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 		var range_m := maxf(0.0, (to_hull + along * aft).length() - 0.10 * length)
 		_hull_scale = smoothstep(log(36.0), log(760.0), log(length))
 		_stand_off = range_m / (range_m + 155.0 + 1.36 * length)
+		# Once the camera pulls clear of the ship, lose the local
+		# machinery more quickly. Keep its one-shots at the same range.
+		_range_gain = (1.0 - 0.89 * _stand_off) * (1.0 - 0.46 * smoothstep(0.48, 0.94, _stand_off))
 		_mount_bearing = clampf(0.91 * eye.basis.x.dot(to_hull.normalized()), -0.48, 0.48)
 		_stern_bearing = clampf(1.7 * eye.basis.x.dot(to_drive.normalized()), -0.76, 0.76)
 		_exposure = smoothstep(-0.95, 0.72, -aft.dot(to_drive.normalized()))
@@ -566,7 +570,10 @@ func _pulse_cadence(dt: float) -> float:
 	var closure := smoothstep(0.08, 0.21, phase) * (1.0 - smoothstep(0.33, 0.45, phase))
 	var contact := clampf(0.48 * _pulse_surge + 0.8 * movement + _harness_load
 		+ smoothstep(0.80, 1.25, _depth) * 0.52, 0.0, 1.0)
-	var level := -3.1 + 3.3 * _pulse_surge - filling * (1.2 + 3.8 * movement)
+	# Let the first few beats break through, then move back behind the
+	# mask. Keep more of the pressure under sustained exertion.
+	var settle := (1.0 - _pulse_surge) * (1.0 - 0.39 * _wind)
+	var level := -3.1 + 3.3 * _pulse_surge - 4.1 * settle - filling * (1.2 + 3.8 * movement)
 	level -= (1.0 - contact) * (1.3 + 8.1 * closure)
 	shift += 0.16 * (contact - 0.48)
 	_pulse_shift = lerpf(_pulse_shift, shift, 1.0 - exp(-3.7 * dt))
@@ -677,7 +684,7 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		# and energy of the preceding sound, without scanning active voices.
 		direction = Vector2(0.20, pan).normalized()
 		var overlap := 0.86 * _impact_load + 0.52 * direction.dot(_impact_direction)
-		volume_db -= 7.5 * smoothstep(1200.0, 8900.0, distance)
+		volume_db -= 8.4 * smoothstep(1200.0, 6900.0, distance)
 		var level := db_to_linear(volume_db)
 		volume_db -= minf(overlap, 2.0) * (4.8 - 3.4 * level)
 		load = level * level
@@ -698,6 +705,10 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	elif kind == "brace_ratchet":
 		var throws: Array = JACK_SHORT if _ratchet_return else JACK_LONG
 		take = _alternate(throws[0], throws)
+		# Less load on the short throw. Its teeth should remain audible
+		# underneath the glove even after normalizing the cached wave.
+		if _ratchet_return:
+			volume_db -= 3.4
 		_ratchet_return = not _ratchet_return
 	var st := _ensure_stream(take)
 	if st == null:
@@ -736,7 +747,7 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 	elif bus == HULL_BUS and _tracking and not _inside:
 		# Keep a short thruster puff at the same range as its steady flow.
 		p.bus = TRACK_BUS
-		volume_db += linear_to_db(1.0 - 0.89 * _stand_off)
+		volume_db += linear_to_db(_range_gain)
 	else:
 		p.bus = bus
 	p.volume_db = volume_db + float(TAKE_DB.get(take, 0.0))
@@ -1265,17 +1276,24 @@ static func _gen_pdc_loop() -> AudioStreamWAV:
 			var knock := j == 0 and not loaded
 			var light := not knock and rng.randf() < (0.71 if loaded else 0.42)
 			var pcm: PackedByteArray = catches[rng.randi_range(0, 1)] if light else samples[rng.randi_range(0, 2)]
-			var level := energy * (1.05 if light else 0.97) * rng.randf_range(0.69, 1.16)
+			var level := energy * (0.87 if light else 0.97) * rng.randf_range(0.69, 1.16)
 			var pitch := rng.randf_range(0.73, 1.34) if light else rng.randf_range(1.24, 1.93)
 			var offset := rng.randi_range(990, 3890) if light else rng.randi_range(155, 2320)
 			var transfer := 0.72 if knock else 0.23
 			var available := int(((pcm.size() >> 1) - offset - 1) / pitch)
 			var length := mini(int(RATE * (0.059 if knock else 0.034) * slip), available)
 			var low := 0.0
+			# Carry a brief edge from the housing into the lighter
+			# contacts. Its pitch stays fixed as the mechanism speeds up.
+			var shell: PackedByteArray = samples[(count + j) % 3]
+			var edge := int(0.014 * RATE) if light else 0
 			for i in length:
 				var pos := i * pitch
 				var idx := (offset + int(pos)) * 2
 				var v := lerpf(pcm.decode_s16(idx), pcm.decode_s16(idx + 2), pos - int(pos)) / 32768.0
+				if i < edge:
+					var tap := shell.decode_s16((offset + 2 * i) * 2) / 32768.0
+					v += 0.56 * tap * (1.0 - float(i) / edge)
 				var u := 1.0 - float(i) / length
 				low += 0.124 * (v - low)
 				var side := (v - low) * pan
@@ -1954,23 +1972,25 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 			var grain := 0.0
 			var low := 0.0
 			var tissue := 0.0
-			var cutoff := _lp_coef(146.0 + 65.0 * second)
+			var cutoff := _lp_coef(122.0 + 42.0 * second)
 			var start := rng.randi_range(0, int(0.87 * RATE))
 			var split := rng.randf_range(0.011, 0.032)
 			var pressure := rng.randf_range(0.26, 0.52)
-			var attack := 93.0 if second else 67.0
+			var attack := 108.0 if second else 51.0
 			var peak := 0.001
 			for i in wave.size():
 				var t := float(i) / RATE
 				var age := maxf(0.0, t - split)
-				grain += 0.049 * (noise[start + (i >> 1)] - grain)
-				tissue += 0.013 * (grain - tissue)
+				grain += 0.032 * (noise[start + (i >> 1)] - grain)
+				tissue += 0.017 * (grain - tissue)
 				phase += TAU * hz * (1.0 - 0.18 * minf(9.0 * t, 1.0) + tissue) / RATE
 				var hit := (1.0 - exp(-t * attack)) * exp(-t * decay)
 				var after := (1.0 - exp(-age * 115.0)) * exp(-age * 31.0)
-				var flow := 0.68 * exp(-absf(t - 0.077) * 20.0)
-				var front := 0.68 * sin(phase) + 1.29 * grain
-				var back := pressure * sin(TAU * hz * 1.47 * age) + 1.20 * tissue
+				# Most of the pressure reaches the suit as irregular,
+				# damped movement. Keep only a trace of the ringing.
+				var flow := 0.50 * exp(-absf(t - 0.067) * 23.0)
+				var front := 0.36 * sin(phase) + 2.17 * grain
+				var back := 0.63 * pressure * sin(TAU * hz * 1.47 * age) + 1.60 * tissue
 				low += cutoff * (hit * front + after * back + flow * tissue - low)
 				wave[i] = low * (1.0 - smoothstep(0.093, 0.18, t))
 				peak = maxf(peak, absf(wave[i]))
@@ -1987,7 +2007,7 @@ static func _gen_heartbeat_loop() -> PackedFloat32Array:
 			rush += 0.018 * (noise[i + beat * 1217] - rush)
 			deep += 0.051 * (rush - deep)
 			var lift := smoothstep(0.0, 0.074, t) * (1.0 - smoothstep(delay * 0.62, 0.42, t))
-			b[first + i] += deep * lift * 0.47
+			b[first + i] += deep * lift * 0.35
 	return b
 
 
@@ -2411,8 +2431,8 @@ static func _gen_jack(short_throw: bool, take: int) -> PackedFloat32Array:
 	var load: float = [1.0, 0.76, 1.16, 0.88][take] * (0.71 if short_throw else 1.0)
 	# Vary where the handle takes up slack, not the time at which the
 	# sailor starts pulling. Early grip bunches the first teeth together.
-	if take == 0 or take == 2:
-		var skew := 0.015 if take == 0 else 0.083
+	if (take == 0 or take == 2) and not short_throw:
+		var skew := 0.073 if take == 0 else -0.065
 		for i in int(stop * RATE):
 			var t := float(i) / (stop * RATE)
 			var phase := t + skew * sin(PI * t)
@@ -2420,24 +2440,31 @@ static func _gen_jack(short_throw: bool, take: int) -> PackedFloat32Array:
 			var j := int(at) * 2
 			var tooth := lerpf(pcm.decode_s16(j), pcm.decode_s16(j + 2), at - int(at))
 			var weight := lerpf(1.0, load, smoothstep(0.1, 0.77, t))
-			b[i] = tooth * (0.82 / 32768.0) * weight
+			b[i] = tooth * (0.72 / 32768.0) * weight
 	else:
 		# A shallower return runs fewer teeth past the pawl. Re-space
 		# individual recorded clicks without shifting the steel's pitch.
-		var teeth := (8 if short_throw else 11) + take
+		var teeth := (4 if short_throw else 8) + take
 		var offsets := [0.042, 0.067, 0.087, 0.127, 0.171, 0.198, 0.236]
 		var rng := RandomNumberGenerator.new()
 		rng.seed = 7624 + teeth
 		for tooth in teeth:
 			var distance := (tooth + 0.5) / teeth
-			var at := stop * (0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0))
+			var progress := 0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0)
+			var stroke := 0.64 + 0.31 * take if short_throw else 1.08
+			var at := stop * pow(progress, stroke)
 			var offset: float = offsets[(tooth + take) % offsets.size()]
 			var force := rng.randf_range(0.75, 1.65) * lerpf(load, 1.0, distance)
-			_fragment(b, pcm, at, offset, 0.033, rng.randf_range(0.73, 0.97), force)
-	_fragment(b, STRAIN.data, 0.012, 0.053 + take * 0.065, stop, 1.19, 0.23 * load)
-	_fragment(b, CONTACTS[2].data, stop - 0.024, 0.036 * take, 0.218, 1.45, 0.29 * load * load)
+			_fragment(b, pcm, at, offset, 0.041, rng.randf_range(0.57, 1.07), force)
+	# The loaded handle drags in the collar. On the return, the grip
+	# absorbs the end stop before it can excite the whole post.
+	var drag := preload("res://assets/hull/roller.wav").data
+	var catch := 0.31 * stop if take % 2 == 0 else 0.63 * stop
+	_fragment(b, drag, catch, 0.31 + 0.04 * take, 0.225, 0.69 + 0.19 * take, 0.19 * load)
+	_fragment(b, STRAIN.data, 0.012, 0.053 + take * 0.065, stop, 1.19, 0.18 * load)
+	_fragment(b, CONTACTS[2].data, stop - 0.024, 0.036 * take, 0.218, 1.45, 0.24 * load * load)
 	var tooth_at: float = [0.171, 0.081, 0.132, 0.226][take]
-	_fragment(b, pcm, stop, tooth_at, 0.083, 0.49, 1.19 * load)
+	_fragment(b, pcm, stop, tooth_at, 0.072, 0.49, (0.62 if short_throw else 1.04) * load)
 	if load > 0.96:
 		_fragment(b, pcm, stop + 0.047, 0.17, 0.063, 0.66, 0.58)
 	return b
