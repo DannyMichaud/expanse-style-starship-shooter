@@ -101,6 +101,7 @@ func _init(trim: Color) -> void:
 	material_override = _finish
 	_lining.shader = preload("res://shaders/cabin_lining.gdshader")
 	_lining.set_shader_parameter(&"walkway",true)
+	_lining.set_shader_parameter(&"fleet",trim)
 	_lining.set_shader_parameter(&"coating",preload("res://assets/finishes/blue_metal_plate_diff_1k.jpg"))
 	_lining.set_shader_parameter(&"grain",preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
 	_floor.mesh = _plating
@@ -324,7 +325,11 @@ static func _end_wall(m: Parts, side: float) -> void:
 		var at := p+rot*Vector3(along if j < 5 else side*along,0,0.08)
 		m.box(at,Vector3(1.44,2.68,0.18),FACE,Parts.PAINT,0.16,rot)
 		m.box(at+rot.z*0.09,Vector3(1.19,2.19,0.09),INK,Parts.RUBBER,0.101,rot)
-		if j == 2:
+		if j == (1 if side<0 else 4):
+			_jump_seats(m,at,rot,side>0)
+		elif j == 5 or (side<0 and j==0):
+			_pack_rack(m,at,rot,j==5 and side<0)
+		elif j == 2:
 			# The passage ends at a filter bank in a bolted frame.
 			m.box(at+rot.z*0.136,Vector3(1.07,1.91,0.026),FACE,Parts.GRILLE,0,rot)
 			for i in 13:
@@ -349,6 +354,66 @@ static func _end_wall(m: Parts, side: float) -> void:
 				m.box(cover+rot.z*0.044,Vector3(0.248,0.026,0.006),EDGE,Parts.STEEL,0,rot)
 		if j % 2:
 			m.box(at+rot*Vector3(0,1.21,0.181),Vector3(0.98,0.045,0.019),COOL,Parts.LIGHT,0,rot)
+
+
+## Fold-up seats face the cross aisle. The pins hold the pans upright,
+## with the loose ends of the shoulder belts clipped to the release.
+static func _jump_seats(m: Parts, wall: Vector3, rot: Basis, starboard: bool) -> void:
+	var frame := Transform3D(rot,wall)
+	var rail := frame*Vector3(0,-0.81,0.17)
+	m.pipe(rail-rot.x*0.57,rail+rot.x*0.57,0.043,EDGE,Parts.STEEL,12,true)
+	for side: float in [-1.0,1.0]:
+		var seat := frame.translated_local(Vector3(0.301*side,0,0))
+		var head := seat*Vector3(0,0.286,0.19)
+		m.box(head,Vector3(0.372,0.273,0.209),Color("827662"),WEBBING,0.055,rot)
+		m.box(seat*Vector3(0,-0.207,0.158),Vector3(0.519,0.773,0.12),FACE,WEBBING,0.049,rot)
+		for edge: float in [-1.0,1.0]:
+			var hinge := seat*Vector3(0.246*edge,-0.822,0.17)
+			m.box(hinge,Vector3(0.067,0.209,0.262),FACE,Parts.STEEL,0.017,rot)
+			m.box(hinge+rot.z*0.128,Vector3(0.04,0.074,0.032),WARM,Parts.TRIM,0.006,rot)
+			var run := rot*Basis(Vector3.BACK,-0.25*edge)
+			var strap := seat*Vector3(0.113*edge,-0.066,0.235)
+			m.box(strap,Vector3(0.067,0.524,0.018),Color("ad8354"),WEBBING,0,run)
+			m.box(strap+run.y*0.186,Vector3(0.081,0.047,0.047),EDGE,Parts.STEEL,0.006,run)
+		var catch_at := seat*Vector3(0,-0.296,0.249)
+		m.pipe(catch_at,catch_at+rot.z*0.032,0.067,EDGE,Parts.STEEL,12,true)
+		m.pipe(catch_at,catch_at+rot.z*0.042,0.051,Color("b44328"),Parts.PAINT,8,true)
+		var pan := seat*Vector3(0,-0.602,0.271)
+		m.box(pan,Vector3(0.435,0.423,0.115),Color("626c71"),Parts.PAINT,0.048,rot)
+		m.box(pan+rot.z*0.059,Vector3(0.355,0.311,0.011),INK,Parts.RUBBER,0.026,rot)
+		_legend(m,pan+rot.z*0.067,"%02d" % ((3 if starboard else 1)+int(side>0)),0.123,SKIN,rot)
+	var sign_at := frame*Vector3(0,0.711,0.136)
+	m.box(sign_at,Vector3(1.025,0.216,0.043),FACE,Parts.TRIM,0.014,rot)
+	_legend(m,sign_at+rot.z*0.024,"SEATS",0.104,Color.WHITE,rot)
+
+
+## Stores packed under tension. Follow the curves of the loads with
+## the retaining belts and pull the buckles against the outer roll.
+static func _pack_rack(m: Parts, wall: Vector3, rot: Basis, rescue: bool) -> void:
+	var frame := Transform3D(rot,wall)
+	var end := frame*Vector3(0,0.91,0.179)
+	m.box(end,Vector3(1.142,0.144,0.127),FACE,Parts.TRIM,0.009,rot)
+	_legend(m,end+rot.z*0.065,"RESCUE" if rescue else "STORES",0.088,Color.WHITE,rot)
+	for j in 4:
+		var shelf := frame*Vector3(0,-0.958+j*0.451,0.227)
+		m.box(shelf,Vector3(1.113,0.049,0.328),FACE,Parts.STEEL,0.008,rot)
+		var roll := shelf+Vector3.UP*0.236
+		var tone := Color("b5562b") if rescue else Color("aca084")
+		if j==0 or (j==2 and not rescue):
+			m.box(roll,Vector3(1.017,0.377,0.316),Color("547375"),Parts.PAINT,0.053,rot)
+			m.box(roll+rot.z*0.159,Vector3(0.914,0.263,0.026),INK,Parts.GRILLE,0,rot)
+			m.box(roll+rot.z*0.184,Vector3(0.332,0.086,0.077),EDGE,Parts.STEEL,0.018,rot)
+			continue
+		m.pipe(roll-rot.x*0.491,roll+rot.x*0.491,0.186,tone,Parts.RUBBER,16,true)
+		var patch := roll+rot.z*0.19
+		m.box(patch,Vector3(0.242,0.093,0.019),Color("e4d4b3"),Parts.PAINT,0.007,rot)
+		_legend(m,patch+rot.z*0.011,"KIT%d" % j,0.045,INK,rot)
+		for side: float in [-1.0,1.0]:
+			var band := roll+rot.x*(0.314*side+0.032*sin(j*4.0))
+			m.pipe(band-rot.x*0.034,band+rot.x*0.034,0.194,INK,WEBBING,16)
+			var buckle := band+rot*Vector3(0,-0.029,0.194)
+			m.box(buckle,Vector3(0.096,0.081,0.023),EDGE,Parts.STEEL,0.008,rot)
+			m.box(buckle+rot.z*0.017,Vector3(0.06,0.042,0.011),INK,Parts.RUBBER,0,rot)
 
 
 ## Retractable service line on the end bulkhead. The hose pays out
@@ -444,6 +509,7 @@ static func _service_frame(m: Parts, side: float) -> void:
 			loop.append(hub+rot*Vector3(0.28-0.664*t,-0.332-0.171*sin(PI*t),0.168+0.288*sin(PI*t)))
 		_hose(m,loop,0.029,Vector3.UP,Color(INK,Parts.RUBBER))
 	else:
+		_freight(m,foot+Vector3.BACK*1.486,rot,false)
 		for j in 4:
 			var loop := PackedVector3Array()
 			for k in 25:
@@ -1578,6 +1644,8 @@ static func _plant() -> ArrayMesh:
 		_plant_stores.append(cases.build())
 	_jumper(m)
 	_pump_cradle(m)
+	_sample_rack(m)
+	_hoist_supply(m)
 	_engineering = m.build()
 	return _engineering
 
@@ -1677,6 +1745,58 @@ static func _pump_cradle(m: Parts) -> void:
 	m.box(label,Vector3(0.484,0.146,0.045),INK,Parts.RUBBER,0.029)
 	_legend(m,label+Vector3.BACK*0.024,"RETURN",0.067,SKIN)
 	_decal(m,label+Vector3(0,-0.047,0.024),0.333,0.012,Color("d09552"))
+
+
+## The pump samples go into numbered bottles on the drip tray. The
+## returns clip into the carrier by the neck to keep both hands free.
+static func _sample_rack(m: Parts) -> void:
+	var p := Vector3(1.605,0.368,-2.564)
+	m.box(p,Vector3(0.54,0.041,0.267),FACE,Parts.STEEL,0.008)
+	m.box(p+Vector3(0,0.127,-0.106),Vector3(0.493,0.271,0.026),INK,Parts.PAINT,0.01)
+	for i in 3:
+		var base := p+Vector3((i-1)*0.154,0.021,0.007)
+		var h := 0.277 if i==0 else 0.21
+		var neck := base+Vector3.UP*h
+		var tone := Color("be6b35") if i==0 else Color("b5b29c")
+		m.pipe(base,neck,0.065,tone,Parts.PAINT,14,true)
+		m.pipe(base,base+Vector3.UP*0.046,0.073,INK,Parts.RUBBER,14,true)
+		m.pipe(neck,neck+Vector3.UP*0.029,0.037,EDGE,Parts.STEEL,12,true)
+		m.pipe(neck+Vector3.UP*0.018,neck+Vector3.UP*0.061,0.046,INK,Parts.RUBBER,12,true)
+		m.box(neck+Vector3(0,0.063,0),Vector3(0.029,0.025,0.11),WARM,Parts.TRIM,0.004,Basis(Vector3.UP,0.71*i))
+		m.pipe(neck-Vector3.UP*0.042,neck-Vector3.UP*0.017,0.069,FACE,Parts.STEEL,14,true)
+		m.box(neck+Vector3(0,-0.029,-0.079),Vector3(0.051,0.024,0.054),EDGE,Parts.STEEL,0.002)
+		_legend(m,base+Vector3(0,0.139,0.066),str(i+1),0.051,INK)
+	m.box(p+Vector3(0,0.1,0.079),Vector3(0.499,0.046,0.016),INK,WEBBING,0)
+	for side: float in [-1.0,1.0]:
+		m.box(p+Vector3(0.245*side,0.1,-0.011),Vector3(0.011,0.046,0.181),INK,WEBBING,0)
+		m.box(p+Vector3(0.225*side,0.1,0.094),Vector3(0.041,0.061,0.026),EDGE,Parts.STEEL,0.006)
+
+
+## A travelling cable supply follows the hoist. The shallow bends stay
+## above the drum's lowest point, even at the end of the rail.
+static func _hoist_supply(m: Parts) -> void:
+	var end := Vector3(-1.19,2.43,-0.968)
+	var anchor := end+Vector3(3.74,0,0)
+	var spans := [0.0,1.273,2.237,2.916,3.398,3.74]
+	for j in spans.size():
+		var shoe := end+Vector3.RIGHT*float(spans[j])
+		var fixed := j==0 or j==spans.size()-1
+		m.box(shoe,Vector3(0.199 if fixed else 0.078,0.191,0.134),FACE,Parts.STEEL,0.009)
+		m.box(shoe+Vector3.BACK*0.066,Vector3(0.145 if fixed else 0.047,0.112,0.019),WARM,Parts.TRIM,0.004)
+		m.pipe(shoe,shoe+Vector3.BACK*0.081,0.016,EDGE,Parts.STEEL,6,true)
+		if j==0:
+			continue
+		var span: float = spans[j]-spans[j-1]
+		for k in 2:
+			var curve := PackedVector3Array()
+			for step in 11:
+				var t := step*0.1
+				var sag := (0.097+0.029*j)*sin(t*PI)
+				curve.append(shoe+Vector3(span*(t-1),-0.054-sag,0.032*k-0.017))
+			_hose(m,curve,0.014,Vector3.BACK,Color(INK if k==0 else Color("bc8745"),Parts.RUBBER),6)
+	var mount := anchor+Vector3(0,-0.123,0)
+	m.box(mount,Vector3(0.312,0.158,0.107),INK,Parts.PAINT,0.009)
+	_legend(m,mount+Vector3.BACK*0.055,"LIFT",0.054,SKIN)
 
 
 ## Portable work light and shift card clipped beside the coolant vessel.

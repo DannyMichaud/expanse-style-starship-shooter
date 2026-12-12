@@ -13,6 +13,7 @@ uniform float pressure = 1.0;
 uniform vec2 deck_origin = vec2(0.0);
 uniform vec3 sled = vec3(0.0);
 uniform vec2 kit;
+uniform vec4 fleet : source_color;
 varying vec3 part;
 varying vec3 facet;
 
@@ -176,6 +177,26 @@ void fragment() {
 			// Aisle number faces the approach to its pressure door.
 			// Outside the doorway only the orange/blue route carries on.
 			float dry = clamp(0.93-0.54*bare-0.31*polish-0.16*relief,0.13,0.91);
+			// Lay replacement runners in short lengths between the equipment
+			// aisle and the end racks. Bleached shoulders survive beside the
+			// worn centre. Keep them fixed as the displayed deck rebases.
+			float end_bay = abs(fract(bay.x+0.5)-0.5)*9.6;
+			float apron = smoothstep(2.61,3.86,end_bay);
+			float edge = 1.0-smoothstep(0.48,0.53,aisle);
+			float service = apron*edge*(0.33+0.31*lot+0.16*grit);
+			vec3 runner = mix(vec3(0.112,0.156,0.176),fleet.rgb,0.15);
+			paint = mix(paint,runner*age,service*(1.0-0.52*polish));
+			float border = line(aisle-0.51,0.023) + line(aisle-0.454,0.006);
+			paint = mix(paint,vec3(0.48,0.43,0.31),border*apron*dry);
+			// Paired scuffs left by the small wheels of a load trolley.
+			// Trace a shallow turn through the cross aisle. The polished
+			// bands break up at plate edges and where the wheels skid.
+			float lane_y = (fract(bay.y+0.5)-0.5)*2.64;
+			float track = abs(lane_y - 0.19*sin(p.x*0.84+p.y*0.17) - 0.038*warp.x) - 0.288;
+			float drag_mark = line(track,0.048) * (0.32+0.58*drag);
+			drag_mark *= smoothstep(0.15,0.46,phase.y+0.15*patches);
+			paint *= 1.0 - 0.59*drag_mark;
+			rough = max(0.22, rough - 0.17*drag_mark);
 			if (slot == 2.0 && mod(pad.y,4.0)==0.0) {
 				vec2 at = (sheet-pad)*vec2(1.6,1.32);
 				float id_mark = hatch_id(at,(mod(floor(p.x/9.6),2.0)>0.5)!=bridge);
@@ -214,7 +235,7 @@ void fragment() {
 		if (abs(part.x) > 5.1) {
 			vec2 base = abs(vec2(abs(part.x)-6.4,part.z+1.317))-vec2(0.366,0.739);
 			float dist = length(max(base,vec2(0.0)));
-			vec2 cart = abs(part.xz-vec2(6.4,0.169))-vec2(0.366,0.573);
+			vec2 cart = abs(vec2(abs(part.x)-6.4,part.z-0.169))-vec2(0.366,part.x > 0.0 ? 0.573 : 0.686);
 			dist = min(dist,length(max(cart,vec2(0.0))));
 			shade *= 0.1+0.54*smoothstep(0.0,0.135,dist)+0.36*smoothstep(0.02,0.69,dist);
 		}
