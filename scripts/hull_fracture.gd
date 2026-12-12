@@ -89,6 +89,7 @@ var _lay: Dictionary
 var _sec_surf: Array
 var _tasks: Array[Callable] = []
 var _next := 0
+var _slice_skin := true
 var _cuts := {}       # section -> Array of tears (tear_frame + build params)
 var _solids := {}     # section -> hull pieces for _inside()
 var _mods := {}       # section -> [[AABB, module index, type]]
@@ -319,6 +320,7 @@ func idle() -> bool:
 
 ## Builds for about `budget_usec` (0: to the end). True once done.
 func run(budget_usec := 0) -> bool:
+	_slice_skin = budget_usec > 0
 	var t0 := Time.get_ticks_usec()
 	while _next < _tasks.size():
 		_tasks[_next].call()
@@ -595,15 +597,24 @@ func _cut_tri(si: int, t: Array, emax: float, kept: Array, segs: Array, smooth :
 	# The interior tears in smooth lobes: no fine teeth or soot band to resolve.
 	var band: float = 0.0 if smooth else _fine[si]
 	var lip := 1.25 if smooth else 1.65
+	var cache: Dictionary = _scache[si][1 if smooth else 0]
 	var stack: Array = [t]
 	while not stack.is_empty():
 		var x: Array = stack.pop_back()
 		var a: Vector3 = x[0]
 		var b: Vector3 = x[1]
 		var c: Vector3 = x[2]
-		var sa := _S(si, a, smooth)
-		var sb := _S(si, b, smooth)
-		var sc := _S(si, c, smooth)
+		# Adjacent faces and the children of a split share almost every
+		# vertex. A miss computes the signed field once per section.
+		var sa: float = cache.get(a, INF)
+		if sa == INF:
+			sa = _S(si, a, smooth)
+		var sb: float = cache.get(b, INF)
+		if sb == INF:
+			sb = _S(si, b, smooth)
+		var sc: float = cache.get(c, INF)
+		if sc == INF:
+			sc = _S(si, c, smooth)
 		var lab := a.distance_squared_to(b)
 		var lbc := b.distance_squared_to(c)
 		var lca := c.distance_squared_to(a)
@@ -802,15 +813,19 @@ func _skin(si: int, key: String, t0: int, t1: int) -> void:
 			_halve(x, todo)
 		else:
 			pieces.append(x)
-	var at := _next + 1
-	var i := 0
+	if pieces.is_empty():
+		return
 	# Stencils, windows and surface fittings share the bend. They have no
 	# pressure skin of their own to line or peel when a joint lets go.
 	var shell := key in ["hull", "hull2", "hull3", "alien", "alien2", "engine"]
-	while i < pieces.size():
+	# Only a time-sliced build needs to retain each group as a task.
+	if not _slice_skin:
+		_skin_tris(si, out, base, shell, pieces)
+		return
+	var at := _next + 1
+	for i in range(0, pieces.size(), SKIN_PIECES):
 		_tasks.insert(at, _skin_tris.bind(si, out, base, shell, pieces.slice(i, i + SKIN_PIECES)))
 		at += 1
-		i += SKIN_PIECES
 
 
 static func _copy_run(out: Array, verts: PackedVector3Array, norms: PackedVector3Array, t0: int, t1: int, base: Color) -> void:
@@ -824,11 +839,6 @@ static func _copy_run(out: Array, verts: PackedVector3Array, norms: PackedVector
 	add.resize((t1 - t0) * 3)
 	add.fill(base)
 	cols.append_array(add)
-
-
-func _skin_tris(si: int, out: Array, base: Color, shell: bool, ts: Array) -> void:
-	for t: Array in ts:
-		_skin_tri(si, out, base, shell, t)
 
 
 func _nearest_cut(si: int, p: Vector3) -> Dictionary:
@@ -873,15 +883,13 @@ func _fold(si: int, p: Vector3, s: float) -> Vector3:
 	return moved
 
 
-func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
-	if _inside(si, ((t[0] as Vector3) + t[1] + t[2]) / 3.0, 0.3, 0.3):
-		return   # buried in the hull (the ends of bands and plates): would show in the tear
-	var kept: Array = []
-	var segs: Array = []
+func _skin_tris(si: int, out: Array, base: Color, shell: bool, ts: Array) -> void:
+	var emax: float = _emax[si]
 	# Only load-bearing skins need dense tessellation at the exposed
 	# sandwich. The attached covers can be cut at their own coarser scale.
-	var emax: float = _emax[si]
-	_cut_tri(si, t, emax * (1.0 if shell else 2.15), kept, segs)
+	var scale := emax * (1.0 if shell else 2.15)
+	var kept: Array = []
+	var segs: Array = []
 	var ov: PackedVector3Array = out[0]
 	var on: PackedVector3Array = out[1]
 	var ot: PackedColorArray = out[2]
@@ -893,96 +901,114 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 	var scorch: float = cut0.amp * 1.24 + 2.8
 	var band: float = _band[si]
 	var reach := minf(float(_fine[si]), 13.0 * th) if _cuts[si].size() == 1 else float(_fine[si])
-	for k: Array in kept:
-		var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
-		var tilt := Vector3.ZERO
-		var crease := Vector3.ZERO
-		if smax > -reach:
-			var a: Vector3 = k[0]
-			var b: Vector3 = k[1]
-			var c: Vector3 = k[2]
-			k[0] = _fold(si, a, k[9])
-			k[1] = _fold(si, b, k[10])
-			k[2] = _fold(si, c, k[11])
-			var old := (c - a).cross(b - a).normalized()
-			var bent: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
-			if old.dot(bent) > 0.1:
-				tilt = (bent - old) * (0.51 + 0.39 * (1.0 - old.dot(bent)))
-			else:
-				# A doubled-over triangle now faces the other way.
-				crease = bent
-		for v in 3:
-			var s: float = k[9 + v]
-			var p: Vector3 = k[v]
-			var m := 0.0
-			if s > -scorch:
-				m = clampf(1.0 + s / scorch, 0.0, 1.0)
-				m *= clampf(0.94 + 0.51 * (cut0.noise as FastNoiseLite).get_noise_3dv(p * 0.32), 0.35, 1.0)
-			ov.append(p)
-			var normal: Vector3 = k[3 + v]
-			if crease != Vector3.ZERO:
-				normal = crease
-			elif tilt != Vector3.ZERO:
-				normal = (normal + tilt).normalized()
-			on.append(normal)
-			ot.append(base.lerp(charred, m))
-		if shell and smax > -band:
-			# Conduct some of the heat around the inner lip. The outer
-			# skin casts the shadow. Pack heat, proximity and shelter into
-			# the lining itself, with no additional layer of geometry.
-			# The offset can turn the lining back on itself at a crease.
-			# Keep the smooth bend only where it still faces the lining.
-			var lining := [k[0] - k[3] * th, k[1] - k[4] * th, k[2] - k[5] * th]
-			var area: Vector3 = (lining[1] - lining[0]).cross(lining[2] - lining[0])
-			if area.is_zero_approx():
+	var plain := -maxf(maxf(scorch, reach), band if shell else 0.0)
+	for t: Array in ts:
+		if _inside(si, ((t[0] as Vector3) + t[1] + t[2]) / 3.0, 0.3, 0.3):
+			continue  # Buried in the hull, would show in the tear.
+		kept.clear()
+		segs.clear()
+		_cut_tri(si, t, scale, kept, segs)
+		for k: Array in kept:
+			var smax := maxf(float(k[9]), maxf(float(k[10]), float(k[11])))
+			if smax <= plain:
+				ov.append(k[0])
+				ov.append(k[1])
+				ov.append(k[2])
+				on.append(k[3])
+				on.append(k[4])
+				on.append(k[5])
+				ot.append(base)
+				ot.append(base)
+				ot.append(base)
 				continue
-			var facet := area.normalized()
-			for v: int in [0, 2, 1]:
-				var n := -on[on.size() - 3 + v]
-				if n.dot(facet) < 0.67:
-					n = facet
+			var tilt := Vector3.ZERO
+			var crease := Vector3.ZERO
+			if smax > -reach:
+				var a: Vector3 = k[0]
+				var b: Vector3 = k[1]
+				var c: Vector3 = k[2]
+				k[0] = _fold(si, a, k[9])
+				k[1] = _fold(si, b, k[10])
+				k[2] = _fold(si, c, k[11])
+				var old := (c - a).cross(b - a).normalized()
+				var bent: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
+				if old.dot(bent) > 0.1:
+					tilt = (bent - old) * (0.51 + 0.39 * (1.0 - old.dot(bent)))
+				else:
+					# A doubled-over triangle now faces the other way.
+					crease = bent
+			for v in 3:
 				var s: float = k[9 + v]
 				var p: Vector3 = k[v]
-				var lip := maxf(0.0, 1.0 + s / (th * 4.2))
-				var h := _heat(_nearest_cut(si, p), p) if lip > 0.0 else 0.0
-				var exposed := maxf(0.0, 1.0 + s / float(_ao[si]))
-				_put(tear, lining[v], n, Color(h, lip, exposed, LINING))
-	if segs.is_empty() or not shell:
-		return
-	var inner := _chunk(INTERIOR)
-	for sg: Array in segs:
-		var patch := _nearest_cut(si, (sg[0] + sg[1]) * 0.5)
-		var q0 := _fold(si, sg[0], 0.0)
-		var q1 := _fold(si, sg[1], 0.0)
-		sg[0] = q0
-		sg[1] = q1
-		var fn: Vector3 = sg[2]
-		var od: Vector3 = sg[3]
-		var h0 := _heat(patch, q0)
-		var h1 := _heat(patch, q1)
-		var c0 := Color(h0, _hp(q0, 9), 0.0)
-		var c1 := Color(h1, _hp(q1, 9), 0.0)
-		# Blue encodes depth into the exposed sandwich. Each segment
-		# shares its end points and heat values with its neighbours.
-		var b0 := q0 - fn * th
-		var b1 := q1 - fn * th
-		if _ribs_left > 0:
-			_longeron(si, inner, b0, b1, fn, patch)
-		# A recessed core sits between two sheared face sheets. Retract
-		# along the joint axis so neighbouring edges agree at every corner.
-		var inset0: Vector3 = patch.n * th * (0.155 + c0.g * 0.36)
-		var inset1: Vector3 = patch.n * th * (0.155 + c1.g * 0.36)
-		var a0 := q0 - fn * (th * 0.22) - inset0
-		var a1 := q1 - fn * (th * 0.22) - inset1
-		var d0 := b0 + fn * (th * 0.18) - inset0
-		var d1 := b1 + fn * (th * 0.18) - inset1
-		_rim(tear, q0, q1, a0, a1, (od - fn).normalized(), c0, c1, 0.0, 0.22)
-		_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
-		_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
-		var mid := (q0 + q1) * 0.5
-		# Leave stretches of crushed lip between strips that rolled over.
-		if _hp(mid, 11) < 0.083 and q0.distance_to(q1) > emax * 0.43:
-			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
+				var m := 0.0
+				if s > -scorch:
+					m = clampf(1.0 + s / scorch, 0.0, 1.0)
+					m *= clampf(0.94 + 0.51 * (cut0.noise as FastNoiseLite).get_noise_3dv(p * 0.32), 0.35, 1.0)
+				ov.append(p)
+				var normal: Vector3 = k[3 + v]
+				if crease != Vector3.ZERO:
+					normal = crease
+				elif tilt != Vector3.ZERO:
+					normal = (normal + tilt).normalized()
+				on.append(normal)
+				ot.append(base.lerp(charred, m))
+			if shell and smax > -band:
+				# Conduct some of the heat around the inner lip. The outer
+				# skin casts the shadow. Pack heat, proximity and shelter into
+				# the lining itself, with no additional layer of geometry.
+				# The offset can turn the lining back on itself at a crease.
+				# Keep the smooth bend only where it still faces the lining.
+				var lining := [k[0] - k[3] * th, k[1] - k[4] * th, k[2] - k[5] * th]
+				var area: Vector3 = (lining[1] - lining[0]).cross(lining[2] - lining[0])
+				if area.is_zero_approx():
+					continue
+				var facet := area.normalized()
+				for v: int in [0, 2, 1]:
+					var n := -on[on.size() - 3 + v]
+					if n.dot(facet) < 0.67:
+						n = facet
+					var s: float = k[9 + v]
+					var p: Vector3 = k[v]
+					var lip := maxf(0.0, 1.0 + s / (th * 4.2))
+					var h := _heat(_nearest_cut(si, p), p) if lip > 0.0 else 0.0
+					var exposed := maxf(0.0, 1.0 + s / float(_ao[si]))
+					_put(tear, lining[v], n, Color(h, lip, exposed, LINING))
+		if segs.is_empty() or not shell:
+			continue
+		var inner := _chunk(INTERIOR)
+		for sg: Array in segs:
+			var patch := _nearest_cut(si, (sg[0] + sg[1]) * 0.5)
+			var q0 := _fold(si, sg[0], 0.0)
+			var q1 := _fold(si, sg[1], 0.0)
+			sg[0] = q0
+			sg[1] = q1
+			var fn: Vector3 = sg[2]
+			var od: Vector3 = sg[3]
+			var h0 := _heat(patch, q0)
+			var h1 := _heat(patch, q1)
+			var c0 := Color(h0, _hp(q0, 9), 0.0)
+			var c1 := Color(h1, _hp(q1, 9), 0.0)
+			# Blue encodes depth into the exposed sandwich. Each segment
+			# shares its end points and heat values with its neighbours.
+			var b0 := q0 - fn * th
+			var b1 := q1 - fn * th
+			if _ribs_left > 0:
+				_longeron(si, inner, b0, b1, fn, patch)
+			# A recessed core sits between two sheared face sheets. Retract
+			# along the joint axis so neighbouring edges agree at every corner.
+			var inset0: Vector3 = patch.n * th * (0.155 + c0.g * 0.36)
+			var inset1: Vector3 = patch.n * th * (0.155 + c1.g * 0.36)
+			var a0 := q0 - fn * (th * 0.22) - inset0
+			var a1 := q1 - fn * (th * 0.22) - inset1
+			var d0 := b0 + fn * (th * 0.18) - inset0
+			var d1 := b1 + fn * (th * 0.18) - inset1
+			_rim(tear, q0, q1, a0, a1, (od - fn).normalized(), c0, c1, 0.0, 0.22)
+			_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
+			_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
+			var mid := (q0 + q1) * 0.5
+			# Leave stretches of crushed lip between strips that rolled over.
+			if _hp(mid, 11) < 0.083 and q0.distance_to(q1) > emax * 0.43:
+				_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
 
 
 # Longerons sit on the cut's actual inner lip. Space them in the
@@ -1260,9 +1286,18 @@ static func _tri_put(ch: Array, a: Vector3, b: Vector3, c: Vector3, n: Vector3, 
 		var tc := cb
 		cb = cc
 		cc = tc
-	_put(ch, a, n, ca)
-	_put(ch, b, n, cb)
-	_put(ch, c, n, cc)
+	var cv: PackedVector3Array = ch[0]
+	var cn: PackedVector3Array = ch[1]
+	var colors: PackedColorArray = ch[2]
+	cv.append(a)
+	cv.append(b)
+	cv.append(c)
+	cn.append(n)
+	cn.append(n)
+	cn.append(n)
+	colors.append(ca)
+	colors.append(cb)
+	colors.append(cc)
 
 
 ## Quad facing `n`, coloured c0 at p0 and p3, c1 at p1 and p2.

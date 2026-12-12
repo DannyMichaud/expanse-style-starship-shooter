@@ -80,6 +80,15 @@ func _check(builder, spec: Dictionary, geo: Dictionary, mask: int) -> bool:
 func _check_second_break(builder, spec: Dictionary, geo: Dictionary, previous: int, ready: Dictionary) -> bool:
 	if ready.deck == null or ready.sheet == null:
 		return false
+	# The time-sliced builder still uses small tasks. Finish the same
+	# cut and populate the same edge profiles as the one-shot worker.
+	var sliced = load("res://scripts/hull_fracture.gd").new(spec, geo.sec_surf, geo.struct, previous)
+	while not sliced.run(2000):
+		pass
+	builder._merged(geo.sec_surf, spec.livery, previous, sliced.result)
+	if sliced.result != ready.cut:
+		printerr("FAIL sliced and worker fracture geometry differs")
+		return false
 	var cached: Dictionary = ready.cut.duplicate()
 	cached.extra = cached.extra.duplicate()
 	cached.extra[_interior] = ready.deck
