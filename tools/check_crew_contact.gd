@@ -294,6 +294,8 @@ func _walk(hz: int, g: float) -> bool:
 	var torso_pitch := 0.0
 	var lean_min := INF
 	var lean_max := -INF
+	var yaw_min := INF
+	var yaw_max := -INF
 	var heel_strikes := Vector2i.ZERO
 	var push_offs := Vector2i.ZERO
 	var previous_toe := Vector2.ZERO
@@ -328,6 +330,9 @@ func _walk(hz: int, g: float) -> bool:
 			bank = maxf(bank, absf(asin(rig._helmet.basis.x.y)))
 			lean_min = minf(lean_min,tilt)
 			lean_max = maxf(lean_max,tilt)
+			var twist := asin(rig._controls.basis.z.x)
+			yaw_min = minf(yaw_min,twist)
+			yaw_max = maxf(yaw_max,twist)
 			samples += 1
 			var stance := sin(rig._phase)
 			if absf(stance) > 0.98:
@@ -403,11 +408,20 @@ func _walk(hz: int, g: float) -> bool:
 	var roll := rad_to_deg(minf(ankle_roll.x, ankle_roll.y))
 	print("  Head travel %.1f mm, peak bank %.1f deg, free wrist variation %.1f mm, ankle roll %.1f deg" %
 		[sway * 1000.0, rad_to_deg(bank), change * 1000.0, roll])
+	print("  Chest turn %.1f deg" % rad_to_deg(yaw_max-yaw_min))
 	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
 		and sway > 0.03 and sway < 0.13 and bank < 0.05 and change > 0.16 and roll > 3.0 \
-		and longest - shortest > 0.05 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
+		and longest - shortest > 0.14 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
+		and yaw_max-yaw_min > deg_to_rad(25.0) \
 		and drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
 		and clearance > 0.055 and support > 0.058 and is_finite(support) and lean > 9.0 and lean < 22.0
+
+
+# The hard face of the rear knee cup is 117 mm in front of the shin.
+# A planted ankle alone can mask a knee hovering over the deck.
+func _knee_gap(p: PackedVector4Array) -> float:
+	var i := 9 if _joint(p,12).z < _joint(p,27).z else 24
+	return absf(_joint(p,i).y + 0.117*p[i+2].y + 0.94)
 
 
 func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
@@ -418,6 +432,7 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var feet := [Vector3.INF, Vector3.INF]
 	var gap := 0.0
 	var wobble := 0.0
+	var knee_gap := 0.0
 	var contacts := 0
 	var rest_height := 0.0
 	var lowest_hips := INF
@@ -441,6 +456,7 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		helper.aboard(Vector3.ZERO, Vector3.ZERO, "triage" if helping else "station",
 			false, 0.75, t, dt, false, patient if helping else null)
 		var p := patient._palette
+		knee_gap = maxf(knee_gap, _knee_gap(p))
 		var hips := (_joint(p, 6) + _joint(p, 21)) * 0.5
 		# Movement while waiting must be independent of the helper's
 		# contact. The glove and both boots still stay planted.
@@ -486,6 +502,7 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		if not helping or helper._job != "triage" or helper._duty.presenting < 0.999:
 			continue
 		contacts += 1
+		knee_gap = maxf(knee_gap, _knee_gap(helper._palette))
 		var belt := (_joint(helper._palette, 6) + _joint(helper._palette, 21)) * 0.5
 		transfer = maxf(transfer, side * belt.x)
 		# Project the centre of the palm into the shoulder shell's frame.
@@ -499,7 +516,9 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		[1000 * (nearest - furthest), 1000 * transfer, rad_to_deg(asin(following)), rad_to_deg(asin(helper._controls.basis.y.z))])
 	print("  Shoulder compression %.1f mm, helmet turn %.1f deg, delay %.0f ms" %
 		[1000 * yield_distance, rad_to_deg(turn), 1000 * (turn_time - yield_time)])
+	print("  Maximum knee pad gap %.3f mm" % (1000 * knee_gap))
 	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
+		and knee_gap < 0.001
 		and yield_distance > 0.032 and turn > deg_to_rad(14.0) and turn_time - yield_time > 0.07
 		and nearest - furthest > 0.055 and transfer > 0.09 and following > 0.06 and absf(helper._controls.basis.y.z) < 0.01
 		and rest_height < -0.16 and drop > 0.025 and rebound > 0.025 and travel > 0.043 and travel < 0.18)
