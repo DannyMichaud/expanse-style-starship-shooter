@@ -171,14 +171,16 @@ void fragment() {
 	// it, the collimated component loses energy to a few bright filaments.
 	float pinch = exp(-age * age * 0.093);
 	float split = smoothstep(0.012, 0.22 + 0.14 * pressure, free_jet);
-	vec2 centre = sway * (0.015 + split * (0.16 + 0.64 * spread));
-	float half_width = (0.052 + 0.167 * pinch + 0.102 * pulse + 0.021 * mixing)
+	// A tightly collimated stream inside the more mobile mantle.
+	// Let pressure fronts pass along it without bending the whole jet.
+	vec2 centre = sway * (0.012 + split * (0.084 + 0.36 * spread));
+	float half_width = (0.045 + 0.135 * pinch + 0.069 * pulse + 0.016 * mixing)
 			* (0.72 + 0.31 * throttle) * profile.x;
-	float core_x = x - dot(centre, cross_dir);
+	float core_x = x - 0.23 * dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
-	float decay = exp(-(4.2 + 2.1 * profile.x - 1.38 * pressure) * mix(a, free_jet, 0.77));
-	hot *= mix(1.0, 0.029 + 0.72 * pulse * pulse, split);
+	float decay = exp(-(3.65 + 2.4 * profile.x - 1.38 * pressure) * mix(a, free_jet, 0.77));
+	hot *= mix(1.0, 0.108 + 0.81 * pulse * pulse, split);
 	float frost = smoothstep(0.01, 0.18 + 0.09 * pressure, free_jet - 0.038 * pulse);
 	vec3 filament = mix(vec3(0.93, 0.94, 1.0), vec3(0.09, 0.43, 1.0), frost)
 			* hot * decay * (3.5 + 5.7 * pulse) * (0.49 + 0.63 * throttle) * tip_kill;
@@ -202,12 +204,12 @@ void fragment() {
 		vec2 transverse = mat2(vec2(0.88, 0.47), vec2(-0.47, 0.88)) * q;
 		float band = texture(flow, phase * 1.19 + transverse * vec2(0.025, 0.24) + 0.018 * fold).r;
 		float streak = texture(flow, phase * 1.97 + vec2(0.029 * q.y, 0.62 * q.x) + 0.034 * fold).r;
-		q += vec2(fold, band - 0.5) * (0.16 + 0.34 * mixing);
+		q += vec2(fold, band - 0.5) * (0.13 + 0.24 * mixing);
 		float r2p = dot(q, q);
 		float gas = exp(-r2p * 2.18);
 		float layer = smoothstep(0.47, 0.89, 0.44 * band + 0.56 * streak + 0.39 * fold);
 		float sheet = exp(-13.5 * abs(r2p - 0.28 - fold * 0.35));
-		fog += (0.58 * gas + 0.24 * sheet) * (0.025 + 1.52 * layer * layer);
+		fog += (0.41 * gas + 0.27 * sheet) * (0.033 + 1.37 * layer * layer);
 		light += gas * (0.23 + 0.53 * layer + 0.30 * streak);
 	}
 	vec3 throat_glow = mix(edge_color, core_color, 0.09 + 0.29 * pinch) * light
