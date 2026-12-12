@@ -10,6 +10,7 @@ uniform vec2 reserves = vec2(1.0);
 // Deck-local position and presence of the active seat.
 uniform vec3 sled = vec3(0.0);
 uniform float detail_scale = 1.0;
+uniform vec4 shell_frame = vec4(0.0);
 uniform bool reading = false;
 uniform mat4 helmet_to_tester;
 varying vec3 part;
@@ -104,11 +105,30 @@ vec3 suit_display(vec2 uv) {
 	return ink * (0.026 + ring + bar * (0.09 + step(tick + 0.5, level * 12.0)));
 }
 
+// A visor and its shell have no dominant plane. Blend the three projections
+// across the dome so rub marks stay continuous as it curves into the sides.
+vec4 shell_sample(vec2 coords) {
+	vec2 uv = mat2(shell_frame.xy, vec2(-shell_frame.y, shell_frame.x)) * coords + shell_frame.zw;
+	return vec4(texture(coating, uv).rgb, texture(scuff, uv).r);
+}
+
 void fragment() {
 	vec3 n = abs(face);
 	vec2 uv = (n.z > max(n.x,n.y) ? part.xy : vec2(n.y > n.x ? part.x : part.y, part.z)) * detail_scale;
-	vec3 grain = texture(coating, uv * 0.72).rgb;
-	float smudge = texture(scuff, uv * 0.72).r - 0.284;
+	bool helmet = dot(shell_frame.xy, shell_frame.xy) > 0.5;
+	vec4 surface;
+	if (helmet) {
+		vec3 w = n * n;
+		w *= w;
+		w /= max(w.x + w.y + w.z, 0.001);
+		vec3 p = part * (0.72 * detail_scale);
+		surface = shell_sample(p.yz) * w.x + shell_sample(p.zx + 0.37) * w.y
+		        + shell_sample(p.xy + 0.69) * w.z;
+	} else {
+		surface = vec4(texture(coating, uv * 0.72).rgb, texture(scuff, uv * 0.72).r);
+	}
+	vec3 grain = surface.rgb;
+	float smudge = surface.a - 0.284;
 	vec2 q = abs(UV - 0.5);
 	float border = max(q.x, q.y);
 	float edge = smoothstep(0.44, 0.5, border);
@@ -122,6 +142,13 @@ void fragment() {
 		EMISSION = suit_display(UV) * step(0.99, face.z);
 		ROUGHNESS = 0.16;
 	} else if (id < 0.05 || id > 0.85) {
+		if (helmet) {
+			// Exposed crown and brow take the knocks. Polished undercoat
+			// through chips reflects a narrower highlight than enamel.
+			float exposed = smoothstep(0.065, 0.14, part.y) + 0.5 * edge;
+			wear = smoothstep(0.224, 0.50, grain.r + 0.065 * exposed);
+			ROUGHNESS = mix(clamp(0.43 + 1.1 * smudge, 0.31, 0.62), 0.255, wear);
+		}
 		ALBEDO = mix(ALBEDO, vec3(0.29), wear * 0.68);
 		METALLIC += wear * 0.48;
 	} else if (id < 0.15) {

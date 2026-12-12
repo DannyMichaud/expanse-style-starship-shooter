@@ -12,6 +12,16 @@ const VISOR := GLASS + 0.025
 static var _mesh: ArrayMesh
 
 
+## Each crew slot keeps its finish across camera changes and ejection.
+## Reuse the shell mesh, shader and maps. Only the sampling frame varies.
+static func shell_finish(trim: Color, offset: float) -> ShaderMaterial:
+	var material := finish(trim, 3.6)
+	var angle := offset + 0.36
+	material.set_shader_parameter(&"shell_frame", Vector4(cos(angle), sin(angle),
+		fposmod(offset * 0.31, 1.0), fposmod(offset * 0.17, 1.0)))
+	return material
+
+
 func model() -> ArrayMesh:
 	if _mesh != null:
 		return _mesh

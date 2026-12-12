@@ -119,7 +119,7 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		var builder := preload("res://scripts/pressure_helmet.gd").new()
 		_helmet = MeshInstance3D.new()
 		_helmet.mesh = builder.model()
-		_helmet.material_override = builder.finish(_trim, 3.6)
+		_helmet.material_override = builder.shell_finish(_trim, _offset)
 		add_child(_helmet)
 		for side: float in [-1.0, 1.0]:
 			var glove := Glove.new().fitted(side, _controls.material_override)
