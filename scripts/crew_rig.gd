@@ -1368,10 +1368,14 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			_part(pivot + head.x * side * 0.015, Vector3(0.003, 0.016, 0.016), _trim, head)
 		var buckle := chest + torso * Vector3(side * 0.126, -0.058, 0.173)
 		_link(buckle, torso * Vector3(side * 0.09, 0.112, 0.157), 0.017, _trim, 0.36)
-		_link(chest + torso * Vector3(side * 0.125, 0.131, 0.159),
-			chest + torso * Vector3(side * 0.169, 0.163, 0.009), 0.023, _trim, 0.35)
-		_part(pelvis * Vector3(0.18 * side, 0.076, 0), Vector3(0.048, 0.065, 0.091), METAL, pelvis, 0.32)
-		_part(chest + torso * Vector3(side * 0.126, 0.041, 0.166), Vector3(0.022, 0.103, 0.009), _trim, torso, 0.37)
+		if _close:
+			# Padded hip socket beneath the seat's release hardware.
+			_part(pelvis * Vector3(0.18 * side, 0.076, 0), Vector3(0.039, 0.07, 0.086), WEAVE, pelvis, 0.47)
+		else:
+			_link(chest + torso * Vector3(side * 0.125, 0.131, 0.159),
+				chest + torso * Vector3(side * 0.169, 0.163, 0.009), 0.023, _trim, 0.35)
+			_part(pelvis * Vector3(0.18 * side, 0.076, 0), Vector3(0.048, 0.065, 0.091), METAL, pelvis, 0.32)
+			_part(chest + torso * Vector3(side * 0.126, 0.041, 0.166), Vector3(0.022, 0.103, 0.009), _trim, torso, 0.37)
 		_part(buckle, Vector3(0.031, 0.032, 0.013), METAL, torso, 0.3, 0.37, 0.71)
 		_part(buckle + torso.z * 0.014, Vector3(0.021, 0.019, 0.006), SEAL, torso, 0.31)
 		_part(buckle + torso.z * 0.022, Vector3(0.017, 0.006, 0.003), _trim, torso, 0.32)
@@ -1863,7 +1867,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		for side: float in [-1.0, 1.0]:
 			_link(Vector3(side * 0.3, -0.92, -0.31), Vector3(side * 0.3, 0.93, -0.31), 0.047, _cloth)
 			_link(Vector3(side * 0.118, 0.516, 0.126), Vector3(side * 0.054, 0.083, 0.148), 0.025, SEAL)
-			_link(Vector3(side * 0.286, 0.045, -0.22), Vector3(side * 0.048, 0.083, 0.14), 0.026, SEAL)
+			if not _close:
+				_link(Vector3(side * 0.286, 0.045, -0.22), Vector3(side * 0.048, 0.083, 0.14), 0.026, SEAL)
 			_part(Vector3(side * 0.13, -0.758, 0.009), Vector3(0.126, 0.215, 0.14), SEAL, Basis.IDENTITY, 0.48)
 			_link(Vector3(side * 0.147, -0.75, -0.09), Vector3(side * 0.147, -0.74, -0.327), 0.064, METAL)
 		# The deck supplies the detailed control yoke in close-up.

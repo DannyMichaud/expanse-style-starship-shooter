@@ -102,9 +102,22 @@ void vertex() {
 			+ 1.7*sin(d*21.0+seed+2.2*radial.z);
 		float bias = 67.0*d+2.5*radial.z+2.0*sin(d*24.0+radial.x*2.5+seed);
 		float amplitude = zone*(0.0024+0.0028*squash)*(1.0-tape);
+		float rate = 119.0;
+		if (!leg) {
+			// The reinforced outside resists compression. Across the
+			// crook, folds turn into the wrist seam and die out at
+			// different points instead of running around the whole arm.
+			float outer = radial.x*(k == 0 ? -1.0 : 1.0);
+			float pad = smoothstep(0.51,0.86,outer)*(1.0-smoothstep(0.051,0.092,dist));
+			float skew = 22.0*radial.z-12.0*outer;
+			wrinkle += (d-0.302)*(skew-61.0*dist);
+			rate += skew-122.0*dist;
+			bias += 2.7*outer*radial.z+0.58*seed;
+			amplitude *= (1.0-0.87*pad)*(0.75+0.25*sin(bias));
+		}
 		float fold = sin(wrinkle)+0.69*cos(bias);
 		VERTEX += radial*(amplitude*fold);
-		NORMAL.y += amplitude*(119.0*cos(wrinkle)-46.0*sin(bias));
+		NORMAL.y += amplitude*(rate*cos(wrinkle)-46.0*sin(bias));
 		if (!leg) {
 			// The band restricts the sleeve on a reach. Folds form on
 			// both sides of the tape and flatten out over the biceps.

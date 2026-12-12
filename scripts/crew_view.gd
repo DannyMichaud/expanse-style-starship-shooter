@@ -86,6 +86,13 @@ static func tracked_crew(ship: Ship, adrift: Dictionary) -> Array[CrewMember]:
 	return people
 
 
+func _view_pixels() -> Vector2i:
+	# Frame coordinates follow the logical UI. Resolve fine helmet and glove details
+	# when the browser scales that UI up on a high-resolution display.
+	var scale := clampf(get_screen_transform().get_scale().x * 2.0, 1.0, 1.5) if OS.has_feature("web") else 1.0
+	return Vector2i(_frame.size * scale)
+
+
 func _open() -> void:
 	_subject = _battle.player if Net.is_client() else _battle.controller.view_ship()
 	if not is_instance_valid(_subject):
@@ -97,7 +104,7 @@ func _open() -> void:
 	_focus = people[0]
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
-	_viewport.msaa_3d = Viewport.MSAA_2X if OS.has_feature("web") else Viewport.MSAA_4X
+	_viewport.msaa_3d = Viewport.MSAA_4X
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_viewport.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(_viewport)
@@ -160,7 +167,9 @@ func _open() -> void:
 		_viewport.add_child(rig)
 		_suits[c] = rig
 	_mask = 0
-	_span = 2.65
+	# The Web player often occupies a small iframe. Open one wheel step
+	# closer to the grips and the visor when the subject is seated.
+	_span = 2.12 if OS.has_feature("web") and _focus.buckled else 2.65
 	_zoom_goal = 0.0
 	_angle = 0.28
 	show()
@@ -387,7 +396,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_spray.hide()
 		add_child(_spray)
 	_eva.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_eva.size = Vector2i(_frame.size)
+	_eva.size = _view_pixels()
 	var normal := body.outward()
 	var up := body.deck_up()
 	var clear := maxf(body.seconds_clear(), 0.0)
@@ -1030,7 +1039,7 @@ func _process(dt: float) -> void:
 				_rim.light_energy *= 1.0 + 0.24 * cabin
 		if crossing or _bridge_active:
 			_light.light_color = Color("ffe5c5").lerp(Color("ff6541"), smoothstep(0.11, 0.31, body.age))
-	_viewport.size = Vector2i(_frame.size)
+	_viewport.size = _view_pixels()
 	queue_redraw()
 
 
@@ -1124,6 +1133,7 @@ func _draw() -> void:
 	draw_string(font, at - Vector2(0, 34), "%s    ·    %.2f ATM" % [section, pressure], HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)
 	draw_string(font, at, "%s    ·    O₂ %d%%    ·    SUIT %d%%" % [_focus.status_text(), roundi(_focus.oxygen * 100), roundi(_focus.suit_integrity * 100)], HORIZONTAL_ALIGNMENT_RIGHT, inner, 17, TEXT)
 	var footer := Vector2(safe, size.y - 31)
-	draw_string(font, footer, "←  →   Crew      /      Wheel   Zoom      /      Mouse   Orbit      /      F6   Return", HORIZONTAL_ALIGNMENT_LEFT, inner, 15, MUTED)
+	var arrows := "Left / Right" if OS.has_feature("web") else "←  →"
+	draw_string(font, footer, arrows + "   Crew      /      Wheel   Zoom      /      Mouse   Orbit      /      F6   Return", HORIZONTAL_ALIGNMENT_LEFT, inner, 15, MUTED)
 	var state := "OPENING SECTION" if _build != null and _span >= 4.0 and not outside else ("FREE DRIFT" if outside else ("RESTRAINED" if _focus.buckled else "UNRESTRAINED"))
 	draw_string(font, footer, "CROSSING BREACH" if crossing else state, HORIZONTAL_ALIGNMENT_RIGHT, inner, 15, color)

@@ -194,6 +194,13 @@ func _sleeve(side: float, bone: int, leg: bool) -> void:
 			# The sleeve turns inward under the palm gasket. Leave the
 			# pressure seal seated when the hand turns around the grips.
 			if not leg:
+				# Loft the reinforcement to its stitched outline. The extra
+				# layer bridges the folds beneath it, with a rolled hem.
+				var span := acos(clampf(side*cos(a),-1.0,1.0))*0.55/TAU
+				var edge := Vector2(maxf(span-0.049,0.0),maxf(joint_d-0.053,0.0)).length()-0.027
+				var patch := 1.0-smoothstep(-0.012,0.009,edge)
+				r = lerpf(r,radius+0.0054+0.0016*cos(28.0*joint_d),patch*0.88)
+				r += 0.0026*(1.0-smoothstep(0.002,0.015,absf(edge+0.005)))
 				r *= 1.0 - 0.86*smoothstep(0.546,0.576,d)
 			else:
 				r *= 1.0 - 0.17*smoothstep(0.69,0.803,d)

@@ -715,10 +715,57 @@ static func _pedestal(m: Parts) -> void:
 		m.box(display,Vector3(0.296,0.224,0.011),SEAL,Parts.DISPLAY,0.012,screen)
 		m.box(pivot+screen*Vector3(side*0.159,0,-0.025),Vector3(0.24,0.156,0.016),FACE,Parts.GRILLE,0.017,screen)
 		# The limb restraints and shock rails sit on the same sled.
+		_lap_restraint(m, side)
 		_calf_rest(m, side)
 		m.box(Vector3(0.83,0.87,side*0.152), Vector3(0.108,0.316,0.265),INK,Parts.RUBBER,0.04)
 		m.box(Vector3(0.914,0.86,side*0.152), Vector3(0.064,0.526,0.269),FACE,Parts.PAINT,0.031)
 		m.box(Vector3(0.948,0.89,side*0.152), Vector3(0.018,0.081,0.224),WARM,Parts.TRIM,0.005)
+
+
+## The lap belt takes the load at the side rail. It passes through
+## the adjuster at the hip and rolls onto the central belt lock.
+static func _lap_restraint(m: Parts, side: float) -> void:
+	var path := PackedVector3Array([
+		Vector3(-0.042,0.627,0.298), Vector3(-0.048,0.685,0.299),
+		Vector3(-0.072,0.838,0.251), Vector3(-0.079,0.911,0.236),
+		Vector3(-0.085,0.982,0.224), Vector3(-0.089,1.011,0.212),
+		Vector3(-0.095,1.044,0.196), Vector3(-0.104,1.075,0.163),
+		Vector3(-0.108,1.093,0.119), Vector3(-0.108,1.104,0.047)])
+	var hem := PackedVector2Array([Vector2(-0.036,0),Vector2(-0.034,0.005),
+		Vector2(-0.029,0.006),Vector2(-0.026,0.004),Vector2(0.026,0.004),
+		Vector2(0.029,0.006),Vector2(0.034,0.005),Vector2(0.036,0),
+		Vector2(0.033,-0.005),Vector2(-0.033,-0.005),Vector2(-0.036,0)])
+	for i in path.size():
+		var tangent := path[mini(i+1,path.size()-1)]-path[maxi(0,i-1)]
+		var outward := Vector3(0,-tangent.z,tangent.y*side).normalized()
+		var center := path[i]*Vector3(1,1,side)
+		var ring := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in hem.size():
+			var edge := hem[(j+1)%10]-hem[(j+9)%10]
+			ring.append(center+Vector3.RIGHT*hem[j].x+outward*hem[j].y)
+			normals.append((outward*edge.x-Vector3.RIGHT*edge.y).normalized())
+		m.row(ring,normals,Color(Color("807866"),WEBBING),float(i)/(path.size()-1),i==0)
+	# Padded receiver, exposed guide bars and inset thumb release.
+	var point := Vector3(-0.08,0.945,side*0.224)
+	var rot := Basis(Vector3.RIGHT,-0.16*side)*Basis(Vector3.BACK,0.10)
+	var face := rot.z*side
+	m.box(point,Vector3(0.128,0.156,0.033),INK,Parts.RUBBER,0.033,rot)
+	m.box(point+face*0.017,Vector3(0.111,0.127,0.019),EDGE,Parts.STEEL,0.022,rot)
+	m.box(point+face*0.027,Vector3(0.097,0.11,0.012),FACE,Parts.PAINT,0.019,rot)
+	for edge: float in [-1.0,1.0]:
+		var bar := point+rot.y*0.044*edge+face*0.034
+		m.box(bar,Vector3(0.079,0.018,0.006),SEAL,Parts.RUBBER,0.005,rot)
+		m.pipe(bar-rot.x*0.044,bar+rot.x*0.044,0.005,SKIN,Parts.STEEL,8)
+		var pin := point+rot.x*0.038*edge+face*0.032
+		m.pipe(pin,pin+face*0.005,0.005,EDGE,Parts.STEEL,6,true)
+	m.pipe(point+face*0.031,point+face*0.039,0.032,INK,Parts.RUBBER,16,true)
+	m.pipe(point+face*0.038,point+face*0.042,0.023,EDGE,Parts.STEEL,12,true)
+	m.box(point+face*0.044,Vector3(0.043,0.016,0.009),WARM,Parts.TRIM,0.004,rot)
+	# The stitched end turns around a pin in the side rail.
+	var rail := Vector3(-0.045,0.675,side*0.30)
+	m.box(rail,Vector3(0.112,0.061,0.068),FACE,Parts.STEEL,0.015)
+	m.pipe(rail-Vector3.RIGHT*0.053,rail+Vector3.RIGHT*0.053,0.016,EDGE,Parts.STEEL,10,true)
 
 
 ## The wrap follows the slope of a seated shin. Both ends disappear

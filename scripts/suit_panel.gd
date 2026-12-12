@@ -134,8 +134,39 @@ func _lead(a: Vector3, b: Vector3, c: Vector3, radius: float) -> void:
 		prev = p
 
 
+# Run the load tape under the slide and over the yoke. The camber
+# goes flat at the slide, then opens up as the tape turns onto the pack.
+func _shoulder_tape(side: float) -> void:
+	var path := PackedVector3Array([Vector3(126,-60,167),Vector3(126,-29,169),
+		Vector3(125,17,170),Vector3(125,57,169),Vector3(126,71,166),
+		Vector3(126,84,164),Vector3(126,96,166),Vector3(127,110,169),
+		Vector3(131,133,164),Vector3(139,154,150),Vector3(152,171,122),
+		Vector3(164,179,83),Vector3(170,180,39),Vector3(171,176,-11),
+		Vector3(166,169,-72),Vector3(153,149,-146)])
+	var profile := PackedVector2Array([Vector2(-21,0),Vector2(-19,3),
+		Vector2(-16,3),Vector2(-15,2),Vector2(0,3),Vector2(15,2),
+		Vector2(16,3),Vector2(19,3),Vector2(21,0),Vector2(19,-3),
+		Vector2(-19,-3),Vector2(-21,0)])
+	for i in path.size():
+		var scale := Vector3(side,1,1)
+		var t := (path[mini(i+1,path.size()-1)]-path[maxi(i-1,0)])*scale
+		var out := Vector3(0,-t.z,t.y).normalized()
+		var across := t.cross(out).normalized()
+		var camber := smoothstep(0,48,absf(path[i].y-84))*3.6
+		var ring := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in profile.size():
+			var p := profile[j]
+			var edge := profile[(j+1)%11]-profile[(j+10)%11]
+			var lift := camber*(1.0-p.x*p.x/441.0)
+			ring.append((path[i]*scale+across*p.x+out*(p.y+lift))*0.001)
+			normals.append((out*edge.x-across*(edge.y-edge.x*camber*2.0*p.x/441.0)).normalized())
+		row(ring,normals,Color(ARAMID,TRIM),float(i)/(path.size()-1),i==0)
+
+
 func _harness(role: String) -> void:
 	for side: float in [-1.0,1.0]:
+		_shoulder_tape(side)
 		# The webbing folds through a two-bar slide. Its return runs
 		# behind the face of the slide and back into the stitched tail.
 		var keeper := Vector3(0.126*side,0.084,0.173)
