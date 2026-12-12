@@ -4,7 +4,8 @@ extends RefCounted
 ## events and player ship state. Every line is spoken by a living, capable crew
 ## member at the relevant station and rate-limited so the log stays sharp.
 
-const MIN_RADIO_GAP := 2.2   # minimum seconds between non-critical chatter
+const MIN_RADIO_GAP := 6.5    # minimum seconds between non-critical chatter
+const MIN_URGENT_GAP := 3.5   # minimum seconds even between urgent crew callouts
 
 const LINES_DEPRESSURIZE := [
 	"%s losing atmosphere — bulkheads slammed, suits holding!",
@@ -80,6 +81,7 @@ const LINES_PILOT_WAKE := [
 
 var _cooldowns: Dictionary = {}   # key -> last battle time
 var _last_radio := -100.0
+var _last_urgent := -100.0
 var _prev_brace := false
 var _prev_pilot_ko := false
 var _init_done := false
@@ -123,53 +125,53 @@ func _handle_event(battle: Node, pl: Ship, cs: Variant, ev: Dictionary) -> void:
 	match kind:
 		"depressurize":
 			_speak(battle, pl, "depress_%d" % si, ["engineer", "crew", "captain", "pilot"],
-				_pick(LINES_DEPRESSURIZE) % sec, 16.0, true)
+				_pick(LINES_DEPRESSURIZE) % sec, 24.0, true)
 		"breach_sealed":
 			_speak(battle, pl, "sealed_%d" % si, ["engineer", "crew", "captain"],
-				_pick(LINES_BREACH_SEALED) % sec, 14.0, false)
+				_pick(LINES_BREACH_SEALED) % sec, 20.0, false)
 		"suit_breach":
 			_speak(battle, pl, "suit_breach", ["crew", "engineer", "captain", "gunner"],
-				_pick(LINES_SUIT_BREACH) % cname, 12.0, true, c)
+				_pick(LINES_SUIT_BREACH) % cname, 20.0, true, c)
 		"suit_patched":
 			_speak(battle, pl, "suit_patched", ["crew", "engineer", "captain"],
-				_pick(LINES_SUIT_PATCHED) % cname, 12.0, false, c)
+				_pick(LINES_SUIT_PATCHED) % cname, 20.0, false, c)
 		"hypoxia":
 			_speak(battle, pl, "hypoxia", ["crew", "captain", "engineer"],
-				_pick(LINES_HYPOXIA) % cname, 14.0, true, c)
+				_pick(LINES_HYPOXIA) % cname, 22.0, true, c)
 		"pinned_high_g":
-			var target_loc := detail if detail != "" else "the station"
+			var target_loc := detail.trim_prefix("To ") if detail.begins_with("To ") else "the work site"
 			var line: String = _pick(LINES_PINNED_HIGH_G)
 			if line.contains("%s"):
 				line = line % target_loc
 			var pref := [c.base_role, "engineer", "crew", "captain"] if c != null else ["engineer", "crew", "captain"]
-			_speak(battle, pl, "pinned_high_g", pref, line, 15.0, true, null, c)
+			_speak(battle, pl, "pinned_high_g", pref, line, 24.0, true, null, c)
 		"bleeding":
 			_speak(battle, pl, "bleeding", ["crew", "engineer", "captain", "gunner"],
-				_pick(LINES_BLEEDING) % cname, 14.0, true, c)
+				_pick(LINES_BLEEDING) % cname, 22.0, true, c)
 		"triage":
 			_speak(battle, pl, "triage", ["crew", "engineer", "captain"],
-				_pick(LINES_TRIAGE) % cname, 14.0, false, c)
+				_pick(LINES_TRIAGE) % cname, 22.0, false, c)
 		"juice_toxic":
 			_speak(battle, pl, "juice_toxic", ["pilot", "engineer", "captain", "gunner"],
-				_pick(LINES_JUICE_TOXIC), 22.0, true)
+				_pick(LINES_JUICE_TOXIC), 30.0, true)
 		"blackout":
 			_speak(battle, pl, "blackout", ["captain", "gunner", "engineer", "pilot"],
-				_pick(LINES_BLACKOUT) % cname, 12.0, true, c)
+				_pick(LINES_BLACKOUT) % cname, 20.0, true, c)
 		"g_trauma":
 			_speak(battle, pl, "g_trauma", ["captain", "engineer", "crew", "gunner"],
-				_pick(LINES_G_TRAUMA) % cname, 14.0, true, c)
+				_pick(LINES_G_TRAUMA) % cname, 22.0, true, c)
 		"station_handoff":
 			var st_title: String = str(ShipDefs.ROLE_TITLE.get(detail, detail if detail != "" else "the station"))
 			_speak(battle, pl, "handoff", [c.role if c != null else "captain", "captain"],
-				_pick(LINES_STATION_HANDOFF) % st_title, 8.0, false, null, c)
+				_pick(LINES_STATION_HANDOFF) % st_title, 16.0, false, null, c)
 		"brace":
 			var on := detail == "on"
 			_prev_brace = on
 			_speak(battle, pl, "brace_cmd", ["captain", "pilot", "gunner"],
-				_pick(LINES_BRACE_ON if on else LINES_BRACE_OFF), 4.0, true)
+				_pick(LINES_BRACE_ON if on else LINES_BRACE_OFF), 8.0, false)
 		"morale_low":
 			_speak(battle, pl, "morale_low", ["captain", "gunner", "pilot"],
-				_pick(LINES_MORALE_LOW), 28.0, false)
+				_pick(LINES_MORALE_LOW), 38.0, false)
 
 
 func _poll_state(battle: Node, pl: Ship, cs: Variant) -> void:
@@ -202,13 +204,19 @@ func _speak(battle: Node, pl: Ship, key: String, preferred: Array, text: String,
 	var t: float = battle.time
 	if t - float(_cooldowns.get(key, -1e9)) < cooldown:
 		return
-	if not urgent and t - _last_radio < MIN_RADIO_GAP:
+	# A routine exchange must not suppress a one-shot emergency.
+	if urgent:
+		if t - _last_urgent < MIN_URGENT_GAP:
+			return
+	elif t - _last_radio < MIN_RADIO_GAP:
 		return
 	var speaker := _pick_speaker(pl, preferred, exclude, prefer_member)
 	if speaker == null:
 		return
 	_cooldowns[key] = t
 	_last_radio = t
+	if urgent:
+		_last_urgent = t
 	battle.log_event("%s: \"%s\"" % [speaker.title(), text], 5, null, pl.faction_id)
 
 

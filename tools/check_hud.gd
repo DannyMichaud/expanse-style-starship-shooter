@@ -1,0 +1,89 @@
+extends SceneTree
+## Run with --headless --fixed-fps 60 -s tools/check_hud.gd -- --autotest --seed=3 --ship=corvette
+## With a display, also check the clickable dock with mouse capture released.
+
+class Radio:
+	extends Node
+	var time := 0.0
+	var lines: Array[String] = []
+	func log_event(text: String, _severity: int, _ship, _faction: int) -> void:
+		lines.append(text)
+
+var frames := 0
+var failed := false
+
+
+func check(ok: bool, message: String) -> void:
+	if not ok:
+		printerr("FAIL ", message)
+		failed = true
+
+
+func _process(_dt: float) -> bool:
+	frames += 1
+	if frames > 120:
+		printerr("No active player ship")
+		quit(1)
+		return false
+	if current_scene == null or current_scene.name != "Battle":
+		return false
+	var battle = current_scene
+	var hud = battle.hud
+	var pl = battle.player
+	if pl == null or hud == null:
+		return false
+	if frames < 10 and DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return false
+
+	var report := "Battle stations. The MCRN fleet (100 ships) is burning for high orbit while the UNN fleet (100 ships) moves to intercept."
+	var lines: PackedStringArray = hud._wrap_report(report)
+	check(lines.size() == 2 and " ".join(lines) == report, "wrap long fleet reports at word boundaries")
+	for line in lines:
+		check(hud._str_width(line, 14) <= hud.REPORT_WIDTH, "fit report in reserved space")
+	check(hud._wrap_report(report.repeat(5)).size() == 2, "limit a report to two rows")
+	hud._log.clear()
+	hud.add_log("Pilot blacked out", 1, pl.faction_id, true)
+	hud.add_log("Cabin losing pressure", 2, pl.faction_id, true)
+	hud.add_log("Engineer blacked out", 1, pl.faction_id, true)
+	check(hud._log.size() == 2, "group related alerts without losing the intervening warning")
+	check(hud._log[0][0] == "Cabin losing pressure", "keep unrelated warning")
+	check("2 crew blacked out" in hud._log.back()[0], "combine blackout count")
+	for i in 41:
+		hud.add_log("Pressure report %d" % i, 2, pl.faction_id, true)
+	hud.add_log("Officer blacked out", 1, pl.faction_id, true)
+	check(hud._log.size() == 40 and hud._log.back()[0] == "Officer blacked out", "expired alert group")
+	hud.add_log("Opposing orders", 4, 1 - pl.faction_id, false)
+	check(hud._log.back()[0] == "Officer blacked out", "filter opposing chatter")
+	var radio := Radio.new()
+	var comms = load("res://scripts/crew_comms.gd").new()
+	comms._speak(radio, pl, "first", [], "Routine", 10.0, false)
+	radio.time = 0.5
+	comms._speak(radio, pl, "alert", [], "Urgent", 10.0, true)
+	check(radio.lines.size() == 2, "routine call does not silence the next emergency")
+	radio.time = 1.0
+	comms._speak(radio, pl, "other", [], "Duplicate", 10.0, true)
+	check(radio.lines.size() == 2, "space urgent calls")
+	radio.time = 4.1
+	comms._speak(radio, pl, "second", [], "Another emergency", 10.0, true)
+	check(radio.lines.size() == 3, "urgent calls resume")
+	radio.free()
+
+	if DisplayServer.get_name() != "headless":
+		var actions := []
+		var boxes: Array[Rect2] = []
+		for pair in hud.dock._hit_rects:
+			actions.append(pair[1])
+			check(hud.dock.dock_rect(hud).encloses(pair[0]), "dock hit box outside dock")
+			for box in boxes:
+				check(not box.intersects(pair[0]), "overlapping controls")
+			boxes.append(pair[0])
+		for action in ["cruise_burn", "evasive_jink", "cycle_preset", "rail_mode", "torpedo_salvo_size",
+				"cycle_subsystem", "tactical", "toggle_xray", "help", "juice", "brace_crew", "fleet_autopilot"]:
+			check(action in actions, "missing hit area for " + action)
+		print("Dock ", hud.dock.dock_rect(hud), " ", actions)
+
+	if not failed:
+		print("PASS HUD event grouping and radio priority")
+	quit(1 if failed else 0)
+	return false

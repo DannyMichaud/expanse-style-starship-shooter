@@ -106,8 +106,8 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	var ci: CanvasItem = hud._ci
 	var cs: CrewSystem = pl.crew_sys
 	var now: float = hud._now()
-	var pulse := 0.5 + 0.5 * sin(now * 6.0)
-	var fast_pulse := 0.5 + 0.5 * sin(now * 11.0)
+	var pulse := 0.5 + 0.5 * sin(now * 4.0)
+	var fast_pulse := 0.5 + 0.5 * sin(now * 6.5)
 	var g_load := pl.g_load
 
 	# Single-pass gather of crew & life-support aggregates.
@@ -180,27 +180,27 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	elif avg_p < 0.92:
 		atmo_col = COL_WARN
 
-	# Tactical warning banner (highest-priority active crew hazard).
+	# Tactical warning banner (only for genuine active crew hazards, calm pulse).
 	var warn_text := ""
 	var warn_col := COL_WARN
 	if pl.alive and not pl.derelict:
 		if pinned_n > 0:
-			warn_text = "! %d PINNED AT %.1fg — CUT THRUST OR BRACE [B]" % [pinned_n, g_load]
-			warn_col = COL_BLEED.lerp(COL_WARN, 0.3 * fast_pulse)
-		elif unbuckled_n > 0 and (g_load >= 1.8 or (pl.incoming > 0 and not brace_on)):
-			warn_text = "! UNBUCKLED CREW (%d) — CUT THRUST OR BRACE [B]" % unbuckled_n
-			warn_col = COL_BLEED if g_load >= 3.0 else COL_WARN
-		elif max_tox >= 0.65:
-			warn_text = "! JUICE TOXICITY %d%% — STROKE RISK — CUT [J]" % int(round(max_tox * 100.0))
+			warn_text = "%d PINNED AT %.1fg — EASE THRUST OR BRACE [B]" % [pinned_n, g_load]
+			warn_col = COL_BLEED.lerp(COL_WARN, 0.25 * fast_pulse)
+		elif unbuckled_n > 0 and g_load >= 2.8:
+			warn_text = "%d ON DECK UNDER BURN — BRACE [B]" % unbuckled_n
+			warn_col = COL_BLEED if g_load >= 4.0 else COL_WARN
+		elif max_tox >= 0.70:
+			warn_text = "JUICE TOXICITY %d%% — CUT JUICE [J]" % int(round(max_tox * 100.0))
 			warn_col = COL_TOXIC
 		elif suit_breach_n > 0:
-			warn_text = "! SUIT BREACH (%d) — O2 LOSS / HYPOXIA" % suit_breach_n
-			warn_col = COL_HYPOXIA.lerp(COL_BLEED, 0.45 * fast_pulse)
+			warn_text = "SUIT BREACH (%d) — O2 LOSS" % suit_breach_n
+			warn_col = COL_HYPOXIA.lerp(COL_BLEED, 0.35 * fast_pulse)
 		elif bleeding_n > 0:
-			warn_text = "! %d CREW BLEEDING — TRIAGE IN PROGRESS" % bleeding_n
+			warn_text = "%d CREW BLEEDING — TRIAGE ACTIVE" % bleeding_n
 			warn_col = COL_BLEED
 
-	# Collect modules for bottom footer.
+	# Exception-based modules footer: only surface damaged/offline modules so issues pop immediately.
 	_shown_mods.clear()
 	var pdc_ok := 0
 	var pdc_n := 0
@@ -209,26 +209,29 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 			pdc_n += 1
 			if m.functional():
 				pdc_ok += 1
-		else:
+		elif m.state() > 0:
 			_shown_mods.append(m)
-	var mod_rows := int(ceil((_shown_mods.size() + 1) / 2.0))
+	var pdc_damaged := pdc_n > 0 and pdc_ok < pdc_n
+	var total_dmg_items := _shown_mods.size() + (1 if pdc_damaged else 0)
+	var shown_cap := mini(_shown_mods.size(), 6)
+	var mod_rows := int(ceil((shown_cap + (1 if pdc_damaged else 0)) / 2.0)) if total_dmg_items > 0 else 0
 
 	# Dynamic geometry: guaranteed never to overlap Target panel (y=450) or Radar (y=262).
-	var panel_w := minf(360.0, maxf(316.0, hud.size.x * 0.225))
+	var panel_w := minf(344.0, maxf(304.0, hud.size.x * 0.215))
 	var has_target := pl.target != null and pl.target.alive
 	var top_limit := 460.0 if has_target else 274.0
-	var max_h := maxf(230.0, hud.size.y - 16.0 - top_limit)
+	var max_h := maxf(180.0, hud.size.y - 16.0 - top_limit)
 
-	var header_h := 48.0
-	var banner_h := 24.0 if warn_text != "" else 0.0
-	var row_h := 27.0 if n <= 6 else (23.0 if n <= 9 else 21.0)
+	var header_h := 30.0
+	var banner_h := 23.0 if warn_text != "" else 0.0
+	var row_h := 23.0 if n <= 6 else (20.0 if n <= 9 else 18.0)
 	var mod_row_h := 15.5
-	var mod_hdr_h := 24.0
-	var pad_bot := 10.0
+	var mod_hdr_h := 22.0
+	var pad_bot := 9.0
 	var h := header_h + banner_h + n * row_h + mod_hdr_h + mod_rows * mod_row_h + pad_bot
 	if h > max_h and n > 0:
 		var excess := h - max_h
-		var avail_crew := maxf(16.0 * n, n * row_h - excess)
+		var avail_crew := maxf(15.0 * n, n * row_h - excess)
 		row_h = avail_crew / float(n)
 		h = header_h + banner_h + n * row_h + mod_hdr_h + mod_rows * mod_row_h + pad_bot
 		if h > max_h and mod_rows > 0:
@@ -239,83 +242,72 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 	var r := Rect2(hud.size.x - 16.0 - panel_w, hud.size.y - 16.0 - h, panel_w, h)
 	hud._panel(r)
 
-	var x := r.position.x + 13.0
-	var iw := panel_w - 26.0
-	var y := r.position.y + 20.0
+	var x := r.position.x + 12.0
+	var iw := panel_w - 24.0
+	var y := r.position.y + 19.0
 
-	# --- Header Row 1: CREW standing + Atmosphere summary pill ---
+	# --- Single Clean Header Row: CREW count + relevant alert chips (ATMO / TOX) ---
 	var crew_col := COL_OK if cap_n == n else (COL_WARN if cap_n > n / 2 else COL_BLEED)
-	hud._txt(Vector2(x, y), "CREW", 14, Hud.DIM)
-	hud._txt(Vector2(x + 48.0, y), "%d/%d" % [cap_n, n], 14, crew_col)
+	hud._txt(Vector2(x, y), "CREW", 13, Hud.DIM)
+	hud._txt(Vector2(x + 44.0, y), "%d/%d" % [cap_n, n], 13, crew_col)
+	var tag_x := x + 78.0
 	if alive_n > cap_n:
-		hud._txt(Vector2(x + 82.0, y), "(%d down)" % (alive_n - cap_n), 11, COL_WARN)
-
-	var atmo_w := minf(iw * 0.56, hud._str_width(atmo_text, 12) + 14.0)
-	var atmo_rect := Rect2(x + iw - atmo_w, y - 14.0, atmo_w, 18.0)
-	ci.draw_rect(atmo_rect, Color(atmo_col, 0.22 if atmo_alert else 0.12))
-	ci.draw_rect(atmo_rect, Color(atmo_col, 0.78 if atmo_alert else 0.45), false, 1.0)
-	hud._txt(Vector2(atmo_rect.position.x + 4.0, y - 1.0), hud._fit(atmo_text, atmo_w - 8.0, 12), 12, atmo_col, HORIZONTAL_ALIGNMENT_CENTER, atmo_w - 8.0)
-
-	# --- Header Row 2: BRACE [B] pill + Unbuckled count + Toxicity ---
-	y += 21.0
-	var brace_txt := "BRACE [B] ON" if brace_on else "[B] BRACE"
-	var brace_w := 94.0 if brace_on else 78.0
-	var brace_rect := Rect2(x, y - 14.0, brace_w, 18.0)
-	if brace_on:
-		ci.draw_rect(brace_rect, Color(COL_BRACE, 0.90))
-		hud._txt(Vector2(brace_rect.position.x, y - 1.0), brace_txt, 11, Color(0.05, 0.06, 0.08), HORIZONTAL_ALIGNMENT_CENTER, brace_w)
-	else:
-		ci.draw_rect(brace_rect, Color(0.18, 0.24, 0.30, 0.48))
-		ci.draw_rect(brace_rect, Color(0.45, 0.62, 0.78, 0.40), false, 1.0)
-		hud._txt(Vector2(brace_rect.position.x, y - 1.0), brace_txt, 11, Hud.TEXT, HORIZONTAL_ALIGNMENT_CENTER, brace_w)
-
-	var deck_x := x + brace_w + 8.0
-	if unbuckled_n > 0:
+		hud._txt(Vector2(tag_x, y), "%d down" % (alive_n - cap_n), 11, COL_WARN)
+		tag_x += 48.0
+	elif unbuckled_n > 0:
 		var ucol := COL_BLEED if g_load >= 3.0 else COL_WARN
-		hud._txt(Vector2(deck_x, y - 1.0), "%d ON DECK" % unbuckled_n, 11, ucol)
-	else:
-		hud._txt(Vector2(deck_x, y - 1.0), "ALL STRAPPED", 11, Color(COL_OK, 0.85))
+		hud._txt(Vector2(tag_x, y), "%d deck" % unbuckled_n, 11, ucol)
+		tag_x += 48.0
 
-	var tox_pct := int(round(max_tox * 100.0))
-	var tox_col := COL_TOXIC if max_tox >= 0.65 else (COL_WARN if max_tox >= 0.35 else Hud.DIM)
-	hud._txt(Vector2(x + iw - 78.0, y - 1.0), "TOX %d%%" % tox_pct, 11, tox_col, HORIZONTAL_ALIGNMENT_RIGHT, 78.0)
+	var right_x := x + iw
+	if atmo_alert or avg_p < 0.96:
+		var atmo_w := minf(iw * 0.46, hud._str_width(atmo_text, 11) + 12.0)
+		var atmo_rect := Rect2(right_x - atmo_w, y - 13.0, atmo_w, 17.0)
+		ci.draw_rect(atmo_rect, Color(atmo_col, 0.22 if atmo_alert else 0.12))
+		ci.draw_rect(atmo_rect, Color(atmo_col, 0.78 if atmo_alert else 0.45), false, 1.0)
+		hud._txt(Vector2(atmo_rect.position.x + 3.0, y - 0.5), hud._fit(atmo_text, atmo_w - 6.0, 11), 11, atmo_col, HORIZONTAL_ALIGNMENT_CENTER, atmo_w - 6.0)
+		right_x -= atmo_w + 6.0
+	else:
+		hud._txt(Vector2(right_x - 66.0, y - 0.5), atmo_text, 11, Color(Hud.DIM, 0.88), HORIZONTAL_ALIGNMENT_RIGHT, 66.0)
+		right_x -= 72.0
+
+	if max_tox >= 0.15:
+		var tox_pct := int(round(max_tox * 100.0))
+		var tox_col := COL_TOXIC if max_tox >= 0.65 else (COL_WARN if max_tox >= 0.35 else Hud.DIM)
+		hud._txt(Vector2(right_x - 54.0, y - 0.5), "TOX %d%%" % tox_pct, 10, tox_col, HORIZONTAL_ALIGNMENT_RIGHT, 54.0)
 
 	y += 7.0
-	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.65), 1.0)
+	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.55), 1.0)
 
 	# --- Optional Tactical Warning Banner ---
 	if warn_text != "":
 		y += 3.0
-		var br := Rect2(x, y, iw, 19.0)
-		ci.draw_rect(br, Color(warn_col, 0.16 + 0.12 * fast_pulse))
-		ci.draw_rect(br, Color(warn_col, 0.85), false, 1.0)
-		hud._txt(Vector2(x + 4.0, y + 13.5), hud._fit(warn_text, iw - 8.0, 11), 11, warn_col.lightened(0.15), HORIZONTAL_ALIGNMENT_CENTER, iw - 8.0)
-		y += 21.0
+		var br := Rect2(x, y, iw, 18.0)
+		ci.draw_rect(br, Color(warn_col, 0.14 + 0.08 * fast_pulse))
+		ci.draw_rect(br, Color(warn_col, 0.78), false, 1.0)
+		hud._txt(Vector2(x + 4.0, y + 13.0), hud._fit(warn_text, iw - 8.0, 10), 10, warn_col.lightened(0.15), HORIZONTAL_ALIGNMENT_CENTER, iw - 8.0)
+		y += 20.0
 
-	# --- Crew Roster Rows ---
-	var col_orig_w := 17.0
-	var col_stat_w := 60.0
-	var col_icon_w := 28.0
-	var col_name_w := clampf(iw * 0.33, 98.0, 116.0)
+	# --- Crew Roster Rows (calm when healthy; icons & stress bars light up on exception) ---
+	var col_orig_w := 5.0
+	var col_stat_w := 56.0
+	var col_icon_w := 24.0
+	var col_name_w := clampf(iw * 0.36, 98.0, 116.0)
 	var col_task_w := iw - col_orig_w - col_name_w - col_icon_w - col_stat_w - 8.0
 
 	var x_orig := x
-	var x_name := x_orig + col_orig_w + 3.0
+	var x_name := x_orig + col_orig_w + 4.0
 	var x_task := x_name + col_name_w + 2.0
 	var x_icon := x_task + col_task_w + 2.0
 	var x_stat := x + iw - col_stat_w
 
-	var name_fs := 13 if row_h >= 21.0 else 12
-	var task_fs := 12 if row_h >= 21.0 else 11
-	var ty_off := 12.5 if row_h < 19.5 else 14.0
-	var bh := 3.0 if row_h >= 22.0 else 2.5
+	var name_fs := 13 if row_h >= 19.5 else 12
+	var task_fs := 12 if row_h >= 19.5 else 11
+	var ty_off := 11.5 if row_h < 19.5 else 13.5
+	var bh := 2.5
 	var bx := x_name
 	var bw := iw - (x_name - x)
 	var gap := 3.0
-	var w_hp := bw * 0.36
-	var w_g := bw * 0.32
-	var w_tx := bw - w_hp - w_g - gap * 2.0
-	var third_x := bx + w_hp + w_g + gap * 2.0
 	var inv_blackout := 1.0 / CrewMember.BLACKOUT_STRESS
 
 	y += 2.0
@@ -335,25 +327,22 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 		if dead:
 			ci.draw_rect(row_rect, Color(0.28, 0.05, 0.05, 0.22))
 		elif bleed > 0.05:
-			ci.draw_rect(row_rect, Color(COL_BLEED, 0.08 + 0.08 * pulse))
+			ci.draw_rect(row_rect, Color(COL_BLEED, 0.08 + 0.06 * pulse))
 		elif oxy < 0.7 or suit < 0.99:
-			ci.draw_rect(row_rect, Color(COL_HYPOXIA, 0.08 + 0.07 * pulse))
-		elif not buckled and (pinned or g_load >= 2.2):
-			ci.draw_rect(row_rect, Color(COL_WARN, 0.10 + 0.07 * fast_pulse))
+			ci.draw_rect(row_rect, Color(COL_HYPOXIA, 0.08 + 0.06 * pulse))
+		elif not buckled and (pinned or g_load >= 2.5):
+			ci.draw_rect(row_rect, Color(COL_WARN, 0.09 + 0.05 * fast_pulse))
 		elif idx % 2 == 1:
-			ci.draw_rect(row_rect, Color(1.0, 1.0, 1.0, 0.025))
+			ci.draw_rect(row_rect, Color(1.0, 1.0, 1.0, 0.02))
 
 		var ty := y + ty_off
 
-		# 1. Origin badge (E / M / B)
+		# 1. Subtle 3px origin accent tick (E / M / B) instead of a noisy mini-box
 		var oc := c.origin_code()
 		var ocol: Color = ORIGIN_COLORS.get(oc, Hud.DIM)
 		if dead:
-			ocol = Color(ocol, 0.35)
-		var ob := Rect2(x_orig, ty - 10.0, 13.0, 12.0)
-		ci.draw_rect(ob, Color(ocol, 0.18))
-		ci.draw_rect(ob, Color(ocol, 0.72), false, 1.0)
-		hud._txt(Vector2(x_orig, ty - 1.0), oc, 9, ocol, HORIZONTAL_ALIGNMENT_CENTER, 13.0)
+			ocol = Color(ocol, 0.30)
+		ci.draw_rect(Rect2(x_orig, y + 3.0, 3.0, row_h - 6.0), Color(ocol, 0.72))
 
 		# 2. Rank & Surname
 		var name_col := Hud.TEXT if st == "OK" or st == "SUITED" else scol
@@ -366,57 +355,79 @@ func draw_crew_panel(hud: Hud, pl: Ship) -> void:
 		var task_col := _task_color(c)
 		hud._txt(Vector2(x_task, ty), hud._fit(task_str, col_task_w - 2.0, task_fs), task_fs, task_col)
 
-		# 4. Couch & Suit mini-indicators
+		# 4. Exception-only Couch & Suit warning icons (stay hidden when buckled in normal atmo)
 		if not dead:
-			_draw_couch_icon(ci, Vector2(x_icon + 5.0, ty - 4.0), buckled, pinned, brace_on, g_load, fast_pulse)
-			_draw_suit_icon(ci, Vector2(x_icon + 19.0, ty - 4.0), suit, oxy, in_vac, fast_pulse)
+			if not buckled:
+				_draw_couch_icon(ci, Vector2(x_icon + 5.0, ty - 4.0), false, pinned, brace_on, g_load, fast_pulse)
+			if suit < 0.99 or oxy < 0.80 or in_vac:
+				_draw_suit_icon(ci, Vector2(x_icon + 18.0, ty - 4.0), suit, oxy, in_vac, fast_pulse)
 
-		# 5. Status badge
-		var sb_rect := Rect2(x_stat, ty - 11.0, col_stat_w, 13.5)
-		ci.draw_rect(sb_rect, Color(scol, 0.18 if st != "OK" else 0.08))
-		if st != "OK":
-			ci.draw_rect(sb_rect, Color(scol, 0.55), false, 1.0)
-		hud._txt(Vector2(x_stat, ty - 1.0), st, 10, scol, HORIZONTAL_ALIGNMENT_CENTER, col_stat_w)
+		# 5. Status badge: calm subtle dot/text when OK; highlighted pill only for active conditions
+		if st == "OK":
+			ci.draw_circle(Vector2(x_stat + 14.0, ty - 4.0), 2.5, Color(COL_OK, 0.72))
+			hud._txt(Vector2(x_stat + 22.0, ty - 0.5), "OK", 11, Color(COL_OK, 0.88))
+		else:
+			var sb_rect := Rect2(x_stat, ty - 11.0, col_stat_w, 13.0)
+			ci.draw_rect(sb_rect, Color(scol, 0.18))
+			ci.draw_rect(sb_rect, Color(scol, 0.58), false, 1.0)
+			hud._txt(Vector2(x_stat, ty - 1.0), st, 11, scol, HORIZONTAL_ALIGNMENT_CENTER, col_stat_w)
 
-		# 6. Micro-bars (HP | G-Stress | Juice Toxicity or O2)
+		# 6. Clean progress bar(s): show HP only when injured OR when secondary stress/O2/tox is active
 		if not dead:
-			var by := y + row_h - 3.5
 			var hp_f := clampf(c.hp * 0.01, 0.0, 1.0)
-			var hp_c := COL_OK if hp_f > 0.72 else (COL_WARN if hp_f > 0.35 else COL_CRIT)
-			if bleed > 0.05:
-				hp_c = hp_c.lerp(COL_BLEED, 0.45 + 0.45 * pulse)
-			hud._bar(Rect2(bx, by, w_hp, bh), hp_f, hp_c)
-
 			var g_f := clampf(c.g_stress * inv_blackout, 0.0, 1.0)
-			var g_c := COL_BLACKOUT.lerp(COL_TOXIC, clampf((g_f - 0.5) * 2.0, 0.0, 1.0))
-			hud._bar(Rect2(bx + w_hp + gap, by, w_g, bh), g_f, g_c)
-
-			if oxy < 0.94 or suit < 0.99:
-				var o2_c := COL_HYPOXIA if oxy > 0.45 else COL_BLEED.lerp(COL_HYPOXIA, 0.4 * fast_pulse)
-				hud._bar(Rect2(third_x, by, w_tx, bh), oxy, o2_c)
-			else:
-				var tx_c := Color(0.32, 0.92, 0.68).lerp(COL_TOXIC, clampf(c.toxicity * 1.35, 0.0, 1.0))
-				hud._bar(Rect2(third_x, by, w_tx, bh), c.toxicity, tx_c)
+			var show_o2 := oxy < 0.94 or suit < 0.99
+			var show_tox := not show_o2 and c.toxicity > 0.22
+			var show_g := g_f > 0.16
+			var show_hp := hp_f < 0.99 or bleed > 0.05 or show_g or show_o2 or show_tox
+			if show_hp:
+				var by := y + row_h - 3.5
+				var hp_c := COL_OK if hp_f > 0.72 else (COL_WARN if hp_f > 0.35 else COL_CRIT)
+				if bleed > 0.05:
+					hp_c = hp_c.lerp(COL_BLEED, 0.45 + 0.35 * pulse)
+				if not show_g and not show_o2 and not show_tox:
+					hud._bar(Rect2(bx, by, bw, bh), hp_f, hp_c)
+				else:
+					var w_hp := bw * 0.44
+					var w_sec := bw - w_hp - gap
+					hud._bar(Rect2(bx, by, w_hp, bh), hp_f, hp_c)
+					if show_o2:
+						var o2_c := COL_HYPOXIA if oxy > 0.45 else COL_BLEED.lerp(COL_HYPOXIA, 0.4 * fast_pulse)
+						hud._bar(Rect2(bx + w_hp + gap, by, w_sec, bh), oxy, o2_c)
+					elif show_g:
+						var g_c := COL_BLACKOUT.lerp(COL_TOXIC, clampf((g_f - 0.5) * 2.0, 0.0, 1.0))
+						hud._bar(Rect2(bx + w_hp + gap, by, w_sec, bh), g_f, g_c)
+					else:
+						var tx_c := Color(0.32, 0.92, 0.68).lerp(COL_TOXIC, clampf(c.toxicity * 1.35, 0.0, 1.0))
+						hud._bar(Rect2(bx + w_hp + gap, by, w_sec, bh), c.toxicity, tx_c)
 
 		y += row_h
 
-	# --- Modules Footer ---
-	y += 5.0
-	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.60), 1.0)
-	y += 15.0
-	hud._txt(Vector2(x, y), "MODULES", 13, Hud.DIM)
-	hud._txt(Vector2(x + iw - 130.0, y), "HP · G-STR · TOX/O2", 10, Color(Hud.DIM, 0.78), HORIZONTAL_ALIGNMENT_RIGHT, 130.0)
+	# --- Exception-Based Modules Footer ---
 	y += 4.0
-	var col_w := iw * 0.5
-	var mi := 0
-	for m in _shown_mods:
-		var mx := x + (mi & 1) * col_w
-		var my := y + 13.0 + (mi >> 1) * mod_row_h
-		hud._txt(Vector2(mx, my), hud._fit(m.display_name, col_w - 6.0, 12), 12, hud._hit_flash(Hud.STATE_COLORS[m.state()], m.last_hit))
-		mi += 1
-	var pf := float(pdc_ok) / maxf(pdc_n, 1)
-	var pc: Color = Hud.STATE_COLORS[0] if pf > 0.99 else (Hud.STATE_COLORS[1] if pf > 0.6 else (Hud.STATE_COLORS[2] if pf > 0.0 else Hud.STATE_COLORS[3]))
-	hud._txt(Vector2(x + (mi & 1) * col_w, y + 13.0 + (mi >> 1) * mod_row_h), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 12, pc)
+	ci.draw_line(Vector2(x, y), Vector2(x + iw, y), Color(pal.border, 0.50), 1.0)
+	y += 14.0
+	if total_dmg_items == 0:
+		hud._txt(Vector2(x, y), "SYSTEMS OPERATIONAL", 11, Color(COL_OK, 0.75))
+		hud._txt(Vector2(x, y), "[TAB] X-RAY", 11, Color(Hud.DIM, 0.9), HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	else:
+		var hidden := _shown_mods.size() - shown_cap
+		var heading := "DAMAGED MODULES" if hidden == 0 else "DAMAGED MODULES · +%d" % hidden
+		hud._txt(Vector2(x, y), heading, 11, COL_WARN)
+		hud._txt(Vector2(x, y), "[TAB] X-RAY", 11, Color(Hud.DIM, 0.9), HORIZONTAL_ALIGNMENT_RIGHT, iw)
+		y += 3.0
+		var col_w := iw * 0.5
+		var mi := 0
+		for i in shown_cap:
+			var m: ShipModule = _shown_mods[i]
+			var mx := x + (mi & 1) * col_w
+			var my := y + 13.0 + (mi >> 1) * mod_row_h
+			hud._txt(Vector2(mx, my), hud._fit(m.display_name, col_w - 6.0, 11), 11, hud._hit_flash(Hud.STATE_COLORS[m.state()], m.last_hit))
+			mi += 1
+		if pdc_damaged:
+			var pf := float(pdc_ok) / maxf(pdc_n, 1)
+			var pc: Color = Hud.STATE_COLORS[1] if pf > 0.6 else (Hud.STATE_COLORS[2] if pf > 0.0 else Hud.STATE_COLORS[3])
+			hud._txt(Vector2(x + (mi & 1) * col_w, y + 13.0 + (mi >> 1) * mod_row_h), "PDC mounts %d/%d" % [pdc_ok, pdc_n], 11, pc)
 
 
 static func _crew_status_badge(c: CrewMember) -> String:

@@ -4,36 +4,35 @@ extends RefCounted
 ## help overlay. Keep in sync with Game._setup_input().
 
 const SECTIONS := [
-	["FLIGHT  (Newtonian — velocity persists until you burn against it)", [
+	["ESSENTIAL FLIGHT  (Newtonian — flip to brake)", [
 		["Mouse", "Aim — RCS slews the nose toward your cursor"],
-		["W", "Main drive burn at set G"],
-		["S (hold)", "Flip-and-burn: match velocity relative to target"],
-		["1 / 2 / 3 / 4", "G-presets: 1g Cruise / 3g Combat / Safe Max / Full Burn"],
-		["`  or  5", "Toggle Cruise Burn (hands-free continuous thrust)"],
-		["Shift / Ctrl (+ / -)", "Tap or hold to smoothly raise / lower burn G"],
-		["X", "Cut Cruise & Jink, reset burn to safe cruise"],
+		["W", "Main drive burn at your set G-limit"],
+		["S (hold)", "Flip-and-burn: match velocity with target"],
+		["1–4  /  Shift·Ctrl", "G-limit presets (1g / 3g / Safe / Max) or adjust"],
+		["A/D  R/F  Q/E", "RCS strafe left/right, up/down & roll"],
+		["J  /  B", "Toggle Juice (high-G drugs) / Brace crew in couches"],
+	]],
+	["ESSENTIAL WEAPONS & TARGETING", [
+		["LMB (hold)", "Fire railgun / manual PDCs"],
+		["RMB (hold)", "5x gyro-stabilized zoom optics"],
+		["Space  /  G", "Fire single torpedo / launch selected salvo"],
+		["T  /  Y  /  MMB", "Cycle target / nearest enemy / lock under crosshair"],
+		["V", "PDC mode (Net / Free Fire / Defense / Manual)"],
+	]],
+	["ADVANCED FLIGHT & FIRE CONTROL", [
+		["` or 5  /  X", "Toggle hands-free Cruise Burn / cut burn to safe"],
 		["N", "Toggle RCS Evasive Jink (disrupts enemy railgun lead)"],
-		["A/D  R/F  Q/E", "RCS translate left/right, up/down & roll"],
-		["J / B", "Toggle Juice (high-G drugs) / Brace crew in couches"],
-		["C (hold) / Wheel", "Free look / camera zoom distance"],
+		["L  /  U", "Railgun aim mode (Assist / Track / Manual) / target area"],
+		["K  /  Z (hold)", "Cycle torpedo salvo size / manual PDC strafe"],
+		["H  /  I", "PDC Net VIP or policy / lock highest-threat enemy"],
+		["C (hold)  /  Wheel", "Free look / camera zoom distance"],
 	]],
-	["WEAPONS & TARGETING", [
-		["LMB (hold)", "Arm & fire railgun (also fires PDCs in Manual mode)"],
-		["L", "Railgun aim mode (Assist / Auto-Track / Manual free-aim)"],
-		["RMB (hold)", "5x gyro-stabilized telephoto optic zoom"],
-		["Space / G / K", "Launch torpedo / salvo (auto-locks under crosshair) / salvo size"],
-		["T / Y / MMB", "Cycle / nearest / lock ship (MMB again: pin hull spot)"],
-		["I / Backspace", "Lock highest-threat enemy"],
-		["U", "Target area (Reactor/Drive/Wpns/CIC/Bow/Mid/Aft/Joints)"],
-		["V / Z (hold)", "Cycle PDC mode (Net / Auto / Def / Manual) / Manual PDC strafe (any mode)"],
-		["H", "PDC Net: set crosshair ally as VIP, or cycle cover policy"],
-	]],
-	["CIC & OVERLAYS", [
-		["Tab / M", "Internal X-Ray view / Tactical fleet map"],
-		["P / O", "Fleet autopilot / Observer camera (T lock, Y follow action)"],
+	["VIEWS & MENUS", [
+		["Tab  /  M", "Internal X-Ray schematic / Tactical fleet map"],
+		["P  /  O", "Fleet autopilot / Observer camera (T lock, Y action)"],
 		["F6", "Live crew camera (arrows select crew, wheel zooms)"],
-		["F4", "Multiplayer: Squadron Command Roster (take any AI ship)"],
-		["F1 / F11 / Esc", "This help / Fullscreen / Pause menu"],
+		["F4", "Multiplayer: Squadron Command Roster"],
+		["F1  /  F11  /  Esc", "Controls reference / Fullscreen / Pause menu"],
 	]],
 ]
 

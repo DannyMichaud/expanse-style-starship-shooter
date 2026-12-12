@@ -166,22 +166,25 @@ func draw_crosshair(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship) -> vo
 					ci.draw_arc(p, 13.5, 0.0, TAU, 20, Color(0.55, 0.95, 1.0, 0.72), 1.3)
 				if tgt_sp != null:
 					ci.draw_line(p, tgt_sp, Color(c, 0.34 if rail_in_range else 0.22), 1.0)
-				# Compact dark-backed TOF & range badge beside lead diamond (cleanly at aim_p.y - 38 when near reticle).
+				# Minimal TOF & range tag beside lead diamond (cleanly above reticle when close).
 				var tag := ""
-				var tag_col := Color(0.75, 0.98, 1.0, 0.96) if snapped else Color(1.0, 0.92, 0.50, 0.95)
-				var mode_sfx := " · MAN" if rail_mode == FireControl.RailMode.MANUAL else (" · TRK" if rail_mode == FireControl.RailMode.AUTO_TRACK else "")
+				var tag_col := Color(0.75, 0.98, 1.0, 0.92) if snapped else Color(1.0, 0.92, 0.50, 0.90)
+				var mode_sfx := " MAN" if rail_mode == FireControl.RailMode.MANUAL else (" TRK" if rail_mode == FireControl.RailMode.AUTO_TRACK else "")
 				if not rail_in_range:
-					tag = ("TOF %.1fs · OUT RNG" % rail_tof) if rail_tof > 0.0 else "OUT OF RNG"
-					tag_col = Color(0.96, 0.68, 0.28, 0.95)
+					tag = "OUT RNG"
+					tag_col = Color(0.96, 0.68, 0.28, 0.92)
 				elif rail_tof > 0.0:
-					tag = "TOF %.1fs%s" % [rail_tof, mode_sfx]
+					tag = "%.1fs%s" % [rail_tof, mode_sfx]
 				if not tag.is_empty():
-					var tw := float(tag.length()) * 7.2 + 12.0
-					var near_reticle := absf(p.x - aim_p.x) < 150.0 and absf(p.y - aim_p.y) < 48.0
-					var tr := Rect2(aim_p.x - tw * 0.5, aim_p.y - 52.0, tw, 18.0) if near_reticle else Rect2(p.x + rad + 6.0, p.y - 9.0, tw, 18.0)
-					ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.80))
-					ci.draw_rect(tr, Color(tag_col, 0.65), false, 1.0)
-					hud._txt_sh_raw(Vector2(tr.position.x + 6.0, tr.position.y + 13.5), tag, 12, tag_col)
+					var tw := float(tag.length()) * 7.0 + 8.0
+					var near_reticle := absf(p.x - aim_p.x) < 130.0 and absf(p.y - aim_p.y) < 46.0
+					var tx := (aim_p.x - tw * 0.5) if near_reticle else (p.x + rad + 6.0)
+					var ty_t := (aim_p.y - 38.0) if near_reticle else (p.y + 4.0)
+					if not rail_in_range:
+						var tr := Rect2(tx - 4.0, ty_t - 13.0, tw + 4.0, 17.0)
+						ci.draw_rect(tr, Color(0.015, 0.024, 0.038, 0.72))
+						ci.draw_rect(tr, Color(tag_col, 0.55), false, 1.0)
+					hud._txt_sh_raw(Vector2(tx, ty_t), tag, 11, tag_col)
 
 	# 4a. Subtle 3D world subsystem targeting pip when zoomed (RMB) or within 18 km.
 	if tgt != null and not tgt.is_out() and (ctl.zoom or rail_dist < 18000.0):
@@ -274,7 +277,6 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 	_b_cnt.fill(0)
 	_b_off.fill(0)
 	var any_threat := false
-	var on_screen_etad := 0
 	for t in battle.torpedoes:
 		var tp: Torpedo = t
 		if not tp.alive or tp.faction_id == pl_fac or tp.target != pl:
@@ -304,15 +306,11 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 			var p := cam.unproject_position(tp_pos)
 			if p.x >= 18.0 and p.x <= sx - 18.0 and p.y >= 18.0 and p.y <= sy - 18.0:
 				offscreen = false
-				if tp.lost_lock <= 0.0:
-					var urg := clampf(1.0 - (eta - 2.0) / 14.0, 0.0, 1.0)
-					if eta < 12.0:
-						var pulse := 0.5 + 0.5 * sin(now * (14.0 if eta < 5.0 else 7.0))
-						var rc := Color(1.0, lerpf(0.55, 0.15, urg), 0.15, 0.35 + 0.5 * pulse)
-						ci.draw_arc(p, 11.0 + 3.0 * pulse, 0.0, TAU, 16, rc, 1.3)
-					if on_screen_etad < 3 and eta < 18.0:
-						hud._txt_sh(Vector2(p.x + 10.0, p.y + 4.0), "%.1fs" % eta, 11, Color(1.0, 0.45, 0.25, 0.92))
-						on_screen_etad += 1
+				if tp.lost_lock <= 0.0 and eta < 7.0:
+					var urg := clampf(1.0 - (eta - 1.5) / 5.5, 0.0, 1.0)
+					var pulse := 0.5 + 0.5 * sin(now * 6.5)
+					var rc := Color(1.0, lerpf(0.45, 0.16, urg), 0.16, 0.35 + 0.40 * pulse)
+					ci.draw_arc(p, 10.5 + 2.5 * pulse, 0.0, TAU, 16, rc, 1.3)
 		var bi := int(floor((atan2(dir2.y, dir2.x) + PI) * INV_BUCKET_RAD)) & (THREAT_BUCKETS - 1)
 		var c_prev := _b_cnt[bi]
 		if c_prev == 0:
@@ -342,50 +340,51 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 	var edge_ry := minf(sy * 0.44, edge_r)
 	var chev := _chev_pts
 	var tri := _tri_pts
-	var n_show := mini(_b_order.size(), 8)
+	var n_show := mini(_b_order.size(), 4)
+	var off_shown := 0
 	for i in n_show:
 		var bi := int(_b_order[i].y)
 		var dir2 := _b_dir[bi]
 		var eta := _b_eta[bi]
 		var cnt := _b_cnt[bi]
 		var offscreen := _b_off[bi] != 0
-		var urg := clampf(1.0 - (eta - 2.0) / 16.0, 0.0, 1.0)
-		var blink := 0.65 + 0.35 * sin(now * (16.0 if eta < 5.0 else 8.0))
-		var col := Color(1.0, lerpf(0.72, 0.18, urg), lerpf(0.24, 0.12, urg), (0.85 if eta < 12.0 else 0.62) * (blink if eta < 7.0 else 1.0))
+		var urg := clampf(1.0 - (eta - 2.0) / 14.0, 0.0, 1.0)
+		var pulse := 0.76 + 0.24 * sin(now * (7.0 if eta < 6.0 else 4.0))
+		var col := Color(1.0, lerpf(0.72, 0.20, urg), lerpf(0.24, 0.14, urg), (0.86 if eta < 12.0 else 0.58) * (pulse if eta < 8.0 else 1.0))
 
-		# 1. Crosshair threat-ring chevron + ETA countdown tick arc.
+		# 1. Crosshair threat-ring chevron + subtle countdown arc.
 		var perp := Vector2(-dir2.y, dir2.x)
 		var base := ctr + dir2 * ring_r
-		var tip := base + dir2 * (10.5 + 3.5 * urg)
-		chev[0] = base - perp * 6.0
+		var tip := base + dir2 * (9.5 + 3.0 * urg)
+		chev[0] = base - perp * 5.5
 		chev[1] = tip
-		chev[2] = base + perp * 6.0
-		ci.draw_polyline(chev, Color(0, 0, 0, col.a * 0.55), 3.6)
-		ci.draw_polyline(chev, col, 2.2 if eta < 8.0 else 1.8)
-		# Countdown fill arc behind chevron: fuller = closer to impact.
+		chev[2] = base + perp * 5.5
+		ci.draw_polyline(chev, Color(0, 0, 0, col.a * 0.50), 3.2)
+		ci.draw_polyline(chev, col, 2.0 if eta < 8.0 else 1.6)
 		var ang := atan2(dir2.y, dir2.x)
-		var span := 0.18 * clampf(1.0 - eta / 35.0, 0.2, 1.0)
-		ci.draw_arc(ctr, ring_r - 4.5, ang - span, ang + span, 8, Color(col, col.a * 0.8), 2.4)
+		var span := 0.16 * clampf(1.0 - eta / 30.0, 0.2, 1.0)
+		ci.draw_arc(ctr, ring_r - 4.0, ang - span, ang + span, 8, Color(col, col.a * 0.75), 2.2)
 
-		if eta < 40.0 and i < 4:
+		if eta < 18.0 and i < 2:
 			var tag := ("x%d %.0fs" % [cnt, eta]) if (cnt > 1 and eta >= 10.0) else (("x%d %.1fs" % [cnt, eta]) if cnt > 1 else ("%.1fs" % eta))
-			var lp := ctr + dir2 * (ring_r + 22.0) + Vector2(-20.0, 4.0)
+			var lp := ctr + dir2 * (ring_r + 20.0) + Vector2(-18.0, 4.0)
 			hud._txt_sh(lp, tag, 10, col)
 
-		# 2. Screen-edge chevron for off-screen incoming salvos.
-		if offscreen:
+		# 2. Screen-edge chevron for off-screen incoming salvos (max 3, minimal label only when imminent).
+		if offscreen and off_shown < 3:
+			off_shown += 1
 			var ep := Vector2(
 				clampf(ctr.x + dir2.x * edge_rx, 38.0, sx - 38.0),
 				clampf(ctr.y + dir2.y * edge_ry, 44.0, sy - 44.0))
-			tri[0] = ep + dir2 * 11.0
-			tri[1] = ep - dir2 * 3.0 + perp * 6.5
-			tri[2] = ep - dir2 * 3.0 - perp * 6.5
-			ci.draw_colored_polygon(tri, Color(col, col.a * 0.85))
-			if i < 3 and eta < 25.0:
-				var etag := ("TRP x%d %.0fs" % [cnt, eta]) if cnt > 1 else ("TRP %.0fs" % eta)
+			tri[0] = ep + dir2 * 10.0
+			tri[1] = ep - dir2 * 3.0 + perp * 6.0
+			tri[2] = ep - dir2 * 3.0 - perp * 6.0
+			ci.draw_colored_polygon(tri, Color(col, col.a * 0.80))
+			if off_shown <= 2 and eta < 12.0:
+				var etag := ("x%d %.0fs" % [cnt, eta]) if cnt > 1 else ("%.0fs" % eta)
 				var ep_lbl := Vector2(
-					clampf(ep.x - dir2.x * 24.0 - 24.0, 20.0, sx - 95.0),
-					clampf(ep.y - dir2.y * 24.0 + 4.0, 26.0, sy - 18.0))
+					clampf(ep.x - dir2.x * 22.0 - 16.0, 20.0, sx - 72.0),
+					clampf(ep.y - dir2.y * 22.0 + 4.0, 26.0, sy - 18.0))
 				hud._txt_sh(ep_lbl, etag, 10, col)
 
 
@@ -640,89 +639,70 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Sh
 
 func _draw_reticle_wings(hud: Control, ci: CanvasItem, p: Vector2, pl: Ship, rg: Railgun,
 		_ctl: PlayerController, info: Dictionary, pal: Dictionary, now: float, rail_in_range := true) -> void:
-	var spread := 60.0 if pl.railguns.size() > 1 else 52.0
+	var spread := 46.0 if pl.railguns.size() > 1 else 38.0
 	var lx := p.x - spread
 	var rx := p.x + spread
-	var ty := p.y - 3.0
-	var bg_col := Color(0.015, 0.024, 0.038, 0.76)
-	var bd_col := Color(pal.border, 0.72)
-	var acc_col := Color(pal.accent, 0.85)
+	var ty := p.y + 4.0
+	var acc_col := Color(pal.accent, 0.72)
 
-	# High-contrast dark CIC backing pill behind left wing (legible over Earth's sunlit limb).
-	var lw := 88.0
-	var lrect := Rect2(lx - lw, ty - 14.0, lw, 34.0)
-	ci.draw_rect(lrect, bg_col)
-	ci.draw_rect(lrect, bd_col, false, 1.0)
-	ci.draw_line(Vector2(lrect.end.x - 1.0, lrect.position.y + 1.0), Vector2(lrect.end.x - 1.0, lrect.end.y - 1.0), acc_col, 2.2)
-
-	# Left wing: G-load / Float state + railgun charge/range status.
-	var g_txt := "FLOAT" if pl.g_load < 0.05 else "%.1f g" % pl.g_load
-	var g_col := Color(0.62, 0.80, 0.90, 0.94) if pl.g_load < 0.05 else (Color(0.55, 0.94, 0.62, 0.98) if pl.g_load <= 5.0 else (Color(1.0, 0.80, 0.30, 0.98) if pl.g_load <= 9.0 else Color(1.0, 0.34, 0.28, 1.0)))
-	if pl.g_load < 0.05:
-		hud._txt_sh(Vector2(lrect.position.x + 2.0, ty + 1.0), g_txt, 13, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
-	else:
-		hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty + 1.0), g_txt, 13, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
+	# Left wing: lightweight G-load readout (only when burning) + notable railgun alerts.
+	var show_g := pl.g_load >= 0.05
+	var rg_txt := ""
+	var rg_col := Color(0.55, 0.94, 1.0, 0.94)
 	if rg != null:
-		var rg_txt := ""
-		var rg_col := Color(0.55, 0.94, 1.0, 0.98)
-		var is_dyn := false
 		if not rg.module.functional():
 			rg_txt = "RG OUT"
 			rg_col = Color(0.98, 0.32, 0.26, 0.96)
 		elif rg.slew_locked():
-			rg_txt = "RG LOCK"
+			rg_txt = "THRUST LK"
 			rg_col = Color(1.0, 0.50, 0.24, 0.96)
-		elif rg.charge < 1.0:
-			rg_txt = "RG %d%%" % int(rg.charge * 100.0)
-			rg_col = Color(0.98, 0.78, 0.32, 0.96)
-			is_dyn = true
-		elif not rg.aim_clear():
+		elif rg.charge >= 1.0 and not rg.aim_clear():
 			rg_txt = "MASKED"
 			rg_col = Color(1.0, 0.62, 0.26, 0.96)
-		elif info.has_tgt and not rail_in_range:
+		elif rg.charge >= 1.0 and info.has_tgt and not rail_in_range:
 			rg_txt = "OUT RNG"
-			rg_col = Color(0.96, 0.68, 0.28, 0.96)
-		else:
-			rg_txt = "RG RDY"
-		if is_dyn:
-			hud._txt_sh_raw(Vector2(lrect.position.x + 2.0, ty + 15.5), rg_txt, 11, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
-		else:
-			hud._txt_sh(Vector2(lrect.position.x + 2.0, ty + 15.5), rg_txt, 11, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw - 9.0)
+			rg_col = Color(0.96, 0.68, 0.28, 0.92)
+		elif rg.charge >= 1.0:
+			rg_txt = "RDY"
+			rg_col = Color(0.55, 0.94, 1.0, 0.88)
 
-	# Right wing: Closing speed + compact Flip-and-Burn braking distance / cue.
+	if show_g or not rg_txt.is_empty():
+		var lw := 74.0
+		var y_top := ty - (8.0 if (show_g and not rg_txt.is_empty()) else 4.0)
+		var bar_h := 22.0 if (show_g and not rg_txt.is_empty()) else 12.0
+		ci.draw_line(Vector2(lx, y_top - 4.0), Vector2(lx, y_top - 4.0 + bar_h), acc_col, 1.6)
+		if show_g:
+			var g_col := Color(0.55, 0.94, 0.62, 0.95) if pl.g_load <= 5.0 else (Color(1.0, 0.80, 0.30, 0.96) if pl.g_load <= 9.0 else Color(1.0, 0.34, 0.28, 0.98))
+			hud._txt_sh_raw(Vector2(lx - lw - 6.0, y_top + 4.0), "%.1f g" % pl.g_load, 12, g_col, HORIZONTAL_ALIGNMENT_RIGHT, lw)
+			if not rg_txt.is_empty():
+				hud._txt_sh(Vector2(lx - lw - 6.0, y_top + 17.5), rg_txt, 10, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw)
+		else:
+			hud._txt_sh(Vector2(lx - lw - 6.0, y_top + 6.0), rg_txt, 11, rg_col, HORIZONTAL_ALIGNMENT_RIGHT, lw)
+
+	# Right wing: clean closing speed + FLIP [S] prompt ONLY when braking is needed or active.
 	if info.has_tgt:
 		var cls: float = info.closing
-		var cls_col := Color(pal.accent, 0.98)
+		var cls_col := Color(pal.accent_hi, 0.92)
 		if info.flip_warn:
-			cls_col = Color(1.0, 0.68, 0.22, 1.0)
+			cls_col = Color(1.0, 0.68, 0.22, 0.98)
 		elif cls < -20.0:
-			cls_col = Color(0.72, 0.82, 0.90, 0.92)
-		var line1 := "CLS %+d m/s" % int(cls)
+			cls_col = Color(0.72, 0.82, 0.90, 0.82)
+		var line1 := "%+d m/s" % int(cls)
 		var line2 := ""
-		var l2_col := Color(0.82, 0.90, 0.96, 0.94)
-		if cls > 25.0 and float(info.brake_dist) > 1.0:
-			var bd: float = info.brake_dist
-			var btxt := ("BRK %.1fkm" % (bd / 1000.0)) if bd >= 1000.0 else ("BRK %dm" % int(bd))
-			if info.flip_active:
-				line2 = btxt + " • FLIPPING"
-				l2_col = Color(0.45, 0.96, 1.0, 0.98)
-			elif info.flip_warn:
-				var pulse := 0.72 + 0.28 * sin(now * 9.0)
-				line2 = btxt + " • FLIP [S]"
-				l2_col = Color(1.0, 0.62, 0.20, pulse)
-			else:
-				line2 = btxt
-		elif cls < -25.0:
-			line2 = "OPENING"
-			l2_col = Color(0.66, 0.76, 0.84, 0.86)
-		var rw := maxf(108.0, float(maxi(line1.length(), line2.length())) * 7.6 + 16.0)
-		var rrect := Rect2(rx, ty - 14.0, rw, 34.0)
-		ci.draw_rect(rrect, bg_col)
-		ci.draw_rect(rrect, bd_col, false, 1.0)
-		ci.draw_line(Vector2(rrect.position.x + 1.0, rrect.position.y + 1.0), Vector2(rrect.position.x + 1.0, rrect.end.y - 1.0), acc_col, 2.2)
-		hud._txt_sh_raw(Vector2(rrect.position.x + 8.0, ty + 1.0), line1, 13, cls_col)
+		var l2_col := Color(0.82, 0.90, 0.96, 0.92)
+		if info.flip_active:
+			line2 = "BRAKING"
+			l2_col = Color(0.45, 0.96, 1.0, 0.96)
+		elif info.flip_warn:
+			var pulse := 0.78 + 0.22 * sin(now * 5.5)
+			line2 = "FLIP [S]"
+			l2_col = Color(1.0, 0.66, 0.22, pulse)
+		var y_top := ty - (8.0 if line2 != "" else 4.0)
+		var bar_h := 22.0 if line2 != "" else 12.0
+		ci.draw_line(Vector2(rx, y_top - 4.0), Vector2(rx, y_top - 4.0 + bar_h), acc_col, 1.6)
+		hud._txt_sh_raw(Vector2(rx + 7.0, y_top + (4.0 if line2 != "" else 6.0)), line1, 12, cls_col)
 		if line2 != "":
-			hud._txt_sh_raw(Vector2(rrect.position.x + 8.0, ty + 15.5), line2, 11, l2_col)
+			hud._txt_sh(Vector2(rx + 7.0, y_top + 17.5), line2, 10, l2_col)
 
 
 ## Stacked high-contrast action pills beneath reticle: Free Look, Match-V status,

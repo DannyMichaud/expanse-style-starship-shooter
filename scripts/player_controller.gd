@@ -162,7 +162,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			ship.juice = not ship.juice
 			if battle.sfx != null:
 				battle.sfx.play("ui_toggle", -2.0, 1.06 if ship.juice else 0.92)
-			battle.hud.flash("Juice (combat drugs): %s" % ("ON" if ship.juice else "OFF"))
+			battle.hud.flash("Juice: %s" % ("ON" if ship.juice else "OFF"))
 	elif ev.is_action_pressed("brace_crew"):
 		if Net.is_client():
 			if battle.sfx != null:
@@ -174,7 +174,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 		battle.player_autopilot = not battle.player_autopilot
 		if battle.sfx != null:
 			battle.sfx.play("ui_toggle", -2.0, 1.04 if battle.player_autopilot else 0.9)
-		battle.hud.flash("Fleet autopilot: %s" % ("ENGAGED — following fleet orders" if battle.player_autopilot else "OFF — manual control"))
+		battle.hud.flash("Fleet Autopilot: %s" % ("ON" if battle.player_autopilot else "OFF — Manual Control"))
 	elif ev.is_action_pressed("free_look"):
 		if not free_look and not flight_assist.free_look_returning:
 			_locked_face = ship.ctl_face
@@ -247,17 +247,15 @@ func _cycle_pdc_mode() -> void:
 	match next:
 		Ship.PdcMode.NET_AUTO:
 			if ship.pdc_net_node != null:
-				msg = "PDCs: NETWORKED AUTO — linked to %s (%s) · hold Z to strafe" % [
-					ship.pdc_net_node.cmd_ship.ship_name,
-					PdcNetwork.POLICY_LABELS.get(ship.pdc_net_node.cover_policy, "AUTO DOCTRINE")]
+				msg = "PDC: Networked (%s)" % ship.pdc_net_node.cmd_ship.ship_name
 			else:
-				msg = "PDCs: NETWORKED AUTO — local fallback · hold Z to strafe"
+				msg = "PDC: Networked (Local)"
 		Ship.PdcMode.FULL_AUTO:
-			msg = "PDCs: FULL AUTO — defense + close hull engagement · hold Z to strafe"
+			msg = "PDC: Free Fire (Defense + Hull)"
 		Ship.PdcMode.DEFENSIVE:
-			msg = "PDCs: DEFENSIVE ONLY — anti-torpedo %s · hold Z to strafe" % ("(networked)" if ship.pdc_net_node != null else "(local)")
+			msg = "PDC: Defense Only (Anti-Torpedo)"
 		Ship.PdcMode.MANUAL:
-			msg = "PDCs: MANUAL — aim with crosshair, fire with Z or LMB"
+			msg = "PDC: Manual (Hold Z or LMB to fire)"
 	battle.hud.flash(msg)
 
 
@@ -422,13 +420,13 @@ func _toggle_brace() -> void:
 		cs.call("set_brace_order", next)
 		if battle.sfx != null:
 			battle.sfx.play("ui_toggle", -2.0, 1.05 if next else 0.92)
-		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
+		battle.hud.flash("Brace: ON — Crew to couches" if next else "Brace: OFF — Crew back on deck")
 	else:
 		var next := not bool(ship.get_meta("brace_order", false))
 		ship.set_meta("brace_order", next)
 		if battle.sfx != null:
 			battle.sfx.play("ui_toggle", -2.0, 1.05 if next else 0.92)
-		battle.hud.flash("BRACE FOR BURN — All hands to crash couches!" if next else "Brace cleared — damage control back on deck")
+		battle.hud.flash("Brace: ON — Crew to couches" if next else "Brace: OFF — Crew back on deck")
 
 
 func _enemies() -> Array:

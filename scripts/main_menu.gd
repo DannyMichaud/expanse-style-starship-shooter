@@ -287,8 +287,8 @@ func _show_ship(def: Dictionary) -> void:
 	_slice_job = null
 	var env := _preview_vp.find_world_3d().environment
 	env.background_mode = Environment.BG_COLOR if _cutaway else Environment.BG_SKY
-	env.background_color = Color(0.025, 0.041, 0.062)
-	_sun.light_energy = 0.68 if _cutaway else 2.65
+	env.background_color = Color(0.012, 0.02, 0.033)
+	_sun.light_energy = 0.94 if _cutaway else 2.65
 	_cam.projection = Camera3D.PROJECTION_PERSPECTIVE
 	_cam_dist = maxf(float(geo.radius) * 4.6, 40.0)
 	_sun.directional_shadow_max_distance = _cam_dist + float(geo.radius) * 1.3
@@ -303,8 +303,8 @@ func _show_ship(def: Dictionary) -> void:
 		_inspect_hover = false
 		_pan = Vector2.ZERO
 		var key := DirectionalLight3D.new()
-		key.light_color = Color(0.77, 0.88, 1.0)
-		key.light_energy = 0.85
+		key.light_color = Color(0.85, 0.92, 1.0)
+		key.light_energy = 1.65
 		key.basis = Basis.looking_at(Vector3(-1, -0.15, 0.2), Vector3.UP)
 		ship.add_child(key)
 		_preview_vp.find_world_3d().environment.ssao_radius = 0.85
@@ -399,6 +399,7 @@ func _build_ui() -> void:
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_ship_scroll = scroll
+	scroll.resized.connect(_reveal_ship, CONNECT_DEFERRED)
 	lv.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -717,22 +718,22 @@ func _make_keycap_control(key_text: String) -> Control:
 
 
 func _populate_controls(cv: VBoxContainer) -> void:
-	# Arrange FLIGHT in left column and WEAPONS + CIC in right column so the
-	# full reference placard fits comfortably inside 1600x900 with zero orphan wraps.
+	# Arrange Essentials (Flight + Weapons) on the left and Advanced + Views on the right
+	# so newcomers can scan core controls immediately without orphan wraps on 1600x900.
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 28)
 	cv.add_child(cols)
 	var left_col := VBoxContainer.new()
-	left_col.add_theme_constant_override("separation", 8)
+	left_col.add_theme_constant_override("separation", 10)
 	cols.add_child(left_col)
 	var right_col := VBoxContainer.new()
-	right_col.add_theme_constant_override("separation", 11)
+	right_col.add_theme_constant_override("separation", 10)
 	cols.add_child(right_col)
 
 	var sections: Array = ControlsRef.SECTIONS
 	for si in sections.size():
 		var sec: Array = sections[si]
-		var target_col: VBoxContainer = left_col if si == 0 else right_col
+		var target_col: VBoxContainer = left_col if si < 2 else right_col
 		var sh: Label = _label(String(sec[0]), 13, _pal["accent_hi"])
 		_modal_titles.append(sh)
 		target_col.add_child(sh)
@@ -993,6 +994,11 @@ func _apply_faction_theme(faction: String) -> void:
 		kc.queue_redraw()
 
 
+func _reveal_ship() -> void:
+	if _ship_scroll != null and _ship_buttons.has(Game.selected_class):
+		_ship_scroll.ensure_control_visible(_ship_buttons[Game.selected_class])
+
+
 func _select(id: String) -> void:
 	_exterior_zoom = 1.0
 	_manual_orbit = false
@@ -1002,8 +1008,10 @@ func _select(id: String) -> void:
 	if _ship_buttons.has(id):
 		var sb: Button = _ship_buttons[id] as Button
 		sb.set_pressed_no_signal(true)
-		if _ship_scroll != null:
-			_ship_scroll.call_deferred("ensure_control_visible", sb)
+		# A faction switch can change the height of the container. Wait
+		# for layout and reveal only the most recent selection.
+		if not get_tree().process_frame.is_connected(_reveal_ship):
+			get_tree().process_frame.connect(_reveal_ship, CONNECT_ONE_SHOT)
 	for cid in _ship_chevrons:
 		(_ship_chevrons[cid] as Label).visible = (cid == id)
 
