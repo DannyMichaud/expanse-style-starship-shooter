@@ -53,10 +53,12 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	material.set_shader_parameter(&"enamel",enamel)
 	material.set_shader_parameter(&"flash_filter",FILTER.get(role,FILTER.crew))
 	material.set_shader_parameter(&"helmet_stripe",stripe)
-	# Flight masks have a narrower microphone. Route the cheek pickup
-	# on the same side as the original headset leads.
-	material.set_shader_parameter(&"mask_fit", Vector2(
-		1.0 if role in ["engineer","crew"] else 0.0, 1.0 if sin(offset)>=0.0 else -1.0))
+	# Flight masks have a narrow pickup. The pilot's pressure valve
+	# sits higher on the nose, with a round inlet above the chin lock.
+	# Route the cheek pickup on the side of the original headset leads.
+	material.set_shader_parameter(&"mask_fit", Vector4(
+		1.0 if role in ["engineer","crew"] else 0.0, 1.0 if sin(offset)>=0.0 else -1.0,
+		1.0 if role == "pilot" else 0.0, 1.0 if role == "engineer" else 0.0))
 	var wearer: Array = WEARER.get(role, WEARER.crew)
 	# Stable differences between crew sharing the same assignment.
 	var bridge := sin(offset*1.61)
@@ -65,13 +67,21 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	var bones: Vector4 = wearer[0]
 	var lids: Vector4 = wearer[1]
 	var skin: Vector4 = wearer[2]
+	var orbit: Vector4 = wearer[3]
 	bones += Vector4(bridge,0.8*depth,-1.1*bridge,tone)
 	lids += Vector4(depth,0.4*tone,0.42*bridge,0.039*depth)
 	skin += Vector4(0.11*tone,0.10*depth,0.20*bridge,0.13*depth)
+	orbit += Vector4(0.61*depth,0.39*tone,0.55*bridge,0.046*tone)
+	# Let bone structure and pigmentation vary independently. The small
+	# difference in the two arches stays with the face as it turns.
+	var features := Vector4(cos(offset*1.77),sin(offset*2.63),
+		0.5 + 0.5*cos(offset*1.41),0.5 + 0.5*sin(offset*3.24))
+	material.set_shader_parameter(&"features", features)
+	material.set_shader_parameter(&"skin_noise", preload("res://scripts/hull_finish.gd").noise_map())
 	material.set_shader_parameter(&"facial_bones", bones)
 	material.set_shader_parameter(&"lid_shape", lids)
 	material.set_shader_parameter(&"complexion", skin.clamp(Vector4.ZERO,Vector4.ONE))
-	material.set_shader_parameter(&"orbit_shape", wearer[3])
+	material.set_shader_parameter(&"orbit_shape", orbit)
 	return material
 
 

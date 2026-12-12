@@ -3,11 +3,13 @@
 uniform vec3 eyes = vec3(0.0); // horizontal and vertical gaze, lid closure
 
 // Calibrated together in PressureHelmet.WEARER.
-uniform vec2 mask_fit = vec2(0.0,1.0);
+uniform vec4 mask_fit = vec4(0.0,1.0,0.0,0.0);
 uniform vec4 facial_bones = vec4(32.0,8.0,12.0,6.0);
 uniform vec4 lid_shape = vec4(15.0,3.5,4.5,0.08);
 uniform vec4 complexion = vec4(0.4,0.5,0.3,0.5);
 uniform vec4 orbit_shape = vec4(14.8,3.65,2.8,0.135);
+uniform vec4 features; // brow asymmetry, brow ridge, flushing, freckling
+uniform sampler2D skin_noise : filter_linear_mipmap, repeat_enable;
 
 float mound(vec2 p, float x, float y, float w, float h) {
 	vec2 d = (p - vec2(x,y)) / vec2(w,h);
@@ -21,7 +23,7 @@ vec3 head_coordinates(vec3 p) {
 	float orbit = mound(u,facial_bones.x,1.0,19.0,14.0);
 	// The globe pushes the lids forward at the centre of the socket.
 	float globe = mound(u,facial_bones.x,0.0,11.0,7.0);
-	float brow = mound(u,26.0,lid_shape.x+0.08*u.x,24.0,7.0);
+	float brow = mound(u,26.0,lid_shape.x+0.08*u.x+0.034*p.x*features.x,24.0,7.0);
 	float cheek = mound(u,40.0,-19.0,22.0,12.5);
 	float chin = mound(u,0.0,-76.0,25.0,17.0);
 	// Give the ridge a slight individual lean under the nose cup.
@@ -32,7 +34,7 @@ vec3 head_coordinates(vec3 p) {
 	float cup = mound(u,0.0,-58.0,39.0,34.0);
 	float cheekbone = smoothstep(24.0,64.0,u.x);
 	float jaw = smoothstep(29.0,87.0,-u.y);
-	float z = p.z - 6.5*brow + facial_bones.z*orbit - 6.0*globe
+	float z = p.z - (7.6+2.1*features.y)*brow + facial_bones.z*orbit - 6.0*globe
 		- facial_bones.w*cheek - 13.0*nasal_bridge
 		- 10.0*tip - 32.0*cup - 12.0*chin;
 	return vec3(p.x/(75.0-11.0*jaw), (p.y-5.0)/130.0,
@@ -58,16 +60,24 @@ vec3 respirator(vec2 p, float edge, float wear, vec3 light, vec3 dir) {
 	// Diaphragm plate in front of the mouth. The vents run vertically
 	// on the narrow flight mask and horizontally on the workshop mask.
 	bool flight = mask_fit.x < 0.5;
-	vec2 faceplate = vec2(p.x,p.y+46.0);
+	vec2 faceplate = vec2(p.x,p.y+46.0-3.5*mask_fit.z);
 	vec2 half_size = flight ? vec2(8.0,5.0) : vec2(9.0,8.0);
+	half_size.x += 4.0*mask_fit.w;
 	float casing = length(max(abs(faceplate)-half_size,vec2(0.0)))-5.0;
+	casing = mix(casing,length(faceplate)-12.5,mask_fit.z);
 	float slots = flight ? p.x : p.y;
 	float louvre = smoothstep(0.13,0.36,abs(fract(slots*0.24)-0.5));
+	// The diaphragm cover has a solid central rib. A narrow metal
+	// band retains the circular inlet on the pressure mask.
+	float band = exp2(-1.52*abs(casing+2.3));
+	louvre *= smoothstep(0.61,1.35,abs(flight ? faceplate.y : faceplate.x));
 	vec3 panel = vec3(0.12,0.14,0.15)*(0.86+0.37*wear);
-	panel *= 1.0-(1.0-smoothstep(-4.1,-2.3,casing))*(0.28+0.68*louvre);
+	panel *= 1.0-(1.0-smoothstep(-4.1,-2.3,casing))*(0.29+0.69*louvre);
+	panel += vec3(0.30,0.33,0.35)*band*mask_fit.z;
+	panel *= 0.83+0.26*smoothstep(-5.0,8.0,faceplate.y);
 	cup *= 1.0-0.67*exp2(-abs(casing-1.0));
 	cup = mix(cup,panel,1.0-smoothstep(-0.8,0.4,casing));
-	cup += vec3(0.12)*exp2(-abs(casing+1.4)*1.64);
+	cup += vec3(0.13)*exp2(-abs(casing+1.4)*1.64);
 
 	// A clipped valve cap on one cheek and a smaller communication
 	// pickup on the other. The cap rim rolls towards the lamp.
@@ -76,7 +86,7 @@ vec3 respirator(vec2 p, float edge, float wear, vec3 light, vec3 dir) {
 	// The pickup lead curves down to the voice unit under the chin.
 	float wire = p.x*mask_fit.y+30.0-0.019*(p.y+49.0)*(p.y+49.0);
 	cup *= 1.0-0.74*exp2(-abs(wire)*0.71)*smoothstep(49.0,52.0,-p.y);
-	float radius = mix(6.9,11.7,valve);
+	float radius = mix(6.9,11.7+1.1*mask_fit.w-2.3*mask_fit.z,valve);
 	float r = length(port);
 	float lip = r-radius;
 	vec2 tilt = port/max(0.01,r);
@@ -84,7 +94,12 @@ vec3 respirator(vec2 p, float edge, float wear, vec3 light, vec3 dir) {
 	float inner = exp2(-abs(lip+4.1)*1.36);
 	vec3 disk = rubber*(0.44+0.82*inner);
 	disk += vec3(0.24,0.26,0.28)*(0.36+gleam)*exp2(-abs(lip+1.9));
-	disk += vec3(0.17,0.175,0.16)*(1.0-smoothstep(2.2,3.3,r));
+	float inset = valve*(1.0-smoothstep(-5.0,-4.1,lip));
+	disk *= 1.0-0.67*inset;
+	// Quarter-turn keyway and locking tab on the larger valve.
+	float groove = 1.0-smoothstep(0.32,0.97,abs(port.x+0.35*port.y));
+	disk += vec3(0.18,0.19,0.20)*(1.0-smoothstep(2.2,3.3,r))*(1.0-groove*inset);
+	disk += vec3(0.37,0.26,0.13)*valve*mound(port,0.0,radius-2.2,2.4,1.1);
 	cup *= 1.0-0.69*exp2(-abs(lip-0.4)*0.6);
 	cup = mix(cup,disk,1.0-smoothstep(-0.6,0.54,lip));
 	float under_chin = smoothstep(-71.0,-31.0,p.y);
@@ -93,6 +108,8 @@ vec3 respirator(vec2 p, float edge, float wear, vec3 light, vec3 dir) {
 }
 
 vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
+	float pixel = clamp(0.53*length(fwidth(start)),0.22,5.0);
+	float detail = 1.0-smoothstep(0.6,2.7,pixel);
 	start.y -= 3.0+4.0*fit.x;
 	vec3 scale = vec3(0.995+0.031*fit.y,0.97+0.06*fit.z,1.0);
 	vec3 p = start*scale;
@@ -120,7 +137,7 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	eye.y -= lid_shape.w*eye.x;
 	// The operator can carry the gauge at the hip. Converge only as
 	// the screen comes forward, allowing small glances while reading.
-	vec2 aim = eyes.xy + vec2(-0.42*side,0.65);
+	vec2 aim = eyes.xy + vec2(-0.35*side,0.26);
 	float study = 0.0;
 	if (reading) {
 		vec3 panel = transpose(mat3(helmet_to_tester))
@@ -136,8 +153,14 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	float span = max(0.0, 1.0-eye.x*eye.x/(width*width));
 	span = mix(span,sqrt(span),0.53);
 	float gaze = clamp(aim.y,-5.6,1.8);
-	float lower = (-orbit_shape.y-0.108*eye.x+0.32*gaze+0.84*eyes.z)*span;
-	float lid = mix((lid_shape.z-0.095*eye.x+0.63*gaze+0.34*side*fit.x)*span,lower,eyes.z);
+	// The cheek rises in a squint. A sideways glance opens the
+	// leading eye a little more than the trailing one.
+	float turn = clamp(side*aim.x*0.31,-1.0,1.0);
+	float effort = max(0.72*study,smoothstep(0.21,2.6,-gaze));
+	float squint = clamp(0.71*effort+0.29*abs(turn)+0.17*features.y,0.0,1.0);
+	float lower = (-orbit_shape.y-0.063*eye.x+0.29*gaze+0.94*eyes.z+1.14*squint)*span;
+	float upper = lid_shape.z-0.113*eye.x+0.55*gaze+0.36*side*fit.x+0.43*turn-0.64*squint;
+	float lid = mix(upper*span,lower,eyes.z);
 	// The crease on the nasal side tucks into the bridge. Let it
 	// relax as the eye closes instead of flattening the whole lid.
 	float canthus = mound(eye,-11.0,0.0,4.2,5.0);
@@ -148,19 +171,18 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	float upper_d = eye.y-lid;
 	float lower_d = lower-eye.y;
 	float age = complexion.w;
-	float effort = smoothstep(0.3,2.2,-gaze);
-	float brow = lid_shape.x + orbit_shape.w*eye.x - (0.007+0.006*fit.z)*eye.x*eye.x
-		+ side*fit.x - 2.6*effort*mound(eye,-13.0,12.0,14.0,11.0);
+	float arch = 1.29*side*features.x+1.48*turn+0.87*gaze-0.97*eyes.z;
+	float brow = lid_shape.x + orbit_shape.w*eye.x - (0.008+0.007*fit.z)*eye.x*eye.x
+		+ arch*mound(eye,4.0,14.0,14.0,11.0)
+		- 2.3*effort*mound(eye,-13.0,12.0,14.0,11.0);
 
 	// Break up highlights and pigmentation in skin space. Keeping the noise
 	// fixed to the head avoids crawling patterns when the visor rotates.
 	vec2 st = p.xy + fit.zw*80.0;
-	float grain = textureLod(scuff,st*0.0045,0.95).r;
-	float mottling = textureLod(scuff,st*0.00063,1.0).r;
-	vec3 cell = fract(floor(st.xyx*1.67)*vec3(0.1031,0.1030,0.0973));
-	cell += dot(cell,cell.yzx+33.33);
-	float pore = fract((cell.x+cell.y)*cell.z);
-	float cheek = mound(u,38.0,-16.0,21.0,9.0);
+	float grain = textureLod(skin_noise,st*0.019,log2(5.6*pixel)).r;
+	float mottling = textureLod(skin_noise,st*0.0054,log2(2.76*pixel)).r;
+	float pore = textureLod(skin_noise,st*0.095,log2(23.0*pixel)).r;
+	float cheek = mound(u,38.0,-16.0+2.4*squint,21.0,9.0);
 	// Small sun spots concentrate over the bridge and upper cheeks.
 	// Use a separate cell lattice so pigment does not follow specular pores.
 	vec2 spot_uv = st*0.30;
@@ -168,14 +190,15 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	seed += dot(seed,seed.yzx+25.38);
 	vec3 id = fract((seed.xxy+seed.yzz)*seed.zyx);
 	vec2 spot = fract(spot_uv)-0.20-0.60*id.xy;
-	float freckle = (1.0-smoothstep(0.035,0.345,length(spot)))*smoothstep(0.69,0.99,id.z);
+	float freckle = (1.0-smoothstep(0.035,0.34,length(spot)))*smoothstep(0.61,0.95,id.z)*detail;
 	float exposure = cheek + 0.77*mound(u,4.0,-6.0,17.0,9.0);
 	float socket = mound(eye,0.0,2.0,21.0,10.0);
 	vec3 skin = mix(vec3(0.61,0.345,0.242),vec3(0.151,0.049,0.025),complexion.x);
 	skin.g += 0.031*(complexion.y-0.5);
-	skin *= 0.79+0.24*grain+0.25*mottling+0.065*(pore-0.5);
-	skin *= 1.0-vec3(0.05,0.20,0.18)*cheek;
-	skin *= 1.0-vec3(0.32,0.48,0.46)*exposure*freckle*(0.38+complexion.z);
+	skin *= 0.77+0.21*grain+0.26*mottling+0.25*(pore-0.5);
+	float flushed = (0.32+0.44*features.z+0.71*mottling)*exposure;
+	skin *= 1.0-vec3(0.027,0.23,0.22)*flushed;
+	skin *= 1.0-vec3(0.42,0.58,0.54)*exposure*freckle*(0.17+features.w);
 	// Short reddish crescents at the inner corner, with a soft shadow
 	// under the medial brow. This depth cue survives the tinted glass.
 	skin *= 1.0-vec3(0.18,0.43,0.38)*canthus;
@@ -183,15 +206,16 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	skin *= 1.0-vec3(0.45,0.57,0.52)*socket;
 	// Lower orbital crease curving into the tear trough, with a narrow
 	// return of light from the raised fold on its cheek side.
-	float bag = eye.y+10.0-0.021*(eye.x-2.0)*(eye.x-2.0);
+	float bag = eye.y+9.4+1.76*age-1.53*squint-0.024*(eye.x-2.0)*(eye.x-2.0)+0.83*(grain-0.5);
 	float trough = mound(eye,-3.0,-8.0,13.0,5.8);
-	skin *= 1.0-vec3(0.18,0.31,0.24)*trough
-		- age*trough*(0.36*exp2(-abs(bag))-0.23*exp2(-abs(bag+1.9)));
-	float fold = upper_d-orbit_shape.z-0.08*eye.x-0.8*age+0.21*gaze;
+	skin *= 1.0-vec3(0.20,0.32,0.23)*trough
+		- age*trough*(0.43*exp2(-abs(bag))-0.23*exp2(-abs(bag+1.9)));
+	float fold = upper_d-orbit_shape.z-0.08*eye.x-1.1*age+0.21*gaze-2.9*eyes.z;
+	fold += 0.39*(grain-0.5)+1.41*(1.0-span);
 	float lid_shadow = 0.67*exp2(-abs(fold)*1.5)+0.93*exp2(-abs(upper_d-0.20))
 		+ 0.58*exp2(-abs(lower_d-0.8))-0.36*exp2(-abs(lower_d-2.0));
 	// Both shadows overlap at full closure.
-	skin *= 1.0-min(0.94,span*lid_shadow);
+	skin *= 1.0-min(0.94,sqrt(span)*lid_shadow);
 	// The lashes lean out from their roots along the upper margin.
 	// Let the outer lashes cast a thicker, irregular shadow on the lid.
 	float flare = smoothstep(-10.0,12.0,eye.x);
@@ -203,25 +227,27 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	// Brows taper towards the temple. The hairs fan up from the inner
 	// corner and lie progressively flatter along the outer arch.
 	float sweep = smoothstep(-19.0,20.0,eye.x);
-	float strand = eye.x - (0.38+1.9*sweep)*(eye.y-brow) + 0.64*grain;
+	float strand = eye.x - (0.32+2.45*sweep)*(eye.y-brow) + 1.64*grain;
 	float hair = textureLod(scuff,vec2(strand*0.0041,eye.y*0.00043)+fit.zw,0.4).r;
 	float fibre = fract(0.1031*floor(2.33*strand));
 	fibre = fract(fibre*(33.33+fibre)*(3.81+fibre));
 	float thickness = lid_shape.y*(1.2-0.56*sweep);
 	float brows = mound(vec2(eye.x,eye.y-brow),-1.0,0.0,19.0,thickness);
-	float density = smoothstep(0.11,0.69,brows*(0.15+hair+0.17*pore+0.39*fibre));
+	float density = smoothstep(0.12,0.68,brows*(0.05+hair+0.26*grain+0.20*pore+0.35*fibre));
 	skin *= 1.0-(0.95-0.26*age*(1.0-fibre))*density;
 	// Shallow expression lines above the brow and at the outer canthus.
 	float crease = u.y-26.0+1.18*sin(0.17*p.x+fit.y)+0.31*sin(0.63*p.x)+1.8*grain;
-	float temple = exp2(-abs(eye.y-0.24*(eye.x-14.0)))+exp2(-abs(eye.y+0.39*(eye.x-14.0)));
+	float outer = eye.x-width;
+	float temple = exp2(-abs(eye.y-0.24*outer+grain))+exp2(-abs(eye.y+0.39*outer+grain-0.5));
+	temple += 0.61*exp2(-abs(eye.y+2.5+0.82*outer+grain));
 	float frown = abs(u.x-5.0-0.20*(u.y-12.0));
-	skin *= 1.0 - age*(0.28*exp2(-abs(crease))*mound(u,14.0,26.0,21.0,5.0)
-		+ 0.43*temple*mound(eye,20.0,0.0,5.5,4.8))
-		- (0.24*age+0.27*effort)*exp2(-frown)*mound(u,6.0,14.0,6.0,8.0);
+	skin *= 1.0 - age*(0.46*exp2(-abs(crease))+0.29*exp2(-abs(crease-4.3)))*mound(u,14.0,26.0,21.0,5.0)
+		- (0.53*age+0.27*squint)*temple*mound(eye,20.0,0.0,6.5,5.8)
+		- (0.34*age+0.43*effort)*exp2(-frown)*mound(u,6.0,14.0,6.0,8.0);
 	// The microphone and breath deflector sit against the bridge of
 	// the nose. A double bead closes the silicone skirt at the cheeks.
 	// Fit the skirt to the bridge and leave clearance below the eyes.
-	float edge = u.y + 9.0 + 0.5*facial_bones.z
+	float edge = u.y + 9.0 + 0.5*facial_bones.z - 4.0*mask_fit.z + 2.5*mask_fit.w
 		+ (16.0+2.0*fit.x)*smoothstep(3.0,20.0+facial_bones.y,u.x)
 		- 17.0*smoothstep(41.0+fit.y*2.8,68.0,u.x);
 	float mask = 1.0-smoothstep(-0.8,0.8,edge);
@@ -234,6 +260,10 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	n = normalize(n - vec3(0.0,0.51*roll,0.0));
 	vec3 key = normalize(vec3(-0.84,0.60,0.56));
 	float diffuse = max(0.0,0.22+0.78*dot(n,key));
+	// A low strip behind the brow falls across the raised cheek,
+	// leaving the deep-set side of the bridge in softer shadow.
+	float shade = mound(eye,-5.0,brow-6.5,20.0,5.8);
+	diffuse *= 1.0-0.42*shade;
 	vec3 light = vec3(0.26,0.27,0.28)*diffuse + vec3(0.025,0.020,0.018)
 		+ vec3(0.036,0.066,0.098)*max(0.0,dot(n,vec3(0.83,-0.46,0.32)));
 	// Warm light scatters across the far cheek and the nasal ridge.
@@ -242,7 +272,7 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	light += vec3(0.009,0.022,0.026)*study*max(0.0,0.52-0.48*n.y);
 	vec3 color = skin*light;
 	float shine = pow(max(0.0,dot(reflect(-key,n),-dir)),19.0);
-	color += vec3(0.028,0.026,0.024)*shine*(0.44+0.70*pore);
+	color += vec3(0.041,0.037,0.034)*shine*(0.12+1.47*pore)*(1.0-density);
 	if (mask>0.0) {
 		color = mix(color,respirator(p.xy,edge,grain,light,dir),mask);
 	}
@@ -265,13 +295,17 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 		vec3 iris = globe-12.0*axis;
 		float d = length(iris);
 		float radial = textureLod(scuff,0.042*iris.xy/max(1.0,d)+fit.zw,0.45).r;
-		vec3 pigment = mix(vec3(0.157,0.069,0.026),vec3(0.15,0.26,0.29),complexion.z);
+		vec3 pigment = mix(vec3(0.116,0.043,0.012),vec3(0.113,0.24,0.27),complexion.z);
 		// Warm flecks around the pupil give way to a dark limbal ring.
 		pigment += vec3(0.070,0.034,0.012)*(1.0-smoothstep(3.1,4.6,d));
-		pigment *= (0.26+1.6*radial)*smoothstep(2.1,3.1,d)*(1.0-smoothstep(4.7,5.9,d));
-		vec3 white = vec3(0.37,0.32,0.29)*smoothstep(0.0,0.84,span);
-		white = mix(white,vec3(0.31,0.091,0.068),smoothstep(width-6.7,width-2.4,-eye.x));
-		vec3 cornea = mix(pigment,white,smoothstep(5.3,6.8,d));
+		float pupil = 2.45+0.38*fit.z-0.47*study;
+		pigment *= (0.16+2.6*radial)*smoothstep(pupil-0.29,pupil+0.41,d)*(1.0-smoothstep(4.5,5.65,d));
+		// The thin, pink conjunctiva thickens over the inner corner.
+		// Reduce the white near both corners as it turns into the lid.
+		float duct = smoothstep(width-7.4,width-2.7,-eye.x);
+		vec3 white = mix(vec3(0.28,0.247,0.23),vec3(0.31,0.081,0.052),duct);
+		white *= smoothstep(0.0,0.91,span)*(0.89+0.21*grain);
+		vec3 cornea = mix(pigment,white,smoothstep(5.61,6.82,d));
 		cornea *= (0.018+0.137*smoothstep(0.0,4.8,-upper_d))
 			*(0.71+0.29*dot(normalize(globe),key));
 		cornea *= 0.5+0.5*smoothstep(-0.4,2.2,-lower_d);
@@ -279,13 +313,16 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 		// reflection slides over the iris as the eye or camera turns.
 		vec3 cap = normalize(globe-4.3*axis);
 		vec3 lamp = normalize(vec3(-0.62,0.48,1.0));
-		float glint = max(0.0,dot(cap,normalize(lamp-v)));
+		vec3 reflection = reflect(v,cap);
+		vec3 strip = (reflection-lamp)*vec3(4.5,10.0,7.0);
+		float glint = exp2(-dot(strip,strip));
 		float bounce = max(0.0,dot(cap,normalize(vec3(0.21,-0.76,0.61)-v)));
-		cornea += vec3(0.23,0.25,0.28)*pow(glint,173.0)
+		cornea += vec3(0.39,0.46,0.56)*glint
 			+ vec3(0.022,0.048,0.063)*pow(bounce,95.0)*(0.29+study);
-		cornea += vec3(0.054,0.052,0.054)*mound(vec2(eye.x,lower_d),-3.0,-0.34,7.4,0.36);
+		cornea += vec3(0.081,0.073,0.068)*mound(vec2(eye.x,lower_d),-3.0,-0.34,7.4,0.44);
 		cornea += vec3(0.048,0.033,0.024)*mound(vec2(eye.x,lower_d),2.5-width,-1.0,1.3,0.6);
-		color = mix(color,cornea,smoothstep(-0.75,0.74,opening)*(1.0-eyes.z));
+		float edge_softness = 0.29+0.47*pixel;
+		color = mix(color,cornea,smoothstep(-edge_softness,edge_softness,opening)*(1.0-eyes.z));
 	}
 	// Compatibility composites emission directly in display space. Apply
 	// the transfer curve before the visor tints the reflected light.
