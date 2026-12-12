@@ -120,4 +120,40 @@ static func build() -> Dictionary:
 	_crew(d, "engineer", Vector3(2.5, -1.0, 44.0))
 	_crew(d, "crew", Vector3(-2.0, -1.0, -12.0))
 	_crew(d, "crew", Vector3(2.0, -1.0, -6.0))
+	_cheeks(d, body, roof)
 	return d
+
+
+## Keep the window band and lettering visible above the swept lower
+## fairings. Stop at the joint so the rails depart with the prow.
+static func _cheeks(d: Dictionary, body: Array, roof: Array) -> void:
+	_in_section(d, "prow")
+	for side: float in [-1.0, 1.0]:
+		var face := "left" if side < 0.0 else "right"
+		var out := Vector3.RIGHT * side
+		var rail := [
+			_sec(-56, 1.3, 1.2, -5.9, 9.0 * side),
+			_sec(-39, 3.1, 3.6, -7.7, 12.1 * side),
+			_sec(-25, 4.5, 5.2, -8.0, 13.15 * side),
+			_sec(-3, 4.5, 5.2, -8.0, 13.15 * side),
+			_sec(13, 3.0, 3.6, -8.1, 12.45 * side),
+			_sec(21, 1.8, 1.4, -7.7, 11.85 * side)]
+		_loft(d, rail, "hull3", Transform3D.IDENTITY, {"chamfer": 0.42, "collide": false})
+		_plate(d, rail, -43.0, 11.0, "bottom_" + face, -0.75, 0.65, 0.16, "stripe", 0.42)
+		_plate(d, rail, -35.0, -24.5, face, -0.86, 0.86, 0.24, "hull2", 0.42)
+		_plate(d, rail, -4.0, 15.0, face, -0.82, 0.84, 0.24, "hull2", 0.42)
+		var inset := Vector3(15.47 * side, -8.0, -14.2)
+		_box(d, inset, Vector3(0.25, 2.8, 19.4), "dark")
+		_radiator(d, inset, out, Vector3.BACK, 14, 1.19, 0.76, 2.45)
+		for y: float in [-1.56, 1.56]:
+			_box(d, inset + Vector3(0.24 * side, y, 0), Vector3(0.98, 0.34, 20.4), "metal")
+		# Long shell folds bridge the change in section at the shoulders.
+		_growth(d, body, -56.0, -32.0, face, 0.08, 0.5, 1.18, 0.15)
+		_growth(d, roof, -13.0, 21.8, "top_" + face, -0.62, 0.03, 1.95, 1.0)
+		_vein(d, roof, -32.0, 20.0, "top_" + face, -0.57, 0.12, 1.0, 0.2, 0.8, side)
+		_loft(d, [_sec(-10.1, 4.3, 5.6, 10.5, 13.2 * side), _sec(-4.0, 2.65, 3.65, 9.3, 12.9 * side),
+				_sec(12.0, 2.65, 3.65, 9.3, 12.9 * side), _sec(19.0, 1.6, 1.8, 8.6, 11.7 * side)],
+				"hull3", Transform3D.IDENTITY, {"chamfer": 0.5, "collide": false})
+		_box(d, Vector3(14.25 * side, 9.3, 4), Vector3(0.25, 2.8, 16.6), "dark")
+		_radiator(d, Vector3(14.31 * side, 9.3, 4), out, Vector3.BACK, 13, 1.08, 0.96, 2.5)
+	_in_section(d, "")

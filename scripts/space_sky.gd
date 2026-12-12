@@ -64,7 +64,7 @@ static func apply_lighting(env: Environment) -> void:
 	# outside its direct reflection, especially on leeward armor.
 	env.ambient_light_color = Color("95add2")
 	env.ambient_light_sky_contribution = 0.57
-	env.ambient_light_energy = 1.38
+	env.ambient_light_energy = 1.12
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Leave headroom for grazing metal highlights before the glow pass.
@@ -85,7 +85,7 @@ static func apply_lighting(env: Environment) -> void:
 		env.ssil_sharpness = 0.92
 		env.ssil_normal_rejection = 1.0
 		env.ssao_enabled = true
-		env.ssao_radius = 1.8
+		env.ssao_radius = 2.8
 		env.ssao_intensity = 3.0
-		env.ssao_power = 1.55
+		env.ssao_power = 1.9
 		env.ssao_light_affect = 0.82
