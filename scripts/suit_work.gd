@@ -43,6 +43,16 @@ const STAGES := 5
 static var _lifts := {}
 var _mast: Array[MeshInstance3D] = []
 var _pitch := 0.0
+# Position on the deck, half width and half depth of each clear opening.
+const SOCKETS := {
+	"brace_joint": Vector4(0.255,0.51,0.303,0.193),
+	"repair": Vector4(-0.035,0.547,0.357,0.186),
+	"seal": Vector4(-0.003,0.519,0.391,0.219)
+}
+static var _hatches := {}
+var _sill: MeshInstance3D
+var _well: ShaderMaterial
+var _leaves: Array[MeshInstance3D] = []
 var _moving := MeshInstance3D.new()
 var _detail := MeshInstance3D.new()
 var _kind := ""
@@ -149,6 +159,7 @@ func _equip(task: String) -> void:
 		stage.material_override = _socket
 	if fixture:
 		_mount(task)
+		_hatch(task)
 
 
 static func _upper_arm(palette: PackedVector4Array, i: int) -> Transform3D:
@@ -198,7 +209,8 @@ func _mount(task: String) -> void:
 			var m := Parts.new()
 			if i == 0:
 				var width := 0.29 if jack else (0.48 if gauge else 0.65)
-				m.box(base+Vector3.UP*0.014,Vector3(width,0.028,0.247),BOOT,Parts.RUBBER,0.012)
+				_floor_lock(m,SOCKETS[task])
+				m.box(base+Vector3.UP*0.023,Vector3(width,0.014,0.247),BOOT,Parts.RUBBER,0.007)
 				m.box(base+Vector3.UP*0.035,Vector3(width-0.042,0.019,0.204),CASE,Parts.STEEL,0.008)
 			for x: float in rails:
 				var a := base + Vector3(x,0.043+_pitch*i,0)
@@ -218,14 +230,121 @@ func _mount(task: String) -> void:
 		_mast[i].mesh = _lifts[task][i]
 
 
+# The sole plate seats against an elastomer lip behind the doors,
+# closing the well once the last barrel clears the deck.
+static func _floor_lock(m: Parts, well: Vector4) -> void:
+	var flat := Basis(Vector3.RIGHT,-PI*0.5)
+	var center := Vector3(well.x,FOOT.y,well.y)
+	var w := well.z*0.88
+	var d := well.w-0.012
+	m.box(center+Vector3.UP*0.011,Vector3(w*2,d*2,0.015),BOOT,Parts.RUBBER,0.014,flat)
+	m.box(center+Vector3.UP*0.019,Vector3(w*2-0.017,d*2-0.016,0.007),CASE,Parts.PAINT,0.010,flat)
+	for s: float in [-1.0,1.0]:
+		var strip := center+Vector3(0,0.023,s*(d-0.029))
+		m.box(strip,Vector3(w*2-0.058,0.032,0.004),BOOT,Parts.RUBBER,0.003,flat)
+		for e: float in [-1.0,1.0]:
+			var key := strip+Vector3(e*(w-0.057),0.002,0)
+			m.box(key,Vector3(0.069,0.025,0.006),LOCK,Parts.PAINT,0.002,flat)
+			m.pipe(key,key+Vector3.UP*0.006,0.009,STEEL,Parts.STEEL,6,true)
+		m.box(strip+Vector3.UP*0.003,Vector3(w*2-0.218,0.013,0.003),STEEL,Parts.STEEL,0.001,flat)
+
+
+# A captive pair of folding shutters on either side of the tool well.
+# The outer pin stays in the sill, the inner pin rides a straight guide.
+func _hatch(task: String) -> void:
+	var size: Vector4 = SOCKETS[task]
+	if not _hatches.has(task):
+		var frame := Parts.new()
+		var blade := Parts.new()
+		_rim(frame,size.z,size.w)
+		_shutter(blade,size.z*0.5,size.w)
+		_hatches[task] = [frame.build(),blade.build()]
+	if _sill == null:
+		_sill = MeshInstance3D.new()
+		_well = _finish.duplicate() as ShaderMaterial
+		_sill.material_override = _well
+		_mast[0].add_child(_sill)
+		for i in 4:
+			var leaf := MeshInstance3D.new()
+			leaf.material_override = _finish
+			_leaves.append(leaf)
+			_sill.add_child(leaf)
+	_sill.mesh = _hatches[task][0]
+	_well.set_shader_parameter(&"socket_size",Vector2(size.z,size.w))
+	for leaf in _leaves:
+		leaf.mesh = _hatches[task][1]
+
+
+static func _rim(m: Parts, w: float, d: float) -> void:
+	var flat := Basis(Vector3.RIGHT,-PI*0.5)
+	# Black throat above the existing non-slip tread. The nested inner
+	# steps catch a sliver of light around the returning sole plate.
+	m.box(Vector3.ZERO,Vector3(2*w+0.095,2*d+0.087,0.010),BOOT,Parts.RUBBER,0.023,flat)
+	m.box(Vector3.UP*0.005,Vector3(2*w,2*d,0.003),BOOT,Parts.DISPLAY,0,flat)
+	for s: float in [-1.0,1.0]:
+		var rail := Vector3(0,0.012,s*(d+0.019))
+		m.box(rail,Vector3(w*2.0+0.064,0.035,0.019),CASE,Parts.STEEL,0.009,flat)
+		m.box(rail+Vector3.UP*0.010,Vector3(2*w-0.081,0.022,0.002),BOOT,Parts.RUBBER,0.005,flat)
+		m.box(rail+Vector3.UP*0.012,Vector3(2*w-0.11,0.007,0.003),STEEL,Parts.STEEL,0.002,flat)
+		var cheek := Vector3(s*(w+0.02),0.011,0)
+		m.box(cheek,Vector3(0.036,2*d,0.021),Color("626b72"),Parts.PAINT,0.006,flat)
+		m.box(cheek+Vector3.UP*0.011,Vector3(0.024,1.23*d,0.003),LOCK,Parts.HAZARD,0.001,flat)
+		for e: float in [-1.0,1.0]:
+			var pin := rail+Vector3(e*(w+0.006),0.009,0)
+			m.pipe(pin,pin+Vector3.UP*0.003,0.013,BOOT,Parts.RUBBER,12,true)
+			m.pipe(pin,pin+Vector3.UP*0.006,0.009,STEEL,Parts.STEEL,6,true)
+			m.box(pin+Vector3.UP*0.006,Vector3(0.011,0.002,0.001),BOOT,Parts.RUBBER,0.0,flat)
+			var pad := cheek+Vector3(0,0.011,e*d*0.82)
+			m.box(pad,Vector3(0.026,0.046,0.003),BOOT,Parts.RUBBER,0.003,flat)
+			m.box(pad+Vector3.UP*0.002,Vector3(0.011,0.03,0.003),Color("e68131"),Parts.LIGHT,0.001,flat)
+
+
+static func _shutter(m: Parts, span: float, d: float) -> void:
+	var flat := Basis(Vector3.RIGHT,-PI*0.5)
+	m.box(Vector3.ZERO,Vector3(span-0.004,2*d-0.007,0.012),Color("586268"),Parts.PAINT,0.006,flat)
+	m.box(Vector3.UP*0.006,Vector3(span-0.029,2*d-0.063,0.003),BOOT,Parts.TREAD,0.012,flat)
+	for s: float in [-1.0,1.0]:
+		var edge := Vector3(s*(span*0.5-0.006),0,0)
+		m.box(edge,Vector3(0.011,2*d-0.01,0.014),BOOT,Parts.RUBBER,0.003,flat)
+		for e: float in [-1.0,1.0]:
+			var pin := edge + Vector3(0,0,d*e*0.73)
+			m.pipe(pin-Vector3.BACK*0.026,pin+Vector3.BACK*0.026,0.008,STEEL,Parts.STEEL,12,true)
+		var lug := Vector3(0,0,s*(d-0.015))
+		m.box(lug+Vector3.UP*0.006,Vector3(span-0.046,0.011,0.003),LOCK,Parts.PAINT,0.001,flat)
+		m.box(lug-Vector3.UP*0.006,Vector3(span-0.029,0.012,0.005),STEEL,Parts.STEEL,0.002,flat)
+
+
+func _open_hatch(travel: float) -> void:
+	var well: Vector4 = SOCKETS[_kind]
+	# Free the gasket before the centre seam parts. Once open, both
+	# leaves stay folded against the stops for the entire working stroke.
+	var lift := smoothstep(0.0,0.088,travel)
+	var angle := 1.475*smoothstep(0.047,0.245,travel)
+	_sill.position = Vector3(well.x,FOOT.y+lerpf(-0.026,0.006,lift),well.y)
+	var link := well.z*0.5
+	var height := 0.019 + link*0.5*sin(angle)
+	for i in 4:
+		var s := -1.0 if i<2 else 1.0
+		var x := well.z-link*cos(angle)*(0.5 if i%2==0 else 1.5)
+		var rot := Basis(Vector3.BACK,angle*s*(-1.0 if i%2==0 else 1.0))
+		_leaves[i].transform = Transform3D(rot,Vector3(s*x,height,0))
+
+
 # Leave a visible shoulder on each sleeve at full retraction. The head
 # and both grip targets travel together. The sole plate never moves.
 func _raise_head(deck: Transform3D, head: Transform3D, travel: float) -> Transform3D:
 	# The nested fixture is still almost a metre tall at zero stroke.
 	# Bring it out of its deck socket before the gloves engage. The
 	# material moves only exposed vertices, leaving the foot planted.
-	var height := 0.972 if _kind == "brace_joint" else (0.63 if _kind == "seal" else 0.548)
-	var drop := height * (1.0-smoothstep(0.0,0.39,travel))
+	_open_hatch(travel)
+	var height := 1.013 if _kind == "brace_joint" else (0.69 if _kind == "seal" else 0.584)
+	# The gauge drive already eases in and out with the test probe.
+	# Account for its early stroke below the hatch before it clears.
+	var extension := travel if _kind == "repair" else smoothstep(0.19,1.0,travel)
+	var overlap := (_pitch - 0.025)*(1.0-extension)
+	var rise := (_pitch-0.025)*extension*(STAGES-1)
+	var drop := (height+rise)*(1.0-smoothstep(0.208,0.60,travel))
+	_well.set_shader_parameter(&"socket_depth",drop)
 	var socket := Vector2.ZERO
 	if drop > 0.0 and is_inside_tree() and get_parent_node_3d():
 		var foot := get_parent_node_3d().global_transform * deck * FOOT
@@ -233,7 +352,6 @@ func _raise_head(deck: Transform3D, head: Transform3D, travel: float) -> Transfo
 	_socket.set_shader_parameter(&"fixture_socket",socket)
 	if _kind == "seal":
 		_surface.set_shader_parameter(&"fixture_socket",socket)
-	var overlap := (_pitch - 0.025)*(1.0-travel)
 	var seat := deck.translated_local(Vector3.DOWN*(STAGES-1)*overlap)
 	transform = seat * head
 	var upright := head.affine_inverse()
@@ -560,15 +678,15 @@ func deploy(deck: Transform3D, travel: float) -> void:
 	if _kind == "brace_joint":
 		# The outer plunger has to clear the bottom of the socket
 		# before the lower mast can finish retracting.
-		var first := 0.48*(1.0-smoothstep(0.08,0.83,travel))
-		var second := 0.606*(1.0-smoothstep(0.33,1.0,travel))
+		var first := 0.48*(1.0-smoothstep(0.42,0.84,travel))
+		var second := 0.606*(1.0-smoothstep(0.62,1.0,travel))
 		_ram[0].position.y = -first
 		_ram[1].position.y = -first-second
 		# Park the handle down alongside the barrel after both gloves
 		# are clear. Keep its target on the handle throughout the fold.
-		if travel < 0.84:
+		if travel < 0.91:
 			var angle := _moving.rotation.z
-			var fold := Basis(Vector3.BACK,(1.32-angle)*(1.0-smoothstep(0.18,0.84,travel)))
+			var fold := Basis(Vector3.BACK,(1.32-angle)*(1.0-smoothstep(0.52,0.91,travel)))
 			_moving.basis = fold*_moving.basis
 			var pivot := PIVOT-_shift
 			left = Transform3D(fold,pivot-fold*pivot)*left

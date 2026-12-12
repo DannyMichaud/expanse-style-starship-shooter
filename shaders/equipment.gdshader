@@ -27,6 +27,8 @@ uniform vec2 bonded_to = vec2(0.21);
 uniform float cuff_travel = -1.0;
 // World deck Z and remaining travel through a retractable fixture socket.
 uniform vec2 fixture_socket = vec2(0.0);
+uniform vec2 socket_size = vec2(0.0);
+uniform float socket_depth = 0.0;
 varying float inside_socket;
 varying vec3 part;
 varying vec3 face;
@@ -34,12 +36,14 @@ varying vec3 face;
 
 void vertex() {
 	part = VERTEX;
-	inside_socket = 0.0;
+	inside_socket = -1.0;
 	if (fixture_socket.y > 0.0) {
+		// Preserve the rigid tool shape at the lip of the well. Interpolate
+		// signed height so triangles crossing the sill are cut at the deck.
 		vec3 down = transpose(mat3(MODEL_MATRIX))*vec3(0.0,0.0,1.0);
 		float height = fixture_socket.x-MODEL_MATRIX[3].z-dot(VERTEX,down);
-		VERTEX += down*min(fixture_socket.y,height);
-		inside_socket = step(height,fixture_socket.y);
+		VERTEX += down*fixture_socket.y;
+		inside_socket = fixture_socket.y-height;
 	}
 	face = NORMAL;
 	// The sleeve wrap is concertina-folded inside the rigid wrist seal.
@@ -237,7 +241,7 @@ float bench_level() {
 }
 
 void fragment() {
-	if (inside_socket > 0.9999) {
+	if (inside_socket > 0.0) {
 		discard;
 	}
 	vec3 n = abs(face);
@@ -397,6 +401,35 @@ void fragment() {
 			}
 		}
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
+	} else if (id < 0.45 && socket_size.x > 0.0) {
+		// The shared deck cassette stays intact below the movable sill.
+		// Project the inside walls into the throat so the far edge,
+		// guides and spring seats recede as the viewer comes overhead.
+		vec3 ray = transpose(mat3(MODEL_MATRIX)) * mat3(INV_VIEW_MATRIX) * -VIEW;
+		vec2 gap = socket_size-sign(ray.xz)*part.xz;
+		vec2 reach = gap/max(abs(ray.xz),vec2(0.0001));
+		float travel = min(reach.x,reach.y);
+		float depth = max(0.0,-ray.y*travel);
+		vec2 hit = part.xz+travel*ray.xz;
+		float along = reach.x<reach.y ? hit.y : hit.x;
+		float light = exp2(-depth*13.0);
+		float guide = line(depth-0.021,0.003)+0.61*line(depth-0.078,0.005);
+		float rib = abs(fract(along*6.25)-0.5);
+		float stanchion = line(rib-0.095,0.022)*smoothstep(0.028,0.037,depth);
+		float base = (0.053+0.19*guide+0.10*stanchion)*light;
+		// The lift bed follows the tool out of the well. Leave a
+		// narrow gap at the guides as the locking plate takes its seat.
+		float bed = clamp(socket_depth,0.003,0.29);
+		vec2 under = part.xz+ray.xz*bed/max(0.01,-ray.y);
+		vec2 margin = socket_size-abs(under);
+		float inset = min(margin.x,margin.y);
+		float flange = line(inset-0.032,0.005)+0.5*line(inset-0.052,0.003);
+		float lower = (0.060+0.099*flange)*exp2(-bed*12.0);
+		base = mix(base,lower,smoothstep(0.003,0.022,inset));
+		ALBEDO = vec3(0.58,0.72,0.85)*(0.003+base)*(0.77+0.5*wear);
+		ROUGHNESS = 0.86;
+		METALLIC = 0.11;
+		SPECULAR = 0.16*light;
 	} else if (id < 0.45) {
 		// Keep the waveform phase continuous across the entire display,
 		// including when a six-bay run is rebased under the camera.
@@ -504,7 +537,7 @@ void fragment() {
 			SPECULAR *= 1.0 - 0.53*transmit;
 			ALBEDO *= 1.0 - 0.52*transmit;
 			if (transmit > 0.01 && length(VERTEX) < 3.2) {
-				float fade = 1.0 - smoothstep(1.55,3.2,length(VERTEX));
+				float fade = 1.0 - smoothstep(2.58,3.2,length(VERTEX));
 				EMISSION += helmet_wearer(entry*1000.0,normalize(path),shell_frame)
 					* transmit * fade * (vec3(0.87) + filter_color);
 			}
