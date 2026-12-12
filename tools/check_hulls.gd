@@ -210,7 +210,7 @@ func _check_classes() -> bool:
 		var geo: Dictionary = builder.get_geometry(spec)
 		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
 			return false
-		if id in ["morrigan", "nathan_hale", "crucible", "anvil", "borealis"]:
+		if id in ["morrigan", "munroe", "leonidas", "nathan_hale", "crucible", "anvil", "borealis"]:
 			if not _check_window_runs(spec, geo, builder):
 				return false
 		if not _check_framing(id, geo.mesh.get_aabb()):
@@ -317,11 +317,15 @@ func _check_framing(id: String, box: AABB) -> bool:
 	return true
 
 
-## These hulls use only longitudinal pressure windows. Project through
+## Check the longitudinal pressure windows on both flanks. Project through
 ## the actual glass out to space, including the final trim and pods.
 func _check_window_runs(spec: Dictionary, geo: Dictionary, builder: Script) -> bool:
 	var shell: TriangleMesh = builder.triangle_mesh(spec)
 	var sides := Vector2i.ZERO
+	var words: Array[AABB] = []
+	for part: Dictionary in spec.parts:
+		if part.has("stencil") and not words.has(part.stencil):
+			words.append(part.stencil)
 	for section: Dictionary in geo.sec_surf:
 		if not section.has("windows"):
 			continue
@@ -330,6 +334,15 @@ func _check_window_runs(spec: Dictionary, geo: Dictionary, builder: Script) -> b
 			var a := glass[k]
 			var b := glass[k + 1] + glass[k + 2] - a
 			var n: Vector3 = section.windows[1][k]
+			# Munroe has sloped bow strips. The transverse bridge on Leonidas
+			# also has two thin end caps with normals pointing out to the sides.
+			if spec.id in ["munroe", "leonidas"] and (absf(n.x) <= 0.92 or absf(b.z - a.z) < 0.5 * builder.PANE):
+				continue
+			# Include the flange outside the actual glass and both end seals.
+			var rim := Vector3(0.15, 0.335 * absf(a.y - b.y), 0.12)
+			var frame := AABB(a.min(b) - rim, (a - b).abs() + 2.0 * rim)
+			for area: AABB in words:
+				_check(not frame.intersects(area), spec.id + " window overlaps paint at " + str(area.get_center()))
 			var count := roundi((b.z - a.z) / builder.PANE)
 			_check(count > 0 and absf(n.x) > 0.92, spec.id + " malformed window run")
 			for i in count:

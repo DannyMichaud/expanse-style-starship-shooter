@@ -2695,7 +2695,12 @@ const PANE := 1.8
 
 static func _fit_windows(def: Dictionary, lay: Dictionary, strips: Array[int],
 		fittings: Array, shell: TriangleMesh, ports: Array[Dictionary]) -> void:
+	# Paint sits flush with the shell, so a flatness test alone can seat
+	# a pressure window across a letter. Reserve each complete word once.
 	var avoid: Array[AABB] = []
+	for part: Dictionary in def.parts:
+		if part.has("stencil") and not avoid.has(part.stencil):
+			avoid.append(part.stencil)
 	for jet: Dictionary in ports:
 		var end: Vector3 = jet.pos + jet.dir * clampf(def.length * 0.082, 3.4, 24.0)
 		avoid.append(AABB(jet.pos, Vector3.ZERO).expand(end).grow(jet.radius * 2.8))
