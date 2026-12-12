@@ -102,6 +102,7 @@ var player: Ship = null          # null in an observer-only battle
 var player_autopilot := false
 var controller: PlayerController
 var camera: Camera3D
+var detail_sun: DirectionalLight3D
 var director: ObserverCamera
 var index := ShipIndex.new()     # per-tick proximity snapshot of the fleets
 var observer := false            # camera follows the action instead of one ship
@@ -301,6 +302,7 @@ func _build_environment() -> void:
 	sun.shadow_enabled = true
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
 		sun.light_angular_distance = 0.53
+		detail_sun = sun
 	sun.shadow_bias = 0.045
 	sun.shadow_normal_bias = 0.51
 	sun.directional_shadow_max_distance = 3000.0

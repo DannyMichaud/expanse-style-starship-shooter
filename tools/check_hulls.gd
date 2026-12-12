@@ -23,7 +23,7 @@ func _process(_delta: float) -> bool:
 		return false
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
-	if _check_director(current_scene) and _check_folds() and _check_classes() \
+	if _check_director(current_scene) and _check_shadows() and _check_folds() and _check_classes() \
 			and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
 			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
@@ -55,6 +55,25 @@ func _check_director(battle) -> bool:
 	_check(director._linger_subject == null, "A different breakup took over manual follow")
 	director.reset(first)
 	_check(director._heat.is_empty() and director._scene.is_empty(), "Stale scene after reset")
+	return not _failed
+
+
+func _check_shadows() -> bool:
+	var lod := load("res://scripts/render_lod.gd")
+	var sun := DirectionalLight3D.new()
+	var previous := 0.0
+	for i in 481:
+		lod._fit_shadows(sun, i * 0.1)
+		var first := sun.directional_shadow_split_1
+		var second := sun.directional_shadow_split_2
+		_check(first >= previous and first < second and second < sun.directional_shadow_split_3,
+			"Unordered directional shadow cascades")
+		if i == 0:
+			_check(is_equal_approx(first, 0.004), "Close-up shadow map too coarse")
+		previous = first
+	_check(absf(previous - 0.025) < 1e-8 and is_equal_approx(sun.shadow_blur, 1.0),
+		"Zooming out did not restore the fleet shadows")
+	sun.free()
 	return not _failed
 
 

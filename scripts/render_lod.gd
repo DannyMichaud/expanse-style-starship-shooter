@@ -16,6 +16,7 @@ const MAX_DRIVE_LIGHTS := 10
 const DRIVE_LIGHT_RANGE := 3500.0
 const PLUME_LOD_DIST := 4500.0
 const SHADOW_MAX_DIST := 2600.0
+const CLOSE_SHADOW_RANGE := 46.0
 const TORP_BODY_RANGE := 2500.0
 const MAX_GLOW_INSTANCES := 1024
 
@@ -111,6 +112,22 @@ static func _apply_ship_lod(ship: Ship, st: Array, near: bool, light_on: bool) -
 			ship._drive_light.visible = light_on
 
 
+## The normal 75 m cascade is too coarse to resolve a centimeter-wide
+## shadow at arm's length. Concentrate the existing maps near the lens
+## on close passes. Leave the far limit and the fleet view unchanged.
+static func _fit_shadows(sun: DirectionalLight3D, gap: float) -> void:
+	var near_weight := 1.0 - smoothstep(5.0, CLOSE_SHADOW_RANGE, gap)
+	var first := lerpf(0.025, 0.004, near_weight)
+	# The default absolute epsilon would stop the last few millimetres
+	# short of the original cascade on the way back out.
+	if absf(sun.directional_shadow_split_1 - first) < 1e-8:
+		return
+	sun.directional_shadow_split_1 = first
+	sun.directional_shadow_split_2 = lerpf(0.11, 0.025, near_weight)
+	sun.directional_shadow_split_3 = lerpf(0.42, 0.21, near_weight)
+	sun.shadow_blur = 1.0 + 0.52 * near_weight
+
+
 ## Updates dynamic visual LOD for all ships & torpedoes in `battle`. Safe to call
 ## multiple times per rendered frame (deduplicated via Engine.get_process_frames()).
 static func update(battle: Node, _dt: float) -> void:
@@ -165,6 +182,10 @@ static func update(battle: Node, _dt: float) -> void:
 	var plume_lod_sq := PLUME_LOD_DIST * PLUME_LOD_DIST
 	var glow_count := 0
 	_light_cands.clear()
+	var sun: DirectionalLight3D = battle.detail_sun
+	var lens := vp.get_camera_3d() if sun != null else null
+	var eye := lens.global_position if lens != null else cp
+	var nearest := CLOSE_SHADOW_RANGE
 
 	for s in battle.ships:
 		var ship: Ship = s
@@ -179,6 +200,12 @@ static func update(battle: Node, _dt: float) -> void:
 		var rel := ship.position - cp
 		var dist_sq := rel.length_squared()
 		var rad := ship.radius
+		if sun != null and ship.visible and nearest > 0.0:
+			var reach := rad + nearest
+			if eye.distance_squared_to(ship.position) < reach * reach:
+				var local := ship.to_local(eye)
+				var box := ship.hull_bounds
+				nearest = minf(nearest, local.distance_to(local.clamp(box.position, box.end)))
 		var dot_fwd := rel.dot(cfwd)
 		var near_cam_r := rad * 2.5
 		var in_view := true
@@ -289,6 +316,8 @@ static func update(battle: Node, _dt: float) -> void:
 		else:
 			_apply_ship_lod(ship, st, ship_near, false)
 
+	if sun != null:
+		_fit_shadows(sun, nearest)
 	if is_instance_valid(_glow_mmi):
 		_glow_mm.visible_instance_count = glow_count
 		_glow_mmi.visible = glow_count > 0
