@@ -983,7 +983,16 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_tester.hide()
 	# Move the belt over the loaded boot but bend back at the waist.
 	# The pack trails the pelvis through each change of support.
+	var crossing := gait * (1.0-absf(corner)) * (1.0-_approach) if grounded else 0.0
+	# Tuck one arm up alongside the pack for a couple of steps.
+	# The rib cage rolls toward that side, then follows the belt
+	# through the next change of support as the arm opens again.
+	var carry := crossing * smoothstep(-0.22,0.86,sin(0.47*_phase+_offset))
+	var tucked_side := cos(_offset)
+	var pack_lag := sin(transfer-0.94) * crossing
+	lean += (0.029*crossing + 0.054*carry) * (1.0-0.78*strain)
 	var roll := 0.025 * follow - 0.048 * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
+	roll += (0.013*pack_lag - 0.014*carry*tucked_side) * (1.0-0.55*strain)
 	roll += 0.103 * _load + 0.11 * unwind
 	roll -= 0.18*corner + 0.23*brace_side
 	if slumped:
@@ -1056,6 +1065,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		roll += (-0.038*shift - 0.015*variation*gait) * (1.0-0.31*strain)
 		lean += (0.022 + 0.034*sin(2.0*_phase - 1.1))*gait
 		yaw += (0.074*stride_swing + 0.072*sin(0.63*_phase+_offset) - 0.066*_approach)*gait
+		yaw += 0.057*pack_lag + 0.075*carry*tucked_side
 	if slumped or gait > 0.0:
 		torso = Basis(Vector3.BACK, roll) * Basis(Vector3.RIGHT, lean) * Basis(Vector3.UP, yaw)
 		chest = waist.y*0.205 + torso.y*(0.155 + breath)
@@ -1213,7 +1223,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		if steady > 0.0:
 			var track := 0.58*cos(t*1.42+_offset) + 0.35*sight.x - 0.44*sight.y
 			extend = steady * smoothstep(-0.58,0.66,side*track)
-		var socket := Vector2(-0.021 * compression + side * 0.034 * follow, -side * 0.038 * stride_swing * gait)
+		var shoulder_lift := 0.027 if grounded else 0.034
+		var socket := Vector2(-0.021 * compression + side * shoulder_lift * follow, -side * 0.038 * stride_swing * gait)
+		var close_hand := smoothstep(-0.33,0.33,side*tucked_side)
+		var arm_tuck := carry * close_hand
+		socket += Vector2(0.012*arm_tuck,0.021*arm_tuck - 0.012*side*pack_lag)
 		socket += Vector2(-0.055*overstep, side*(0.064*brace_side-0.039*corner))
 		socket += Vector2(0.034 * side, 0.031) * unwind
 		var on_knee := slumped and side == forward_foot
@@ -1307,17 +1321,20 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				# Keep one hand near the harness while checking the aisle.
 				# Let the other elbow swing freely. Start bringing the
 				# working hand forward before braking for the fixture.
-				var close_hand := smoothstep(-0.33,0.33,side*cos(_offset))
 				var ready := maxf((1.0-close_hand)*aisle_glance, close_hand*_approach)
 				# Accelerate through the bottom of the arm swing and let
 				# the forearm fall behind as the shoulder checks the pack.
 				var pass_phase := _phase - 0.22 + 0.19*side - 0.33*ready - 0.15*strain
+				pass_phase -= 0.28*arm_tuck + 0.17*side*pack_lag
 				var drive := side*cos(pass_phase - 0.093*sin(2.0*pass_phase))
 				var lag := side*cos(_phase - 0.98 - 0.23*side - 0.27*variation - 0.21*strain)
 				var amplitude := 0.293 + 0.047*variation + 0.07*drive_step - 0.057*strain
+				amplitude *= 1.0 - 0.63*arm_tuck + 0.14*(carry-arm_tuck)
 				var sweep_arm := amplitude * drive * (1.0-0.81*ready)
 				raise = lerpf(raise, 0.092 + sweep_arm + 0.045*push, gait)
 				bend = lerpf(bend, 0.55 + 0.13*strain + 0.19*lag + 0.13*close_hand + 0.85*ready, gait)
+				bend += arm_tuck*(0.62 - 0.14*lag)
+				spread += 0.070*(carry-arm_tuck)
 				raise += 0.104 * arriving
 				bend += (0.28 + 0.47*close_hand) * arriving
 				spread += gait * (0.046 + 0.055 * (1.0 - drive * drive) + 0.034 * lag - 0.041 * drive)
