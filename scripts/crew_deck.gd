@@ -11,7 +11,8 @@ const EDGE := Color("88939e")
 const SKIN := Color("a3a9a8")
 const COOL := Color("ceeaff")
 const WARM := Color("ffa250")
-# Subtypes in the display range of equipment.gdshader.
+# Material subtypes in equipment.gdshader.
+const WEBBING := 0.231
 const ATTITUDE := 0.418
 const MOTION := 0.438
 const WALL_BAYS := 6
@@ -125,6 +126,7 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	transform = Transform3D(DECK, origin)
 	_mount.visible = seated
 	_mount.position = DECK.inverse() * (p - position) - Vector3.UP * 0.94
+	_finish.set_shader_parameter(&"sled", Vector3(_mount.position.x, _mount.position.z, 1.0 if seated else 0.0))
 	_finish.set_shader_parameter(&"pressure", pressure)
 
 
@@ -234,9 +236,30 @@ static func _end_wall(m: Parts, side: float) -> void:
 
 
 static func _pedestal(m: Parts) -> void:
-	m.box(Vector3(0,0.057,0), Vector3(1.86,0.114,0.8), FACE, Parts.PAINT, 0.07)
+	# The load spreader overlaps the grating and takes four isolation
+	# mounts. The carriage sits inside this rim, under the shock rails.
+	var flat := Basis(Vector3.RIGHT, -PI * 0.5)
+	m.box(Vector3(0,0.009,0), Vector3(2.02,0.946,0.031), SEAL, Parts.RUBBER, 0.09, flat)
+	m.box(Vector3(0,0.037,0), Vector3(1.93,0.887,0.044), FACE, Parts.PAINT, 0.068, flat)
+	m.box(Vector3(0,0.077,0), Vector3(1.86,0.80,0.074), INK, Parts.PAINT, 0.066, flat)
+	m.box(Vector3(0,0.109,0), Vector3(1.69,0.457,0.023), SEAL, Parts.GRILLE, 0.036, flat)
 	for side: float in [-1.0, 1.0]:
-		m.box(Vector3(0,0.122,side*0.32), Vector3(1.79,0.074,0.091), EDGE, Parts.STEEL, 0.029)
+		m.box(Vector3(0,0.122,side*0.32), Vector3(1.79,0.074,0.091), FACE, Parts.STEEL, 0.029)
+		m.box(Vector3(0,0.151,side*0.32), Vector3(1.58,0.023,0.037), EDGE, Parts.STEEL, 0)
+		for end: float in [-1.0, 1.0]:
+			var foot := Vector3(0.819 * end, 0.068, 0.39 * side)
+			m.box(foot, Vector3(0.173,0.143,0.105), INK, Parts.RUBBER, 0.032, flat)
+			m.box(foot + Vector3.UP * 0.05, Vector3(0.16,0.137,0.037), EDGE, Parts.STEEL, 0.028, flat)
+			m.pipe(foot + Vector3.UP * 0.065, foot + Vector3.UP * 0.082, 0.036, SEAL, Parts.RUBBER, 12, true)
+			m.pipe(foot + Vector3.UP * 0.08, foot + Vector3.UP * 0.095, 0.024, SKIN, Parts.STEEL, 6, true)
+		# Electrical coupling between the fixed supply and sprung sled.
+		var plug := Vector3(-0.28,0.193,0.356*side)
+		m.box(plug, Vector3(0.173,0.118,0.118), FACE, Parts.PAINT, 0.018)
+		m.box(plug+Vector3(0,0,0.06*side), Vector3(0.096,0.033,0.01), WARM, Parts.TRIM, 0)
+		_hose(m, PackedVector3Array([plug, Vector3(-0.16,0.188,0.359*side),
+			Vector3(-0.086,0.209,0.36*side), Vector3(-0.043,0.256,0.36*side),
+			Vector3(-0.047,0.321,0.36*side), Vector3(-0.121,0.437,0.35*side),
+			Vector3(-0.146,0.503,0.305*side)]), 0.017, Vector3.BACK, INK)
 		for x: float in [-0.63,0.61]:
 			m.box(Vector3(x,0.16,0.284*side), Vector3(0.22,0.135,0.155), INK, Parts.RUBBER, 0.037)
 			var a := Vector3(x,0.18,side*0.278)
@@ -295,9 +318,42 @@ static func _pedestal(m: Parts) -> void:
 		m.box(display,Vector3(0.296,0.224,0.011),SEAL,Parts.DISPLAY,0.012,screen)
 		m.box(pivot+screen*Vector3(side*0.159,0,-0.025),Vector3(0.24,0.156,0.016),FACE,Parts.GRILLE,0.017,screen)
 		# The limb restraints and shock rails sit on the same sled.
+		_calf_rest(m, side)
 		m.box(Vector3(0.83,0.87,side*0.152), Vector3(0.108,0.316,0.265),INK,Parts.RUBBER,0.04)
 		m.box(Vector3(0.914,0.86,side*0.152), Vector3(0.064,0.526,0.269),FACE,Parts.PAINT,0.031)
 		m.box(Vector3(0.948,0.89,side*0.152), Vector3(0.018,0.081,0.224),WARM,Parts.TRIM,0.005)
+
+
+## The wrap follows the slope of a seated shin. Both ends disappear
+## into the side cheeks, with the release tabs facing out of the seat.
+static func _calf_rest(m: Parts, side: float) -> void:
+	var center := Vector3(0.645, 1.115, side * 0.143)
+	var slope := Basis(Vector3.BACK, -0.13)
+	var pad := center + slope * Vector3.DOWN * 0.173
+	m.box(pad, Vector3(0.232, 0.139, 0.254), INK, Parts.RUBBER, 0.042, slope)
+	for edge: float in [-1.0, 1.0]:
+		m.box(pad + slope * Vector3(0,0.072,edge * 0.116), Vector3(0.14,0.136,0.043), FACE, Parts.PAINT, 0.021, slope)
+	# Sweep the padded webbing as one continuous band with rolled edges.
+	var profile := PackedVector2Array([Vector2(-0.043,0), Vector2(-0.04,0.006),
+		Vector2(-0.034,0.006), Vector2(-0.032,0.004), Vector2(0.032,0.004),
+		Vector2(0.034,0.006), Vector2(0.04,0.006), Vector2(0.043,0),
+		Vector2(0.039,-0.005), Vector2(-0.039,-0.005), Vector2(-0.043,0)])
+	for i in 23:
+		var phase := i / 22.0
+		var angle := lerpf(-0.49, PI + 0.49, phase)
+		var mid := center + slope * Vector3(0,0.115*sin(angle),0.111*cos(angle))
+		var outward := slope * Vector3(0,sin(angle),cos(angle))
+		var edge := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in profile.size():
+			var offset := profile[j]
+			var tangent := profile[(j + 1) % 10] - profile[(j + 9) % 10]
+			edge.append(mid + offset.x * slope.x + offset.y * outward)
+			normals.append((tangent.x * outward - tangent.y * slope.x).normalized())
+		m.row(edge, normals, Color(FACE, WEBBING), phase, i == 0)
+	var clip := pad + slope * Vector3(0,0.082,side * 0.142)
+	m.box(clip, Vector3(0.11,0.069,0.038), EDGE, Parts.STEEL, 0.012, slope)
+	m.box(clip + Vector3.BACK * side * 0.021, Vector3(0.069,0.037,0.014), WARM, Parts.TRIM, 0.006, slope)
 
 
 ## Small painted legends. The hull stencil alphabet also gives the service

@@ -7,6 +7,8 @@ uniform float pressure = 1.0;
 uniform vec4 attitude = vec4(0.0, 1.0, 0.0, 0.0);
 uniform vec4 motion = vec4(0.0);
 uniform vec2 reserves = vec2(1.0);
+// Deck-local position and presence of the active seat.
+uniform vec3 sled = vec3(0.0);
 uniform float detail_scale = 1.0;
 uniform bool reading = false;
 uniform mat4 helmet_to_tester;
@@ -128,6 +130,18 @@ void fragment() {
 	} else if (id < 0.25) {
 		METALLIC = 0.0;
 		ROUGHNESS += 0.21;
+		if (id > 0.218) {
+			// Sewn borders on the calf webbing. Resolve individual
+			// stitches only when their pitch spans at least two pixels.
+			float course = UV.y * 66.0;
+			float resolved = 1.0 - smoothstep(0.22, 0.5, fwidth(course));
+			float seam = line(abs(UV.x - 0.35) - 0.043, 0.0013);
+			float stitch = 0.65 + 0.35 * resolved * cos(course * TAU);
+			ALBEDO *= 0.42 + 0.12 * resolved * sin(course * TAU);
+			ALBEDO += vec3(0.16, 0.14, 0.10) * seam * stitch;
+			SPECULAR = 0.26;
+			ROUGHNESS = clamp(0.82 + smudge, 0.65, 0.94);
+		}
 	} else if (id < 0.35) {
 		vec3 lamp = mix(vec3(1.0, 0.065, 0.012), COLOR.rgb, smoothstep(0.03, 0.54, pressure));
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
@@ -183,5 +197,15 @@ void fragment() {
 		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));
 		ALBEDO *= 0.038 + slot;
 		ROUGHNESS -= 0.18 * slot;
+	}
+	// Short contact shadow at the gasket, broad shelter under the
+	// carriage. Both follow the seated crew member when the bay moves.
+	if (sled.z > 0.5 && abs(part.y) < 0.009 && face.y > 0.0) {
+		vec2 delta = abs(part.xz - sled.xy) - vec2(0.92, 0.383);
+		float gap = length(max(delta, vec2(0.0))) + min(max(delta.x, delta.y), 0.0) - 0.09;
+		float contact = 1.0 - smoothstep(-0.025, 0.106, gap);
+		float shade = 1.0 - smoothstep(-0.10, 0.48, gap);
+		AO = (1.0 - 0.82 * contact) * (1.0 - 0.43 * shade);
+		AO_LIGHT_AFFECT = 0.93;
 	}
 }
