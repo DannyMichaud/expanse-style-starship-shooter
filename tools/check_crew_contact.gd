@@ -29,6 +29,9 @@ func _run() -> void:
 			if not _draw_tool(patient, side, item):
 				push_error("Lost grip, belt attachment or contact cue during " + item)
 				failed = true
+	if not _switch_patient(helper, patient):
+		push_error("Helper did not stow the reader and switch hands for the second patient")
+		failed = true
 	helper.free()
 	patient.free()
 	if not _release_tester():
@@ -424,6 +427,26 @@ func _knee_gap(p: PackedVector4Array) -> float:
 	return absf(_joint(p,i).y + 0.117*p[i+2].y + 0.94)
 
 
+func _switch_patient(helper: CrewRig, patient: CrewRig) -> bool:
+	# Redirect an assessment before the reader has returned to the belt.
+	var hits := [0, 0]
+	var stowed := false
+	for frame in 360:
+		var leg := 0 if frame < 180 else 1
+		var side := 1.0 if leg == 0 else -1.0
+		var offset := Vector3(0.15, -0.91*side, 0.0)
+		var active := frame % 180 >= 15
+		helper.partner_offset = offset
+		patient.aboard(offset, offset, "down", false, 0.75, frame/30.0, 1.0/30.0, false)
+		helper.aboard(Vector3.ZERO, Vector3.ZERO, "triage" if active else "station",
+			false, 0.75, frame/30.0, 1.0/30.0, false, patient if active else null)
+		if leg == 1 and helper._work == 0.0:
+			stowed = true
+		if active and helper._duty.presenting >= 0.999 and helper._duty.probe_side == side:
+			hits[leg] += 1
+	return stowed and hits[0] > 0 and hits[1] > 0
+
+
 func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
 	var offset := Vector3(0.15, -0.91 * side, 0.0)
 	helper.partner_offset = offset
@@ -449,6 +472,9 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	var yield_time := 0.0
 	var turn := 0.0
 	var turn_time := 0.0
+	var released := INF
+	var release_arm := Vector3.ZERO
+	var follow_through := 0.0
 	var low_hip := 0.0
 	var pushing_off := 0.0
 	var standing := 0.0
@@ -484,6 +510,15 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 		# The glove on the forward knee stays supported regardless
 		# of which shoulder the helper reaches.
 		var front := 0 if feet[0].z > feet[1].z else 1
+		# Measure the free glove relative to its shoulder. The arm should
+		# still swing a little after the helper has stopped pushing.
+		if lowest_hips < INF and absf(patient._load) < 0.02:
+			var arm := patient._gloves[1-front].position - _joint(p, 15*(1-front))
+			if released == INF:
+				released = t
+				release_arm = arm
+			if t - released < 0.32:
+				follow_through = maxf(follow_through, arm.distance_to(release_arm))
 		var pad := _joint(p, 9 + front * 15) + Vector3(-0.033 if front == 0 else 0.033, 0.116, -0.011)
 		var glove := patient._gloves[front].transform * CrewRig.Glove.GRIP
 		gap = maxf(gap, glove.distance_to(pad))
@@ -527,10 +562,11 @@ func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -
 	print("  Shoulder compression %.1f mm, helmet turn %.1f deg, delay %.0f ms" %
 		[1000 * yield_distance, rad_to_deg(turn), 1000 * (turn_time - yield_time)])
 	print("  Maximum knee pad gap %.3f mm" % (1000 * knee_gap))
+	print("  Free glove travel after release %.1f mm" % (1000 * follow_through))
 	print("  Helper hip rise at 0.25 s %.1f mm, full rise %.1f mm" %
 		[1000 * (pushing_off - low_hip), 1000 * (standing - low_hip)])
 	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
-		and knee_gap < 0.001
+		and knee_gap < 0.001 and follow_through > 0.025 and follow_through < 0.09
 		and standing - low_hip > 0.25 and pushing_off < lerpf(low_hip, standing, 0.5)
 		and yield_distance > 0.032 and turn > deg_to_rad(14.0) and turn_time - yield_time > 0.07
 		and nearest - furthest > 0.055 and transfer > 0.09 and following > 0.06 and absf(helper._controls.basis.y.z) < 0.01
