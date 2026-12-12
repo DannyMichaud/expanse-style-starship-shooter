@@ -6,8 +6,13 @@ render_mode blend_add, unshaded, cull_disabled, shadows_disabled, depth_draw_nev
 global uniform float battle_now;
 uniform sampler2D glow : source_color, filter_linear, repeat_disable;
 uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec3 tint = vec3(1.0);
+uniform float source_phase = 0.0;
+#else
 instance uniform vec3 tint = vec3(1.0);
 instance uniform float source_phase = 0.0;
+#endif
 
 varying flat float transmission;
 varying flat float streak;

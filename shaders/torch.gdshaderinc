@@ -8,7 +8,11 @@ uniform vec3 edge_color : source_color = vec3(0.24, 0.48, 1.0);
 #ifdef INSTANCED_TORCH
 uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
 // intensity, throttle, damage, seed
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
+#else
 instance uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
+#endif
 #else
 uniform float pinch_strength = 0.38;
 uniform float intensity = 1.0;

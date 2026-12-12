@@ -5,8 +5,13 @@ shader_type spatial;
 // `drift` whenever it lays a sample.
 #include "res://shaders/torp_wake.gdshaderinc"
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 tail;
+uniform vec3 drift;
+#else
 instance uniform vec4 tail;
 instance uniform vec3 drift;
+#endif
 
 void vertex() {
 	vec3 a = tail.xyz + drift * (battle_now - tail.w);

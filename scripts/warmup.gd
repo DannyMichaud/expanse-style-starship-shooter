@@ -260,12 +260,12 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 				root.add_child(f)
 			else:
 				p.material_override = ShipBuilder.epstein_plume_material()
-				p.set_instance_shader_parameter(&"params", Vector4(0.6, 0.5, 0.0, 0.1))
+				ShipBuilder.set_effect_parameter(p, &"params", Vector4(0.6, 0.5, 0.0, 0.1))
 				root.add_child(p)
 				var f := MeshInstance3D.new()
 				f.mesh = ShipBuilder.unit_quad()
 				f.material_override = ShipBuilder.drive_flare_material()
-				f.set_instance_shader_parameter(&"tint", Vector3(0.5, 0.7, 1.0))
+				ShipBuilder.set_effect_parameter(f, &"tint", Vector3(0.5, 0.7, 1.0))
 				root.add_child(f)
 		2:
 			# Torpedo plume + wake head shaders.
@@ -285,8 +285,8 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			wm.material = ws
 			var whi := MeshInstance3D.new()
 			whi.mesh = wm
-			whi.set_instance_shader_parameter(&"drift", Vector3.ZERO)
-			whi.set_instance_shader_parameter(&"tail", Vector4(0.0, 0.0, -4.0, 0.0))
+			ShipBuilder.set_effect_parameter(whi, &"drift", Vector3.ZERO)
+			ShipBuilder.set_effect_parameter(whi, &"tail", Vector4(0.0, 0.0, -4.0, 0.0))
 			root.add_child(whi)
 		3:
 			# RCS cold-gas plume MultiMesh shader.

@@ -346,7 +346,7 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 		if _instanced_plumes:
 			plume.mesh = sb.call(&"plume_mesh", r, false)
 			plume.material_override = inst_plume_mat
-			plume.set_instance_shader_parameter(&"params", Vector4(0.32, 0.0, 0.0, _plume_seed))
+			ShipBuilder.set_effect_parameter(plume, &"params", Vector4(0.32, 0.0, 0.0, _plume_seed))
 		else:
 			var cm := CylinderMesh.new()
 			cm.top_radius = r * 0.52
@@ -365,10 +365,10 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 			gm.mesh = inst_quad
 			gm.material_override = inst_flare_mat
 			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
-			gm.set_instance_shader_parameter(&"source_phase", _plume_seed + d.pos.x * 0.091 + d.pos.y * 0.137)
+			ShipBuilder.set_effect_parameter(gm, &"source_phase", _plume_seed + d.pos.x * 0.091 + d.pos.y * 0.137)
 			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
-			gm.set_instance_shader_parameter(&"tint", Vector3(glin.r, glin.g, glin.b))
+			ShipBuilder.set_effect_parameter(gm, &"tint", Vector3(glin.r, glin.g, glin.b))
 			glow = gm
 		else:
 			var gs := Sprite3D.new()
@@ -388,7 +388,7 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 		if _instanced_plumes:
 			flare.mesh = inst_quad
 			flare.material_override = inst_flare_mat
-			flare.set_instance_shader_parameter(&"tint", Vector3.ZERO)
+			ShipBuilder.set_effect_parameter(flare, &"tint", Vector3.ZERO)
 		else:
 			flare_mat = ShipBuilder.glow_sprite_material(Color(0.38, 0.68, 1.0), 1.6)
 			flare_mat.billboard_keep_scale = true
@@ -1901,13 +1901,13 @@ func _update_visuals(dt: float) -> void:
 			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), dp + Vector3.BACK * (plen * 0.5))
 			# Stable, distinct flow on each bell, including after a section tears off.
 			p_vec.w = _plume_seed + dp.x * 0.091 + dp.y * 0.137
-			plume.set_instance_shader_parameter(&"params", p_vec)
-			glow_m.set_instance_shader_parameter(&"tint", g_tint)
+			ShipBuilder.set_effect_parameter(plume, &"params", p_vec)
+			ShipBuilder.set_effect_parameter(glow_m, &"tint", g_tint)
 			if flare_vis_changed:
 				flare.visible = show_flare
 			if show_flare:
 				flare.scale = Vector3(r * (5.0 + 9.0 * flare_t), r * (0.09 + 0.085 * flare_t), 1.0)
-				flare.set_instance_shader_parameter(&"tint", f_tint)
+				ShipBuilder.set_effect_parameter(flare, &"tint", f_tint)
 	else:
 		var glow_col := Color(1.0, 1.0, 1.0, glow_alpha)
 		var flare_col := Color(0.36 * fe, 0.70 * fe, 1.0 * fe, 1.0)

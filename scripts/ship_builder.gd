@@ -10,6 +10,7 @@ static var _glow_tex: Texture2D
 static var _turret_cache: Dictionary = {}
 static var _epstein_plume_mat: ShaderMaterial
 static var _drive_flare_mat: ShaderMaterial
+static var compatibility_effects := RenderingServer.get_current_rendering_method() == "gl_compatibility"
 static var _drive_glow_mat: StandardMaterial3D
 static var _plume_meshes_hi: Dictionary = {}
 static var _plume_meshes_lo: Dictionary = {}
@@ -2979,6 +2980,20 @@ static func unit_quad() -> QuadMesh:
 		_unit_quad = QuadMesh.new()
 		_unit_quad.size = Vector2.ONE
 	return _unit_quad
+
+
+## GLES stores all instance uniforms in a single hardware-limited buffer.
+## Give each drive or wake head a private material there, sharing shader,
+## mesh and textures. Other renderers retain their batched instance data.
+static func set_effect_parameter(node: MeshInstance3D, key: StringName, value: Variant) -> void:
+	if not compatibility_effects:
+		node.set_instance_shader_parameter(key, value)
+		return
+	var mat := node.material_override as ShaderMaterial
+	if mat == null or mat == _epstein_plume_mat or mat == _drive_flare_mat:
+		mat = node.get_active_material(0).duplicate() as ShaderMaterial
+		node.material_override = mat
+	mat.set_shader_parameter(key, value)
 
 
 ## Shared hardware-instanced Epstein drive plume shader material (uses per-instance

@@ -133,7 +133,7 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	_wake_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_wake_head.extra_cull_margin = 16384.0
 	_wake_head.visible = false
-	_wake_head.set_instance_shader_parameter(&"drift", _wake_drift)
+	ShipBuilder.set_effect_parameter(_wake_head, &"drift", _wake_drift)
 	add_child(_wake_head)
 	# Cold-launch pressurized gas puff out of the torpedo tube.
 	var rel_v := vel - shooter.velocity
@@ -248,7 +248,7 @@ func _lay_wake(burning: bool, dt: float) -> void:
 	if burning:
 		_wake_at = prev_position
 		_wake_t = t
-		_wake_head.set_instance_shader_parameter(&"tail", Vector4(_wake_at.x, _wake_at.y, _wake_at.z, _wake_t))
+		ShipBuilder.set_effect_parameter(_wake_head, &"tail", Vector4(_wake_at.x, _wake_at.y, _wake_at.z, _wake_t))
 	else:
 		_wake_t = -1.0
 	_wake_head.visible = burning

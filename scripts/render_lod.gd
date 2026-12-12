@@ -76,7 +76,7 @@ static func _create_glow_pool(battle: Node) -> void:
 
 
 static func _init_ship_visuals(ship: Ship, st: Array, epstein_mat: ShaderMaterial, flare_mat: ShaderMaterial) -> void:
-	if OS.has_feature("web") or not ship._instanced_plumes:
+	if ShipBuilder.compatibility_effects or not ship._instanced_plumes:
 		st[0] = false
 		return
 	var seed_val: float = st[8]
