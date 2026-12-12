@@ -23,6 +23,7 @@ var _flight_cam: Camera3D
 var _contact: MeshInstance3D
 var _bridge_active := false
 var _matched := false
+var _panel := false
 var _spray: TextureRect
 var _matte: SubViewport
 var _matte_cam: Camera3D
@@ -315,6 +316,8 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		# Looking back through the hull would lose the suit in the armor.
 		var shoulder := body._rotation * _through_opening(body, _deck_direction(false, portrait))
 		_matched = _span < 4.0 and axis == -body._rotation.z and shoulder.dot(out) > 0.04
+		var vent := _deck._breach
+		_panel = _bridge_active and _matched and vent != null and vent.visible and vent._lining.visible
 	_drifter = body
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
 	if body == null:
@@ -385,7 +388,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var dir := _flight_direction(body, clear, portrait)
 	var pose := body.get_global_transform_interpolated()
 	_light_opening(body, pose)
-	preload("res://scripts/cabin_breach.gd").coast(body, pose)
+	preload("res://scripts/cabin_breach.gd").coast(body, pose, _panel)
 	var suit := pose * body._rig.transform if is_instance_valid(body._rig) else pose
 	var focus := pose.origin.lerp(suit * (Vector3.UP * 0.685), portrait)
 	focus += _release_offset(body, suit.basis.y, portrait)
@@ -395,13 +398,13 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	focus += normal.slide(dir) * (lead * minf(0.36 * _span, 1.24))
 	# Keep the opening in shot as the wearer coasts past. Leave a
 	# little transverse motion instead of matching the belt exactly.
-	var pass_by := smoothstep(2.44, 7.42, clear)
-	var travel := minf(_span * 0.43, 1.48) * (1.0 - portrait)
+	var pass_by := smoothstep(2.07, 6.25, clear)
+	var travel := minf(_span * 0.48, 1.59) * (1.0 - portrait)
 	# Let the suit cross back into the frame as the lens falls behind.
 	# This is a single correction following the roll, with no idle sway.
-	var settle := smoothstep(6.2, 13.8, clear)
-	focus += up.cross(dir).normalized() * (_orbit_sign * (pass_by - 0.59 * settle) * travel)
-	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.31 * pass_by + 0.32 * settle))
+	var settle := smoothstep(5.83, 11.6, clear)
+	focus += up.cross(dir).normalized() * (_orbit_sign * (pass_by - 0.76 * settle) * travel)
+	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.33 * pass_by + 0.31 * settle))
 	# After the debris has passed, tighten a full-length view on the
 	# wearer. Leave manual close-ups and fleet-scale views unchanged.
 	var follow := smoothstep(0.92, 3.4, clear) * smoothstep(2.15, 3.3, _span)
@@ -415,7 +418,11 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		fov = lerpf(fov, deck_fov, match_weight)
 		focus += up * (0.052 * match_weight)
 	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
-	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
+	# The lens coasts off the deck vertical through the turn. Let it
+	# recover after the pan without pinning the horizon to the helmet.
+	var roll := smoothstep(0.62, 4.08, clear) - smoothstep(4.42, 10.52, clear)
+	var bank := -0.126 * _orbit_sign * roll * (travel / 1.59)
+	_flight_cam.look_at_from_position(focus + dir * dist, focus, up.rotated(dir, bank))
 	if _bridge_active:
 		_departure(body, pose, focus, dist)
 	_spray.visible = _bridge_active
@@ -490,8 +497,8 @@ func _release_offset(body: CrewDrift, spine: Vector3, portrait: float) -> Vector
 	return offset * close
 
 
-# Keep the two lenses and the live suit registered as the camera passes
-# through the escaping condensate. Its near edge reveals the real hull.
+# Register both lenses around the live suit as the camera crosses
+# the torn pressure skin and picks up the exterior lights.
 func _departure(body: CrewDrift, pose: Transform3D, focus: Vector3, dist: float) -> void:
 	var clear := body.seconds_clear()
 	var normal := body._start.direction_to(body._exit)
@@ -530,6 +537,16 @@ func _departure(body: CrewDrift, pose: Transform3D, focus: Vector3, dist: float)
 	var mist := _spray.material as ShaderMaterial
 	mist.set_shader_parameter(&"progress", clear / duration)
 	mist.set_shader_parameter(&"matched", _matched)
+	mist.set_shader_parameter(&"panel", _panel)
+	if _panel:
+		# Trace each lens ray onto the plane of the sheared skin. The
+		# rim can move independently of the mask on the tumbling suit.
+		var lens := _deck._breach._frame.inverse() * _cam.transform
+		var height := tan(deg_to_rad(_cam.fov * 0.5))
+		mist.set_shader_parameter(&"eye", lens.origin)
+		mist.set_shader_parameter(&"right", lens.basis.x * height * _frame.size.aspect())
+		mist.set_shader_parameter(&"up", lens.basis.y * height)
+		mist.set_shader_parameter(&"front", -lens.basis.z)
 	mist.set_shader_parameter(&"offset", clampf(normal.dot(_flight_cam.basis.x) * (2.2 if _matched else 1.0), -0.82, 0.82))
 	_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var person: CrewRig = _suits[_focus]

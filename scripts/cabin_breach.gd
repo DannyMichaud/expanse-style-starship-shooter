@@ -29,12 +29,14 @@ static var _turn := PackedVector3Array()
 static var _spray: MultiMesh
 static var _flake: Mesh
 static var _wall_mesh: ArrayMesh
+static var _outer_mesh: ArrayMesh
 
 
 class Ejecta extends Node3D:
 	var mist := ShaderMaterial.new()
 	var shreds := MultiMesh.new()
 	var scatter := OmniLight3D.new()
+	var shell: MeshInstance3D
 
 	func _process(_dt: float) -> void:
 		var suit := get_parent() as CrewDrift
@@ -206,7 +208,7 @@ static func _fragments(chips: MultiMesh, age: float, impulse: float, clear := -1
 ## In the battle viewport the opening coasts in the launch frame. Work
 ## relative to the interpolated body so neither ship acceleration nor the
 ## tumbling suit can drag the plume along after the air has escaped.
-static func coast(body: CrewDrift, pose: Transform3D) -> void:
+static func coast(body: CrewDrift, pose: Transform3D, through := false) -> void:
 	var clear := body.seconds_clear()
 	if clear < 0.0 or clear >= LIFETIME:
 		return
@@ -214,6 +216,12 @@ static func coast(body: CrewDrift, pose: Transform3D) -> void:
 	if cloud == null:
 		cloud = Ejecta.new()
 		cloud.name = "CabinEjecta"
+		# Carry the *same* fracture into the battle view. This skin has
+		# finite edges so space opens up behind the folded side channels.
+		if through and clear < 0.35:
+			cloud.shell = MeshInstance3D.new()
+			cloud.shell.mesh = _torn_wall(true)
+			cloud.add_child(cloud.shell)
 		cloud.top_level = true
 		cloud.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		_cloud(cloud, cloud.mist, cloud.shreds, Parts.finish(Color.WHITE,3.0))
@@ -230,6 +238,12 @@ static func coast(body: CrewDrift, pose: Transform3D) -> void:
 		up = body._rotation.x
 	var mouth := pose.origin - relative*clear
 	cloud.global_transform = Transform3D(Basis.looking_at(-normal,up),mouth)
+	if cloud.shell != null:
+		# The freed sheet keeps the launch frame until the trailing boots
+		# clear. Its slow roll continues as the camera arcs over the rim.
+		var roll := maxf(0.0, clear - 0.24)
+		cloud.shell.basis = Basis(Vector3(-0.38,0.9,0.25).normalized(), roll*roll*0.48)
+		cloud.shell.position = Vector3(-0.88,-0.74,-0.28) * roll
 	cloud.mist.set_shader_parameter(&"mouth",mouth)
 	cloud.mist.set_shader_parameter(&"clearance",clear)
 	cloud.mist.set_shader_parameter(&"speed",relative.length())
@@ -242,9 +256,10 @@ static func coast(body: CrewDrift, pose: Transform3D) -> void:
 
 ## Each control marks a corner in the cut. The height of each pulled sheet
 ## is continuous up to the next split. The folds straighten near the rails.
-static func _torn_wall() -> ArrayMesh:
-	if _wall_mesh != null:
-		return _wall_mesh
+static func _torn_wall(outer := false) -> ArrayMesh:
+	var stored := _outer_mesh if outer else _wall_mesh
+	if stored != null:
+		return stored
 	var m := Parts.new()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2714
@@ -300,7 +315,9 @@ static func _torn_wall() -> ArrayMesh:
 			var core := axis + out * rng.randf_range(0.065,0.094)
 			var gasket := axis + out * (rng.randf_range(-0.022,0.022)+roll*0.78) - Vector3.BACK*0.13
 			var inner := axis + out * (rng.randf_range(-0.035,-0.005)+roll*0.75)
-			var strip := PackedVector3Array([root*3.5,root])
+			var edge_scale := 1.29 + 0.092*sin(u*6.32) + 0.032*sin(u*25.8) + tooth*1.22
+			var flange := root*edge_scale + Vector3.BACK*(0.162*sin(u*4.92) - 0.11)
+			var strip := PackedVector3Array([flange if outer else root*3.5, root])
 			for f: float in [0.28,0.54,0.77,0.92]:
 				# Draw in the shoulder behind a deep nick, so the last
 				# row of paint never doubles back through the shear.
@@ -322,6 +339,15 @@ static func _torn_wall() -> ArrayMesh:
 	distance.append(length)
 	for i in strips.size():
 		_join(m,strips,i,layers,distance[i],distance[i+1])
+		if outer:
+			# Exposed returns curl down under the panel. The core shows
+			# when the camera looks back across the sheared edge.
+			var a := strips[i][0]
+			var b := strips[(i+1)%strips.size()][0]
+			var axis := Vector3(a.x,a.y,0).normalized()
+			var fold := Vector3.FORWARD*0.108
+			m.quad(a,b,b+fold,a+fold,Color(Color("887967"),Parts.STEEL),axis)
+			m.quad(a+fold,b+fold,strips[(i+1)%strips.size()][-1],strips[i][-1],Color(Color("302e2e"),Parts.PAINT),Vector3.FORWARD)
 		if loose[i] > 0.0:
 			_peel(m,strips[i],strips[(i+1) % strips.size()],loose[i])
 	# Broken ends of the spaced shear webs remain inside the exposed core.
@@ -344,13 +370,52 @@ static func _torn_wall() -> ArrayMesh:
 			m.pipe(foot-Vector3.BACK*0.004,foot+Vector3.BACK*0.003,0.018,Color("18171a"))
 			m.pipe(foot,foot+Vector3.BACK*0.009,0.012,Color("8e877e"),Parts.STEEL,6)
 			m.box(foot + Vector3.UP*0.166,Vector3(0.103,0.043,0.013),Color("252a30"),Parts.PAINT)
+	if outer:
+		_returns(m)
 	var skin := ShaderMaterial.new()
 	skin.shader = preload("res://shaders/cabin_lining.gdshader")
 	skin.set_shader_parameter(&"coating", preload("res://assets/finishes/blue_metal_plate_diff_1k.jpg"))
 	skin.set_shader_parameter(&"grain", preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
-	_wall_mesh = m.build()
-	_wall_mesh.surface_set_material(0, skin)
-	return _wall_mesh
+	stored = m.build()
+	stored.surface_set_material(0, skin)
+	if outer:
+		_outer_mesh = stored
+	else:
+		_wall_mesh = stored
+	return stored
+
+
+## The casing is deeper than the pressure skin. End the stiffeners at
+## different distances behind the gash, with the lower one still carrying
+## two lengths of the severed return line.
+static func _returns(m: Parts) -> void:
+	var graphite := Color("222830")
+	var alloy := Color("767572")
+	for side: float in [-1.0, 1.0]:
+		var heel := Vector3(1.246*side,0,-0.21)
+		m.box(heel,Vector3(0.252,3.25,0.28),graphite,Parts.PAINT,0.03)
+		for i in 3:
+			var length := 0.65+1.24*absf(sin(2.42*i+side))
+			var rib := heel+Vector3(0,(i-1)*1.327,-0.46*length)
+			var rot := Basis(Vector3.UP,-0.28*side)*Basis(Vector3.RIGHT,0.15*(i-1))
+			m.box(rib,Vector3(0.19,0.235,length),graphite,Parts.PAINT,0.018,rot)
+			for lip: float in [-1.0,1.0]:
+				m.box(rib+rot.y*lip*0.122,Vector3(0.342,0.033,length*1.08),alloy,Parts.STEEL,0.008,rot)
+			for v in 4:
+				m.box(rib+rot*Vector3(side*0.1,0,length*(v-1.5)*0.27),Vector3(0.07,0.188,0.054),alloy,Parts.STEEL)
+			# An outboard bracket carries the next section of the skin.
+			var at := heel + Vector3(side*0.42,1.327*(i-1),-0.25)
+			var twist := Basis(Vector3.UP,side*0.51)*Basis(Vector3.BACK,0.08*(i-1))
+			m.box(at,Vector3(1.03,0.194,0.204),graphite,Parts.PAINT,0.01,twist)
+			m.box(at+twist.y*0.11,Vector3(1.178,0.043,0.242),alloy,Parts.STEEL,0.007,twist)
+		for j in 2:
+			var pivot := heel + Vector3(0.074*side,-1.15+j*0.085,0)
+			var a := pivot
+			for k in 17:
+				var u := (k+1)/17.0
+				var b := pivot + Vector3(side*(u*1.41+0.14*sin(u*PI)),u*(0.88+0.3*j)-0.4*sin(u*TAU),-u*0.61)
+				m.pipe(a,b,0.028,Color("8f5334") if j==0 else graphite,Parts.RUBBER,8)
+				a = b
 
 
 # A bent leaf of the insulating blanket hangs from the back of the skin.

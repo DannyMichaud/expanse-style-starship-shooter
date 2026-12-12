@@ -57,8 +57,8 @@ void vertex() {
 			gain *= 1.0-smoothstep(0.8+0.58*seed.z,2.0,elapsed);
 			expansion = 1.34;
 		} else {
-			gain *= (1.0-smoothstep(0.27,1.15,elapsed))/(1.0 + 6.6*t);
-			expansion = 0.62 + t*1.65;
+			gain *= (1.0-smoothstep(0.22,0.97,elapsed))/(1.0 + 9.4*t);
+			expansion = 0.54 + t*1.41;
 		}
 	}
 	vec2 projected = dir.xy - p.xy * dir.z / min(-0.025,p.z);
