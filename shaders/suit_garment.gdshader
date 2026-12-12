@@ -49,7 +49,7 @@ void vertex() {
 			// hem follow the arm. Preserve loft between the two frames.
 			float outboard = local.x*(k == 0 ? -1.0 : 1.0);
 			float inner = 1.0-smoothstep(-0.035,0.079,outboard);
-			float tether = 0.39*inner*(1.0-smoothstep(0.24,0.76,UV.y));
+			float tether = 0.46*inner*(1.0-smoothstep(0.31,0.81,UV.y));
 			float radius = length(VERTEX);
 			VERTEX = normalize(mix(VERTEX,collar*VERTEX,tether))*radius;
 			NORMAL = mix(NORMAL,collar*NORMAL,tether);
@@ -58,12 +58,25 @@ void vertex() {
 			float front = abs(sin(TAU*UV.x));
 			float draw = skirt*raise*front*(0.6+0.4*sin(TAU*UV.x));
 			float drop = smoothstep(0.34,0.80,UV.y);
+			// Compress the crown where the harness passes underneath.
+			// The outer hem hangs over the deltoid until a reach pulls
+			// the slack back up. Leave the badge mount on the arm.
+			float crown = (1.0-smoothstep(0.22,0.49,UV.y))*inner;
+			float sag = (1.0-raise)*drop*(1.0-smoothstep(0.040,0.085,outboard));
+			VERTEX.y -= 0.012*crown+0.011*front*sag;
+			VERTEX.x += (k == 0 ? 0.018 : -0.018)*crown;
+			VERTEX.z *= 1.0+0.083*skirt*front;
+			// Bias folds radiate from the front armhole under load.
+			float crease = wave+2.8*shoulder_cut.x+1.7*raise;
+			float pinch = front*skirt*(0.23+0.77*raise);
+			VERTEX.z += 0.0056*pinch*cos(crease);
+			NORMAL.y -= 0.47*pinch*sin(crease)*NORMAL.z;
 			float tension = skirt*front*(0.68+0.32*fit);
 			VERTEX.y -= drop*shoulder_cut.x*(0.25+0.75*front);
 			VERTEX.z *= 1.0-0.042*drop+shoulder_cut.x*3.2*skirt;
 			VERTEX.z += tension*0.0036*sin(wave);
 			NORMAL.y += 0.29*tension*cos(wave)*NORMAL.z;
-			VERTEX.y += 0.012*draw;
+			VERTEX.y += 0.017*draw;
 			VERTEX.z += 0.0046*draw*sin(wave);
 			NORMAL.y += 0.30*draw*cos(wave)*NORMAL.z;
 		}
@@ -100,6 +113,13 @@ void vertex() {
 				*(1.0-smoothstep(0.154,0.227,d))*(0.71+0.29*squash);
 			VERTEX += radial*gather*(0.0031+0.0041*cos(pleat));
 			NORMAL.y -= gather*0.50*sin(pleat);
+			// The bias panel pulls taut across the outside of a bent
+			// arm. The inside shortens, pushing cloth behind the cuff.
+			float slack = smoothstep(0.128,0.182,d)*(1.0-smoothstep(0.195,0.232,d));
+			float bend = 1.0-clamp(dot(frame[1],distal),0.0,1.0);
+			float mass = slack*(0.56+0.44*squash)*(0.5+0.5*bend);
+			VERTEX += radial*mass*(0.0085+0.0047*sin(bias));
+			NORMAL.y += 0.28*mass*cos(bias);
 		}
 	}
 	vec3 p = frame*VERTEX + offset;
@@ -172,6 +192,14 @@ void fragment() {
 		}
 		ALBEDO = mix(cloth.rgb,web*0.72,binding)*(1.0 + 0.54*grain + 0.4*stain + 0.45*twine.x);
 		ALBEDO *= (1.0-0.58*piping*(1.0-binding)) * (1.0-0.61*welt);
+		if (sleeve) {
+			// The rim of the shoulder pad and the upper cuff both
+			// exclude the broad bounce from the compartment floor.
+			float cap = 0.081+0.014*sin(TAU*UV.x)+shoulder_cut.x;
+			float shadow = 1.0-smoothstep(cap-0.028,cap+0.025,uv.y);
+			float cuff = 1.0-smoothstep(0.023,0.052,abs(uv.y-0.229));
+			ALBEDO *= (1.0-0.58*shadow)*(1.0-0.40*cuff);
+		}
 		ALBEDO += vec3(0.14,0.114,0.088)*stitch;
 		// Bias-cut reinforcement over the outside of each elbow and
 		// knee. Two rows of thread hold the raised patch down. The outer
@@ -237,15 +265,22 @@ void fragment() {
 			float thread = seam(join-0.022,0.003,pixel*0.37)
 				* (1.0-smoothstep(0.007,0.024,pixel));
 			float stitch = cos(TAU*203.0*fabric.x)*(1.0-smoothstep(0.001,0.003,fwidth(fabric.x)));
+			// The outside panel is stitched through its padding. The
+			// fabric gathers in short runs along the turned lower seam.
+			float pucker = cos(97.0*UV.x+0.65*sin(247.0*UV.x)+fit);
+			float gather = (1.0-smoothstep(0.0,0.11,join))
+				* (1.0-smoothstep(0.003,0.012,fwidth(fabric.x)));
 			ALBEDO = mix(mix(cloth.rgb,plate.rgb,0.47),facing.rgb,panel)
 				* (1.0 + 0.65*grain + 0.39*stain + 0.81*yarn.x);
+			ALBEDO *= 1.0-0.22*gather*(1.0+0.78*pucker);
 			ALBEDO *= (1.0-0.66*piping)*(1.0-0.47*edge)*(1.0-0.59*smoothstep(0.77,0.84,UV.y));
 			ALBEDO += vec3(0.116,0.102,0.083)*max(thread,hem)*(0.63+0.37*stitch);
 			vec3 along = cross(NORMAL,fibre);
 			along *= inversesqrt(max(dot(along,along),1e-9));
-			NORMAL = normalize(NORMAL + along*(1.36*yarn.x) +
+			NORMAL = normalize(NORMAL + along*(1.36*yarn.x+0.23*pucker*gather) +
 				cross(along,NORMAL)*(1.36*yarn.y+0.29*piping*sign(crown)));
 			ROUGHNESS = 0.78 + 0.19*grain - 0.12*panel;
+			SPECULAR = 0.23+0.11*panel;
 			METALLIC = 0.0;
 			vec2 label = vec2((0.25-UV.x)*24.0, (UV.y-0.546)*7.1);
 			vec2 ext = abs(label);

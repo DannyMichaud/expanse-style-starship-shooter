@@ -4,8 +4,25 @@ render_mode diffuse_burley, specular_schlick_ggx;
 uniform vec4 trim : source_color;
 uniform sampler2D twill : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D wear : filter_linear_mipmap, repeat_enable;
+varying float tension;
 
 void vertex() {
+	tension = 0.0;
+	if (COLOR.a > 0.35 && COLOR.a < 0.55) {
+		// The skinned finger bends towards +Z in palm space. Its
+		// back stretches over the joint while the leather on either
+		// side bunches. Leave the gripping pad and contact tip alone.
+		float radial = sin(TAU*UV.x);
+		float back = smoothstep(0.08,0.74,-radial);
+		float angle = smoothstep(0.14,0.92,abs(NORMAL.y));
+		tension = smoothstep(0.006,0.049,VERTEX.z-0.012*radial);
+		float knuckle = 1.0-smoothstep(0.002,0.011,
+			min(abs(UV.y-0.038),abs(UV.y-0.065)));
+		float pad = smoothstep(0.0,0.012,UV.y)*(1.0-smoothstep(0.061,0.070,UV.y));
+		float bulge = 0.0018*knuckle*(0.28+0.72*tension)*angle;
+		float roll = sin(798.0*UV.y+1.52*cos(TAU*UV.x));
+		VERTEX += NORMAL*pad*back*(bulge+0.00065*knuckle*roll*(1.0-0.63*tension));
+	}
 	if (!OUTPUT_IS_SRGB) {
 		COLOR.rgb = pow(COLOR.rgb,vec3(2.2));
 	}
@@ -48,7 +65,29 @@ void fragment() {
 		ALBEDO *= 1.0-0.49*edging;
 		ALBEDO += vec3(0.038,0.032,0.024)*cover*smoothstep(0.03,0.28,rub);
 		// The binding and high points at the knuckles take the wear.
-		float joint = band(UV.y-0.038,0.006,pixel.y)+band(UV.y-0.065,0.004,pixel.y);
+		// Derive extension from the skinned surface per metre of
+		// undeformed cloth. The gusset opens as the joint flexes.
+		vec3 along = dFdy(VERTEX)*dFdx(UV.x)-dFdx(VERTEX)*dFdy(UV.x);
+		float span = dFdy(UV.y)*dFdx(UV.x)-dFdx(UV.y)*dFdy(UV.x);
+		float extension = length(along)/max(1e-10,abs(span));
+		float pull = tension*smoothstep(0.95,1.60,extension);
+		float joint_d = abs(UV.y-0.038)<abs(UV.y-0.065) ? UV.y-0.038 : UV.y-0.065;
+		joint_d += 0.0014*cos(TAU*UV.x);
+		float joint = band(joint_d,0.0055,pixel.y);
+		float bead = band(abs(joint_d)-0.0063,0.00092,pixel.y);
+		float pleat = cos(joint_d*TAU/0.0042)*(1.0-smoothstep(0.001,0.0026,pixel.y));
+		float gusset = band(UV.x-0.75,0.206,fwidth(UV.x))*joint;
+		ALBEDO *= 1.0-gusset*(0.68-0.41*pull-0.22*pleat);
+		ALBEDO += vec3(0.093,0.074,0.054)*bead*cover*(0.59+rub);
+		ALBEDO += vec3(0.061,0.049,0.032)*cover*pull*(1.0-joint);
+		// Stitch the short leather backs onto each digit. Their corners
+		// turn in above the first fold, leaving room to open the hand.
+		vec2 tab = vec2((UV.x-0.75)*0.076,UV.y-0.018);
+		float rim = length(max(abs(tab)-vec2(0.0042,0.0074),vec2(0.0)))-0.0032;
+		float border = band(rim,0.00086,max(pixel.x,pixel.y));
+		float hide = 1.0-smoothstep(-0.001,0.001+pixel.y,rim);
+		ALBEDO += vec3(0.036,0.028,0.019)*hide*(0.68+rub)*(1.0-marker);
+		ALBEDO *= 1.0-0.75*border;
 		float exposed = (0.43*cover+0.52*joint+0.36*thread)*abrasion;
 		ALBEDO += vec3(0.091,0.075,0.056)*exposed;
 		ROUGHNESS -= 0.14*cover+0.09*exposed;
@@ -61,7 +100,9 @@ void fragment() {
 		// Recover the fibre direction on the deformed surface.
 		vec3 across = dFdx(VERTEX) * dFdy(UV.y) - dFdy(VERTEX) * dFdx(UV.y);
 		across *= inversesqrt(max(dot(across, across), 1e-20));
-		NORMAL = normalize(NORMAL + 1.8 * (weave.x * across + weave.y * cross(NORMAL, across)));
+		along *= sign(span)*inversesqrt(max(dot(along,along),1e-20));
+		float ridge = 0.36*bead*cover*sign(joint_d)+0.24*pleat*gusset;
+		NORMAL = normalize(NORMAL + ridge*along + 1.8*(weave.x*across+weave.y*cross(NORMAL,across)));
 	} else if (kind > 0.85) {
 		ALBEDO = trim.rgb;
 		ROUGHNESS = 0.52;
@@ -80,7 +121,7 @@ void fragment() {
 		float lip = band(abs(UV.y - 0.52) - 0.133, 0.057, fwidth(UV.y));
 		float mask = band(UV.x - 0.5, 0.299, fwidth(UV.x));
 		ALBEDO *= 0.86 + (0.61*lip-1.14*slot) * mask + 0.53*weave.x;
-		ALBEDO += vec3(0.061,0.046,0.031)*border*(0.65+rub);
+		ALBEDO += vec3(0.103,0.079,0.058)*border*(0.72+rub);
 		float scraped = smoothstep(0.08,0.17,edge)*abrasion;
 		ALBEDO += vec3(0.105,0.087,0.065)*scraped;
 		ALBEDO *= 1.0-0.51*smoothstep(0.17,0.22,edge);

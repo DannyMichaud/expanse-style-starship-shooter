@@ -163,7 +163,10 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	// point of the upper lid nasal. Raise the cheek during closure.
 	float shut = clamp(eyes.z+0.10*side*features.x*eyes.z*(1.0-eyes.z),0.0,1.0);
 	float lower = (-orbit_shape.y-0.083*eye.x+0.27*gaze+1.28*shut+1.22*squint)*span;
-	float upper = lid_shape.z-0.129*eye.x+0.59*gaze+0.36*side*fit.x+0.47*turn-0.95*squint;
+	// Hooding of the upper lid is asymmetric. Keep the centre of the
+	// pupil clear, letting the fold rest on the outer part of the iris.
+	float hooding = (0.52+0.43*complexion.w)*smoothstep(-8.0,9.0,eye.x);
+	float upper = lid_shape.z-0.093*eye.x+0.59*gaze+0.30*side*fit.x+0.42*turn-0.85*squint-hooding;
 	float lid = mix(upper*span,lower,shut);
 	// The crease on the nasal side tucks into the bridge. Let it
 	// relax as the eye closes instead of flattening the whole lid.
@@ -218,7 +221,7 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	float bag = eye.y+9.4+1.76*age-1.53*squint-0.024*(eye.x-2.0)*(eye.x-2.0)+0.83*(grain-0.5);
 	float trough = mound(eye,-3.0,-8.0,13.0,5.8);
 	skin *= 1.0-vec3(0.20,0.32,0.23)*trough
-		- age*trough*(0.43*exp2(-abs(bag))-0.23*exp2(-abs(bag+1.9)));
+		- age*trough*(0.54*exp2(-abs(bag))-0.31*exp2(-abs(bag+1.9)));
 	float fold = upper_d-orbit_shape.z-0.08*eye.x-1.1*age+0.21*gaze-2.9*shut;
 	fold += 0.39*(grain-0.5)+1.41*(1.0-span);
 	float lid_shadow = 0.60*exp2(-abs(fold)*1.5)+0.98*exp2(-abs(upper_d-0.20))
@@ -276,8 +279,13 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 	float shade = mound(eye,-5.0,brow-6.5,20.0,5.8);
 	float nose_shadow = smoothstep(0.0,5.0,p.x)*mound(u,14.0,-4.5,11.8,16.0);
 	diffuse *= (1.0-0.59*shade)*(1.0-0.83*nose_shadow);
-	vec3 light = vec3(0.26,0.27,0.28)*diffuse + vec3(0.025,0.020,0.018)
+	vec3 light = vec3(0.34,0.334,0.31)*diffuse + vec3(0.022,0.019,0.018)
 		+ vec3(0.036,0.066,0.098)*max(0.0,dot(n,vec3(0.83,-0.46,0.32)));
+	// Shelter under the visor rim and the hood at the temples. The
+	// lower edge of that shadow curves up towards the nose bridge.
+	float shelter = smoothstep(11.0,35.0,u.y+0.005*u.x*u.x);
+	light *= 1.0-0.46*shelter;
+	light += vec3(0.056,0.034,0.023)*cheek*max(0.0,n.z);
 	// The rim of the nasal bridge intercepts the upper strip lamp.
 	// The lower lids receive a little of its return from the cheeks.
 	float return_light = max(0.0,0.63-0.37*n.y)*mound(eye,3.0,-3.1,17.0,9.0);
@@ -296,9 +304,15 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 		color = mix(color,respirator(p.xy,edge,grain,light,dir),mask);
 	}
 	// The liner wraps around the temples with a rolled fabric edge.
-	float hood = u.x+0.15*max(0.0,u.y-4.0)+0.24*max(0.0,-u.y-12.0)-61.0-1.9*fit.x;
-	color *= 1.0-0.50*smoothstep(-9.0,0.0,hood);
-	color = mix(color,vec3(0.009,0.014,0.018)*(0.49+grain+exp2(-abs(hood-2.6))),smoothstep(-2.2,0.2,hood));
+	float hood = u.x+0.15*max(0.0,u.y-4.0)+0.24*max(0.0,-u.y-12.0)-59.0-1.9*fit.x;
+	float forehead = u.y-40.0+0.0025*u.x*u.x+2.6*fit.z+0.9*sin(p.x*0.09+fit.y);
+	float corner = max(0.0,17.0-abs(hood-forehead));
+	hood = max(hood,forehead)+corner*corner/68.0+0.83*(grain-0.5);
+	float binding = exp2(-0.52*abs(hood-2.4));
+	float stitch = cos(2.1*(u.x-u.y)+1.74*grain)*(1.0-smoothstep(0.47,1.17,pixel));
+	vec3 liner = vec3(0.008,0.011,0.014)*(0.49+grain+binding*(1.21+0.39*stitch));
+	color *= 1.0-0.69*smoothstep(-9.0,0.0,hood);
+	color = mix(color,liner,smoothstep(-1.8,0.2,hood));
 	float opening = -max(upper_d,lower_d);
 	if (span > 0.0 && opening > -0.85) {
 		// Locate the globe below the centre of the lid, independently
@@ -313,19 +327,19 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 		vec3 axis = vec3(aim,sqrt(max(0.01,144.0-dot(aim,aim))))/12.0;
 		vec3 iris = globe-12.0*axis;
 		float d = length(iris);
-		float radial = textureLod(scuff,0.042*iris.xy/max(1.0,d)+fit.zw,0.45).r;
-		vec3 pigment = mix(vec3(0.093,0.036,0.011),vec3(0.087,0.184,0.209),complexion.z);
+		float radial = textureLod(scuff,0.042*iris.xy/max(1.0,d)+fit.zw,max(0.45,log2(3.2*pixel))).r;
+		vec3 pigment = mix(vec3(0.091,0.037,0.014),vec3(0.075,0.144,0.149),complexion.z);
 		// Warm flecks around the pupil give way to a dark limbal ring.
 		pigment += vec3(0.070,0.034,0.012)*(1.0-smoothstep(3.1,4.6,d));
-		float pupil = 2.58+0.41*fit.z-0.38*study;
-		pigment *= (0.16+2.6*radial)*smoothstep(pupil-0.29,pupil+0.41,d)*(1.0-smoothstep(4.5,5.65,d));
+		float pupil = 2.84+0.54*fit.z-0.49*study;
+		pigment *= (0.10+2.51*radial)*smoothstep(pupil-0.36,pupil+0.47,d)*(1.0-smoothstep(4.2,5.81,d));
 		// The thin, pink conjunctiva thickens over the inner corner.
 		// Reduce the white near both corners as it turns into the lid.
 		float duct = smoothstep(width-7.4,width-2.7,-eye.x);
-		vec3 white = mix(vec3(0.255,0.220,0.201),vec3(0.30,0.078,0.051),duct);
+		vec3 white = mix(vec3(0.233,0.202,0.19),vec3(0.275,0.082,0.061),duct);
 		white *= smoothstep(0.0,0.78,span)*(0.88+0.23*grain);
 		vec3 cornea = mix(pigment,white,smoothstep(5.61,6.82,d));
-		cornea *= (0.008+0.155*smoothstep(0.0,5.3,-upper_d))
+		cornea *= (0.016+0.173*smoothstep(0.0,4.9,-upper_d))
 			*(0.68+0.36*dot(normalize(globe),key))*(1.0-0.32*nose_shadow);
 		cornea *= 0.5+0.5*smoothstep(-0.4,2.2,-lower_d);
 		// A steeper corneal cap reflects the overhead strip. Its
@@ -339,9 +353,12 @@ vec3 helmet_wearer(vec3 start, vec3 dir, vec4 fit) {
 		vec3 blur = 1.0+pixel*pixel*vec3(0.36,1.39,0.64);
 		float glint = exp2(-dot(strip,strip/blur))*inversesqrt(blur.x*blur.y);
 		float bounce = max(0.0,dot(cap,normalize(vec3(0.21,-0.76,0.61)-v)));
-		cornea += vec3(0.40,0.49,0.58)*glint
-			+ vec3(0.022,0.048,0.063)*pow(bounce,95.0)*(0.29+study);
-		cornea += vec3(0.047,0.050,0.051)*mound(vec2(eye.x,lower_d),-3.0,-0.26,7.4,0.36);
+		// The upper lid can occlude the lamp even when the viewer sees
+		// the iris. Only the exposed tear film catches a bright glint.
+		float exposed = smoothstep(0.28,2.9,-upper_d)*(1.0-0.65*nose_shadow);
+		cornea += vec3(0.149,0.164,0.188)*glint*exposed
+			+ vec3(0.016,0.035,0.043)*pow(bounce,95.0)*(0.06+study);
+		cornea += vec3(0.023,0.025,0.026)*mound(vec2(eye.x,lower_d),-3.0,-0.26,7.4,0.36);
 		cornea += vec3(0.048,0.033,0.024)*mound(vec2(eye.x,lower_d),2.5-width,-1.0,1.3,0.6);
 		float edge_softness = 0.29+0.47*pixel;
 		color = mix(color,cornea,smoothstep(-edge_softness,edge_softness,opening)*(1.0-shut*shut));

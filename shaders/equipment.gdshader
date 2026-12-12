@@ -533,8 +533,14 @@ void fragment() {
 			vec3 path = transpose(mat3(MODEL_MATRIX)) * mat3(INV_VIEW_MATRIX) * -VIEW;
 			vec3 entry = part + inward * (0.006/max(0.62,-dot(face,inward)));
 			float transmit = (1.0-seat)*(1.0-fresnel);
-			CLEARCOAT = 1.0 - 0.78*transmit;
-			SPECULAR *= 1.0 - 0.53*transmit;
+			// A low-reflection coating covers the optical centre. It
+			// falls away towards the seal and at grazing incidence, so
+			// the rim still picks up a moving reflection of the cabin.
+			float visor_coating = transmit*(1.0-tint)*(1.0-smoothstep(0.22,0.45,seal));
+			CLEARCOAT = (1.0 - 0.78*transmit)*(1.0-0.52*visor_coating);
+			SPECULAR *= (1.0 - 0.53*transmit)*(1.0-0.54*visor_coating);
+			METALLIC *= 1.0-0.72*visor_coating;
+			ROUGHNESS += 0.031*visor_coating;
 			ALBEDO *= 1.0 - 0.52*transmit;
 			if (transmit > 0.01 && length(VERTEX) < 3.2) {
 				float fade = 1.0 - smoothstep(2.58,3.2,length(VERTEX));
