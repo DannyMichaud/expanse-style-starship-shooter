@@ -37,6 +37,7 @@ func _check_clatter() -> void:
 func _check_pulse() -> void:
 	var pcm: PackedByteArray = mix.stream("heartbeat_loop").data
 	var rate: int = mix.RATE
+	_check(pcm.size() >= 16 * rate, "Short repeating heartbeat")
 	var shortest := INF
 	var longest := 0.0
 	for beat in int(pcm.size() / (2.0 * rate)):
@@ -180,10 +181,11 @@ func _process(_dt: float) -> bool:
 		mix._variation.seed = 6271
 		mix.stop_all()
 		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
-				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
+				"tester_clip", "hull_hit_skin", "hull_hit_brace",
 				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop"]
 		kinds.append_array(mix.SHORT_BREATHS)
 		kinds.append_array(mix.HALF_PULLS)
+		kinds.append_array(mix.JACK_LONG + mix.JACK_SHORT)
 		for family in mix.VARIANTS.values():
 			kinds.append_array(family)
 		for kind in kinds:
@@ -213,9 +215,17 @@ func _process(_dt: float) -> bool:
 			_check(_half_energy(roll) > 0.31, "Roller lost the sustained contact")
 			var peel := _surface_ratio(roll)
 			_check(peel > 0.4 and peel < 1.0, "Missing adhesive peel or panel vibration " + roll)
-		for jack in ["brace_ratchet", "brace_ratchet_b"]:
+		for jack in mix.JACK_LONG + mix.JACK_SHORT:
 			var teeth := _surface_ratio(jack)
 			_check(teeth > 1.0 and teeth < 4.0, "Missing teeth or loaded post " + jack)
+		for throws: Array in [mix.JACK_LONG, mix.JACK_SHORT]:
+			var earliest := INF
+			var latest := 0.0
+			for stroke in throws:
+				var load := _half_energy(stroke)
+				earliest = minf(earliest, load)
+				latest = maxf(latest, load)
+			_check(latest - earliest > 0.02, "Repeated ratchet take-up " + throws[0])
 		for draw in mix.PULLS:
 			var travel := _half_energy(draw)
 			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")
@@ -231,7 +241,7 @@ func _process(_dt: float) -> bool:
 			_check(shorter.data != mix.stream(mix.SHORT_BREATHS[i ^ 1]).data, "Identical shortened breaths")
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
-		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
+		for takes: Array in [mix.HITS, mix.JACK_LONG, mix.JACK_SHORT] + mix.VARIANTS.values():
 			for i in takes.size():
 				_check(mix.stream(takes[i]).data != mix.stream(takes[i-1]).data, "Identical takes for " + takes[0])
 		var previous: Dictionary = {}
@@ -299,10 +309,16 @@ func _process(_dt: float) -> bool:
 			mix._perspective(1.0)
 			_check(mix._room.predelay_msec < 4.0, "Shaft has no close reflection")
 			_check(is_zero_approx(mix._fan_pan.pan), "Shaft still has a directional fan")
+			var close_cutoff: float = mix._filter.cutoff_hz
+			var close_level: float = mix._suit_db
+			var close_return: float = mix._reflections.tap1_level_db
 			mix.set_crew_listener(true, false, 1.0, 0.0, true, 1.0, 0.0, 3.25)
 			mix._perspective(1.0)
 			_check(AudioServer.get_bus_volume_db(mix._suit_bus) < -7.0, "Wide cabin still sounds like a helmet closeup")
-			_check(mix._reflections.dry < 0.65, "Distant work still at arm's length")
+			_check(mix._reflections.dry < 0.4 and mix._reflections.tap1_level_db > close_return + 3.0,
+				"Distant work still at arm's length")
+			_check(close_cutoff > mix._filter.cutoff_hz * 1.8 and close_level > mix._suit_db + 9.0,
+				"Missing change in bandwidth and microphone level on approach")
 			mix.set_crew_listener(true, false, 0.0)
 			mix._perspective(1.0)
 			_check(mix._reflections.tap1_level_db < -70.0 and mix._reflections.tap2_level_db < -70.0
@@ -431,7 +447,8 @@ func _process(_dt: float) -> bool:
 		mix.play("joint_tear")
 	if frames == 154 or frames == 168:
 		mix.play("brace_ratchet")
-		var stroke := "brace_ratchet" if frames == 154 else "brace_ratchet_b"
+		var takes: Array = mix.JACK_LONG if frames == 154 else mix.JACK_SHORT
+		var stroke: String = takes[mix._last_take[takes[0]]]
 		_check(mix._pool[mix._rr - 1].stream == mix.stream(stroke), "Incorrect ratchet stroke")
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Ratchet bypassed compartment acoustics")
 	if frames == 181:

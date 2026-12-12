@@ -20,6 +20,8 @@ const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate"]
 const BURSTS := ["explosion_small", "explosion_sharp", "explosion_heavy"]
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
 const HALF_PULLS := ["tester_short", "tester_short_b", "tester_short_c"]
+const JACK_LONG := ["brace_ratchet", "jack_long_2", "jack_long_3", "jack_long_4"]
+const JACK_SHORT := ["brace_ratchet_b", "jack_short_2", "jack_short_3", "jack_short_4"]
 const SHORT_BREATHS := ["draw_soft", "draw_caught", "release_soft", "release_caught"]
 const FOLDS := ["sleeve", "sleeve_b", "sleeve_c"]
 const GLOVES := ["glove_rub", "glove_rub_b", "glove_rub_c"]
@@ -89,9 +91,9 @@ const LOOP_FADE := {
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
-const ALL_KINDS := SHORT_BREATHS + HALF_PULLS + PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
+const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
 	"lining_loop", "mount_loop",
-	"tester_clip", "brace_ratchet", "brace_ratchet_b",
+	"tester_clip",
 	"frame_shock", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
@@ -119,8 +121,8 @@ var _detached := false
 var _pressure := 1.0
 var _pilot_stress := 0.0
 var _suit_stress := 0.0
-var _pulse_time := 0.0
 var _pulse_shift := 0.0
+var _pulse_level := 0.0
 var _room: AudioEffectReverb
 var _reflections: AudioEffectDelay
 var _wall_pan := Vector2.ZERO
@@ -164,6 +166,7 @@ var _webbing_speed := 0.0
 var _harness_load := 0.0
 var _lining_offset := 0.0
 var _breath_gap := 0.0
+var _hold := 0.0
 var _intake := true
 var _pool: Array[AudioStreamPlayer] = []
 var _channels: Array[StringName] = []
@@ -299,6 +302,7 @@ func _process(dt: float) -> void:
 			pitch = lerpf(1.28, 0.68, _hull_scale) * (0.87 + 0.17 * _thrust)
 		if n == "heartbeat_loop" and _breathing:
 			pitch += _pulse_cadence(dt)
+			target_db += _pulse_level
 		if not p.playing:
 			p.volume_db = target_db
 			p.pitch_scale = pitch
@@ -443,10 +447,14 @@ func _pulse() -> void:
 ## Follow the regulator's actual intake and release. Leave enough inertia
 ## for the pulse to catch up after a rapid breath or a sudden loss of air.
 func _pulse_cadence(dt: float) -> float:
-	_pulse_time += dt
-	var shift := _wind * 0.16 + (0.046 if not _intake else -0.046)
-	shift += 0.025 * sin(_pulse_time * 3.7) + 0.031 * sin(_pulse_time * 1.51)
-	_pulse_shift = lerpf(_pulse_shift, shift, 1.0 - exp(-2.9 * dt))
+	# Follow the changing pressure in the suit. During a held breath
+	# the pulse coasts back towards the underlying exertion rate.
+	var filling := 1.0 if not _intake else -1.0
+	var movement := _webbing_speed * _depth
+	var shift := _wind * 0.14 + filling * (0.04 + 0.13 * movement)
+	var level := -1.2 - filling * (0.7 + 3.4 * movement)
+	_pulse_shift = lerpf(_pulse_shift, shift, 1.0 - exp(-3.7 * dt))
+	_pulse_level = lerpf(_pulse_level, level, 1.0 - exp(-4.8 * dt))
 	return _pulse_shift
 
 
@@ -470,8 +478,9 @@ func _reset_respiration() -> void:
 	_harness_load = 0.0
 	_loop_target["lining_loop"] = 0.0
 	_wind = 0.0
-	_pulse_time = 0.0
 	_pulse_shift = 0.0
+	_pulse_level = 0.0
+	_hold = 0.0
 	_breath_gain = 0.0
 	_breath_gap = 0.0
 	_intake = true
@@ -479,8 +488,9 @@ func _reset_respiration() -> void:
 
 # --- Internals ----------------------------------------------------------------
 
-func _alternate(kind: String) -> String:
-	var choices: Array = VARIANTS[kind]
+func _alternate(kind: String, choices: Array = []) -> String:
+	if choices.is_empty():
+		choices = VARIANTS[kind]
 	var previous: int = _last_take.get(kind, -1)
 	var step := _variation.randi_range(1, choices.size() if previous < 0 else choices.size() - 1)
 	var index := (previous + step) % choices.size()
@@ -508,8 +518,8 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		if kind == "tester_draw" and pitch > 1.25:
 			take = HALF_PULLS[PULLS.find(take)]
 	elif kind == "brace_ratchet":
-		if _ratchet_return:
-			take = "brace_ratchet_b"
+		var throws: Array = JACK_SHORT if _ratchet_return else JACK_LONG
+		take = _alternate(throws[0], throws)
 		_ratchet_return = not _ratchet_return
 	var st := _ensure_stream(take)
 	if st == null:
@@ -619,7 +629,7 @@ func _breathe(dt: float) -> void:
 		return
 	_wind = move_toward(_wind, _effort, dt * (1.65 if _effort > _wind else 0.15))
 	if not _breath.playing and _breathing:
-		_breath_gap -= dt * lerpf(1.0, 5.0, _wind)
+		_breath_gap -= dt * lerpf(1.0, 3.45, _wind)
 		if _breath_gap <= 0.0:
 			_start_breath()
 	var valve := -3.8 if not _intake else -0.5
@@ -663,7 +673,10 @@ func _breathe(dt: float) -> void:
 
 func _start_breath() -> void:
 	if _intake:
-		_depth = _variation.randf_range(0.68, 1.10) + _wind * 0.18
+		# A deeper draw can be held while taking a load. The next
+		# breath after a long hold tends to be a quicker recovery.
+		var recovery := _hold
+		_depth = _variation.randf_range(0.68, 1.10) + _wind * 0.18 - 0.14 * recovery
 		_take = _variation.randi_range(0, 1) if _take < 0 else (_take + _variation.randi_range(1, 3)) % 4
 		_breath.stream = INTAKES[_take] if _take < 2 else _ensure_stream(SHORT_BREATHS[_take - 2])
 		_draw_attack = _variation.randf_range(0.25, 0.53) - 0.08 * _wind
@@ -671,18 +684,20 @@ func _start_breath() -> void:
 		_catch_at = _variation.randf_range(0.33, _draw_end - 0.19)
 		_catch_db = _variation.randf_range(6.0, 15.0) if _variation.randf() < 0.21 + 0.33 * _wind else 0.0
 		_breath_gap = _variation.randf_range(0.12, 0.48)
+		_hold = smoothstep(0.90, 1.18, _depth) * smoothstep(0.26, 0.47, _breath_gap)
+		_breath_gap += (0.94 + 0.76 * _wind) * _hold
 	else:
 		_return_take = _variation.randi_range(0, 1) if _return_take < 0 else (_return_take + _variation.randi_range(1, 3)) % 4
 		_breath.stream = RETURNS[_return_take] if _return_take < 2 else _ensure_stream(SHORT_BREATHS[_return_take])
 		_release = _variation.randf_range(0.19, 0.64) + 0.17 * (_depth - 0.8)
-		_breath_gap = _variation.randf_range(0.47, 1.64) * _depth
+		_breath_gap = _variation.randf_range(0.38, 1.94) * _depth * (1.0 - _hold * 0.77)
 	# Set the muffling of the seal in the silent gap. A hard draw opens
 	# the regulator more and lets the higher hiss through.
 	var flow := clampf((_depth - 0.68) * 0.95 + _wind * 0.54, 0.0, 1.0)
 	_mask.cutoff_hz = lerpf(1600.0, 4250.0, flow) if _intake else lerpf(2200.0, 3900.0, flow)
 	_mask.resonance = 0.14
 	var rate := lerpf(0.95, 1.12, _wind) * _variation.randf_range(0.94, 1.06)
-	_breath_rate = clampf(rate / sqrt(_depth), 0.89, 1.18)
+	_breath_rate = clampf(rate / pow(_depth, 0.78), 0.83, 1.32)
 	_breath.pitch_scale = _breath_rate
 	_breath.play()
 	_intake = not _intake
@@ -716,21 +731,22 @@ func set_compartment(bounds: AABB, pos: Vector3, climbing: bool, camera_right :=
 func _perspective(dt: float) -> void:
 	# In a wide shot let the room dominate. If the room vents, bring
 	# the suit microphone back up even while the lens pulls out.
-	var wide := smoothstep(1.1, 3.25, _camera_span)
+	var wide := smoothstep(0.96, 2.78, _camera_span)
 	if _inside or _reflections.tap1_level_db > -90.0 or _reflections.dry < 1.0:
 		# At arm's length the dry contact dominates. Pulling out leaves
 		# proportionally more of the reflections. A vented deck carries
 		# only the transmitted vibration through the hull filter.
 		var air := _pressure if _inside and not _detached else 0.0
-		_reflections.dry = move_toward(_reflections.dry, 1.0 - 0.45 * wide * air, 3.2 * dt)
+		_reflections.dry = move_toward(_reflections.dry, 1.0 - 0.69 * wide * air, 3.2 * dt)
 		_reflections.tap1_pan = move_toward(_reflections.tap1_pan, 0.85 * _wall_pan.x, 3.5 * dt)
 		_reflections.tap2_pan = move_toward(_reflections.tap2_pan, 0.85 * _wall_pan.y, 3.5 * dt)
-		_reflections.tap1_level_db = linear_to_db(maxf(0.00001, air * lerpf(0.38, 0.16, _bay)))
-		_reflections.tap2_level_db = linear_to_db(maxf(0.00001, air * lerpf(0.22, 0.13, _bay)))
+		var bounce := air * lerpf(0.65, 1.12, wide)
+		_reflections.tap1_level_db = linear_to_db(maxf(0.00001, bounce * lerpf(0.38, 0.16, _bay)))
+		_reflections.tap2_level_db = linear_to_db(maxf(0.00001, bounce * lerpf(0.22, 0.13, _bay)))
 	var pan := 0.48 * _fan_bearing * (1.0 - wide) * _pressure if _inside else 0.0
 	if not is_equal_approx(_fan_pan.pan, pan):
 		_fan_pan.pan = move_toward(_fan_pan.pan, pan, 2.6 * dt)
-	var suit_db := -7.5 * wide * _pressure
+	var suit_db := (2.4 - 10.7 * wide) * _pressure if _inside and not _detached else 0.0
 	if _suit_db != suit_db:
 		_suit_db = move_toward(_suit_db, suit_db, 38.0 * dt)
 		AudioServer.set_bus_volume_db(_suit_bus, _suit_db)
@@ -738,7 +754,7 @@ func _perspective(dt: float) -> void:
 	# once would click, especially during decompression.
 	var hull_gain := 0.0 if _detached else (0.76 if _inside else 1.0)
 	var space_gain := 0.032 if _inside else 1.0
-	var cutoff := 19000.0 if not _inside else lerpf(410.0, 2650.0, _pressure)
+	var cutoff := 19000.0 if not _inside else lerpf(410.0, lerpf(4090.0, 1850.0, wide), _pressure * sqrt(_pressure))
 	var room_size := _bay if _inside and not _detached else 0.0
 	if _hull_gain == hull_gain and _space_gain == space_gain and _cutoff == cutoff and _room_size == room_size:
 		return
@@ -873,7 +889,10 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"tester_short", "tester_short_b", "tester_short_c": st = _to_stream(_pull(HALF_PULLS.find(kind), true))
 		"sleeve", "sleeve_b", "sleeve_c": st = _to_stream(_gen_sleeve(FOLDS.find(kind)))
 		"glove_rub", "glove_rub_b", "glove_rub_c": st = _to_stream(_gen_glove(GLOVES.find(kind)))
-		"brace_ratchet", "brace_ratchet_b": st = _to_stream(_gen_jack(kind == "brace_ratchet_b"))
+		"brace_ratchet", "jack_long_2", "jack_long_3", "jack_long_4":
+			st = _to_stream(_gen_jack(false, JACK_LONG.find(kind)))
+		"brace_ratchet_b", "jack_short_2", "jack_short_3", "jack_short_4":
+			st = _to_stream(_gen_jack(true, JACK_SHORT.find(kind)))
 		"seal_roller", "seal_roller_b", "seal_roller_c": st = _to_stream(_gen_roller(ROLLS.find(kind)))
 		"slate_click", "slate_click_b", "slate_click_c": st = _to_stream(_gen_key(KEYS.find(kind)))
 		"cuff_press", "cuff_press_b", "cuff_press_c": st = _to_stream(_gen_cuff(CUFFS.find(kind)))
@@ -1557,30 +1576,30 @@ static func _gen_torp_ping() -> PackedFloat32Array:
 	return b
 
 
-## Four pressure cycles. Vary the separation, decay and relative force of
+## Eight pressure cycles. Vary the separation, decay and relative force of
 ## the two sounds within a beat independently of the live breathing rate.
 static func _gen_heartbeat_loop() -> PackedFloat32Array:
-	var b := _buf(4.0)
-	# Reuse the original one-second noise budget. The eight thumps read
-	# it at half speed so prewarming leaves seeded battles unchanged.
+	var b := _buf(8.0)
+	# Preserve the original noise budget so prewarming leaves seeded
+	# battles unchanged. The two pressures differ in weight and decay.
 	var noise := _buf(1.0)
 	for i in noise.size():
 		noise[i] = randf_range(-1.0, 1.0)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1132
-	for beat in 4:
-		var onset: float = [0.040, 0.017, 0.031, 0.060][beat]
-		var delay: float = [0.215, 0.188, 0.243, 0.205][beat]
+	for beat in 8:
+		var onset := rng.randf_range(0.009, 0.085)
+		var delay := rng.randf_range(0.17, 0.25)
 		for second in 2:
 			var at := int((beat + onset + delay * second) * RATE)
-			var weight := rng.randf_range(0.47, 0.72) if second else rng.randf_range(0.83, 1.00)
+			var weight := rng.randf_range(0.33, 0.73) if second else rng.randf_range(0.74, 1.00)
 			var hz := rng.randf_range(58.0, 67.0) if second else rng.randf_range(48.0, 54.0)
 			var decay := rng.randf_range(21.0, 27.0) + 5 * second
 			var phase := 0.0
 			var grain := 0.0
 			var low := 0.0
 			var cutoff := _lp_coef(203.0 + 34 * second)
-			var start := int((beat * 2 + second) * RATE / 8.0)
+			var start := rng.randi_range(0, int(0.87 * RATE))
 			for i in int(RATE * 0.25):
 				var t := float(i) / RATE
 				phase += TAU * hz * (1.0 - 0.37 * minf(8.0 * t, 1.0)) / RATE
@@ -1906,15 +1925,43 @@ static func _fragment(b: PackedFloat32Array, pcm: PackedByteArray, at: float, of
 
 ## Through the grip the operator hears the loaded post creak under
 ## the teeth, then the casing settle as the handle reaches its stop.
-static func _gen_jack(short_throw: bool) -> PackedFloat32Array:
+static func _gen_jack(short_throw: bool, take: int) -> PackedFloat32Array:
 	var b := _buf(0.64)
 	var steel := preload("res://assets/hull/ratchet_b.wav") if short_throw else preload("res://assets/hull/ratchet_a.wav")
-	_contact(b, steel, 0.82)
-	var stop := 0.365 if short_throw else 0.398
-	var load := 0.72 if short_throw else 1.0
-	_fragment(b, STRAIN.data, 0.012, 0.24 if short_throw else 0.05, stop, 1.19, 0.25 * load)
-	_fragment(b, CONTACTS[2].data, stop - 0.028, 0.073 if short_throw else 0.0, 0.218, 1.45, 0.32 * load)
-	_fragment(b, steel.data, stop, 0.171 if short_throw else 0.076, 0.082, 0.45, 1.35 * load)
+	var pcm := steel.data
+	var stop: float = [0.395, 0.353, 0.411, 0.379][take] - (0.017 if short_throw else 0.0)
+	var load: float = [1.0, 0.76, 1.16, 0.88][take] * (0.71 if short_throw else 1.0)
+	# Vary where the handle takes up slack, not the time at which the
+	# sailor starts pulling. Early grip bunches the first teeth together.
+	if take == 0 or take == 2:
+		var skew := 0.015 if take == 0 else 0.083
+		for i in int(stop * RATE):
+			var t := float(i) / (stop * RATE)
+			var phase := t + skew * sin(PI * t)
+			var at := phase * ((pcm.size() >> 1) - 2)
+			var j := int(at) * 2
+			var tooth := lerpf(pcm.decode_s16(j), pcm.decode_s16(j + 2), at - int(at))
+			var weight := lerpf(1.0, load, smoothstep(0.1, 0.77, t))
+			b[i] = tooth * (0.82 / 32768.0) * weight
+	else:
+		# A shallower return runs fewer teeth past the pawl. Re-space
+		# individual recorded clicks without shifting the steel's pitch.
+		var teeth := (8 if short_throw else 11) + take
+		var offsets := [0.042, 0.067, 0.087, 0.127, 0.171, 0.198, 0.236]
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 7624 + teeth
+		for tooth in teeth:
+			var distance := (tooth + 0.5) / teeth
+			var at := stop * (0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0))
+			var offset: float = offsets[(tooth + take) % offsets.size()]
+			var force := rng.randf_range(0.75, 1.65) * lerpf(load, 1.0, distance)
+			_fragment(b, pcm, at, offset, 0.033, rng.randf_range(0.73, 0.97), force)
+	_fragment(b, STRAIN.data, 0.012, 0.053 + take * 0.065, stop, 1.19, 0.23 * load)
+	_fragment(b, CONTACTS[2].data, stop - 0.024, 0.036 * take, 0.218, 1.45, 0.29 * load * load)
+	var tooth_at: float = [0.171, 0.081, 0.132, 0.226][take]
+	_fragment(b, pcm, stop, tooth_at, 0.083, 0.49, 1.19 * load)
+	if load > 0.96:
+		_fragment(b, pcm, stop + 0.047, 0.17, 0.063, 0.66, 0.58)
 	return b
 
 
