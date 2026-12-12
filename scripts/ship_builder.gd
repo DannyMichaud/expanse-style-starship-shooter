@@ -1690,7 +1690,9 @@ static func material(livery: String, key: String) -> Material:
 		if key == "_interior":
 			coating.set_shader_parameter(&"panel_depth", 0.12)
 		elif key == "_paint":
-			coating.set_shader_parameter(&"panel_depth", 0.56)
+			# The stencil follows the same plate seams, fasteners and rolled
+			# metal as its substrate, even though its pigment is different.
+			coating.set_shader_parameter(&"marking", true)
 		elif key in ["engine", "metal"]:
 			coating.set_shader_parameter(&"panel_depth", 0.035)
 			coating.set_shader_parameter(&"heat_treated", key == "engine")
