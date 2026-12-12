@@ -39,6 +39,13 @@ void fragment() {
 	float strata = length(flow.xy * vec2(0.77, 1.11)) - 0.24 * point.z + 3.8 * sin(0.051 * point.z + drift.x);
 	vec2 axis = vec2(dot(point, vec3(0.8, 0.0, -0.6)), dot(point, vec3(-0.36, 0.8, -0.48)));
 	float bed = texture(grain, axis * 0.0024).r;
+	// Older growth is interrupted where the waist narrows into the
+	// stern. Warp the contours in hull space so they pinch and diverge
+	// instead of marching at a fixed interval over the turn.
+	float aft = smoothstep(96.0, 260.0, point.z);
+	float pocket = sin(0.087 * flow.x - 0.034 * flow.z + 4.8 * bed)
+			* sin(0.059 * flow.y + 0.048 * flow.z + 1.3 * drift.x);
+	strata += aft * (4.6 * pocket + 8.8 * (bed - 0.5));
 	float crystal = grain_at(flow * vec3(0.047, 0.039, 0.008) + vec3(0.19, 0.43, 0.63), w);
 	float pores = grain_at(point * 0.168, w);
 	float weather = smoothstep(0.32, 0.71, bed + 0.28 * (crystal - 0.5));
@@ -78,7 +85,7 @@ void fragment() {
 	crack *= smoothstep(0.46, 0.72, bed + 0.22 * (pores - 0.5));
 	float relief = 0.023 * crystal + 0.004 * pores + 0.006 * flake
 			- 0.006 * pit - 0.007 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
-			+ 0.039 * band * (0.35 + 0.65 * weather);
+			+ 0.039 * band * (0.35 + 0.65 * weather) * (1.0 - 0.44 * aft);
 
 	// The mobile shell grows out in two layers. The upper lip curls
 	// back into the thick end, leaving a graphite seam between layers.
@@ -132,7 +139,8 @@ void fragment() {
 	float wear = (1.0 - weather) * glaze * smoothstep(0.41, 0.67, crystal);
 	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.48 * thread + 1.4 * lip)
 			+ vec3(0.014, 0.015, 0.015) * fleck * (0.52 + 0.48 * enamel);
-	float striation = (band - 0.52) * visible - 0.93 * lip + 0.42 * thread;
+	float striation = ((band - 0.52) * visible - 0.93 * lip + 0.42 * thread)
+			* (1.0 - aft * (0.31 - 0.21 * pocket));
 	mineral *= (0.81 + 0.21 * crystal + 0.16 * pores - 0.27 * pit - 0.35 * crack)
 			* (1.0 + striation * (0.06 + 0.34 * weather));
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;

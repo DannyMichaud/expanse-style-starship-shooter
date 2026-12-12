@@ -986,6 +986,40 @@ static func _canopy(d: Dictionary, hull: Array) -> void:
 		_loft(d, _smooth(gasket, 3), "cover_alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 
 
+# A mantle fans out ahead of the crown. Follow the narrowing ellipse
+# back over the joint, then turn the long edge into a rising fold.
+static func _crown_fan(d: Dictionary, skin: Array, angle: float, sweep: float, side: float) -> void:
+	var rot := Basis(Vector3.BACK, angle)
+	var inv := rot.transposed()
+	var xf := Transform3D(rot, Vector3.ZERO)
+	var wing: Array = []
+	var ridge: Array = []
+	var lip: Array = []
+	var bow := sin(2.13 * angle + 0.42)
+	# Station, angular offset, breadth, height, roll of the margin.
+	for p: Array in [[246,-0.36,1,1,-0.06], [265,-0.28,9,6,-0.14], [277,-0.18,18,8,-0.23],
+			[292,-0.08,23,11,-0.33], [309,0.08,22,13,-0.31], [321,0.19,20,10,-0.21],
+			[332,0.21,13,8,-0.06], [345,0.11,8,5,0.19], [355,0.01,1,1,0.32]]:
+		var t := inverse_lerp(246.0, 355.0, p[0])
+		var z: float = p[0] + 15.0 * bow * (1.0 - t)
+		var width: float = p[2] * (1.0 - 0.21 * bow)
+		var h: float = p[3] * (1.0 + 0.15 * bow)
+		var bend: float = side * (p[1] + 0.15 * bow * sin(PI * t)) - 0.46 * sweep * t
+		var pt := inv * round_point(skin, z, angle + bend, 0.23 * h - 1.5)
+		var y: float = pt.y + width * side * p[4]
+		var x: float = pt.x + 0.53 * h * sqrt(1.0 - 4.0 * p[4] * p[4])
+		wing.append(_sec(z, h, width, pt.y, pt.x))
+		ridge.append(_sec(z, 0.46 * h, 0.52 * width, y, x))
+		var thread := maxf(0.05, smoothstep(0.11, 0.36, t) * (1.0 - smoothstep(0.64, 0.91, t)))
+		lip.append(_sec(z, 0.17 * h * thread, 0.091 * width * thread, y - 0.18 * width * side,
+				x + (0.18 * thread - 0.04) * h))
+	var plate := _smooth(wing, 3)
+	_loft(d, plate, "alien", xf, {"round": 10, "collide": false})
+	_loft(d, _smooth(ridge, 3), "alien2", xf, {"round": 8, "collide": false})
+	_loft(d, _smooth(lip, 3), "alien", xf, {"round": 5, "collide": false, "open": true})
+	_lamellae(d, plate, xf, side, angle, 4 if bow < 0.0 else 3)
+
+
 # A swept roll follows the waist into the drive crown. Its root
 # hugs the original collar and the broad end cups the metal liner.
 static func _drive_root(d: Dictionary, collar: Array, angle: float, sweep: float, raised: bool) -> void:
@@ -1003,7 +1037,11 @@ static func _drive_root(d: Dictionary, collar: Array, angle: float, sweep: float
 		var curl := smoothstep(367.0, 401.0, z) * (4.7 if raised else -4.7)
 		roll.append(_sec(z, key[1], key[2], pt.y + curl, pt.x))
 	var xf := Transform3D(rot, Vector3.ZERO)
-	_loft(d, _smooth(roll, 2), "alien2", xf, {"round": 10, "collide": false})
+	var fold := _smooth(roll, 2)
+	_loft(d, fold, "alien2", xf, {"round": 10, "collide": false})
+	# Short leaves gather at alternate sides of the high and low folds.
+	# Keep their roots on the collar as it separates from the waist.
+	_lamellae(d, fold, xf, -1.0 if raised else 1.0, angle, 3 if raised else 4)
 	# The root divides to clasp the outer half of the bell. Grow both
 	# branches around its surface, keeping the inner face clear.
 	for side: float in [-1.0, 1.0]:
@@ -1158,10 +1196,12 @@ static func build() -> Dictionary:
 		var f := 0.0 if sx > 0 else PI
 		for sy: float in [-1.0, 1.0]:
 			var side := sx * sy
-			# Root tendons under the arches fade into the drive collar.
+			# The tendons converge at different points along the waist.
 			for k in 3:
-				var theta := f + side*(0.11 + 0.29*k)
-				_rib(d, body, 165.0+k*17, 300.0, theta, theta+side*0.22, 9.0-k, 1.4, "alien2")
+				var sag := sin(1.78 * k + 1.20 * sx + sy)
+				var theta := f + side * (0.11 + 0.29 * k)
+				_rib(d, body, 165.0 + k * 17, 284.0 + 16.0 * sag, theta,
+						theta + side * (0.20 - 0.11 * sag), 8.0 - k + 2.8 * sag, 1.7, "alien2")
 			var phase := 1.7 * sx + 0.8 * sy
 			for i in 10:
 				var u := i / 9.0
@@ -1260,14 +1300,22 @@ static func build() -> Dictionary:
 		var span := radius * 2.0
 		var height := span * (1.08 + 0.12 * sin(4.9 * t))
 		var xf := Transform3D(Basis(Vector3.BACK, -0.29 + t * 0.68), Vector3.ZERO)
-		var lip := [_sec(z - depth, span - 5.0, height - 4.0), _sec(z, span, height),
-			_sec(z + depth, span - 1.0, height - 1.0)]
-		_loft(d, lip, "alien", xf, {"round": 56, "open": true, "hollow": true, "collide": false})
-		# Keep the narrow stripe inside the oval. A circular strip cuts
-		# back and forth through the rim at the ends of the ellipse.
-		var stripe := [_sec(z-depth-0.72, span-6.6, height-5.6),
-			_sec(z-depth, span-6.3, height-5.3)]
-		_loft(d, stripe, "glow", xf, {"round": 56, "open": true, "hollow": true, "collide": false})
+		# Roll the enamel over the leading edge, then taper back onto
+		# the inner sleeve. The sleeve and lip share both boundaries.
+		var fore := _sec(z - depth - 0.69, span - 6.8, height - 6.8)
+		var aft := _sec(z + depth, span - 3.8, height - 3.8)
+		var roll := [fore, _sec(z - depth, span - 4.2, height - 4.2),
+			_sec(z - 0.70 * depth, span - 2.25, height - 2.25),
+			_sec(z - 0.53 * depth, span - 1.66, height - 1.66)]
+		var lip := [_sec(z - 0.53 * depth + 0.66, span - 1.36, height - 1.36),
+			_sec(z + 0.03 * depth, span, height),
+			_sec(z + 0.50 * depth, span - 0.17, height - 0.17),
+			_sec(z + 0.86 * depth, span - 1.77, height - 1.77), aft]
+		_loft(d, roll, "alien2", xf, {"round": 64, "open": true, "collide": false})
+		_loft(d, lip, "alien", xf, {"round": 64, "open": true, "collide": false})
+		var sleeve := [fore, _sec(z + 0.5, span - 6.9, height - 6.9), aft]
+		_loft(d, sleeve, "cover_alien2", xf, {"round": 64, "open": true, "hollow": true, "collide": false})
+		_loft(d, [roll.back(), lip[0]], "cover_alien", xf, {"round": 64, "open": true, "collide": false})
 	_rosette(d)
 	for i in 5:
 		var angle := TAU * i / 5.0 + 0.21
@@ -1281,7 +1329,19 @@ static func build() -> Dictionary:
 			var w := 5.4 + 4.0 * sin(t * PI)
 			web.append(_sec(-304.0 + t * (147.0 - t * 26.0), w, 0.84 * w, sin(a) * r, cos(a) * r))
 		web.append(_sec(-146, 5, 5, sin(angle + 0.67) * 25, cos(angle + 0.67) * 25))
-		_loft(d, web, "alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
+		# A thinner ridge rides the exposed face. Slip under the skin
+		# at either end where the webs merge back into the core.
+		var bead: Array = []
+		for j in web.size():
+			var row: Array = web[j]
+			var t := j / float(web.size() - 1)
+			var lift := sin(t * PI)
+			var a := angle + 0.51 * t - 0.43 * cos(5.2 * t + angle)
+			var w: float = row[1] * (0.05 + 0.36 * lift)
+			var r: float = row[1] * (0.22 + 0.24 * lift)
+			bead.append(_sec(row[0], w, w, row[3] + 0.84 * r * sin(a), row[4] + r * cos(a)))
+		_loft(d, _smooth(web, 2), "alien", Transform3D.IDENTITY, {"round": 10, "collide": false})
+		_loft(d, _smooth(bead, 2), "alien2", Transform3D.IDENTITY, {"round": 6, "collide": false})
 	_railgun(d, "keel", Vector3(0.0, 0.0, -340.0), Vector3.FORWARD, RAIL_MAGNETIC,
 		Vector3(0.0, 0.0, -230.0), Vector3(34.0, 34.0, 120.0), 1400.0)
 
@@ -1363,7 +1423,7 @@ static func build() -> Dictionary:
 	_loft(d, crown, "alien2", Transform3D.IDENTITY, {"round": 30})
 	# The root of each fold laps over the narrow waist and widens onto
 	# the bell skirt. Keep the entire fold on the detachable drive crown.
-	var collar := _span(body, 292, 331)
+	var collar := _span(body, 226, 331)
 	collar.append_array(_span(crown, 341, 378))
 	_bell(d, Vector3.ZERO, [[373, 26], [381, 26], [388, 19], [391, 12], [393, 4]], "cover_alien2", Basis.IDENTITY, 24)
 	for k in 6:
@@ -1379,6 +1439,8 @@ static func build() -> Dictionary:
 		_drive(d, np + Vector3(0, 0, 410.0), 22.0)
 		var b := a + PI / 6.0
 		var sweep := 0.21 + 0.14 * sin(2.0 * a)
+		if absf(rad.x) > 0.5:
+			_crown_fan(d, collar, a, sweep, signf(rad.x * rad.y))
 		_drive_root(d, collar, a, sweep, k % 2 == 0)
 		_septum(d, b, k % 2 == 0)
 		_drive_vein(d, collar, b, sweep)
