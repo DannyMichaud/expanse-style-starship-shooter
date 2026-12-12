@@ -114,6 +114,9 @@ const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS +
 
 static var _streams: Dictionary = {}
 static var _warm_idx := 0
+# The sustained metal mix uses its own seed and can be baked without
+# advancing simulation randomness. Keep procedural generation as a fallback.
+const MECHANICAL_LOOP := "res://assets/hull/mechanical_loop.res"
 static var synth_msec := 0
 
 var _hull_bus := -1
@@ -154,8 +157,8 @@ var _stern_gain := 1.0
 var _vent_onset := 0.0
 var _clatter_offset := 0.0
 var _clatter_run := 0.0
-var _clatter_start := 0.0
-var _clatter_previous := 0.0
+var _clatter_starts := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+var _clatter_slot := 0
 var _clatter_next: AudioStreamPlayer
 var _clatter_rng := RandomNumberGenerator.new()
 var _clatter_hold := 0.0
@@ -387,8 +390,7 @@ func _clatter(playing: AudioStreamPlayer, level_db: float, pitch: float, dt: flo
 		_clatter_hold = _clatter_rng.randf_range(0.32, 0.79)
 		playing.pitch_scale = pitch * _clatter_rate
 		playing.volume_db = level_db
-		_clatter_start = _clatter_offset
-		_clatter_previous = _clatter_offset
+		_clatter_starts.fill(_clatter_offset)
 		playing.play(_clatter_offset)
 		return
 	playing.pitch_scale = pitch * _clatter_rate
@@ -405,23 +407,28 @@ func _clatter(playing: AudioStreamPlayer, level_db: float, pitch: float, dt: flo
 		_clatter_next.bus = playing.bus
 		_clatter_next.pitch_scale = pitch * _next_rate
 		_clatter_next.volume_db = -80.0
-		# A random jump can land back on the same group we heard two
-		# strokes ago. Compare a few positions on the same recording
-		# before the handoff, keeping the pitch, beat and gain envelope.
+		# Leave room for the next run without replaying a group we
+		# just heard. Accept a clear stretch early so the handoffs
+		# do not fall into a pattern of equally spaced starts.
 		var cursor := playing.get_playback_position()
 		var best := -1.0
 		var start := 0.0
 		for i in 4:
 			var offset := fmod(jump + length * 0.19 * i, length * 0.55) + length * 0.10
 			var at := fmod(cursor + offset, length)
-			var last := absf(_clatter_start - at)
-			var prior := absf(_clatter_previous - at)
-			var gap := minf(minf(last, length - last), minf(prior, length - prior))
+			var gap := length
+			for earlier in _clatter_starts:
+				var delta := absf(earlier - at)
+				gap = minf(gap, minf(delta, length - delta))
+				if gap <= best:
+					break
 			if gap > best:
 				start = at
 				best = gap
-		_clatter_previous = _clatter_start
-		_clatter_start = start
+				if gap >= 0.65:
+					break
+		_clatter_starts[_clatter_slot] = start
+		_clatter_slot = (_clatter_slot + 1) % _clatter_starts.size()
 		_clatter_next.play(start)
 		return
 	_clatter_blend = minf(1.0, _clatter_blend + dt / 0.17)
@@ -1118,7 +1125,11 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"cuff_press", "cuff_press_b", "cuff_press_c": st = _to_stream(_gen_cuff(CUFFS.find(kind)))
 		"frame_shock": st = _to_stream(_gen_shock())
 		"pdc_single": st = _to_stream(_gen_pdc_single())
-		"pdc_loop": st = _gen_pdc_loop()
+		"pdc_loop":
+			if ResourceLoader.exists(MECHANICAL_LOOP):
+				st = load(MECHANICAL_LOOP) as AudioStreamWAV
+			if st == null:
+				st = _gen_pdc_loop()
 		"mount_settle": st = _to_stream(_gen_settle())
 		"railgun", "railgun_b", "railgun_c", "railgun_d": st = _gen_railgun(DISCHARGES.find(kind))
 		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
@@ -1276,86 +1287,82 @@ static func _gen_pdc_single() -> PackedFloat32Array:
 
 
 static func _gen_pdc_loop() -> AudioStreamWAV:
-	# Small clusters of recorded metal transients. A longer, damped
-	# return under the sharp contacts carries across the loop boundary.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 63479
-	var left := _buf(2.65)
-	var right := _buf(2.65)
-	var samples := [CONTACTS[0].data, CONTACTS[1].data, CONTACTS[2].data]
-	var catches := [preload("res://assets/hull/ratchet_a.wav").data, preload("res://assets/hull/ratchet_b.wav").data]
+	var left := _buf(6.40)
+	var right := _buf(6.40)
+	var count := left.size()
+	var metal := [CONTACTS[0].data, CONTACTS[1].data, CONTACTS[2].data]
+	var latch := preload("res://assets/hull/ratchet_a.wav").data
+	var travel := preload("res://assets/hull/roller.wav").data
 	var motion := preload("res://assets/hull/flow.wav").data
-	var cursor := 0
-	while cursor < left.size():
-		# The structure carries a common low knock to both sides. Give the
-		# brighter flurry of each group its own position on the same hull.
-		var pan := rng.randf_range(-0.51, 0.51)
-		var gap := rng.randf_range(0.013, 0.026) * RATE
-		var energy := rng.randf_range(0.56, 1.03)
-		var count := rng.randi_range(3, 8)
-		var loaded := rng.randf() < 0.53
-		var slip := rng.randf_range(0.78, 1.23)
-		for j in count:
-			# While the mount stays loaded the next movement slides over
-			# the same surface. Only a loose mount knocks at full force.
-			var knock := j == 0 and not loaded
-			var light := not knock and rng.randf() < (0.71 if loaded else 0.42)
-			var pcm: PackedByteArray = catches[rng.randi_range(0, 1)] if light else samples[rng.randi_range(0, 2)]
-			var level := energy * (0.87 if light else 0.97) * rng.randf_range(0.69, 1.16)
-			var pitch := rng.randf_range(0.73, 1.34) if light else rng.randf_range(1.24, 1.93)
-			var offset := rng.randi_range(990, 3890) if light else rng.randi_range(155, 2320)
-			var transfer := 0.72 if knock else 0.23
-			var available := int(((pcm.size() >> 1) - offset - 1) / pitch)
-			var length := mini(int(RATE * (0.059 if knock else 0.034) * slip), available)
-			var low := 0.0
-			# Carry a brief edge from the housing into the lighter
-			# contacts. Its pitch stays fixed as the mechanism speeds up.
-			var shell: PackedByteArray = samples[(count + j) % 3]
-			var edge := int(0.014 * RATE) if light else 0
-			for i in length:
-				var pos := i * pitch
-				var idx := (offset + int(pos)) * 2
-				var v := lerpf(pcm.decode_s16(idx), pcm.decode_s16(idx + 2), pos - int(pos)) / 32768.0
-				if i < edge:
-					var tap := shell.decode_s16((offset + 2 * i) * 2) / 32768.0
-					v += 0.56 * tap * (1.0 - float(i) / edge)
-				var u := 1.0 - float(i) / length
-				low += 0.124 * (v - low)
-				var side := (v - low) * pan
-				var contact := v - low + transfer * low
-				var amplitude := u * level * minf(i * 0.055, 1.0)
-				var at := (cursor + i) % left.size()
-				left[at] += (contact - side) * amplitude
-				right[at] += (contact + side) * amplitude
-			cursor += int(gap * lerpf(1.0, slip, float(j) / count) * rng.randf_range(0.81, 1.18))
-			if cursor >= left.size():
+	# Reserve the end of the recording for the residual frame motion.
+	var finish := float(count) / RATE - 0.28
+	var time := 0.009
+	var material := 2
+	while time < finish:
+		# Some runs pick up the load at once. Others build pressure
+		# over several contacts before the frame releases it.
+		var force := rng.randf_range(0.70, 1.19)
+		var cadence := rng.randf_range(0.032, 0.063)
+		material = (material + rng.randi_range(1, 2)) % 3
+		var engage := rng.randf() < 0.61
+		var pitch := rng.randf_range(0.92, 1.76)
+		var strokes := rng.randi_range(4, 10)
+		var slip := rng.randf_range(0.019, 0.043)
+		_fragment(left, travel, time, rng.randf_range(0.24, 0.61), 0.15, 0.86, 0.51 * force)
+		_fragment(left, STRAIN.data, time + 0.021, rng.randf_range(0.075, 0.57), 0.22, 1.38, 0.16 * force)
+		for i in strokes:
+			if time >= finish:
 				break
-		cursor += int(rng.randf_range(0.004, 0.042) * RATE)
-	# Short, dark returns through the frame bridge the gaps between
-	# groups. Read the dry cache across the seam, without feedback.
-	var delay := 341
-	var start := rng.randi_range(0, 5 * RATE)
-	for channel: PackedFloat32Array in [left, right]:
-		# The motion continues through the brief gaps between contacts.
-		# Overlap the recorded flow at the seam before taking reflections.
-		var span := channel.size()
-		var fade := int(0.16 * RATE)
-		for i in span:
-			var v := float(motion.decode_s16((start + i) * 2))
-			if i < fade:
-				var tail := motion.decode_s16((start + span + i) * 2)
-				v = lerpf(tail, v, smoothstep(0.0, fade, i))
-			channel[i] += v * (0.085 / 32768.0)
-		var frame := channel.duplicate()
-		_lowpass_wrap(frame, 920.0)
-		var count := frame.size()
-		for i in channel.size():
-			var near := frame[(i + count - delay) % count]
-			var far := frame[(i + count - 1247 + delay) % count]
-			var late := frame[(i + count - 1947 - delay) % count]
-			channel[i] = tanh(1.24 * channel[i] + 0.29 * near + 0.16 * far + 0.09 * late)
-		_lowpass_wrap(channel, 3930.0)
-		delay = 406
+			var first := i == 0
+			var last := i == strokes - 1
+			var level := force * (1.02 if first else rng.randf_range(0.48, 0.94))
+			if i % 3 == 2 and engage:
+				level *= 0.58
+			if not engage:
+				level *= lerpf(0.44, 1.1, float(i) / strokes)
+			var start := rng.randf_range(0.008, 0.026) if first else rng.randf_range(0.013, 0.22)
+			_fragment(left, metal[material], time, start, 0.074, pitch * rng.randf_range(0.91, 1.09), level)
+			if i % 4 == 2:
+				_fragment(left, metal[0], time + slip * 0.32, start * 0.64, 0.061, pitch + 0.48, 0.46 * force)
+			var skip := rng.randf_range(0.04, 0.26)
+			if first or i % 3 == 1:
+				_fragment(right, metal[1], time + slip * 0.31, skip * 0.39, 0.046, 1.73, 0.73 * level)
+			if i % 2 == 0 or not engage:
+				_fragment(right, latch, time + slip, skip, 0.041, 1.06, 0.85 * level)
+			if last:
+				_fragment(right, metal[(material + 1) % 3], time + slip + 0.014, start, 0.132, 0.76 + 0.21 * material, 0.32 * force)
+			time += cadence * rng.randf_range(0.90, 1.10) * (1.08 - 0.21 * i / strokes)
+		time += rng.randf_range(0.064, 0.187)
+	# The mounting frame rings near 70 Hz. The stiffer plate takes
+	# the edge of the contact and decays more quickly near 420 Hz.
+	var low := 0.0
+	var speed := 0.0
+	var flex := 0.0
+	var plate := 0.0
+	var velocity := 0.0
+	var a := 0.0
+	var b := 0.0
+	var impacts := left.duplicate()
+	var fade := int(0.075 * RATE)
+	for i in count:
+		var v := impacts[i]
+		low += 0.114 * (v - low)
+		plate += 0.12 * velocity
+		velocity += 0.12 * (v - low - plate - 0.23 * velocity)
+		flex += 0.02 * speed
+		speed += 0.02 * (low - flex - 0.14 * speed)
+		var air := float(motion.decode_s16((i + 19345) * 2))
+		if i < fade:
+			var tail := motion.decode_s16((i + count + 19345) * 2)
+			air = lerpf(tail, air, smoothstep(0.0, fade, i))
+		var frame := v - 0.58 * low + 0.52 * flex + 0.19 * plate + air * (0.051 / 32768.0)
+		var catch := right[i]
+		a += 0.69 * (frame + 1.27 * catch + 0.33 * impacts[(i + count - 286) % count] - a)
+		b += 0.69 * (frame + 0.80 * catch + 0.33 * impacts[(i + count - 423) % count] - b)
+		left[i] = tanh(1.14 * a)
+		right[i] = tanh(1.14 * b)
 	return _to_stream(left, true, right)
 
 
