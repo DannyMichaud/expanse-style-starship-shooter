@@ -332,6 +332,13 @@ func _bind_owner_server(peer_id: int, s: Ship) -> void:
 
 
 func _ship_spawn_dict(s: Ship) -> Dictionary:
+	# A client creates its own Ship before applying the server roster.
+	# Its random name order and traits can differ even with the same
+	# fleet seed. Send them once per spawn, keyed by permanent slot
+	# so a late join can restore a roster with gaps.
+	var identities := {}
+	for c: CrewMember in s.crew:
+		identities[c.slot] = [c.name, c.origin, Vector4(c.g_tolerance, c.zero_g_agility, c.juice_discipline, c.skill)]
 	return {
 		"net_id": s.net_id,
 		"class_id": s.class_id,
@@ -346,6 +353,7 @@ func _ship_spawn_dict(s: Ship) -> Dictionary:
 		"alive": s.alive,
 		"attached": s.structure.attached,
 		"manifest": _manifest(s),
+		"identities": identities,
 		"derelict": s.derelict,
 	}
 
@@ -1839,6 +1847,19 @@ func _spawn_client_ship(sd: Dictionary) -> Ship:
 	_ships_by_id[nid] = s
 	if sd.has("manifest"):
 		_sync_manifest(s, sd.manifest)
+	if sd.has("identities"):
+		for c: CrewMember in s.crew:
+			if not sd.identities.has(c.slot):
+				continue
+			var profile: Array = sd.identities[c.slot]
+			c.name = profile[0]
+			c.origin = profile[1]
+			var traits: Vector4 = profile[2]
+			c.g_tolerance = traits.x
+			c.zero_g_agility = traits.y
+			c.juice_discipline = traits.z
+			c.skill = traits.w
+		s.crew_sys._refresh_cache()
 	s.structure.apply_remote_break(sd.get("attached", s.structure.attached), {})
 	if not s.alive:
 		s.power_down_wreck()
