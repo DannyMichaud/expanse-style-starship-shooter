@@ -4,11 +4,14 @@ shader_type spatial;
 varying vec3 along;
 varying vec3 up;
 varying float flank;
+varying float deck;
 
 void vertex() {
 	along = abs(NORMAL.z) > abs(NORMAL.x) ? MODELVIEW_MATRIX[0].xyz : MODELVIEW_MATRIX[2].xyz;
 	up = MODELVIEW_MATRIX[1].xyz;
 	flank = step(-0.5, UV.y);
+	deck = floor(UV.y * 0.5) - 256.0 + 13.0 * sign(NORMAL.x);
+	UV.y = mod(UV.y, 2.0);
 }
 
 float panel(vec2 p, vec2 radius, vec2 pixel) {
@@ -19,9 +22,11 @@ float panel(vec2 p, vec2 radius, vec2 pixel) {
 void fragment() {
 	vec2 run = vec2(UV.x / 1.8, UV.y - 0.5);
 	vec2 pixel = max(vec2(0.001), 0.64 * fwidth(run));
-	float distant = smoothstep(0.12, 0.59, max(pixel.x, pixel.y));
+	// A long window viewed from far away can be less than a pixel
+	// high and still span many resolved frames horizontally.
+	float distant = smoothstep(0.13, 0.68, max(pixel.x, pixel.y));
 	float bay = floor(run.x);
-	float plan = fract(bay * 0.1071);
+	float plan = fract(bay * 0.1071 + deck * 0.37);
 	float variation = fract((plan + 2.73) * (plan + 17.31));
 	vec2 pane = vec2(fract(run.x) - 0.5, run.y);
 	float gasket = panel(pane, vec2(0.347,0.443), pixel);
@@ -33,9 +38,9 @@ void fragment() {
 	vec2 reveal = pane - ray * vec2(0.066,0.108);
 	vec2 room = pane - ray * vec2(0.39,0.68);
 	float aperture = opening * panel(reveal, vec2(0.283,0.347), pixel);
-	float warm = step(0.42, fract(floor(bay * 0.3333) * 0.573 + 0.39));
+	float warm = step(0.51, fract(floor(bay * 0.3333) * 0.573 + deck * 0.274));
 	vec3 lamp = mix(vec3(0.53,0.81,1.0), vec3(1.0,0.73,0.42), warm);
-	float power = 0.07 + 0.93 * smoothstep(0.08,0.29,fract(bay * 0.379 + 0.65));
+	float power = 0.035 + 0.965 * smoothstep(0.22,0.39,variation);
 	float strip = panel(room - vec2(0.0,0.231 + 0.12 * plan), vec2(0.41,0.028), pixel);
 	float frame = panel(vec2(fract(room.x * 1.45 + variation) - 0.5,room.y), vec2(0.035,1.2),pixel);
 	float shelf = smoothstep(-0.25,-0.205,room.y);
@@ -47,10 +52,12 @@ void fragment() {
 	vec3 wall = lamp * (0.085 + 0.24 * shelf + 2.9 * strip + 0.14 * bins) * (1.0 - 0.79 * frame);
 	wall = mix(wall,display * vec3(0.16,0.64,1.09),monitor);
 	wall *= 1.0 - divider * 0.79;
-	// Once a pixel spans multiple panes, use the mean transmitted light.
 	float through = smoothstep(0.13,0.83,dot(VIEW, NORMAL));
-	vec3 light = aperture * wall * power + 0.019 * opening * lamp;
-	EMISSION = flank * mix(light, vec3(0.132,0.123,0.109) * through, distant);
+	vec3 light = aperture * wall * power * 2.1 + 0.019 * opening * lamp;
+	float mask = 1.0 - smoothstep(0.18 - pixel.x, 0.38 + pixel.x, abs(pane.x));
+	vec3 cabin = lamp * power * mask * 0.86;
+	vec3 mean = mix(cabin, vec3(0.203,0.194,0.188), smoothstep(0.28,0.69,pixel.x));
+	EMISSION = flank * mix(light, mean * through, distant);
 	vec3 trim = vec3(0.031,0.044,0.055) * (0.86 + 0.19 * variation);
 	vec3 finish = mix(trim,vec3(0.009,0.015,0.021),gasket) + vec3(0.19,0.204,0.217) * bevel;
 	ALBEDO = mix(trim,finish,flank * (1.0 - distant));

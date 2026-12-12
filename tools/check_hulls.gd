@@ -146,6 +146,9 @@ func _check_classes() -> bool:
 		var geo: Dictionary = builder.get_geometry(spec)
 		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
 			return false
+		if id in ["morrigan", "nathan_hale", "crucible", "anvil", "borealis"]:
+			if not _check_window_runs(spec, geo, builder):
+				return false
 		if not _check_framing(id, geo.mesh.get_aabb()):
 			return false
 		var shaded := false
@@ -248,6 +251,31 @@ func _check_framing(id: String, box: AABB) -> bool:
 					_check(false, id + " lost framing margin at aspect %s, FOV %s" % [aspect, lens])
 					return false
 	return true
+
+
+## These hulls use only longitudinal pressure windows. Project through
+## the actual glass out to space, including the final trim and pods.
+func _check_window_runs(spec: Dictionary, geo: Dictionary, builder: Script) -> bool:
+	var shell: TriangleMesh = builder.triangle_mesh(spec)
+	var sides := Vector2i.ZERO
+	for section: Dictionary in geo.sec_surf:
+		if not section.has("windows"):
+			continue
+		var glass: PackedVector3Array = section.windows[0]
+		for k in range(0, glass.size(), 6):
+			var a := glass[k]
+			var b := glass[k + 1] + glass[k + 2] - a
+			var n: Vector3 = section.windows[1][k]
+			var count := roundi((b.z - a.z) / builder.PANE)
+			_check(count > 0 and absf(n.x) > 0.92, spec.id + " malformed window run")
+			for i in count:
+				var p := a.lerp(b, 0.5)
+				p += Vector3(-n.z / n.x, 0, 1) * ((i + 0.5 - count * 0.5) * builder.PANE)
+				_check(shell.intersect_segment(p + n * 0.005, p + n * spec.length).is_empty(),
+					spec.id + " window blocked at " + str(p))
+				sides[0 if n.x < 0 else 1] += 1
+	_check(mini(sides.x, sides.y) >= 3, spec.id + " missing flank glazing")
+	return not _failed
 
 
 func _check_ports(spec: Dictionary, geo: Dictionary, builder: Script) -> bool:

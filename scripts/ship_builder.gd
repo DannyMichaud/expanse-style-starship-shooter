@@ -44,6 +44,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			if fitting.round > 0:
 				end_clearance.append_array(_loft_boxes(fitting))
 	var strokes := []
+	var glazing: Array[int] = []
 	var fittings := []
 	for si in sec_surf.size():
 		fittings.append({})
@@ -58,6 +59,9 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			if def.id == "pulsar" and part.xf.basis.z.is_equal_approx(Vector3.BACK):
 				continue
 			if def.id == "donnager" and lay.part_section[pi] == lay.ids.spine:
+				continue
+			if fabricated and absf(part.xf.basis.x.x) > 0.92:
+				glazing.append(pi)
 				continue
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
 		var hardware: Dictionary = fittings[lay.part_section[pi]]
@@ -130,7 +134,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		_emit_prow_decks(fittings[lay.ids.prow])
 	for l: Dictionary in def.lights:
 		_emit_beacon(sec_surf[_item_section(lay, l, "pos")], l)
-	var ports := _emit_ports(def,lay,fittings,_port_clearance(sec_surf,fittings))
+	var exterior := _port_clearance(sec_surf, fittings)
+	var ports := _emit_ports(def, lay, fittings, exterior)
+	if not glazing.is_empty():
+		_fit_windows(def, lay, glazing, fittings, exterior, ports)
 	# Keep the finish flag with the section through fracturing. Final
 	# batching folds the covers back into the same coloured hull surface.
 	for si in fittings.size():
@@ -1433,6 +1440,9 @@ static func _emit_splines(surfaces: Dictionary, part: Dictionary, reserved: Arra
 		var b: Array = sections[j]
 		var w := minf(a[1], b[1]) - maxf(a[2], b[2]) * float(part.chamfer)
 		var thickness := minf(a[2], b[2])
+		var run: float = b[0] - a[0]
+		if w > 15.0 and thickness >= 0.78 and run > 27.0 and maxf(a[2], b[2]) < 3.4:
+			_edge_rail(surfaces, part.xf, a, b, w, reserved)
 		if thickness < 0.48 or w < 2.1 * thickness or b[0] - a[0] < maxf(8.0, 1.48 * w):
 			continue
 		var u := minf(0.42, minf(w * 0.059, thickness * 0.75))
@@ -1464,6 +1474,50 @@ static func _emit_splines(surfaces: Dictionary, part: Dictionary, reserved: Arra
 			for t: float in [-0.31, 0.24]:
 				var shoe := xf.translated_local(Vector3(0, u * 0.78, span * t))
 				_emit_box(surfaces, "metal", shoe, Vector3(2.95, 1.68, 0.87) * u)
+
+
+## Each wide plate has its own service rail. Space the support feet in
+## metres so the run on a capital ship reads as many individual decks.
+## Leave gaps where the rail would cross a hatch, stencil or window.
+static func _edge_rail(sf: Dictionary, frame: Transform3D, a: Array, b: Array, w: float,
+		reserved: Array[AABB]) -> void:
+	var seed_value := roundi(a[0] + a[3] + a[4])
+	var side := -1.0 if seed_value % 2 else 1.0
+	var x := side * (w * 0.5 - 1.53)
+	var p := Vector3(x + a[4], a[3] + 0.5 * a[2], a[0])
+	var q := Vector3(x + b[4], b[3] + 0.5 * b[2], b[0])
+	var span := p.distance_to(q)
+	var axis := ShipDefs.axes(Vector3.RIGHT, q - p)
+	var count := floori((span - 2.4) / 9.0)
+	var pitch := minf(11.2, (span - 2.4) / count)
+	var foot := frame * Transform3D(axis, (p + q) * 0.5)
+	for i in count:
+		var seat := foot.translated_local(Vector3.BACK * (i - (count - 1) * 0.5) * pitch)
+		if not _fits(reserved, seat, 2.64, 1.1, pitch):
+			continue
+		var l := pitch - 0.22
+		var phase := posmod(i + seed_value, 5)
+		var ledge := seat.translated_local(Vector3(0, 0.04, 0))
+		_emit_box(sf, "dark", ledge, Vector3(1.68, 0.32, l), true)
+		# A continuous return on the inside. The other side is open
+		# between the diagonal braces, so the deck is visible below it.
+		_emit_box(sf, "hull2", seat.translated_local(Vector3(-0.68 * side, 0.37, 0)),
+			Vector3(0.27, 0.93, l), true)
+		_emit_box(sf, "metal", seat.translated_local(Vector3(0.68 * side, 0.81, 0)),
+			Vector3(0.19, 0.16, l), true)
+		for s: float in [-1, 1]:
+			var shoe := seat.translated_local(Vector3(0.05 * side, 0.41, s * (l * 0.5 - 0.23)))
+			_emit_box(sf, "hull3", shoe, Vector3(2.11, 1.03, 0.32), true)
+			var brace := seat.translated_local(Vector3(0.68 * side, 0.48, s * (l * 0.5 - 1.09)))
+			_emit_box(sf, "metal", brace.rotated_local(Vector3.RIGHT, -0.41 * s),
+				Vector3(0.15, 0.17, 1.87), true)
+		if phase in [0, 1, 4]:
+			var z := (0.21 if phase == 1 else -0.11) * l
+			var cover := seat.translated_local(Vector3(0, 0.77, z))
+			_sheet(sf, cover, "hull3" if phase == 0 else "hull", 1.91, l * (0.46 if phase else 0.62), 0.32)
+		else:
+			var bridge := seat.translated_local(Vector3(0, 0.84, 0))
+			_emit_box(sf, "stripe", bridge, Vector3(1.75, 0.19, 0.31), true)
 
 
 ## Fit paired conduits, armored saddles and cooling cassettes to the actual
@@ -2549,6 +2603,94 @@ static func _foot(sections: Array, z: float, normal: Vector3, across: Vector3, t
 
 # --- Materials -------------------------------------------------------------
 
+## The window strips in the plans follow the pressure hull. The final
+## skin may be several metres farther out, and some decks run behind
+## another section. Only install whole panes on a clear, continuous face.
+const PANE := 1.8
+
+
+static func _fit_windows(def: Dictionary, lay: Dictionary, strips: Array[int],
+		fittings: Array, shell: TriangleMesh, ports: Array[Dictionary]) -> void:
+	var avoid: Array[AABB] = []
+	for jet: Dictionary in ports:
+		var end: Vector3 = jet.pos + jet.dir * clampf(def.length * 0.082, 3.4, 24.0)
+		avoid.append(AABB(jet.pos, Vector3.ZERO).expand(end).grow(jet.radius * 2.8))
+	var occupied := {}
+	for index: int in strips:
+		var part: Dictionary = def.parts[index]
+		var sf: Dictionary = fittings[lay.part_section[index]]
+		var xf: Transform3D = part.xf
+		var a: Vector3 = xf * (Vector3.BACK * part.sections[0][0])
+		var b: Vector3 = xf * (Vector3.BACK * part.sections[1][0])
+		var normal := xf.basis.x
+		var h := clampf(part.sections[0][2], 0.48, 0.95)
+		var first := ceili(a.z / PANE - 0.08)
+		var last := floori(b.z / PANE + 0.08)
+		var start := first
+		var offset := -INF
+		for i in range(first, last + 1):
+			var p := a.lerp(b, ((i + 0.5) * PANE - a.z) / (b.z - a.z))
+			var depth := -INF
+			if i < last:
+				var hit := shell.intersect_segment(p + normal * def.length, p - normal * 0.35)
+				if not hit.is_empty() and normal.dot(hit.normal) > 0.994:
+					var at: Vector3 = hit.position
+					var slot := Vector3i((at * 2.0).round())
+					if p.distance_to(at) < 2.62 and not occupied.has(slot) and _pane_fits(shell, at, xf.basis, h, avoid):
+						occupied[slot] = true
+						depth = normal.dot(at - p)
+			if depth == offset or absf(depth - offset) < 0.025:
+				continue
+			if is_finite(offset):
+				var center := a.lerp(b, ((start + i) * 0.5 * PANE - a.z) / (b.z - a.z))
+				var seat := Transform3D(Basis(-xf.basis.y, normal, xf.basis.z), center + normal * offset)
+				_emit_panes(sf, seat, i - start, h, PANE / xf.basis.z.z)
+			offset = depth
+			start = i
+
+
+static func _pane_fits(shell: TriangleMesh, p: Vector3, frame: Basis, h: float, avoid: Array[AABB]) -> bool:
+	var box := AABB(p, Vector3.ZERO).grow(1.02)
+	for area: AABB in avoid:
+		if box.intersects(area):
+			return false
+	# Reject a plate edge, lettering or a service rail across the opening.
+	var n := frame.x
+	for side: float in [-1.0, 1.0]:
+		for end: float in [-1.0, 1.0]:
+			var q := p + frame.z * (end * 0.78) + frame.y * (side * h * 0.54)
+			var hit := shell.intersect_segment(q + n * 0.53, q - n * 0.12)
+			if hit.is_empty() or q.distance_squared_to(hit.position) > 0.005:
+				return false
+	return true
+
+
+## Sloped titanium returns frame a dark pressure seal. The shade is
+## deeper over the top edge, with raised ribs at the frame boundaries.
+static func _emit_panes(sf: Dictionary, xf: Transform3D, count: int, h: float, pitch: float) -> void:
+	var span := pitch * count
+	var flange := _panel_loop(h * 1.67, span - 0.02, -0.13)
+	var lip := _panel_loop(h * 1.42, span - 0.08, 0.32 * h)
+	var inner := _panel_loop(h * 1.13, span - 0.20, 0.32 * h)
+	var seal := _panel_loop(h, span - 0.27, 0.14 * h)
+	for i in 8:
+		var overhang := 0.16 * h if xf.basis.x.y * lip[i].x > 0 else 0.0
+		lip[i].y += overhang
+		inner[i].y += overhang
+	_panel_band(_surf(sf, "hull2"), xf, flange, lip)
+	_panel_band(_surf(sf, "metal"), xf, lip, inner)
+	_panel_band(_surf(sf, "dark"), xf, inner, seal)
+	var glass := _surf(sf, "windows")
+	var a := Vector3(-h * 0.5, 0.14 * h, -span * 0.5 + 0.122)
+	var x := Vector3.RIGHT * h
+	var z := Vector3.BACK * (span - 0.244)
+	_tri(glass, xf, a, a + z, a + x, Vector3.UP)
+	_tri(glass, xf, a + x, a + z, a + z + x, Vector3.UP)
+	for i in range(2, count, 3):
+		var at := xf.translated_local(Vector3(0, h * 0.27, pitch * (i - count * 0.5)))
+		_emit_box(sf, "hull3", at, Vector3(h * 1.51, h * 0.54, 0.146), true)
+
+
 ## Fold a sunshade and a lower lip over each gallery, in the same
 ## section as the window. Recess the glass between the two returns.
 static func _emit_sills(surfaces: Dictionary, part: Dictionary) -> void:
@@ -2577,7 +2719,10 @@ static func _window_uv(vertices: PackedVector3Array, normals: PackedVector3Array
 		var mid := 0.5 * (maxf(a.y, maxf(b.y,c.y)) + minf(a.y, minf(b.y,c.y)))
 		for j in range(i, i+3):
 			var v := 1.0 if vertices[j].y > mid else 0.0
-			uv[j] = Vector2(vertices[j][axis], -1.0 if span < 0.64 or absf(normals[i].y) > 0.65 else v)
+			# Both vertices carry the same deck so a bay has one lamp
+			# colour even when its glass straddles a deck boundary.
+			var row := 2.0 * (floorf(mid * 0.25) + 256.0)
+			uv[j] = Vector2(vertices[j][axis], -1.0 if span < 0.64 or absf(normals[i].y) > 0.65 else row + v)
 	return uv
 
 
