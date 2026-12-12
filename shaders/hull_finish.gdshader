@@ -160,10 +160,15 @@ void fragment() {
 		float resolved = smoothstep(1.2, 5.0, width * 1024.0 / (finish.z * max(pixel, 0.001)));
 		flange = brace * mix(0.34, smoothstep(0.45, 0.79, abs(2.0 * across - 1.0)), resolved);
 	}
-	// Only sheet stock carries the inset grid. Cast covers, machined
-	// hardware and continuous ceramic tiles have their own real edges.
+	// A straight run of plate is interrupted by the rolled return,
+	// end casting or pressed cover at its boundary. Keep these tests in
+	// hull space so a change of view cannot move or rotate the seams.
 	float curved = step(0.00003, length(fwidth(face_normal)));
-	plating *= sheet_face * (1.0 - curved) * (1.0 - fitting);
+	float axial = smoothstep(0.81, 0.988, max(n.x, n.y));
+	float sheet_stock = plating * sheet_face * (1.0 - curved) * (1.0 - fitting);
+	float fairing = float(!vertex_paint && finish.z < 5.0);
+	plating = sheet_stock * (0.42 + 0.58 * axial) * (1.0 - 0.36 * alloy)
+		* (1.0 - 0.17 * enamel) * (1.0 - 0.81 * fairing);
 	ceramic *= 1.0 - brace;
 	float molded = ceramic * (1.0 - sheet_face);
 	alloy = max(alloy, brace);
@@ -220,6 +225,10 @@ void fragment() {
 	// facets. Using the surface normal for the offset warps curved pipes.
 	float depth = n.z > max(n.x, n.y) ? point.z : (n.x > n.y ? point.x : point.y);
 	vec2 stock_uv = side + depth * vec2(0.24, -0.19);
+	// On smooth shells the dominant normal changes within a single
+	// surface. Carry the wear continuously around the curve.
+	vec2 rolled_uv = point.xz + vec2(0.74, -0.53) * point.y;
+	stock_uv = mix(stock_uv, rolled_uv, curved);
 	// Paint lots vary on a much broader scale than tool marks.
 	// A longer, skewed sample avoids a regular grid on the larger hulls.
 	float dust = texture(grain, mat2(vec2(0.013,0.006),vec2(-0.006,0.013))*stock_uv).r;
@@ -257,16 +266,22 @@ void fragment() {
 	// Outside the main spine, the coarse sheet pattern follows the
 	// plating. A raised cover interrupts both layers of seams.
 	float outrigger = smoothstep(7.5, 17.0, length(point.xy));
-	float bay_weight = plating * (1.0 - 0.23 * ceramic) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
-		* (1.0 - smoothstep(68.0, 164.0, pixel));
+	float broad = max(outrigger, smoothstep(9.0, 29.0, abs(depth)));
+	float outer_skin = sheet_stock * broad * (1.0 - fairing);
+	float bay_weight = outer_skin * (0.31 + 0.69 * axial) * (1.0 - 0.15 * ceramic)
+		* (1.0 - 0.63 * alloy) * (1.0 - 0.52 * enamel)
+		* (1.0 - smoothstep(54.0, 138.0, pixel));
 	if (UV.y < -4.0 && ceramic > 0.0) {
 		ceramic_facing(UV, pixel * finish.z / 1024.0, dust, polish, panel, bump, handling);
 	}
 	float bay_gloss = 0.0;
 	vec2 bay_slope = vec2(0.0);
 	if (bay_weight > 0.0) {
-		vec2 span = vec2(47.0, 74.0);
+		vec2 span = vec2(54.0, 83.0);
 		vec2 bay = side / span + (depth < 0.0 ? vec2(0.26, 0.57) : vec2(0.74, 0.11));
+		// The deck and sides have different starting stations.
+		// Continue the side seams through any painted legends.
+		bay += step(n.x, n.y) * vec2(0.41, 0.32);
 		// Stagger the next roll of sheet stock along the ship.
 		// A fixed offset at each longitudinal seam breaks repeated
 		// highlights on parallel decks and mirrored drive pods.
@@ -283,7 +298,7 @@ void fragment() {
 		bump *= 1.0 - united;
 		// Hold a fine line below the rolled edge of each overlap.
 		float step_off = 1.0 - smoothstep(0.2, 0.61, stock.b);
-		float tone = (stock.b - 0.752) * (1.53 + 0.55 * dust) - 0.24 * step_off;
+		float tone = (stock.b - 0.752) * (1.19 + 0.38 * dust) - 0.25 * step_off;
 		panel.r *= 1.0 + bay_weight * max(tone, -0.94) * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
 		handling += 0.76 * length(bay_slope);
 	}
@@ -366,15 +381,17 @@ void fragment() {
 	float shelter = sky_access(point, face_normal);
 	// Older, matte sheets carry a cooler grey primer. Weathering is
 	// heaviest under projecting ledges and along the forward overlap.
-	float weathered = clamp(0.48 * bay_weight - 1.31 * bay_gloss, 0.0, 1.0);
+	// The same maintenance interval spans neighbouring sheets.
+	// Keep their paint close in value even when their gloss differs.
+	float weathered = clamp(outer_skin * (0.52 + 0.09 * dust) - 0.79 * bay_gloss, 0.0, 1.0);
 	// Reserve clean, bright paint for exposed crowns. The shadow of
 	// an overlap traps residue even under direct frontal lighting.
 	float trapped = 1.0 - smoothstep(0.40, 1.0, shelter);
-	paint *= mix(vec3(1.0), vec3(0.34, 0.41, 0.52), weathered * (0.79 + 0.26 * dust));
+	paint *= mix(vec3(1.0), vec3(0.34, 0.41, 0.52), weathered * (0.86 + 0.12 * dust));
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
 	float residue = smoothstep(0.33, 0.71, 0.38 * dust + 0.36 * polish + 0.26 * pits);
-	float stain = 0.15 * smoothstep(0.51, 0.74, age);
+	float stain = 0.10 * smoothstep(0.51, 0.74, age);
 	stain += 0.28 * rubbed_paint * exposure * relief_scale;
 	stain += (0.52 + 0.47 * rub_zone) * trapped;
 	stain += (0.21 + 0.79 * residue) * contact * (1.0 - 0.68 * rub_zone);
@@ -403,7 +420,7 @@ void fragment() {
 	// Adjacent lots of safety enamel differ in age and pigment. Keep
 	// the worn binder warmer and darker than its freshly abraded coat.
 	float binder_age = smoothstep(0.39, 0.8, panel.g + 0.24 * (oxide - 0.5));
-	value *= 1.0 - (0.17 * binder_age + 0.12 * exposure) * (1.0 - enamel) * (1.0 - alloy);
+	value *= 1.0 - (0.14 * binder_age + 0.08 * exposure + 0.04) * (1.0 - enamel) * (1.0 - alloy);
 	// A formed edge carries less of the colored top coat. Keep its
 	// dark ground visible where a frontal reflection would flatten it.
 	value *= 1.0 - (0.12 + safety * 0.21) * shoulder * (1.0 - alloy);
@@ -430,7 +447,7 @@ void fragment() {
 	brightness *= 1.0 - ceramic * (0.25 + 0.08 * shoulder + 0.44 * (0.5 - dust));
 	// A fresh sheet keeps a tighter, less oxidized binder. The sheen
 	// remains visible even once the individual tool marks disappear.
-	brightness *= 1.0 + 0.61 * bay_gloss - 0.14 * weathered;
+	brightness *= 1.0 + 0.39 * bay_gloss - 0.115 * weathered;
 	temper *= (OUTPUT_IS_SRGB ? sqrt(brightness) : brightness)
 		* mix(vec3(1.0), vec3(1.0, 0.93, 0.83), residue * patina);
 	// Desaturate the faded binder first, then scrub down to exposed

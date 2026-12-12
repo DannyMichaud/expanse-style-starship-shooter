@@ -186,20 +186,25 @@ static func _strake_map() -> ImageTexture:
 	img.fill(gasket)
 	var x := 0
 	while x < SIZE:
-		var w := rng.randi_range(64, 127)
+		# A welded run crosses several ribs. Service lanes between
+		# these runs have short, independently removable covers.
+		var service := rng.randf() < 0.39
+		var w := rng.randi_range(51, 82) if service else rng.randi_range(80, 144)
+		var lot := rng.randf_range(0.68, 0.83)
+		var binder := rng.randf_range(0.26, 0.61)
 		if SIZE - x - w < 54:
 			w = SIZE - x
 		var y := 0
 		while y < SIZE:
-			var h := rng.randi_range(91, 208)
+			var h := rng.randi_range(78, 170) if service else rng.randi_range(163, 309)
 			if SIZE - y - h < 68:
 				h = SIZE - y
 			var bay := Rect2i(x, y, w, h)
 			# A replacement sheet sits slightly proud with a smoother
 			# top coat. Vary the tilt between adjacent sheets.
-			var replacement := rng.randf() < 0.19
-			var gloss := rng.randf_range(0.72, 0.95) if replacement else rng.randf_range(0.16, 0.63)
-			var value := rng.randf_range(0.65, 0.89)
+			var replacement := rng.randf() < (0.23 if service else 0.11)
+			var gloss := rng.randf_range(0.67, 0.89) if replacement else binder + rng.randf_range(-0.08, 0.08)
+			var value := lot + rng.randf_range(-0.06, 0.06)
 			var camber := rng.randf_range(-0.026, 0.026)
 			# Use the bay dimensions for the fore/aft cant. The independent
 			# slope keeps parallel specular highlights from marching in rows.
@@ -208,7 +213,7 @@ static func _strake_map() -> ImageTexture:
 			_draw_sheet(img, bay, skin, replacement)
 			# Recessed tie-downs at the two short ends of a removable
 			# panel. A few seal strips extend along the longitudinal lap.
-			if rng.randf() < 0.55:
+			if service and rng.randf() < 0.66:
 				for py in [y + 7, y + h - 12]:
 					for px in [x + 7, x + w - 19]:
 						var latch := Rect2i(px, py, 12, 5)
@@ -221,7 +226,7 @@ static func _strake_map() -> ImageTexture:
 				_rolled_edge(img, lip, 0.27, value)
 				for py in range(y + 19, y + h - 19, 8):
 					img.fill_rect(Rect2i(x + 5, py, 2, 2), gasket)
-			if repair.randf() < 0.37:
+			if not service and repair.randf() < 0.43:
 				_tile_run(img, repair, bay, skin)
 			y += h
 		x += w
