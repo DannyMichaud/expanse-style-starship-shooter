@@ -40,6 +40,9 @@ func _run() -> void:
 			if not _walk(hz, g):
 				push_error("Boot contact failed at %.2f g and %d Hz" % [g, hz])
 				failed = true
+			if not _ratchet(hz, g):
+				push_error("Lever grip or weight transfer failed at %.2f g and %d Hz" % [g, hz])
+				failed = true
 	quit(1 if failed else 0)
 
 
@@ -172,6 +175,54 @@ func _joint(p: PackedVector4Array, i: int) -> Vector3:
 	return Vector3(p[i].w, p[i+1].w, p[i+2].w)
 
 
+func _ratchet(hz: int, g: float) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var boots := [Vector3.INF, Vector3.INF]
+	var gap := 0.0
+	var flex := 0.0
+	var high := -INF
+	var low := INF
+	var initial := -INF
+	var lead := 0.0
+	var cycles := 0
+	var returning := false
+	for i in 6 * hz:
+		var t := float(i) / hz
+		rig.aboard(Vector3.ZERO, Vector3.ZERO, "station" if i == 0 else "brace_joint",
+			false, g, t, 1.0 / hz, false)
+		if rig._work < 1.0:
+			continue
+		var duty := rig._duty
+		var p := rig._palette
+		# Look for the beginning of a squat before the first bar motion.
+		var hips := (_joint(p,6) + _joint(p,21)) * 0.5
+		var bar := duty.transform * duty._moving.transform * CrewRig.Work.LEVER
+		if cycles == 0 and bar.y > 0.428:
+			initial = maxf(initial, hips.y)
+			lead = maxf(lead, initial - hips.y)
+		if duty.contact == "brace_ratchet" and not returning:
+			cycles += 1
+		returning = duty.contact == "brace_ratchet"
+		high = maxf(high, rig._controls.position.y)
+		low = minf(low, rig._controls.position.y)
+		for j in 2:
+			var glove := rig._gloves[j]
+			var handle := bar if j == 0 else duty.transform * Vector3(0.266,0.354,0.402)
+			gap = maxf(gap, handle.distance_to(glove.transform * CrewRig.Glove.GRIP))
+			var forearm := _joint(p,3 + 15*j) - glove.position
+			flex = maxf(flex, forearm.angle_to(glove.basis.y))
+			var ankle := _joint(p,12 + 15*j)
+			if not boots[j].is_finite():
+				boots[j] = ankle
+			gap = maxf(gap, ankle.distance_to(boots[j]))
+	rig.free()
+	print("Ratchet %.2f g at %d Hz, gap %.3f mm, wrist %.1f deg, chest travel %.1f mm, hip lead %.1f mm" %
+		[g,hz,gap * 1000,rad_to_deg(flex),(high - low) * 1000,lead * 1000])
+	return cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.125 and lead > 0.01
+
+
 func _walk(hz: int, g: float) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	root.add_child(rig)
@@ -181,6 +232,8 @@ func _walk(hz: int, g: float) -> bool:
 	var floor_error := 0.0
 	var extension := PI
 	var flexion := 0.0
+	var clearance := INF
+	var support := INF
 	var site := Vector3.RIGHT * 4.544
 	for frame in 6 * hz:
 		var t := float(frame) / hz
@@ -191,6 +244,19 @@ func _walk(hz: int, g: float) -> bool:
 			false, g, t, 1.0 / hz, false)
 		var p := rig._palette
 		var lowest := INF
+		if t > 0.6 and t < 3.6:
+			var stance := sin(rig._phase)
+			if absf(stance) > 0.98:
+				# Midstride, the belt should be over the planted side.
+				var hips := (_joint(p,6) + _joint(p,21)) * 0.5
+				support = minf(support, -signf(stance) * hips.x)
+			# Reserve room for the width of the glove as each palm
+			# swings past the tester's rubber handles.
+			for hand in 2:
+				var palm := rig._gloves[hand].transform * Vector3(0,-0.054,0)
+				palm = rig._tester.transform.affine_inverse() * palm
+				var bar := Vector3((hand*2-1) * CrewRig.Tester.GRIP, clampf(palm.y,-0.07,0.07), 0)
+				clearance = minf(clearance, palm.distance_to(bar) - 0.016)
 		for side in 2:
 			var i := 12 + 15 * side
 			var hip := _joint(p, i-6)
@@ -214,9 +280,11 @@ func _walk(hz: int, g: float) -> bool:
 					planted[slot] = rig.transform * lug
 		floor_error = maxf(floor_error, absf(lowest + 0.94))
 	rig.free()
-	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg" %
-		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion)])
-	return drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0
+	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm" %
+		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
+		clearance * 1000.0, support * 1000.0])
+	return drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
+		and clearance > 0.055 and support > 0.04 and is_finite(support)
 
 
 func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:

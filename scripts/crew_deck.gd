@@ -25,6 +25,7 @@ static var _life_support: ArrayMesh
 static var _engineering: ArrayMesh
 static var _operations: ArrayMesh
 static var _stores: Array[ArrayMesh] = []
+static var _bridge_stores: Array[ArrayMesh] = []
 static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
 var _origin_x := INF
@@ -60,20 +61,21 @@ func _init(trim: Color) -> void:
 		_glazing.surface_set_material(0, laminate)
 		_life_support = air.build()
 		# Alternate medical and service stores across consecutive runs.
-		# Only the locker fronts need two versions of the layout.
+		# On the bridge the port display takes the place of the EVA bin.
 		for order in 2:
 			var cases := Parts.new()
 			var x := WALL_BAYS * BAY_WIDTH * (0.5 - order)
 			_rescue(cases,Vector3(-x,0,-3.43))
 			_service(cases,Vector3(x,0,-3.43))
-			# The lower shelf belongs to this run. Keep its contents in
-			# the same place as the deck rebases one bay group over.
-			_umbilical(cases,Vector3(2*BAY_WIDTH-x,1.475,-3.194))
-			_case(cases,Vector3(2*BAY_WIDTH+x,1.475,-3.194),false)
 			for side: float in [-1.0,1.0]:
 				var id := Vector3(side*x-BAY_WIDTH-0.313,2.132,-3.032)
 				_legend(cases,id,"01" if side < 0 else "02",0.091,SKIN)
 				_decal(cases,id+Vector3(0,-0.072,0),0.156,0.014,Color("70b9ab") if side < 0 else WARM)
+			_bridge_stores.append(cases.build())
+			# The lower shelf belongs to this run. Keep its contents in
+			# the same place as the deck rebases one bay group over.
+			_umbilical(cases,Vector3(2*BAY_WIDTH-x,1.475,-3.194))
+			_case(cases,Vector3(2*BAY_WIDTH+x,1.475,-3.194),false)
 			_stores.append(cases.build())
 		var lift := Parts.new()
 		for i in range(-4, 5):
@@ -108,7 +110,6 @@ func _init(trim: Color) -> void:
 		lamp.spot_angle_attenuation = 1.35
 		lamp.spot_range = 3.25
 		lamp.light_energy = 6.4
-		lamp.light_specular = 0.56
 		lamp.shadow_enabled = RenderingServer.get_current_rendering_method() == "forward_plus"
 		lamp.shadow_bias = 0.031
 		lamp.shadow_normal_bias = 0.49
@@ -125,9 +126,9 @@ func _locker_order() -> void:
 	# Aisle numbers increase toward -X in deck space. In operations
 	# keep the casualty roll beside NAV instead of beside the pumps.
 	var order := roundi(position.y / (WALL_BAYS * BAY_WIDTH))
-	if _equipment.mesh == _operations:
-		order += 1
 	var stores := _stores[posmod(order,2)]
+	if _equipment.mesh == _operations:
+		stores = _bridge_stores[posmod(order+1,2)]
 	if _lockers.mesh != stores:
 		_lockers.mesh = stores
 
@@ -195,6 +196,9 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 		else:
 			_equipment.mesh = _life_support
 		_locker_order()
+		# Shield the glass on the watch station from direct glare.
+		for lamp in _lamps:
+			lamp.light_specular = 0.18 if _equipment.mesh == _operations else 0.56
 		_finish.set_shader_parameter(&"bay_seed", Vector2(0.343*si,0.718*si))
 	var task_light := Color("ffe2bc") if _equipment.mesh == _engineering else Color("bcdfff")
 	var tint := Color("ff4724").lerp(task_light,smoothstep(0.03,0.54,p))
@@ -404,18 +408,18 @@ static func _calf_rest(m: Parts, side: float) -> void:
 
 ## Small painted legends. The hull stencil alphabet also gives the service
 ## markings a consistent physical height. One face per stroke, no text nodes.
-static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Color) -> void:
+static func _legend(m: Parts, p: Vector3, label: String, height: float, ink: Color, rot := Basis.IDENTITY) -> void:
 	var scale := height/5.0
-	var origin := p - Vector3((label.length()*4.5-1.5)*0.5,2.5,0)*scale
+	var origin := p - rot*Vector3((label.length()*4.5-1.5)*0.5,2.5,0)*scale
 	for ch in label:
 		var strokes: Array = ShipDefs.GLYPHS[ch]
 		for i in range(0,strokes.size(),4):
-			var a := origin+Vector3(strokes[i],strokes[i+1],0)*scale
-			var b := origin+Vector3(strokes[i+2],strokes[i+3],0)*scale
+			var a := origin+rot*Vector3(strokes[i],strokes[i+1],0)*scale
+			var b := origin+rot*Vector3(strokes[i+2],strokes[i+3],0)*scale
 			var step := (b-a).normalized()*scale*0.34
-			var width := Vector3.BACK.cross(step)
-			m.quad(a-step-width,a-step+width,b+step+width,b+step-width,Color(ink,Parts.PAINT),Vector3.BACK)
-		origin.x += 4.5*scale
+			var width := rot.z.cross(step)
+			m.quad(a-step-width,a-step+width,b+step+width,b+step-width,Color(ink,Parts.PAINT),rot.z)
+		origin += rot.x*4.5*scale
 
 
 ## Sweep a round sleeve around a curved centreline. The guide must be
@@ -463,16 +467,7 @@ static func _handwheel(m: Parts, hub: Vector3) -> void:
 	m.box(pivot+Vector3.BACK*0.033,Vector3(0.036,0.008,0.006),SKIN,Parts.PAINT,0)
 
 
-## Bulkhead communications. Keep the handset, flexible return loop and
-## guarded keys entirely behind the existing edge of the writing shelf.
-static func _console(m: Parts, at: Vector3) -> void:
-	m.box(at+Vector3(0,1.75,0.186),Vector3(1.076,1.031,0.197),INK,Parts.RUBBER,0.067)
-	var face := at+Vector3(-0.105,1.811,0.302)
-	m.box(face,Vector3(0.802,0.647,0.098),FACE,Parts.STEEL,0.041)
-	m.box(face+Vector3.BACK*0.052,Vector3(0.753,0.553,0.026),SEAL,Parts.DISPLAY,0.016)
-	m.box(face+Vector3(0,0.314,0.059),Vector3(0.823,0.034,0.173),FACE,Parts.PAINT,0.009)
-	_legend(m,at+Vector3(-0.105,2.216,0.287),"COMMS",0.043,SKIN)
-	var cradle := at+Vector3(0.411,1.809,0.324)
+static func _handset(m: Parts, cradle: Vector3) -> void:
 	m.box(cradle,Vector3(0.168,0.493,0.089),FACE,Parts.PAINT,0.024)
 	m.box(cradle+Vector3.BACK*0.103,Vector3(0.065,0.345,0.061),INK,Parts.RUBBER,0.019)
 	for side: float in [-1.0,1.0]:
@@ -482,9 +477,21 @@ static func _console(m: Parts, at: Vector3) -> void:
 	var cable := PackedVector3Array()
 	for i in 17:
 		var t := float(i)/16.0
-		cable.append(at+Vector3(0.409+0.083*sin(PI*t),1.631-0.24*t-0.193*sin(PI*t),0.391+0.032*sin(PI*t)))
+		cable.append(cradle+Vector3(0.083*sin(PI*t),-0.178-0.24*t-0.193*sin(PI*t),0.067+0.032*sin(PI*t)))
 	_hose(m,cable,0.012,Vector3.BACK,Color(INK,Parts.RUBBER))
-	m.box(at+Vector3(0.409,1.391,0.336),Vector3(0.096,0.073,0.124),EDGE,Parts.STEEL,0.011)
+	m.box(cradle+Vector3(0,-0.418,0.012),Vector3(0.096,0.073,0.124),EDGE,Parts.STEEL,0.011)
+
+
+## Bulkhead communications. Keep the handset, flexible return loop and
+## guarded keys entirely behind the existing edge of the writing shelf.
+static func _console(m: Parts, at: Vector3) -> void:
+	m.box(at+Vector3(0,1.75,0.186),Vector3(1.076,1.031,0.197),INK,Parts.RUBBER,0.067)
+	var face := at+Vector3(-0.105,1.811,0.302)
+	m.box(face,Vector3(0.802,0.647,0.098),FACE,Parts.STEEL,0.041)
+	m.box(face+Vector3.BACK*0.052,Vector3(0.753,0.553,0.026),SEAL,Parts.DISPLAY,0.016)
+	m.box(face+Vector3(0,0.314,0.059),Vector3(0.823,0.034,0.173),FACE,Parts.PAINT,0.009)
+	_legend(m,at+Vector3(-0.105,2.216,0.287),"COMMS",0.043,SKIN)
+	_handset(m,at+Vector3(0.411,1.809,0.324))
 	var panel := at+Vector3(-0.105,1.367,0.341)
 	m.box(panel,Vector3(0.801,0.177,0.137),FACE,Parts.PAINT,0.022)
 	for bank in 3:
@@ -731,10 +738,9 @@ static func _tray(m: Parts, x: float) -> void:
 			m.box(foot+Vector3(0,0.012,z),Vector3(0.055,0.111,0.029),FACE,Parts.PAINT,0)
 
 
-## Removable jumper between the console service port and the next bay.
-## Three existing rail brackets take the load, with a service loop below
-## the shelf and a gentler turn into the upper rack connector.
-static func _jumper(m: Parts, engineering: bool) -> void:
+## Removable jumper from the coolant rack to the pump. Three brackets
+## carry the load through the service loop into the upper connector.
+static func _jumper(m: Parts) -> void:
 	var z := -2.906
 	var low := Vector3(0.456,0.852,z)
 	var high := Vector3(1.079,2.247,z)
@@ -791,82 +797,193 @@ static func _jumper(m: Parts, engineering: bool) -> void:
 				var a := PI*i/12.0
 				path.append(Vector3(0.96-(0.209-d-shift)*cos(a),2.038+(0.209-d-shift)*sin(a),z))
 			path.append(top+Vector3(-0.056,-shift,0))
-			var ink := Color("b46439") if engineering else Color("587b95")
+			var ink := Color("b46439")
 			if k == 1:
 				ink = Color("c3b79d") if strand else Color("586980")
 			_hose(m,path,0.010 if k == 1 else 0.020,Vector3.BACK,
 				Color(INK if k == 2 else ink,Parts.RUBBER),6 if k == 1 else 8)
 
 
-# Operations has pivoting displays and a rack of removable data
-# cartridges. Cache just one mesh for all ships with a command section.
+## The watch can read all three screens together. The wings turn in toward
+## the navigator, with the live attitude and velocity displays at eye level.
+## Keep the outer bezel and wrist rail behind the machinery bay's envelope.
+static func _bridge_console(m: Parts, index: int) -> void:
+	var wing := posmod(index+1,WALL_BAYS)-1
+	var x := index*BAY_WIDTH
+	var wall := Vector3(x,1.709,-3.211)
+	var panel := Basis(Vector3.UP,-0.189*wing)
+	var screen := wall + Vector3(0.113 if wing < 0 else 0.0,0,0.111+0.133*absi(wing))
+	var w := 1.162 if wing < 0 else (1.436 if wing == 0 else 1.334)
+	var h := w/1.67
+	var readout := Parts.DISPLAY if wing < 0 else (ATTITUDE if wing == 0 else MOTION)
+	m.box(wall,Vector3(1.597,1.318,0.184),INK,Parts.RUBBER,0.033)
+	# Articulated backplate and the rubber seal around the recessed glass.
+	m.box(screen-panel.z*0.08,Vector3(w-0.172,h-0.141,0.265),FACE,Parts.STEEL,0.047,panel)
+	m.box(screen,Vector3(w+0.113,h+0.106,0.143),EDGE,Parts.PAINT,0.054,panel)
+	m.box(screen+panel.z*0.071,Vector3(w+0.063,h+0.06,0.044),INK,Parts.RUBBER,0.029,panel)
+	m.box(screen+panel.z*0.095,Vector3(w,h,0.012),SEAL,readout,0.018,panel)
+	for side: float in [-1.0,1.0]:
+		var lower := screen + panel*Vector3(side*(w*0.5-0.067),-h*0.5-0.014,0.094)
+		for k in 3:
+			var key := lower+panel.x*((k-1)*0.031)
+			m.box(key,Vector3(0.023,0.009,0.004),EDGE if k else COOL,Parts.PAINT if k else Parts.LIGHT,0,panel)
+	if wing == 1:
+		_legend(m,screen+panel*Vector3(0.485,-h*0.5-0.014,0.094),"MPS",0.019,SKIN,panel)
+	if wing < 0:
+		var hook := wall+Vector3(-0.608,0.126,0.348)
+		m.box(hook-Vector3.BACK*0.213,Vector3(0.212,1.064,0.387),FACE,Parts.PAINT,0.034)
+		_handset(m,hook)
+	# The continuous brow shades the screens from the existing work lights.
+	var brow := wall + Vector3(0,0.603,0.194)
+	m.box(brow,Vector3(1.598,0.143,0.412),FACE,Parts.PAINT,0.021)
+	m.box(brow+Vector3.BACK*0.211,Vector3(1.579,0.109,0.029),INK,Parts.RUBBER,0.013)
+	var title := "COMMS" if wing < 0 else ("NAV" if wing == 0 else "VECTOR")
+	_legend(m,brow+Vector3.BACK*0.228,title,0.056,SKIN)
+	for side: float in [-1.0,1.0]:
+		m.box(brow+Vector3(0.497*side,0,0.223),Vector3(0.453,0.061,0.009),EDGE,Parts.GRILLE,0)
+	# Knee recess with braced supports and a foothold below the desk.
+	m.box(Vector3(x,0.753,-3.205),Vector3(1.59,0.729,0.214),INK,Parts.PAINT,0.019)
+	m.box(Vector3(x,0.73,-3.091),Vector3(1.167,0.413,0.034),FACE,Parts.GRILLE,0.026)
+	for side: float in [-1.0,1.0]:
+		var root := Vector3(x+0.676*side,0.596,-3.102)
+		m.box(root,Vector3(0.131,0.557,0.266),FACE,Parts.STEEL,0.026)
+		m.pipe(root,root+Vector3(0,0.276,0.283),0.043,EDGE,Parts.STEEL,12)
+		m.box(root+Vector3(0,-0.152,0.152),Vector3(0.094,0.097,0.36),FACE,Parts.PAINT,0.012)
+		m.box(root+Vector3(0,-0.152,0.319),Vector3(0.133,0.138,0.079),INK,Parts.RUBBER,0.034)
+	var rail := Vector3(x,0.444,-2.79)
+	m.pipe(rail-Vector3.RIGHT*0.671,rail+Vector3.RIGHT*0.671,0.031,EDGE)
+	m.pipe(rail-Vector3.RIGHT*0.446,rail+Vector3.RIGHT*0.446,0.036,INK,Parts.RUBBER)
+	var slope := Basis(Vector3.RIGHT,-0.854)
+	var deck := Vector3(x,0.999,-3.017)
+	m.box(deck,Vector3(1.594,0.555,0.134),FACE,Parts.PAINT,0.029,slope)
+	m.box(deck+slope.z*0.067,Vector3(1.55,0.51,0.027),INK,Parts.RUBBER,0.023,slope)
+	m.box(Vector3(x,0.852,-2.779),Vector3(1.576,0.119,0.102),INK,Parts.RUBBER,0.037)
+	m.box(Vector3(x,0.832,-2.724),Vector3(1.35,0.012,0.007),Color("478cb1"),Parts.PAINT,0)
+	_bridge_controls(m,deck+slope.z*0.081,slope,wing)
+
+
+## Taper the sides into the key bed. Only the top and four sides show.
+static func _keycap(m: Parts, p: Vector3, rot: Basis, ink: Color) -> void:
+	var top := p+rot.z*0.0165
+	var x := rot.x*0.032
+	var y := rot.y*0.031
+	var cap := Color(ink,Parts.PAINT)
+	m.quad(top-x-y,top-x+y,top+x+y,top+x-y,cap,rot.z)
+	for side: float in [-1.0,1.0]:
+		var row := top + y*side
+		var foot := p + y*side*1.16-rot.z*0.008
+		m.quad(row-x,row+x,foot+x*1.16,foot-x*1.16,cap,y*side)
+		row = top+x*side
+		foot = p+x*side*1.16-rot.z*0.008
+		m.quad(row-y,row+y,foot+y*1.16,foot-y*1.16,cap,x*side)
+
+
+static func _key_label(wing: int, side: float, column: int, row: int) -> String:
+	var i := 5*(2-row)+column
+	if wing < 0:
+		return ["1","2","3","4","ALL","5","6","7","8","MIC","9","0","LOG","CLR","SET"][i]
+	if wing > 0:
+		return ["VEL","ACC","POS","ORI","REF","R","T","N","REL","SIM","1","2","3","CLR","SET"][i]
+	if side < 0:
+		return ["7","8","9","0","DEL","4","5","6","H","M","1","2","3","S","SET"][i]
+	return ["POS","DIR","ALT","VEL","REF","1","2","3","4","LOG","5","6","7","CLR","SET"][i]
+
+
+## The outboard stations have gain and scale knobs. The central plotting
+## console has two keypads and a captive ball for use in a pressure glove.
+static func _bridge_controls(m: Parts, at: Vector3, rot: Basis, wing: int) -> void:
+	for side: float in [-1.0,1.0]:
+		var bank := at + rot.x*0.483*side
+		m.box(bank,Vector3(0.493,0.403,0.027),FACE,Parts.PAINT,0.019,rot)
+		m.box(bank+rot.z*0.015,Vector3(0.451,0.369,0.009),SEAL,Parts.RUBBER,0,rot)
+		for i in 5:
+			var column := bank+rot.x*(i-2)*0.085
+			if wing == 0 or side != wing:
+				for row in 3:
+					var key := column+rot*Vector3(0,(row-1)*0.089-0.024,0.026)
+					var numeric := i < 3 and wing == 0 and side < 0
+					var cap := SKIN if numeric else (Color("a5743d") if i == 4 and row == 2 else FACE)
+					_keycap(m,key,rot,cap)
+					var glyph := _key_label(wing,side,i,row)
+					_legend(m,key+rot.z*0.017,glyph,0.027 if glyph.length()==1 else 0.018,INK if numeric else SKIN,rot)
+			else:
+				var root := column + rot*Vector3(0,-0.031,0.025)
+				m.box(root,Vector3(0.053,0.205,0.041),EDGE,Parts.STEEL,0.009,rot)
+				m.box(root+rot.z*0.025,Vector3(0.027,0.171,0.011),INK,Parts.RUBBER,0,rot)
+				var grip := root+rot*Vector3(0,-0.071 if i in [1,4] else 0.071,0.099)
+				m.pipe(root,grip,0.01,EDGE,Parts.STEEL,8)
+				m.box(grip,Vector3(0.048,0.036,0.047),WARM if i==0 else SKIN,Parts.PAINT,0.007,rot)
+			var lit := (i + wing) % 3 != 0
+			m.box(column+rot*Vector3(0,0.137,0.023),Vector3(0.044,0.014,0.009),
+				(COOL if side < 0 else WARM) if lit else FACE,Parts.LIGHT if lit else Parts.PAINT,0,rot)
+	var socket := at+rot.y*0.013
+	m.box(socket,Vector3(0.388,0.379,0.042),FACE,Parts.PAINT,0.029,rot)
+	if wing != 0:
+		for j in 2:
+			var dial := socket+rot.x*(j-0.5)*0.179
+			var turn := rot*Basis(Vector3.BACK,0.92-1.24*j+0.54*wing)
+			for tick in 13:
+				var axis := rot*Basis(Vector3.BACK,(tick-6)*0.373)
+				var mark := dial+axis*Vector3(0,0.085,0.022)
+				var x := axis.x*0.0025
+				var y := axis.y*(0.008 if tick%3==0 else 0.004)
+				m.quad(mark-x-y,mark-x+y,mark+x+y,mark+x-y,Color(WARM if tick == 0 else SKIN,Parts.PAINT),axis.z)
+			_legend(m,dial+rot*Vector3(0,-0.122,0.022),("VOL" if wing < 0 else "RNG") if j==0 else "DIM",0.025,SKIN,rot)
+			m.pipe(dial,dial+rot.z*0.034,0.079,SEAL,Parts.RUBBER,18,true)
+			m.pipe(dial,dial+rot.z*0.091,0.061,EDGE,Parts.STEEL,18,true)
+			m.pipe(dial+rot.z*0.041,dial+rot.z*0.081,0.064,INK,Parts.RUBBER,18)
+			m.box(dial+turn*Vector3(0,0.032,0.093),Vector3(0.008,0.049,0.006),INK,Parts.RUBBER,0,turn)
+		return
+	m.pipe(socket,socket+rot.z*0.043,0.146,EDGE,Parts.STEEL,24,true)
+	m.pipe(socket,socket+rot.z*0.054,0.123,INK,Parts.RUBBER,24,true)
+	for i in 8:
+		var theta := 0.195+1.374*i/7.0
+		var vertices := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in 25:
+			var a := j*TAU/24.0
+			var normal := rot*Vector3(cos(a)*cos(theta),sin(a)*cos(theta),sin(theta))
+			vertices.append(socket+rot.z*0.029+normal*0.109)
+			normals.append(normal)
+		m.row(vertices,normals,Color(Color("b9894c"),Parts.PAINT),float(i)/7.0,i==0)
+
+
 static func _ops() -> ArrayMesh:
 	if _operations != null:
 		return _operations
 	var m := Parts.new()
 	for i in range(-WALL_BAYS, WALL_BAYS + 1):
 		var slot := posmod(i, WALL_BAYS)
-		if slot == 0:
-			_console(m,Vector3(i*BAY_WIDTH,0,-3.43))
-		if slot == 2:
+		if slot in [5,0,1]:
+			_bridge_console(m,i)
+		elif slot == 2:
 			_hatch_sign(m,i,"CIC",Color("478cb1"))
-		if slot != 1 and slot != 4:
+		if slot != 4:
 			continue
 		var rack := Vector3(i * BAY_WIDTH, 1.40, -3.18)
 		m.box(rack, Vector3(1.09,2.09,0.25), INK, Parts.RUBBER, 0.076)
 		m.box(rack+Vector3.BACK*0.127, Vector3(1.02,1.96,0.075), FACE, Parts.PAINT, 0.046)
 		var title := rack+Vector3(0,0.878,0.18)
 		m.box(title,Vector3(0.86,0.128,0.044),INK,Parts.PAINT,0.011)
-		_legend(m,title+Vector3.BACK*0.024,"NAV" if slot == 1 else "DATA",0.065,SKIN)
+		_legend(m,title+Vector3.BACK*0.024,"DATA",0.065,SKIN)
 		m.box(rack+Vector3(0,-0.789,0.171),Vector3(0.87,0.22,0.028),INK,Parts.GRILLE)
-		if slot == 1:
-			# Rotary selectors with a raised index line and recessed sockets.
-			# Keep a portion of the cooling grille open behind the controls.
-			var keys := rack+Vector3(0,-0.79,0.253)
-			m.box(keys,Vector3(0.804,0.146,0.162),FACE,Parts.PAINT,0.018)
-			_legend(m,keys+Vector3(0.262,0.005,0.083),"MPS",0.037,SKIN)
-			for k in 2:
-				var dial := keys+Vector3(-0.309+k*0.168,0,0.08)
-				var direction := Basis(Vector3.BACK,0.92-1.24*k)
-				m.pipe(dial,dial+Vector3.BACK*0.013,0.062,SEAL,Parts.RUBBER,18,true)
-				m.pipe(dial,dial+Vector3.BACK*0.061,0.048,EDGE,Parts.STEEL,18,true)
-				m.pipe(dial+Vector3.BACK*0.017,dial+Vector3.BACK*0.049,0.05,INK,Parts.RUBBER,18)
-				m.box(dial+direction*Vector3(0,0.023,0.062),Vector3(0.008,0.042,0.004),INK,Parts.RUBBER,0,direction)
-			for k in 3:
-				var key := keys+Vector3(-0.019+k*0.067,0,0.086)
-				m.box(key,Vector3(0.058,0.099,0.025),INK,Parts.RUBBER,0.005)
-				m.box(key+Vector3.BACK*0.016,Vector3(0.048,0.086,0.019),EDGE if k else FACE,Parts.PAINT,0.004)
-				m.box(key+Vector3(0,0.024,0.027),Vector3(0.03,0.01,0.003),COOL if k == 0 else INK,Parts.LIGHT if k == 0 else Parts.RUBBER,0)
-			for j in 2:
-				var screen := rack+Vector3(0,0.43-j*0.69,0.245)
-				var pivot := Basis(Vector3.RIGHT, -0.055 if j == 0 else -0.25)
-				m.pipe(screen-Vector3.RIGHT*0.52,screen+Vector3.RIGHT*0.52,0.047,EDGE,Parts.STEEL,12,true)
-				for side: float in [-1.0,1.0]:
-					var arm := screen+Vector3.RIGHT*0.503*side
-					m.box(arm-Vector3.BACK*0.051,Vector3(0.045,0.117,0.156),FACE,Parts.STEEL,0.014)
-					m.pipe(arm,arm+Vector3.RIGHT*0.033*side,0.033,INK,Parts.RUBBER,10,true)
-				m.box(screen,Vector3(0.947,0.597,0.145),INK,Parts.RUBBER,0.042,pivot)
-				m.box(screen+pivot.z*0.072,Vector3(0.908,0.553,0.036),EDGE,Parts.STEEL,0.024,pivot)
-				m.box(screen+pivot.z*0.088,Vector3(0.885,0.535,0.01),SEAL,ATTITUDE if j == 0 else MOTION,0.019,pivot)
-		else:
-			for j in 6:
-				var tray := rack+Vector3(0,0.628-j*0.221,0.183)
-				m.box(tray,Vector3(0.931,0.2,0.051),SEAL,Parts.RUBBER,0.013)
-				m.box(tray+Vector3.BACK*0.042,Vector3(0.886,0.16,0.075),FACE,Parts.STEEL,0.009)
-				_legend(m,tray+Vector3(-0.389,0,0.081),"0%d" % (j+1),0.041,SKIN)
-				var pull := tray+Vector3(-0.215,0,0.117)
-				m.pipe(pull-Vector3.RIGHT*0.134,pull+Vector3.RIGHT*0.134,0.015,EDGE)
-				for side: float in [-1.0,1.0]:
-					var end := pull+Vector3.RIGHT*0.134*side
-					m.pipe(end-Vector3.BACK*0.05,end,0.016,EDGE)
-				var slot_face := tray+Vector3(0.145,0,0.081)
-				if j in [0,4]:
-					m.box(slot_face,Vector3(0.227,0.108,0.021),INK,Parts.RUBBER,0.007)
-					_tag(m,slot_face+Vector3.BACK*0.012,"NAV" if j == 0 else "LOG")
-				else:
-					m.box(slot_face,Vector3(0.24,0.097,0.014),INK,Parts.GRILLE,0)
-				m.box(tray+Vector3(0.367,0,0.082),Vector3(0.05,0.024,0.021),COOL if j % 3 else WARM,Parts.LIGHT)
-	_jumper(m,false)
+		for j in 6:
+			var tray := rack+Vector3(0,0.628-j*0.221,0.183)
+			m.box(tray,Vector3(0.931,0.2,0.051),SEAL,Parts.RUBBER,0.013)
+			m.box(tray+Vector3.BACK*0.042,Vector3(0.886,0.16,0.075),FACE,Parts.STEEL,0.009)
+			_legend(m,tray+Vector3(-0.389,0,0.081),"0%d" % (j+1),0.041,SKIN)
+			var pull := tray+Vector3(-0.215,0,0.117)
+			m.pipe(pull-Vector3.RIGHT*0.134,pull+Vector3.RIGHT*0.134,0.015,EDGE)
+			for side: float in [-1.0,1.0]:
+				var end := pull+Vector3.RIGHT*0.134*side
+				m.pipe(end-Vector3.BACK*0.05,end,0.016,EDGE)
+			var slot_face := tray+Vector3(0.145,0,0.081)
+			if j in [0,4]:
+				m.box(slot_face,Vector3(0.227,0.108,0.021),INK,Parts.RUBBER,0.007)
+				_tag(m,slot_face+Vector3.BACK*0.012,"NAV" if j == 0 else "LOG")
+			else:
+				m.box(slot_face,Vector3(0.24,0.097,0.014),INK,Parts.GRILLE,0)
+			m.box(tray+Vector3(0.367,0,0.082),Vector3(0.05,0.024,0.021),COOL if j % 3 else WARM,Parts.LIGHT)
 	_operations = m.build()
 	return _operations
 
@@ -877,12 +994,14 @@ static func _plant() -> ArrayMesh:
 	var m := Parts.new()
 	for i in range(-WALL_BAYS, WALL_BAYS + 1):
 		var at := Vector3(i * BAY_WIDTH, 0, -3.43)
+		if posmod(i,WALL_BAYS) in [5,0,1]:
+			_service_bay(m,i)
 		match posmod(i, WALL_BAYS):
 			0: _coolant(m, at)
 			1: _circulator(m, at)
 			2: _hatch_sign(m,i,"ENG",Color("c27d38"))
 			4: _exchanger(m, at)
-	_jumper(m,true)
+	_jumper(m)
 	_engineering = m.build()
 	return _engineering
 
@@ -1290,32 +1409,28 @@ static func _riser(m: Parts, at: Vector3, mode: int) -> void:
 		m.box(saddle+Vector3.BACK*0.217,Vector3(0.087,0.027,0.012),EDGE,Parts.STEEL,0)
 
 
-static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
+static func _jambs(m: Parts, x: float, mode: int) -> void:
+	var back := -3.43
+	for side: float in [-1.0,1.0]:
+		var jamb := Vector3(x+side*0.614,1.43,back+0.205)
+		if mode in [3,5]:
+			m.box(jamb,Vector3(0.105,2.05,0.257),INK,Parts.RUBBER,0)
+		else:
+			m.box(jamb,Vector3(0.096,2.05,0.172),EDGE,Parts.PAINT,0.034)
+			m.box(jamb+Vector3(0,0.04,0.086),Vector3(0.064,1.19,0.008),INK,Parts.GRILLE,0)
+			m.box(jamb+Vector3(0,0.797,0.096),Vector3(0.064,0.197,0.025),WARM,Parts.TRIM,0)
+
+
+## Open the two inner jambs for the bridge desk. Only the service and
+## machinery compartments need the separate vertical frames and EVA bin.
+static func _service_bay(m: Parts, index: int) -> void:
 	var x := index * BAY_WIDTH
 	var back := -3.43
-	var mode := posmod(index, WALL_BAYS)
-	if mode != 2:
-		m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
-		m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
-		for side: float in [-1.0,1.0]:
-			var jamb := Vector3(x+side*0.614,1.43,back+0.205)
-			if mode in [3,5]:
-				m.box(jamb,Vector3(0.105,2.05,0.257),INK,Parts.RUBBER,0)
-			else:
-				m.box(jamb,Vector3(0.096,2.05,0.172),EDGE,Parts.PAINT,0.034)
-				m.box(jamb+Vector3(0,0.04,0.086),Vector3(0.064,1.19,0.008),INK,Parts.GRILLE,0)
-				m.box(jamb+Vector3(0,0.797,0.096),Vector3(0.064,0.197,0.025),WARM,Parts.TRIM,0)
-	if mode == 0:
-		_console(air,Vector3(x,0,back))
-	elif mode == 1:
-		_scrubbers(air,Vector3(x,0,back))
-		_regulator(air,Vector3(x,0,back))
-	elif mode == 2:
-		_hatch(m,glass,Vector3(x,0,back))
-		_hatch_sign(air,index,"AIR",Color("6abb9b"))
-	elif mode == 4:
-		_manifold(air,Vector3(x,0,back))
-	elif mode == 5:
+	var mode := posmod(index,WALL_BAYS)
+	_jambs(m,x,mode)
+	if mode != 1:
+		_riser(m,Vector3(x+0.751,0,back),mode)
+	if mode == 5:
 		_drawer(m,Vector3(x,0.518,back+0.183))
 		# Deep pull-out bin below the strapped cases. A lip and twin
 		# recessed latches retain it in any direction of acceleration.
@@ -1335,6 +1450,29 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 			m.box(latch+Vector3.BACK*0.016,Vector3(0.104,0.052,0.036),FACE,Parts.STEEL,0.008)
 			m.box(latch+Vector3.BACK*0.036,Vector3(0.065,0.012,0.006),WARM,Parts.TRIM,0)
 		_case(m,Vector3(x,1.995,back+0.236),true)
+
+
+static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
+	var x := index * BAY_WIDTH
+	var back := -3.43
+	var mode := posmod(index, WALL_BAYS)
+	if mode != 2:
+		m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
+		m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
+	if mode in [5,0,1]:
+		_service_bay(air,index)
+	elif mode != 2:
+		_jambs(m,x,mode)
+	if mode == 0:
+		_console(air,Vector3(x,0,back))
+	elif mode == 1:
+		_scrubbers(air,Vector3(x,0,back))
+		_regulator(air,Vector3(x,0,back))
+	elif mode == 2:
+		_hatch(m,glass,Vector3(x,0,back))
+		_hatch_sign(air,index,"AIR",Color("6abb9b"))
+	elif mode == 4:
+		_manifold(air,Vector3(x,0,back))
 	if mode in [0,1,5]:
 		_tray(m,x)
 	if mode in [0,3] and index < WALL_BAYS:
@@ -1369,7 +1507,8 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 				m.box(light+Vector3.RIGHT*side*0.306, Vector3(0.398,0.034,0.011), COOL if top else WARM, Parts.LIGHT, 0.009, tilt)
 		else:
 			m.box(light, Vector3(1.23,0.133,0.012), EDGE, Parts.GRILLE, 0, tilt)
-	_riser(m,Vector3(x+0.751,0,back),mode)
+	if mode not in [0,5]:
+		_riser(m,Vector3(x+0.751,0,back),mode)
 	# The backing sheets and beam are continuous below and above the
 	# cassettes. Avoid generating coincident end faces at every joint.
 	var spine := back+0.793+3*1.32

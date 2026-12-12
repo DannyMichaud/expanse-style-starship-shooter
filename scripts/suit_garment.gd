@@ -8,11 +8,31 @@ const TROUSER := 0.5
 const GASKET := Color("151a20")
 const ALLOY := Color("778088")
 const CARBON := Color("363b40")
+const SHOULDER := PAINT + 0.025
 static var _pattern: ArrayMesh
+static var _digits: ImageTexture
 var _skin := PackedVector2Array()
 
 
-func fitted(plate: Color, cloth: Color, trim: Color) -> MeshInstance3D:
+# Print the roster number with the same strokes used on the ship.
+# Pad each character to retain its own border in the mipmaps.
+static func _labels() -> ImageTexture:
+	if _digits == null:
+		var img := Image.create(320,64,false,Image.FORMAT_L8)
+		for i in 10:
+			var strokes: Array = ShipDefs.GLYPHS[str(i)]
+			for j in range(0,strokes.size(),4):
+				var a := Vector2(strokes[j],strokes[j+1])
+				var b := Vector2(strokes[j+2],strokes[j+3])
+				for k in 41:
+					var t := a.lerp(b,k/40.0)
+					img.fill_rect(Rect2i(32*i+5+roundi(t.x*6),47-roundi(t.y*7),4,5),Color.WHITE)
+		img.generate_mipmaps()
+		_digits = ImageTexture.create_from_image(img)
+	return _digits
+
+
+func fitted(plate: Color, cloth: Color, trim: Color, stripe := Color.WHITE, slot := 0) -> MeshInstance3D:
 	if _pattern == null:
 		_cut(-1.0,0)
 		_cut(1.0,5)
@@ -34,6 +54,10 @@ func fitted(plate: Color, cloth: Color, trim: Color) -> MeshInstance3D:
 	m.set_shader_parameter(&"plate",plate)
 	m.set_shader_parameter(&"cloth",cloth)
 	m.set_shader_parameter(&"trim",trim)
+	m.set_shader_parameter(&"digits",_labels())
+	m.set_shader_parameter(&"badge",stripe)
+	m.set_shader_parameter(&"roster",float(slot+1))
+	m.set_shader_parameter(&"fit",sin(slot*2.37+0.51))
 	var part := MeshInstance3D.new()
 	part.mesh = _pattern
 	part.material_override = m
@@ -227,17 +251,27 @@ func _tri_sole(center: Vector3, a: Vector3, b: Vector3) -> void:
 func _cut(side: float, bone: int) -> void:
 	_sleeve(side,bone,false)
 	var offset := Vector3(0.016*side,0,0)
-	_shell([Vector3(-0.088,0.004,0.004),Vector3(-0.084,0.054,0.062),
-		Vector3(-0.068,0.077,0.091),Vector3(-0.041,0.086,0.105),
-		Vector3(0.048,0.087,0.108),Vector3(0.063,0.082,0.105),
-		Vector3(0.066,0.076,0.096)],Color(Color.WHITE,PAINT),offset,side*0.18)
+	# The rounded cap overlaps the cuff, with a compressed welt between
+	# the plates. The overlap keeps the joint closed on a raised arm.
+	_shell([Vector3(-0.089,0.004,0.004),Vector3(-0.085,0.037,0.045),
+		Vector3(-0.075,0.060,0.076),Vector3(-0.056,0.078,0.096),
+		Vector3(-0.038,0.086,0.105),Vector3(-0.031,0.088,0.107),
+		Vector3(-0.028,0.082,0.102)],Color(Color.WHITE,PAINT),offset,side*0.26)
+	_shell([Vector3(-0.04,0.080,0.100),Vector3(-0.032,0.086,0.105),
+		Vector3(-0.020,0.086,0.105),Vector3(-0.013,0.080,0.100)],Color(GASKET,RUBBER),offset,side*0.26)
+	_shell([Vector3(-0.024,0.081,0.101),Vector3(-0.023,0.087,0.107),
+		Vector3(-0.019,0.088,0.108),Vector3(0.03,0.088,0.108),
+		Vector3(0.042,0.087,0.106),Vector3(0.056,0.086,0.106),
+		Vector3(0.059,0.087,0.107),Vector3(0.063,0.083,0.105),
+		Vector3(0.066,0.076,0.096)],Color(Color.WHITE,SHOULDER),offset,side*0.26)
 	_shell([Vector3(0.058,0.078,0.10),Vector3(0.065,0.082,0.104),
-		Vector3(0.075,0.084,0.103),Vector3(0.083,0.066,0.084)],Color(GASKET,RUBBER),offset,side*0.18)
+		Vector3(0.075,0.084,0.103),Vector3(0.083,0.066,0.084)],Color(GASKET,RUBBER),offset,side*0.26)
 	for turn: float in [-0.61,0.61]:
 		var n := Vector3(sin(turn),0,cos(turn))
-		var at := offset+Vector3(n.x*0.096,-0.042-0.016*side*n.x,n.z*0.113)
-		pipe(at-n*0.012,at+n*0.003,0.005,GASKET,RUBBER,12)
-		pipe(at,at+n*0.004,0.003,ALLOY,STEEL,6)
+		var at := offset+Vector3(n.x*0.096,-0.021-0.025*side*n.x,n.z*0.113)
+		pipe(at-n*0.012,at+n*0.003,0.006,GASKET,RUBBER,12,true)
+		pipe(at,at+n*0.004,0.004,ALLOY,STEEL,8,true)
+		pipe(at+n*0.004,at+n*0.0045,0.002,GASKET,RUBBER,6,true)
 	_bind(bone)
 	_collar(0.229,0.078,side)
 	# Low forearm guard, articulated clear of the cuff.

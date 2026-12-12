@@ -39,6 +39,8 @@ func _process(_dt: float) -> bool:
 			return false
 		if view._focus.buckled and not _check_seated_focus(view):
 			return _fail("glove or visor left the seated focus range")
+		if not _check_work_orbit(view):
+			return _fail("work camera lost manual control or did not settle on the tool")
 		view._span = 2.65
 		# Use the normal launch path with a fixed exit and velocity so this
 		# exercises the camera handoff independently of hull damage rolls.
@@ -108,6 +110,36 @@ func _process(_dt: float) -> bool:
 		if rig.get_layer_mask_value(layer) or rig._helmet.get_layer_mask_value(layer):
 			return _fail("spill layer retained on the suit or helmet")
 	return false
+
+
+## Keep the camera on the useful side of the lever and above the roller.
+## Sweeping the mouse must always turn the lens in the same direction.
+func _check_work_orbit(view) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	view._viewport.add_child(rig)
+	rig.set_closeup(true)
+	var original: float = view._angle
+	var valid := true
+	for job in ["brace_joint", "seal", "repair"]:
+		rig.aboard(Vector3.ZERO, Vector3.ZERO, "station", false, 0.75, 0.0, 1.0/30, false)
+		for i in 60:
+			rig.aboard(Vector3.ZERO, Vector3.ZERO, job, false, 0.75, i/30.0, 1.0/30, false)
+			view._compose_work(rig, true, null, 1.0/30)
+		if job == "brace_joint":
+			valid = valid and view._work_orbit.x > 0.3
+		elif job == "seal":
+			valid = valid and view._work_orbit.y > 0.25
+		var last := -INF
+		for i in range(-81, 82):
+			view._angle = i * 0.01
+			var dir: Vector3 = view._deck_direction(false, 1.0)
+			var yaw := atan2(dir.y, dir.x)
+			valid = valid and yaw > last and absf(yaw) <= 0.811
+			last = yaw
+	view._angle = original
+	view._compose_work(rig, false, null, 0.0)
+	rig.free()
+	return valid and view._work_orbit.is_zero_approx() and view._work_aim.is_zero_approx()
 
 
 func _check_seated_focus(view) -> bool:

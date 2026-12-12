@@ -45,6 +45,9 @@ var _last_contact := ""
 var _span := 2.65
 var _zoom_goal := 0.0
 var _angle := 0.28
+var _work_orbit := Vector2.ZERO
+var _work_aim := Vector3.ZERO
+var _work_weight := 1.0
 const Deck := preload("res://scripts/crew_deck.gd")
 var _deck: Deck
 var _key: DirectionalLight3D
@@ -509,9 +512,60 @@ func _deck_fov() -> float:
 
 
 func _deck_direction(seated: bool, portrait: float) -> Vector3:
-	var azimuth := _angle + (lerpf(0.12, 0.36, portrait) if seated else 0.0)
-	var elevation := lerpf(0.28, 0.72, portrait) if seated else 0.078
+	# Leave the ends of the player's manual orbit unchanged.
+	var room := 1.0 - absf(_angle) / 0.81
+	var orbit := _work_orbit * _work_weight
+	var azimuth := _angle + (lerpf(0.12, 0.36, portrait) if seated else room * orbit.x)
+	var elevation := lerpf(0.28, 0.72, portrait) if seated else 0.078 + orbit.y
 	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
+
+
+# Pan with the reach rather than changing the player's zoom. Use the two
+# solved wrist positions so the lens settles with the actual work, even
+# when a job is interrupted or pauses under heavy acceleration.
+func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float) -> void:
+	# The tool has left the hands. Follow the launch timing instead of
+	# chasing its new position or snapping straight back to the helmet.
+	if active and body != null and _listener == _focus:
+		_work_weight = 1.0 - smoothstep(0.0, minf(0.24, body._duration), body.age)
+		return
+	_work_weight = 1.0
+	var orbit := Vector2.ZERO
+	var aim := Vector3.ZERO
+	if active and body == null and person._work > 0.0:
+		var side := clampf(-person.partner_offset.y / 0.8, -1.0, 1.0)
+		match person._job:
+			"brace_joint":
+				orbit = Vector2(0.49, -0.18) # look past the jack column
+			"seal":
+				orbit = Vector2(-0.4, 0.41) # see the top of the roller bed
+			"patch_suit":
+				orbit = Vector2(-0.51, 0.18)
+			"triage":
+				orbit = Vector2(0.31 * side, 0.06)
+			"transfer":
+				orbit = Vector2(-0.25 * side, 0.2)
+			"repair":
+				orbit = Vector2(0.12, 0.12)
+		# A technician approaching along the passage may still be facing
+		# down the aisle. Favour that shoulder without crossing the wall.
+		orbit.x = clampf(orbit.x + person.basis.z.y * 0.55, -0.58, 0.58)
+		orbit *= smoothstep(0.03, 0.91, person._work)
+		var grip := (person._gloves[0].position + person._gloves[1].position) * 0.5
+		var target := person._helmet.position.lerp(grip, 0.47)
+		if person._job == "repair":
+			# Include the gauge as the tester is seated on the manifold.
+			var gauge := person._duty.transform * CrewRig.Work.GAUGE
+			target = target.lerp(gauge, 0.35 * smoothstep(0.73, 0.95, person._work))
+		target.x *= 0.65
+		target.y = clampf(target.y - 0.052, 0.33, 0.48)
+		aim = person.basis * (target - Vector3.UP * 0.685)
+		aim += person.partner_offset * 0.4
+		aim *= smoothstep(0.04, 0.9, person._work)
+	# A new crew selection is a cut. Do not slew there from another bay.
+	var reset := not active or _listener != _focus
+	_work_orbit = orbit if reset else _work_orbit.lerp(orbit, 1.0 - exp(-4.8 * dt))
+	_work_aim = aim if reset else _work_aim.lerp(aim, 1.0 - exp(-8.6 * dt))
 
 
 func _process(dt: float) -> void:
@@ -637,22 +691,15 @@ func _process(dt: float) -> void:
 	if _listener == _focus and contact != "" and contact != _last_contact:
 		_battle.sfx.play(contact)
 	_last_contact = contact
+	_compose_work(person, close and not _focus.buckled, body, dt)
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	if close:
-		# Keep the hands and instrument in frame as the operator leans in.
-		var effort_focus := smoothstep(0.0, 1.0, person._work)
+		focus += _work_aim * (portrait * _work_weight)
 		if crossing:
-			effort_focus *= 1.0 - smoothstep(0.0, 0.24, body.age)
 			var shift := _release_offset(body, body._rotation * person.basis.y, portrait)
 			focus += body._rotation.transposed() * shift
-		focus -= person.basis.y * (0.29 * portrait * effort_focus)
-		if person._job == "repair":
-			# Centre the portrait between helmet and manifold. Shifting
-			# the lens forward keeps both planes within the close framing.
-			focus += (person.basis.z * 0.37 - person.basis.y * 0.052) * (portrait * effort_focus)
-		focus += person.partner_offset * (0.42 * effort_focus)
 	_mesh.visible = not outside and not close and _build == null
 	_frame = Rect2(36, 88, size.x - 72, size.y - 163)
 	_follow(body, portrait, crossing)
@@ -691,7 +738,7 @@ func _process(dt: float) -> void:
 			_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var exposure := 1.59 if outside else (1.25 if crossing else 1.0)
 	_lens.exposure_multiplier = lerpf(_lens.exposure_multiplier, exposure, 1.0 - exp(-7.0 * dt))
-	_focus_lens(person, body if outside else null, env.ssao_enabled, dt)
+	_focus_lens(person, body if outside else null, env.ssao_enabled, dt, _suits.get(partner))
 	_light.position = focus + Vector3(1.25, 0.95, -0.37)
 	_light.light_color = Color("87caff") if outside or not _focus.in_vacuum else Color("ff6d46")
 	_rim.visible = not outside or _bridge_active
@@ -716,7 +763,7 @@ func _process(dt: float) -> void:
 
 # Follow the actual optical distance, including the lens match as the
 # shoulder clears the jamb. Rack from the visor to the working hands.
-func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float) -> void:
+func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float, patient: CrewRig = null) -> void:
 	var rig := person if body == null else body._rig
 	var enabled := supported and _span < 3.22 and is_instance_valid(rig) and rig._close
 	_lens.dof_blur_far_enabled = enabled
@@ -732,6 +779,7 @@ func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float) -
 	var seated := body == null and _focus.buckled
 	var near_limit := depth - 0.19
 	var far_limit := depth + 0.18
+	var working := smoothstep(0.44, 0.96, rig._work) if body == null else 0.0
 	if body == null and _focus.task != "adrift":
 		var hands := (rig._gloves[0].position + rig._gloves[1].position) * 0.5
 		var grip := (camera.position - pose * hands).dot(axis)
@@ -739,19 +787,25 @@ func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float) -
 		depth = lerpf(depth, grip, pull)
 		# A seated pilot is looking at the controls. Keep both glove
 		# planes and the visor sharp, even when orbiting across the bar.
-		if seated:
+		if seated or working > 0.0:
 			for hand in rig._gloves:
 				var palm: float = (camera.position - pose * hand.position).dot(axis)
 				near_limit = minf(near_limit, palm - 0.09)
 				far_limit = maxf(far_limit, palm + 0.09)
+			if patient != null and patient._close:
+				var visor := patient.transform * patient._helmet.position
+				var other := (camera.position - visor).dot(axis)
+				near_limit = minf(near_limit, other - 0.15)
+				far_limit = maxf(far_limit, other + 0.1)
 	if _focus_distance <= 0.0 or absf(_focus_distance - depth) > 0.66:
 		_focus_distance = depth
 	_focus_distance = lerpf(_focus_distance, depth, 1.0 - exp(-18.0 * dt))
 	var far_depth := _focus_distance + 0.18
-	_lens.dof_blur_far_distance = maxf(far_depth, far_limit) if seated else far_depth
+	var weight := 1.0 if seated else working
+	_lens.dof_blur_far_distance = lerpf(far_depth, maxf(far_depth, far_limit), weight)
 	_lens.dof_blur_far_transition = 2.72 if seated else 1.46
 	var near_depth := _focus_distance - 0.19
-	_lens.dof_blur_near_distance = maxf(0.05, minf(near_depth, near_limit) if seated else near_depth)
+	_lens.dof_blur_near_distance = maxf(0.05, lerpf(near_depth, minf(near_depth, near_limit), weight))
 	_lens.dof_blur_near_transition = 1.49 if seated else 0.76
 	_lens.dof_blur_amount = (0.046 if seated else 0.102) * (1.0 - smoothstep(1.22, 3.22, _span))
 

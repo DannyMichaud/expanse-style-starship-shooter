@@ -4,6 +4,10 @@ uniform vec4 palette[30];
 uniform vec4 cloth : source_color;
 uniform vec4 trim : source_color;
 uniform vec4 plate : source_color;
+uniform vec4 badge : source_color;
+uniform float roster = 1.0;
+uniform float fit = 0.0;
+uniform sampler2D digits : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D twill : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D wear : filter_linear_mipmap, repeat_enable;
 varying vec3 local;
@@ -17,6 +21,13 @@ void vertex() {
 	mat3 frame = mat3(x.xyz,y.xyz,z.xyz);
 	vec3 offset = vec3(x.w,y.w,z.w);
 	local = VERTEX;
+	// Sleeve ease and the angle of the overlapping plates vary with
+	// the wearer. Leave the sockets and glove contact points in place.
+	if (k == 0 || k == 15) {
+		float size = fit*(1.0-smoothstep(0.10,0.24,-local.y));
+		VERTEX.y += size*local.x*(k == 0 ? 0.07 : -0.07);
+		VERTEX.z *= 1.0+size*0.035;
+	}
 	vec3 p = frame*VERTEX + offset;
 	if (UV2.y > 0.0) {
 		// Resolve both ends about the actual pivot. Keep part of the
@@ -98,6 +109,28 @@ void fragment() {
 		ALBEDO = plate.rgb*(0.99 + 0.53*grain + 0.39*stain)*(1.0-0.8*cut);
 		ROUGHNESS = clamp(0.46 + 0.28*grain + 0.15*stain,0.24,0.75);
 		METALLIC = 0.36;
+		if (COLOR.a > 0.015) {
+			// Shoulder plates carry a recessed color band and the stable
+			// manifest slot. The lettering wraps onto the curved shell.
+			vec2 label = vec2((0.25-UV.x)*26.0, (UV.y-0.315)*8.0);
+			vec2 ext = abs(label);
+			vec2 px = fwidth(label);
+			float field = seam(max(ext.x*0.8,ext.y*1.55),1.0,max(px.x,px.y)*0.55);
+			float signal = seam(UV.y-0.56,0.055,fwidth(UV.y)*0.55);
+			float number = label.x < 0.0 ? floor(roster*0.1) : mod(roster,10.0);
+			vec2 glyph = vec2((number+fract(label.x))*0.1,label.y+0.5);
+			vec2 span = vec2(0.1,1.0);
+			float ink = textureGrad(digits,glyph,dFdx(label)*span,dFdy(label)*span).r;
+			ink *= step(ext.x,1.0)*step(ext.y,0.5);
+			float chips = smoothstep(0.18,0.42,grain+stain*0.51);
+			ALBEDO = mix(ALBEDO,badge.rgb*(0.68+grain),signal*(1.0-chips));
+			if (UV2.x > 4.5) {
+				ALBEDO = mix(ALBEDO,vec3(0.012,0.016,0.021),field*0.89);
+				ALBEDO = mix(ALBEDO,vec3(0.56,0.55,0.48),ink*(1.0-0.75*chips));
+				ROUGHNESS += 0.13*field;
+				METALLIC *= 1.0-0.9*field;
+			}
+		}
 	} else if (COLOR.a < 0.15) {
 		ROUGHNESS = 0.36 + grain*0.28;
 		METALLIC = 0.74;

@@ -9,28 +9,53 @@ const LENS := Color("10222a")
 const STRIPE := Color("d74219")
 const SEGMENTS := 64
 const VISOR := GLASS + 0.025
-static var _mesh: ArrayMesh
+const ENAMEL := PAINT + 0.025
+const BADGE := PAINT + 0.038
+const FILTER := {
+	"captain": Color("465363"), "pilot": Color("714c25"), "gunner": Color("423950"),
+	"engineer": Color("294644"), "crew": Color("223949")
+}
+static var _models := {}
 
 
 ## Each crew slot keeps its finish across camera changes and ejection.
-## Reuse the shell mesh, shader and maps. Only the sampling frame varies.
-static func shell_finish(trim: Color, offset: float) -> ShaderMaterial:
+## The screen filter and piping identify the wearer's original assignment.
+static func shell_finish(trim: Color, offset: float, role := "crew",
+		plate := SHELL, stripe := STRIPE) -> ShaderMaterial:
 	var material := finish(trim, 3.6)
 	var angle := offset + 0.36
 	material.set_shader_parameter(&"shell_frame", Vector4(cos(angle), sin(angle),
 		fposmod(offset * 0.31, 1.0), fposmod(offset * 0.17, 1.0)))
+	var enamel := plate.lerp(SHELL,0.36)
+	if role == "pilot":
+		enamel = enamel.lerp(Color("c6c1b7"),0.70)
+	elif role == "captain" or role == "gunner":
+		enamel = enamel.darkened(0.31)
+	enamel = enamel.lightened(0.058 * (1.0-cos(offset)))
+	material.set_shader_parameter(&"enamel",enamel)
+	material.set_shader_parameter(&"flash_filter",FILTER.get(role,FILTER.crew))
+	material.set_shader_parameter(&"helmet_stripe",stripe)
 	return material
 
 
-func model() -> ArrayMesh:
-	if _mesh != null:
-		return _mesh
+func model(role := "crew") -> ArrayMesh:
+	# Officers and flight crew use compact fittings to clear the headrest.
+	# Only three meshes are built, independent of fleet size or livery.
+	var pattern := role if role in ["crew","engineer"] else "flight"
+	if _models.has(pattern):
+		return _models[pattern]
+	_v.clear()
+	_n.clear()
+	_c.clear()
+	_uv.clear()
+	_idx.clear()
+	var flight := pattern == "flight"
 	# Radius across, height, depth and fore/aft offset in millimetres.
 	var body := [[102,-156,109,-8],[112,-145,114,-9],[125,-107,127,-12],[135,-62,137,-13],[139,15,142,-13]]
 	for i in 17:
 		var a := minf(1.569, i * PI / 32.0)
 		body.append([135*cos(a),67+101*sin(a),141*cos(a),-14])
-	_shell(body,SHELL,PAINT)
+	_shell(body,SHELL,ENAMEL)
 	_crown()
 	_shell([[112,-154,115,-6],[123,-151,125,-6],[124,-143,125,-6],[116,-139,118,-6]],SEAL,RUBBER)
 	_shell([[118,-159,121,-6],[122,-157,124,-6],[122,-153,124,-6]],ALLOY,STEEL)
@@ -45,7 +70,7 @@ func model() -> ArrayMesh:
 	_band(dome,LENS,VISOR,1.347)
 	_band([[0.068,0.045,0.153,0.188],[0.073,0.05,0.155,0.188],
 		[0.079,0.057,0.154,0.183],[0.094,0.067,0.148,0.175],
-		[0.109,0.081,0.13,0.127]],SHELL,PAINT)
+		[0.109,0.081,0.13,0.127]],SHELL,ENAMEL)
 	# Roll the visor carrier back into the crown. The last loop passes
 	# below the shell so there is no sliver of daylight at the temples.
 	_band([[0.109,0.081,0.13,0.127],[0.111,0.083,0.128,0.123],
@@ -54,19 +79,30 @@ func model() -> ArrayMesh:
 	# The brow catches light across a shallow rolled lip, interrupted
 	# by the gasket between the two outer skins.
 	_band([[0.091,0.064,0.150,0.178],[0.093,0.066,0.149,0.177],
-		[0.095,0.068,0.148,0.174]],SEAL,RUBBER)
+		[0.095,0.068,0.148,0.174]],SEAL,BADGE if flight else RUBBER)
 	_band([[-0.151,-0.101,0.121,0.135],[-0.132,-0.08,0.139,0.179],
 		[-0.104,-0.044,0.152,0.189],[-0.089,-0.037,0.155,0.19],
-		[-0.085,-0.033,0.149,0.181]],SHELL,PAINT)
+		[-0.085,-0.033,0.149,0.181]],SHELL,ENAMEL)
 	_band([[-0.102,-0.046,0.155,0.191],[-0.098,-0.042,0.156,0.192]],STRIPE,TRIM)
-	box(Vector3(0,-0.125,0.173),Vector3(0.105,0.046,0.041),SEAL,RUBBER,0.013,Basis(Vector3.RIGHT,-0.33))
-	for i in 8:
-		box(Vector3((i-3.5)*0.011,-0.119,0.194),Vector3(0.005,0.028,0.005),RAIL,STEEL,0.002,Basis(Vector3.RIGHT,-0.33))
+	if flight:
+		var chin := Basis(Vector3.RIGHT,-0.53)
+		var mouth := Vector3(0,-0.122,0.173)
+		_case(mouth,Vector3(0.103,0.031,0.023),RAIL,STEEL,0.013,chin)
+		_case(mouth+chin.z*0.012,Vector3(0.095,0.024,0.004),SEAL,RUBBER,0.011,chin)
+		for side in [-1,1]:
+			for i in 3:
+				var p := mouth + chin*Vector3(0.024*side,(i-1)*0.006,0.014)
+				box(p,Vector3(0.035,0.002,0.004),RAIL,STEEL,0.001,chin)
+	else:
+		box(Vector3(0,-0.125,0.173),Vector3(0.105,0.046,0.041),SEAL,RUBBER,0.013,Basis(Vector3.RIGHT,-0.33))
+		for i in 8:
+			box(Vector3((i-3.5)*0.011,-0.119,0.194),Vector3(0.005,0.028,0.005),RAIL,STEEL,0.002,Basis(Vector3.RIGHT,-0.33))
 	for side: float in [-1.0,1.0]:
-		_hardware(side)
+		_hardware(side,pattern)
 	_crown_lock()
-	_mesh = build()
-	return _mesh
+	var mesh := build()
+	_models[pattern] = mesh
+	return mesh
 
 
 func _shell(profile: Array, tint: Color, kind: float) -> void:
@@ -111,7 +147,9 @@ func _crown() -> void:
 		var a: Array = profile[j-1]
 		var b: Array = profile[j]
 		var edge := mini(j, profile.size() - j)
-		var tint := Color(SEAL, RUBBER) if edge < 3 else Color(SHELL, PAINT)
+		var tint := Color(SEAL, RUBBER) if edge < 3 else Color(SHELL, ENAMEL)
+		if edge == 4:
+			tint = Color(STRIPE,BADGE)
 		var points := PackedVector3Array()
 		var normals := PackedVector3Array()
 		for i in 37:
@@ -215,10 +253,10 @@ func _crown_lock() -> void:
 			box(p+rot*Vector3(s*0.012,0,0.0075),Vector3(0.002,0.012,0.001),STRIPE,TRIM,0.0005,rot)
 
 
-func _hardware(s: float) -> void:
+func _hardware(s: float, pattern: String) -> void:
 	var rot := Basis(Vector3.UP,s*PI*0.5)
 	var port := Vector3(s*0.142,-0.007,-0.014)
-	_case(port,Vector3(0.157,0.172,0.044),SHELL,PAINT,0.053,rot)
+	_case(port,Vector3(0.157,0.172,0.044),SHELL,ENAMEL,0.053,rot)
 	_case(port+rot.z*0.022,Vector3(0.139,0.153,0.008),SEAL,RUBBER,0.046,rot)
 	_case(port+rot.z*0.027,Vector3(0.127,0.139,0.009),RAIL,STEEL,0.042,rot)
 	var disk := port + rot.z*0.031
@@ -231,15 +269,36 @@ func _hardware(s: float) -> void:
 	box(disk+rot.z*0.008,Vector3(0.038,0.01,0.003),SEAL,RUBBER,0.004,rot)
 	box(disk+rot.z*0.01,Vector3(0.031,0.004,0.004),RAIL,STEEL,0.001,rot)
 	var lamp := Vector3(s*0.147,0.06,0.062)
-	_case(lamp,Vector3(0.036,0.034,0.104),SEAL,RUBBER,0.013)
-	_case(lamp+Vector3.BACK*0.046,Vector3(0.035,0.033,0.018),RAIL,STEEL,0.011)
-	_case(lamp+Vector3.BACK*0.055,Vector3(0.029,0.024,0.003),SEAL,RUBBER,0.008)
-	for i in 6:
-		box(lamp+Vector3(0,0.017,0.004*i+0.007),Vector3(0.019,0.004,0.002),RAIL,STEEL,0.001)
-	for i in 2:
-		var lens := lamp+Vector3((i-0.5)*0.012,0,0.057)
-		pipe(lens-Vector3.BACK*0.001,lens+Vector3.BACK*0.003,0.0055,ALLOY,STEEL,16)
-		box(lens,Vector3(0.007,0.008,0.003),Color("aeecff"),LIGHT,0.003)
+	if pattern == "flight":
+		# A short rail ends at the visor pivot. It has no work light.
+		_case(lamp-Vector3.BACK*0.021,Vector3(0.028,0.023,0.064),SEAL,RUBBER,0.009)
+		_case(lamp+Vector3(0,0,0.008),Vector3(0.024,0.018,0.014),SHELL,ENAMEL,0.006)
+		pipe(lamp+rot.z*0.011,lamp+rot.z*0.016,0.007,ALLOY,STEEL,12,true)
+	elif pattern == "engineer" and s > 0.0:
+		# The inspection camera clips onto the lamp rail. A recessed
+		# glass element sits inside a stepped, ribbed rubber hood.
+		_case(lamp,Vector3(0.052,0.048,0.094),SHELL,ENAMEL,0.015)
+		_case(lamp+Vector3.UP*0.024,Vector3(0.025,0.006,0.06),SEAL,RUBBER,0.002)
+		var base := lamp+Vector3.BACK*0.046
+		pipe(base,base+Vector3.BACK*0.013,0.0225,RAIL,STEEL,28,true)
+		for i in 3:
+			var rib := base+Vector3.BACK*(0.002+0.003*i)
+			pipe(rib,rib+Vector3.BACK*0.002,0.0235,SEAL,RUBBER,28,true)
+		pipe(base+Vector3.BACK*0.012,base+Vector3.BACK*0.016,0.020,SEAL,RUBBER,28,true)
+		pipe(base+Vector3.BACK*0.016,base+Vector3.BACK*0.017,0.014,ALLOY,STEEL,28,true)
+		pipe(base+Vector3.BACK*0.017,base+Vector3.BACK*0.018,0.012,LENS,GLASS,28,true)
+		pipe(base+Vector3.BACK*0.018,base+Vector3.BACK*0.019,0.008,Color("284147"),GLASS,20,true)
+		pipe(base+Vector3.BACK*0.019,base+Vector3.BACK*0.0195,0.006,SEAL,GLASS,20,true)
+	else:
+		_case(lamp,Vector3(0.036,0.034,0.104),SEAL,RUBBER,0.013)
+		_case(lamp+Vector3.BACK*0.046,Vector3(0.035,0.033,0.018),RAIL,STEEL,0.011)
+		_case(lamp+Vector3.BACK*0.055,Vector3(0.029,0.024,0.003),SEAL,RUBBER,0.008)
+		for i in 6:
+			box(lamp+Vector3(0,0.017,0.004*i+0.007),Vector3(0.019,0.004,0.002),RAIL,STEEL,0.001)
+		for i in 2:
+			var lens := lamp+Vector3((i-0.5)*0.012,0,0.057)
+			pipe(lens-Vector3.BACK*0.001,lens+Vector3.BACK*0.003,0.0055,ALLOY,STEEL,16)
+			box(lens,Vector3(0.007,0.008,0.003),Color("aeecff"),LIGHT,0.003)
 	var latch := Vector3(0.118*s,-0.083,0.112)
 	var angle := Basis(Vector3.UP,s*0.84)*Basis(Vector3.BACK,-s*0.27)
 	_case(latch,Vector3(0.041,0.073,0.021),SEAL,RUBBER,0.012,angle)

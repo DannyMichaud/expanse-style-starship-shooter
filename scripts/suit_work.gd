@@ -27,6 +27,9 @@ var _shift := Vector3.ZERO
 var left := Transform3D.IDENTITY
 var right := Transform3D.IDENTITY
 var attitude := Vector3.ZERO
+var hip_turn := Vector2.ZERO
+var elbow_l := Vector3.ZERO
+var elbow_r := Vector3.ZERO
 var look := Vector2.ZERO
 # Elevation and forward travel of each shoulder socket in the chest frame.
 var shoulder_l := Vector2.ZERO
@@ -184,21 +187,30 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			var load := full + short*short_throw
 			if (t >= 0.82 and t < 1.23) or (t >= 1.84 and t < 2.23):
 				contact = "brace_ratchet"
-			# The hips move over the loaded leg before the lever gives.
-			# Stay down through the stop. The first part of the return
-			# comes from the elbow while the right arm bears the weight.
-			var drive := stroke(t,0.04,0.59,0.94,1.29) + short_throw*stroke(t,1.26,1.68,1.94,2.29)
-			var catch := stroke(t,0.63,0.77,0.78,0.95) + short_throw*stroke(t,1.69,1.8,1.81,1.98)
+			# Brace on the fixed post, then push off the forward boot.
+			# Lead the lever with the hips. Let the knees absorb the stop
+			# before bringing the weight up behind the returning elbow.
+			var set_back := stroke(t,0.0,0.12,0.15,0.37) + 0.61*stroke(t,1.14,1.32,1.37,1.52)
+			var drive := stroke(t,0.095,0.61,0.89,1.31) + short_throw*stroke(t,1.31,1.69,1.91,2.32)
+			var catch := stroke(t,0.65,0.81,0.83,1.03) + short_throw*stroke(t,1.72,1.83,1.86,2.08)
+			var return_arm := stroke(t,0.82,1.04,1.12,1.32) + short_throw*stroke(t,1.84,2.02,2.14,2.34)
 			var inspect := stroke(t,2.19,2.64,2.82,3.20)
-			_shift += Vector3(0.015-0.054*drive,-0.051*drive-0.014*catch,0.032*drive)*lift
+			_shift += Vector3(0.024+0.021*set_back-0.092*drive+0.018*inspect,
+				0.008-0.099*drive-0.022*catch-0.011*inspect,
+				-0.008-0.046*drive+0.021*load+0.016*inspect)*lift
+			hip_turn = Vector2(0.084*drive-0.047*set_back,0.12*drive-0.044*return_arm)
 			transform = Transform3D.IDENTITY
 			_moving.transform = Transform3D(Basis(Vector3.BACK,-0.44+0.91*load),PIVOT)
-			left = _grip(_moving.transform,LEVER,-1.0,-0.82)
-			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.4+0.27*drive)
-			shoulder_l = Vector2(0.027-0.048*load-0.008*catch,0.037-0.028*drive)
-			shoulder_r = Vector2(-0.008+0.031*drive,0.012+0.032*drive)
-			attitude = Vector3(-0.05+0.138*drive+0.04*catch,0.17-0.23*load+0.06*inspect,-0.048+0.21*drive)
-			look = Vector2(-0.18+0.61*inspect,0.13+0.148*load-0.06*inspect)
+			# The wrist rolls around the bar as the elbow tucks in.
+			left = _grip(_moving.transform,LEVER,-1.0,-0.71-0.31*load-0.11*return_arm)
+			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.69+0.60*drive)
+			elbow_l = Vector3(-1.35,0.19-0.81*load+0.16*return_arm,-0.37+0.23*load)
+			elbow_r = Vector3(1.56,-0.42+0.73*drive,-0.3)
+			shoulder_l = Vector2(0.036-0.055*load-0.009*catch+0.022*return_arm,0.033-0.044*drive)
+			shoulder_r = Vector2(-0.014+0.047*drive,0.013+0.028*drive-0.018*return_arm)
+			attitude = Vector3(-0.082+0.193*load+0.043*catch-0.04*set_back,
+				0.14-0.24*load+0.12*return_arm+0.07*inspect, -0.051+0.206*drive+0.044*catch)
+			look = Vector2(-0.14-0.116*set_back+0.62*inspect,0.14+0.098*drive-0.083*return_arm-0.07*inspect)
 		"seal":
 			# Pressure pass, lift the roller clear, reset on the next track.
 			var t := fposmod(age,1.98)

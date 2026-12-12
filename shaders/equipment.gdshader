@@ -13,6 +13,9 @@ uniform vec2 bay_seed = vec2(0.0);
 uniform bool cabin = false;
 uniform float detail_scale = 1.0;
 uniform vec4 shell_frame = vec4(0.0);
+uniform vec4 enamel : source_color;
+uniform vec4 helmet_stripe : source_color;
+uniform vec4 flash_filter : source_color;
 uniform bool reading = false;
 uniform mat4 helmet_to_tester;
 varying vec3 part;
@@ -226,6 +229,10 @@ void fragment() {
 			wear = max(wear, chips * (0.13 + 0.87 * lip));
 			ROUGHNESS = mix(ROUGHNESS, 0.26, wear);
 		} else if (helmet) {
+			if (id > 0.018) {
+				vec3 pigment = id > 0.031 ? helmet_stripe.rgb : enamel.rgb;
+				ALBEDO = pigment * clamp(1.0 + 4.4 * (grain.g - 0.244), 0.46, 1.65);
+			}
 			// Exposed crown and brow take the knocks. Polished undercoat
 			// through chips reflects a narrower highlight than enamel.
 			float exposed = smoothstep(0.065, 0.14, part.y) + 0.5 * edge;
@@ -302,11 +309,28 @@ void fragment() {
 			// The face shield has a clear hard coat outside a tinted
 			// laminate. The compressed edge catches more oblique light.
 			float bevel = smoothstep(0.456, 0.498, border);
-			ALBEDO = mix(vec3(0.003,0.011,0.019), vec3(0.011,0.066,0.082), fresnel);
+			// Refract through the shell to an anti-fog insert 12 mm behind
+			// the outer shield. The visor narrows from 164 mm to 86 mm at
+			// the temples. Only the gasket behind the glass moves in UV.
+			vec3 inward = transpose(mat3(MODEL_MATRIX))*mat3(INV_VIEW_MATRIX)
+				* refract(-VIEW,NORMAL,0.67);
+			vec3 across = normalize(vec3(face.z,0.0,-face.x));
+			vec2 shift = vec2(dot(across,inward),dot(cross(face,across),inward))
+				* (0.012/max(0.62,-dot(face,inward)));
+			float height = mix(0.164,0.086,pow(abs(sin((UV.x-0.5)*2.694)),3.6));
+			vec2 inset = abs(UV - 0.5 + shift/vec2(0.461,height));
+			vec2 corner = max(vec2(0.0),inset - vec2(0.369,0.283));
+			float gasket = length(corner*vec2(2.65,1.0));
+			float seat = smoothstep(0.094,0.161,gasket);
+			float lip = line(gasket-0.128,0.0018)*(1.0-smoothstep(0.01,0.04,fwidth(gasket)));
+			vec3 filter_color = flash_filter.rgb;
+			float laminate = 1.0-smoothstep(0.36,0.94,UV.y);
+			ALBEDO = filter_color * (0.125 + 0.13*laminate + 0.86*fresnel) * (1.0-0.73*seat);
+			EMISSION = filter_color * (0.04*laminate + 1.27*fresnel + 0.13*lip);
 			ROUGHNESS = clamp(0.062 + 0.11 * smudge + 0.07 * bevel, 0.045, 0.17);
 			METALLIC = 0.28;
 			SPECULAR = 0.74;
-			EMISSION += vec3(0.033,0.107,0.128) * bevel * (0.19 + fresnel);
+			EMISSION += filter_color * 1.7 * bevel * (0.19 + fresnel);
 			// Residue is carried to the edge of the shield when wiped.
 			// A narrow untinted strip and a second bond line follow the
 			// curved joint in face-shield coordinates.
@@ -320,8 +344,8 @@ void fragment() {
 			ALBEDO += vec3(0.12,0.10,0.073) * (abrasion + 0.12*dirt);
 			ALBEDO += vec3(0.15,0.19,0.20) * (0.39*bond + 0.83*rim);
 			ROUGHNESS += 0.20*dirt + 0.34*abrasion + 0.11*bond;
-			EMISSION += mix(vec3(0.005,0.013,0.017),vec3(0.035,0.041,0.019),tint)
-				* tint * (1.0 - 0.9*bevel);
+			EMISSION += mix(filter_color, filter_color.gbr, tint*0.26)
+				* (0.21 + 0.56*tint) * tint * (1.0 - 0.57*seat);
 			if (reading) {
 				// The operator's side of the gauge faces -Z in the tester
 				// frame. Reflect its active area in the curved laminate.
