@@ -92,6 +92,8 @@ func _sleeve(side: float, bone: int, leg: bool) -> void:
 			# pressure seal seated when the hand turns around the grips.
 			if not leg:
 				r *= 1.0 - 0.86*smoothstep(0.546,0.576,d)
+			else:
+				r *= 1.0 - 0.17*smoothstep(0.69,0.803,d)
 			pts.append(Vector3(cos(a)*r,-d,sin(a)*r))
 		rings.append(pts)
 	_loft(rings,Color(Color.WHITE,TROUSER if leg else FABRIC),bone,pivot)
@@ -135,6 +137,42 @@ func _collar(d: float, radius: float, side: float) -> void:
 		box(lock+turn.z*0.005,Vector3(0.018,0.006,0.003),ALLOY,STEEL,0.001,turn)
 
 
+## Shape the heel, instep and toe box as one upper. The small toe slopes
+## back towards the ankle and the rubber sole sits under the toe guard.
+## Each section gives its height, half width and aft/forward limits.
+func _boot(side: float) -> void:
+	var rings: Array[PackedVector3Array] = []
+	for section: Vector4 in [
+		Vector4(0.075,0.046,-0.058,0.062), Vector4(0.053,0.069,-0.072,0.074),
+		Vector4(0.018,0.072,-0.082,0.102), Vector4(-0.009,0.073,-0.089,0.151),
+		Vector4(-0.029,0.073,-0.092,0.188), Vector4(-0.062,0.074,-0.093,0.199),
+		Vector4(-0.083,0.072,-0.09,0.194)]:
+		var pts := PackedVector3Array()
+		for i in SIDES+1:
+			var a := TAU*i/SIDES
+			var x := cos(a)
+			var z := sin(a)
+			var u := 0.5 + 0.5*signf(z)*pow(absf(z),0.58)
+			var width := section.y*(0.89+0.13*u)
+			pts.append(Vector3(width*signf(x)*pow(absf(x),0.61)-side*0.009*u*u,
+				section.x,lerpf(section.z,section.w,u)))
+		rings.append(pts)
+	_loft(rings,Color(GASKET,RUBBER))
+	var toe := Vector3(-side*0.006,0,0.143)
+	_shell([Vector3(-0.009,0.036,0.029),Vector3(-0.003,0.061,0.049),
+		Vector3(0.017,0.071,0.059),Vector3(0.053,0.074,0.064),
+		Vector3(0.068,0.071,0.061),Vector3(0.073,0.064,0.055)],
+		Color(Color.WHITE,PAINT),toe,side*0.076)
+	# Two cinches follow the slope of the tongue. The buckle is outboard.
+	var angle := Basis(Vector3.RIGHT,0.58)
+	for i in 2:
+		var tab := Vector3(0,0.045-i*0.026,0.075+i*0.037)
+		box(tab,Vector3(0.131,0.021,0.028),CARBON,RUBBER,0.006,angle)
+		box(tab+angle.y*0.011,Vector3(0.058,0.005,0.019),ALLOY,STEEL,0.002,angle)
+		box(tab+angle.x*side*0.06,Vector3(0.018,0.032,0.031),GASKET,RUBBER,0.005,angle)
+	box(Vector3(0,-0.04,-0.071),Vector3(0.119,0.065,0.047),CARBON,RUBBER,0.016)
+
+
 func _cut(side: float, bone: int) -> void:
 	_sleeve(side,bone,false)
 	var offset := Vector3(0.016*side,0,0)
@@ -173,15 +211,7 @@ func _cut(side: float, bone: int) -> void:
 		Vector3(0.143,0.081,0.051),Vector3(0.24,0.067,0.043),
 		Vector3(0.257,0.059,0.039),Vector3(0.267,0.037,0.022)],
 		Color(Color.WHITE,PAINT),Vector3(0,0,0.052))
-	_collar(0.302,0.09,side)
+	_collar(0.302,0.085,side)
 	_bind(bone+3)
-	box(Vector3(0,-0.002,0.032),Vector3(0.172,0.148,0.267),GASKET,RUBBER,0.043)
-	_shell([Vector3(-0.036,0.057,0.035),Vector3(-0.029,0.078,0.054),
-		Vector3(-0.012,0.089,0.065),Vector3(0.051,0.091,0.069),
-		Vector3(0.066,0.084,0.064),Vector3(0.071,0.078,0.061)],
-		Color(Color.WHITE,PAINT),Vector3(0,0,0.143))
-	for i in 3:
-		var tab := Vector3(0,0.064-i*0.005,0.015+i*0.035)
-		box(tab,Vector3(0.144,0.024,0.023),CARBON,RUBBER,0.006)
-		box(tab+Vector3.UP*0.013,Vector3(0.06,0.005,0.015),ALLOY,STEEL,0.002)
+	_boot(side)
 	_bind(bone+4)

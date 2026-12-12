@@ -26,6 +26,9 @@ var left := Transform3D.IDENTITY
 var right := Transform3D.IDENTITY
 var attitude := Vector3.ZERO
 var look := Vector2.ZERO
+# Elevation and forward travel of each shoulder socket in the chest frame.
+var shoulder_l := Vector2.ZERO
+var shoulder_r := Vector2.ZERO
 var contact := ""
 var presenting := 0.0
 var pointing := 1.0
@@ -56,7 +59,7 @@ func _equip(task: String) -> void:
 	_kind = task
 
 
-static func _stroke(t: float, a: float, b: float, c: float, d: float) -> float:
+static func stroke(t: float, a: float, b: float, c: float, d: float) -> float:
 	return smoothstep(a,b,t) - smoothstep(c,d,t)
 
 
@@ -82,40 +85,52 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 		"brace_joint":
 			# Two ratchet throws, then a pause to check the jack collar.
 			var t := fposmod(age,3.21)
-			var full := _stroke(t,0.17,0.74,0.82,1.23)
-			var short := _stroke(t,1.39,1.77,1.84,2.23)
-			var load := full + short*(0.69 + 0.12*drift)
+			var full := stroke(t,0.17,0.74,0.82,1.23)
+			var short := stroke(t,1.39,1.77,1.84,2.23)
+			var short_throw := 0.69 + 0.12*drift
+			var load := full + short*short_throw
 			if (t >= 0.82 and t < 1.23) or (t >= 1.84 and t < 2.23):
 				contact = "brace_ratchet"
-			# Transfer weight to the loaded side while the jack stays fixed.
-			_shift += Vector3(-0.028,-0.012,0.014)*load*lift
+			# The hips move over the loaded leg before the lever gives.
+			# Stay down through the stop. The first part of the return
+			# comes from the elbow while the right arm bears the weight.
+			var drive := stroke(t,0.04,0.59,0.94,1.29) + short_throw*stroke(t,1.26,1.68,1.94,2.29)
+			var catch := stroke(t,0.63,0.77,0.78,0.95) + short_throw*stroke(t,1.69,1.8,1.81,1.98)
+			var inspect := stroke(t,2.19,2.64,2.82,3.20)
+			_shift += Vector3(0.015-0.054*drive,-0.051*drive-0.014*catch,0.032*drive)*lift
 			transform = Transform3D.IDENTITY
 			_moving.transform = Transform3D(Basis(Vector3.BACK,-0.44+0.91*load),PIVOT)
 			left = _grip(_moving.transform,LEVER,-1.0,-0.82)
-			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.25)
-			attitude = Vector3(0.132*load-0.03,0.141-0.114*load,0.103*load)
-			look = Vector2(0.38*smoothstep(2.19,2.69,t)*(1.0-smoothstep(2.73,3.21,t)),0.08+0.139*load)
+			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.4+0.27*drive)
+			shoulder_l = Vector2(0.027-0.048*load-0.008*catch,0.037-0.028*drive)
+			shoulder_r = Vector2(-0.008+0.031*drive,0.012+0.032*drive)
+			attitude = Vector3(-0.05+0.138*drive+0.04*catch,0.17-0.23*load+0.06*inspect,-0.048+0.21*drive)
+			look = Vector2(-0.18+0.61*inspect,0.13+0.148*load-0.06*inspect)
 		"seal":
 			# Pressure pass, lift the roller clear, reset on the next track.
 			var t := fposmod(age,1.98)
-			var x := 0.193-0.293*_stroke(t,0.09,1.05,1.24,1.85)
-			var h := 0.085*_stroke(t,1.08,1.31,1.74,1.98)
+			var x := 0.193-0.293*stroke(t,0.09,1.05,1.24,1.85)
+			var h := 0.085*stroke(t,1.08,1.31,1.74,1.98)
 			var track := -0.041*cos(PI*(floorf(age/1.98)+smoothstep(1.26,1.79,t)))
 			if t >= 0.09 and t < 1.05:
 				contact = "seal_roller"
-			_shift += Vector3(x*0.134,h*0.09,0.012-0.18*h)*lift
+			var press := stroke(t,0.0,0.28,1.04,1.36)
+			var across := stroke(t,0.04,0.94,1.27,1.88)
+			_shift += Vector3(0.028-0.068*across,-0.032*press,0.023*press)*lift
 			transform = Transform3D(Basis(Vector3.RIGHT,0.18),Vector3(-0.003,0.112,0.536))
 			_moving.transform = Transform3D(Basis.IDENTITY,Vector3(x,h+RADIUS,track))
 			_detail.basis = Basis(Vector3.BACK,(0.193-x)/RADIUS)
 			left = _grip(transform,HANDLE,-1.0,-0.27)
-			right = _grip(transform*_moving.transform,Vector3.UP*0.108,1.0,-0.62+x*1.52)
-			attitude = Vector3(0.15-0.97*h,0.57*x,-0.164*x)
-			look = Vector2(x*1.03,0.213-h)
+			right = _grip(transform*_moving.transform,Vector3.UP*0.108,1.0,-0.86-0.37*across)
+			shoulder_l = Vector2(0.018*press,0.024-0.025*across)
+			shoulder_r = Vector2(0.18*h-0.021*press,0.012+0.034*across)
+			attitude = Vector3(0.082+0.092*press-0.45*h,0.091-0.24*across,-0.087*press+0.041*across)
+			look = Vector2(0.24-0.44*across,0.21-h)
 		"triage":
 			# Read the linked suit, rock the selector, glance up at the crew.
 			var t := fposmod(age,3.36)
-			var press := _stroke(t,0.37,0.64,0.76,1.06) + _stroke(t,1.21,1.43,1.54,1.82)
-			var scan := _stroke(t,1.88,2.46,2.89,3.36)
+			var press := stroke(t,0.37,0.64,0.76,1.06) + stroke(t,1.21,1.43,1.54,1.82)
+			var scan := stroke(t,1.88,2.46,2.89,3.36)
 			pointing = 1.0 - 0.72 * scan
 			if press > 0.975:
 				contact = "slate_click"
@@ -136,6 +151,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			var hover := Vector3(0.038+0.04*scan,0.067+0.022*scan,-0.017)*(1.0-press)
 			var pad := transform*(_moving.position+Vector3.UP*0.007+hover)
 			right = Transform3D(palm,pad - palm*Glove.PROBE - shift)
+			shoulder_l = Vector2(0.01-0.025*scan,0.017)
+			shoulder_r = Vector2(0.012-0.024*press,0.014+0.014*press)
 			attitude = Vector3(-0.116-0.054*scan,0.057*check,0.027*press)
 			look = Vector2(-0.14+scan*(0.46+0.07*drift),0.31-0.374*scan)
 			if near:
@@ -143,11 +160,13 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				look = look.lerp(Vector2(turn*0.84,0.055-partner.y*0.48),scan)
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
-			_throw = _stroke(t,0.24,0.95,2.12,2.73)
+			_throw = stroke(t,0.24,0.95,2.12,2.73)
 			var twist := 0.16*drift-0.21*_throw
 			var palm := Basis(Vector3.BACK,1.77+twist)*Basis(Vector3.UP,PI-0.32)
 			left = Transform3D(palm,Vector3(0.021+0.019*check,0.264+0.078*_throw,0.373+0.017*drift))
-			attitude = Vector3(-0.077+0.059*_throw,0.126,-0.033*check)
+			shoulder_l = Vector2(-0.008+0.024*_throw,0.024)
+			shoulder_r = Vector2(0.01-0.022*_throw,0.032+0.009*_throw)
+			attitude = Vector3(-0.085+0.075*_throw,0.143-0.112*_throw,0.035-0.085*_throw-0.023*check)
 			look = Vector2(-0.14+0.052*drift,0.28-0.046*_throw)
 			if task == "transfer":
 				# Prepare a separate collar for a crewmate in the free hand.
@@ -155,7 +174,7 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				var at := Vector3(-0.046,0.043,0.256).lerp(Vector3(-0.032,0.274+0.027*check,0.418),lift)
 				at.z += 0.072*sin(PI*lift)
 				if near:
-					var offer := _stroke(t,0.88,1.57,1.95,2.69)
+					var offer := stroke(t,0.88,1.57,1.95,2.69)
 					look = look.lerp(Vector2(turn*0.8,0.02),offer)
 					attitude.y += 0.12*turn*offer
 					at += Vector3(0.057*turn,0.018,0.037)*offer
@@ -170,11 +189,17 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 					var gap := 0.292 if side > 0 else 0.311
 					var target := Vector3(clampf(side*(reach-gap),-0.38,0.42),clampf(sleeve_at.y,0.25,0.365),clampf(sleeve_at.z,0.21,0.34))
 					at = at.lerp(target-shift,presenting)
-					collar = Basis(Vector3.UP,0.53*side*presenting)*collar
-					attitude.y += (0.38*side-0.126)*presenting
-					attitude.z -= 0.21*side*presenting
+					collar = Basis(Vector3.UP,0.53*side*presenting) * Basis(Vector3.BACK,
+						PI*0.5+lerpf(twist,0.09,presenting))
+					# Stand back as the clamp comes level with the patient.
+					# Leave room for the bent elbow behind the near handle.
+					attitude.x -= 0.151*presenting
+					attitude.y += (0.16*side-0.126)*presenting
+					attitude.z -= 0.13*side*presenting
+					shoulder_l.y -= 0.032*presenting
+					shoulder_r.y -= 0.021*side*presenting
 				transform = Transform3D(collar,at+shift)
-				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.22)
+				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.58+0.46*presenting)
 				_latch()
 	return _shift
 
@@ -189,7 +214,7 @@ func sleeve(wrist: Vector3, fore: Basis) -> void:
 
 func _latch() -> void:
 	_moving.transform = Transform3D(Basis(Vector3.RIGHT,1.06*(1.0-_throw)),CLASP)
-	var palm := basis * Basis(Vector3.RIGHT,PI+0.87)
+	var palm := basis * Basis(Vector3.RIGHT,PI+0.87-(0.28*_throw if _kind == "patch_suit" else 0.0))
 	right = Transform3D(palm,transform*(_moving.transform*BAIL) - palm*Glove.GRIP - _shift)
 
 

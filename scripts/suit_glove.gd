@@ -122,7 +122,8 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 		var length := lengths[i]
 		var tip := i == segments-1
 		var full := 0.012*scale*(1.0 - 0.044*i)
-		var stations := [-0.008,-0.004,0.0,0.003,0.006,length*0.5,length-(0.004 if tip else 0.009)]
+		var end := length-(0.005 if tip else 0.009)
+		var stations := [-0.008,-0.005,-0.002,0.0,0.003,0.005,0.007,(end+0.007)*0.5,end]
 		if tip:
 			stations.append_array([length-0.003,length,length+0.004*scale,length+0.0064*scale,length+0.007*scale])
 		for j in stations.size():
@@ -130,27 +131,38 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 			var blend := 1.0 - smoothstep(-0.008,0.006 if i > 0 else 0.003,d)
 			var arc := 0.0 if d < length else asin(clampf((d-length)/(0.007*scale),0,1))
 			var radius := full*cos(arc)
-			if i == 0 and d < 0:
-				radius *= 1.12 if first != 13 else 1.34
-			elif i > 0 and j < 5:
-				radius *= [1.0,1.11,1.02,1.12,1.0][j]
+			# Pinch the gusset on either side of the bearing. The
+			# cap tapers towards the nail but leaves the grip pad full.
+			if i == 0:
+				radius *= lerpf(1.11 if first != 13 else 1.35,0.94,smoothstep(-0.008,0.012,d))
+			elif j < 7:
+				radius *= [0.90,1.03,0.93,1.07,1.01,0.89,0.96][j]
+			var taper := smoothstep(0.007,length,d) * (0.14 if tip else 0.09)
+			var guard := smoothstep(0.005,0.007,d)*(1.0-smoothstep(end,length-0.001,d))
 			var first_vertex := _v.size()
 			for k in RING+1:
 				var angle := TAU*k/RING
 				var x := cos(angle)
 				var z := sin(angle)
 				var seam := absf(z) < 0.02
-				var guard := z < -0.34 and d > 0.004 and d < length-0.003
-				var rise := 0.001 if seam else (0.0016 if guard else 0.0)
-				var width := radius + rise*cos(arc)
-				var point := Vector3(width*x,-start-d,width*signf(z)*pow(absf(z),0.83))
-				var normal := Vector3(x*cos(arc),-sin(arc),z*cos(arc))
-				var ink := Color("625f58") if seam else (Color("3b434b") if guard else BOOT)
+				var shield := guard * smoothstep(0.35,0.68,-z)
+				var width := radius*(1.0-taper)+(0.0007*cos(arc) if seam else 0.0)
+				var depth := radius*(1.0+0.13*shield) + 0.0011*shield
+				var point := Vector3(width*signf(x)*pow(absf(x),0.75),-start-d,
+					depth*signf(z)*pow(absf(z),0.63))
+				var normal := Vector3(x*absf(x),-sin(arc),z*absf(z))
+				normal.x *= cos(arc)
+				normal.z *= cos(arc)
+				if z < -0.34:
+					normal.y += 0.45*shield if j == 6 else (-0.32*shield if j == 8 else 0.0)
+				var ink := Color("857769") if seam else BOOT.lerp(SHELL,shield)
+				if j == 3 and z < -0.34:
+					ink = Color("50545a")
 				if z > 0.35 and d > 0.005:
 					ink = Color("323337")
 				# All sides use the same finish. Interpolating material IDs
 				# across this continuous skin would cross the lamp range.
-				_point(root+point,normal,Vector2(float(k)/RING,d/length),Color(ink,RUBBER))
+				_point(root+point,normal.normalized(),Vector2(float(k)/RING,d/length),Color(ink,RUBBER))
 				if k > 0 and (i > 0 or j > 0):
 					var n := first_vertex+k
 					_face(n-RING-2,n-RING-1,n,n-1)

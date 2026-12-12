@@ -87,6 +87,8 @@ var _buckled := {}    # section -> {point: folded position}, shared by adjacent 
 # Additional stiffeners share the opaque interior draw. Per-mask limits
 # apply even when several joints have failed on the same piece.
 var _ribs_left := 54
+var _plates_left := 15
+var _looms_left := 7
 var _frames_left := 144
 var _posts_left := 52
 var _emax := {}       # section -> plating split length near the tear
@@ -261,6 +263,15 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	var hab: bool = cut.hab
 	cut["L"] = L
 	cut["seed"] = hash([def.id, ji, side])
+	# An axial joint near the end of a flared hull is a full break too.
+	# The widest box in the section can be many decks aft of the joint.
+	var axial := absf(cut.n.z) == 1.0
+	if axial and not cut.through and lay.sec_has[side]:
+		var section: AABB = lay.sec_boxes[side]
+		var end := section.end.z if cut.n.z > 0.0 else section.position.z
+		if absf(end - cut.c.z) < cut.margin and minf(hu, hv) > 0.30 * maxf(section.size.x, section.size.y):
+			cut.through = true
+	cut["transverse"] = axial and cut.through and lay.sec_has[side]
 	if hab:
 		cut["d0"] = clampf(L * 0.14, 2.5, 14.0)
 		cut["amp"] = clampf(L * 0.13, 1.2, 11.0)
@@ -274,8 +285,17 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 		cut["d0"] = clampf(L * 0.04, 0.6, 3.0)
 		cut["amp"] = clampf(L * 0.06, 0.5, 3.5)
 		cut["depth"] = clampf(L * 0.1, 2.0, 6.0)
+	if cut.transverse:
+		# A diagonal rupture opens one flank much farther than the other.
+		# Leave a spine of intact structure on short, broad sections.
+		var box: AABB = lay.sec_boxes[side]
+		var span := absf(cut.c.z - (box.position.z if cut.n.z > 0.0 else box.end.z))
+		cut.d0 = minf(span * 0.31, maxf(cut.d0, L * 0.185))
+		cut.amp = minf(span * 0.38, L * 0.245)
+		if not hab:
+			cut.depth = clampf(L * 0.22, 3.0, 14.0)
 	cut["t"] = clampf(L * 0.012, 0.25, 1.0)
-	var cell := clampf(L / 15.0, 1.4, 4.0) / maxf(detail, 0.25)
+	var cell := clampf(L / 15.0, 1.4, 4.95 if cut.transverse else 4.0) / maxf(detail, 0.25)
 	cut["cell"] = cell
 	cut["pitch"] = deck_pitch(def.length)
 	# A pressure deck pulls back at a different angle from its outer
@@ -283,6 +303,7 @@ func _make_cut(def: Dictionary, lay: Dictionary, jd: Dictionary, ji: int, side: 
 	# pristine floor when the seam is almost parallel to that deck.
 	var angle := TAU * _h(ji, side, 0, 61)
 	cut["rake"] = Vector2(cos(angle) / hu, sin(angle) / hv) * float(cut.pitch) * 0.54
+	cut["slope"] = Vector2(cos(angle) / hu, sin(angle) / hv) * 0.47
 	var pos_ext: float = cut.hn + cut.amp + cut.margin * 2.0 + 2.0
 	cut["big"] = cut.d0 + cut.amp + pos_ext + 6.0
 	var nz := FastNoiseLite.new()
@@ -323,7 +344,12 @@ static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
 	var f1: float = cut.f1
 	var f2: float = cut.f2
 	var j: float
-	if smooth:
+	if smooth and cut.transverse:
+		# Pull the same pressure shell through successive decks. Sampling
+		# in the joint plane prevents disconnected islands along a tube.
+		j = 0.59 * nz.get_noise_2d(a * f1 * 1.2, b * f1 * 1.2) \
+			+ 0.31 * (2.0 * absf(nz.get_noise_2d(a * f2 * 0.64 + 5.1, b * f2 * 0.64 - 3.8)) - 1.0)
+	elif smooth:
 		j = 0.75 * nz.get_noise_3d(a * f1 * 1.3, b * f1 * 1.3, q.dot(cut.n) * f1 * 1.5) \
 			+ 0.3 * (2.0 * absf(nz.get_noise_3d(a * f2 * 0.8 + 31.7, b * f2 * 0.8 - 17.3, q.dot(cut.n) * f2)) - 1.0)
 	else:
@@ -331,6 +357,15 @@ static func _field(cut: Dictionary, p: Vector3, smooth := false) -> float:
 		j = 0.55 * nz.get_noise_2d(a * f1, b * f1) \
 			+ 0.35 * (2.0 * absf(nz.get_noise_2d(a * f2 + 31.7, b * f2 - 17.3)) - 1.0) \
 			+ 0.1 * nz.get_noise_2d(a * f3 - 57.1, b * f3 + 11.9)
+	if cut.transverse:
+		# The armour parts in ridges. The pressure deck tears at a
+		# different depth, so some inner frames project past the skin.
+		var rake := (cut.slope as Vector2).dot(Vector2(a, b))
+		j = clampf(rake + 1.13 * j + (0.11 if smooth else 0.16), -0.59, 0.97)
+		var s := q.dot(cut.n) + float(cut.d0) + float(cut.amp) * j
+		if smooth and cut.hab:
+			s += maxf(0.0, float(cut.pitch) * 0.26 + (cut.rake as Vector2).dot(Vector2(a, b)))
+		return s
 	var ea := absf(a) / float(cut.hu)
 	var eb := absf(b) / float(cut.hv)
 	ea *= ea
@@ -366,10 +401,10 @@ func _setup_section(si: int) -> void:
 	var fine := 0.0
 	var ao := 0.0
 	for cut: Dictionary in _cuts[si]:
-		emax = minf(emax, float(cut.cell) * 0.55)
-		fine = maxf(fine, float(cut.amp) * 0.8 + 2.5)
+		emax = minf(emax, float(cut.cell) * 0.76)
+		fine = maxf(fine, float(cut.amp) * 0.55 + 2.5)
 		band = maxf(band, float(cut.d0) + float(cut.amp) + float(cut.depth) + float(cut.cell) * 2.0)
-		ao = maxf(ao, float(cut.depth) * 0.8)
+		ao = maxf(ao, float(cut.depth) * 0.65)
 	_emax[si] = emax
 	_band[si] = band
 	_fine[si] = fine
@@ -439,7 +474,7 @@ func _inside(si: int, p: Vector3, inset: float, zin := 0.0) -> bool:
 func _cut_tri(si: int, t: Array, emax: float, kept: Array, segs: Array, smooth := false) -> void:
 	# The interior tears in smooth lobes: no fine teeth or soot band to resolve.
 	var band: float = 0.0 if smooth else _fine[si]
-	var lip := 1.5 if smooth else 2.0
+	var lip := 1.25 if smooth else 1.65
 	var stack: Array = [t]
 	while not stack.is_empty():
 		var x: Array = stack.pop_back()
@@ -603,11 +638,24 @@ func _skin(si: int, key: String, t0: int, t1: int) -> void:
 	var cuts: Array = _cuts[si]
 	var todo: Array = []
 	var run := -1
+	# A transverse tear has a strict lower bound on removed depth.
+	# Entire end plates on the discarded side need no subdivision.
+	var first: Dictionary = cuts[0]
+	var transverse: bool = first.transverse
+	var direction: float = first.n.z
+	var limit: float = first.c.z * direction - (first.d0 - 0.59 * first.amp)
+	var region: AABB = first.box
 	for t in range(t0, t1):
 		var a := verts[t * 3]
 		var b := verts[t * 3 + 1]
 		var c := verts[t * 3 + 2]
 		var bb := AABB(a, Vector3.ZERO).expand(b).expand(c)
+		if transverse and minf(a.z * direction, minf(b.z * direction, c.z * direction)) >= limit \
+				and region.encloses(bb):
+			if run >= 0:
+				_copy_run(out, verts, norms, run, t, base)
+				run = -1
+			continue
 		var near := false
 		for cut: Dictionary in cuts:
 			if (cut.box as AABB).intersects(bb):
@@ -693,7 +741,7 @@ func _fold(si: int, p: Vector3, s: float) -> Vector3:
 	var fold := nz.get_noise_2d(x * 1.9 + 8.2, y * 1.9 - 4.3)
 	var buckle := nz.get_noise_2d(x * 4.7, y * 4.7)
 	var w := smoothstep(-minf(float(cut.t) * 6.0, float(_fine[si])), 0.0, s)
-	var delta: Vector3 = radial * (0.27 + fold * 1.8 + buckle * 0.48) + cut.n * (0.76 * fold - 0.69 * buckle)
+	var delta: Vector3 = radial * (0.46 + fold * 2.9 + buckle * 0.83) + cut.n * (0.94 * fold - 1.03 * buckle)
 	var moved := p + delta * (float(cut.t) * 1.9 * w)
 	cache[p] = moved
 	return moved
@@ -707,14 +755,14 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 	# Only load-bearing skins need dense tessellation at the exposed
 	# sandwich. The attached covers can be cut at their own coarser scale.
 	var emax: float = _emax[si]
-	_cut_tri(si, t, emax * (1.1 if shell else 1.9), kept, segs)
+	_cut_tri(si, t, emax * (1.0 if shell else 2.15), kept, segs)
 	var ov: PackedVector3Array = out[0]
 	var on: PackedVector3Array = out[1]
 	var ot: PackedColorArray = out[2]
 	var inner := _chunk(INTERIOR)
 	var cut0: Dictionary = _cuts[si][0]
 	var th: float = cut0.t
-	var scorch: float = cut0.amp * 0.8 + 2.5
+	var scorch: float = cut0.amp * 0.88 + 2.5
 	var band: float = _band[si]
 	var reach := minf(float(_fine[si]), 6.0 * th) if _cuts[si].size() == 1 else float(_fine[si])
 	for k: Array in kept:
@@ -735,9 +783,9 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 			var s: float = k[9 + v]
 			var p: Vector3 = k[v]
 			var m := 0.0
-			if s > FAR * 0.5:
+			if s > -scorch:
 				m = clampf(1.0 + s / scorch, 0.0, 1.0)
-				m = m * m * clampf(0.45 + 0.6 * (cut0.noise as FastNoiseLite).get_noise_3d(p.x * 0.4, p.y * 0.4, p.z * 0.4), 0.15, 0.85)
+				m *= clampf(0.94 + 0.51 * (cut0.noise as FastNoiseLite).get_noise_3dv(p * 0.32), 0.35, 1.0)
 			ov.append(p)
 			on.append(k[3 + v] if tilt == Vector3.ZERO else ((k[3 + v] as Vector3) + tilt).normalized())
 			ot.append(base.lerp(SOOT, m))
@@ -778,7 +826,7 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 		_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
 		_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
 		var mid := (q0 + q1) * 0.5
-		if _hp(mid, 11) < 0.23 and q0.distance_to(q1) > emax * 0.28:
+		if _hp(mid, 11) < 0.087 and q0.distance_to(q1) > emax * 0.28:
 			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
 
 
@@ -804,10 +852,65 @@ func _longeron(si: int, ch: Array, a: Vector3, b: Vector3, fn: Vector3, cut: Dic
 	var col := C_STEEL.lerp(C_SHAFT, h)
 	_channel(ch, p, q, -fn, w, w * 1.74, col)
 	_ribs_left -= 1
+	if _looms_left > 0 and h > 0.75:
+		_umbilical(ch, cut, p - fn * w * 1.1, axis, z, fn)
+		_looms_left -= 1
+	if _plates_left > 0 and h < 0.45 and cut.transverse:
+		# Torn outer shrouds peel off across several neighbouring
+		# segments of skin, still held by their last intact longeron.
+		var width := minf(float(cut.cell), float(cut.L) * 0.1) * (0.48 + 0.83 * _hp(p, 121))
+		var span := axis * width
+		var root := p + fn * float(cut.t) * 0.73
+		var mid := root - z * width * 0.29
+		var left := mid - span
+		var right := mid + span * 0.79
+		# Split the sheet along a stress line. Both strips share the
+		# same foot, but pull out and curl by different amounts.
+		for strip: Array in [[left, mid, fn, z], [mid, right, fn, z]]:
+			var at: Vector3 = (strip[0] + strip[1]) * 0.5
+			_peel(ch, ch, result.tear, strip, at, C_STEEL, width * 1.36, _heat(cut, root), h)
+		_plates_left -= 1
 	if h > 0.48 and _ribs_left > 0:
 		var at := p.lerp(q, 0.21 + h * 0.44) - fn * w * 1.58
 		_channel(ch, at - axis * w * 1.56, at + axis * w * 1.56, -fn, w * 0.6, w * 0.55, C_CABIN)
 		_ribs_left -= 1
+
+
+# A cable bundle has a common bend at its clamp and unequal lengths
+# past it. The cut tips splay out, with a little bare conductor showing.
+func _umbilical(ch: Array, cut: Dictionary, p: Vector3, axis: Vector3, z: Vector3, face: Vector3) -> void:
+	var h := _hp(p, 200)
+	var w := float(cut.t) * 0.22
+	var reach := minf(float(cut.cell), float(cut.L) * 0.11) * (1.37 + 1.86 * h)
+	var sweep := axis * (1.0 if h > 0.49 else -1.0)
+	var run := (z * 0.81 - face * 0.56 + sweep * 0.24).normalized()
+	var across := run.cross(sweep).normalized()
+	for lane in 3:
+		var k := _hp(p, 206 + lane)
+		var r := w * (0.71 if lane == 2 else 0.49)
+		var side := sweep * w * (lane - 1) * 1.48
+		var a := p + side
+		var tangent := run
+		var col: Color = [C_STEEL, C_TORP_BAND, C_CABLE][lane]
+		# Sweep a square section along a curved centreline.
+		var u := sweep * r
+		var v := across * r
+		var ring := [a - u - v, a - u + v, a + u + v, a + u - v]
+		for segment in range(1, 7):
+			var t := segment / 6.0
+			tangent = (run + sweep * (t * (1.43 + k)) - z * t * t * (0.97 + k) + face * (lane - 1) * t * t * 0.65).normalized()
+			var b := a + tangent * (reach * (1.23 - k * 0.57) / 6.0)
+			u = across.cross(tangent).normalized() * r
+			v = tangent.cross(u).normalized() * r
+			var next := [b - u - v, b - u + v, b + u + v, b + u - v]
+			for i in 4:
+				var j := (i + 1) % 4
+				var normal: Vector3 = (next[i] + next[j] - b * 2.0).normalized()
+				_quad_raw(ch, ring[i], next[i], next[j], ring[j], normal, col, col)
+			a = b
+			ring = next
+		var tip := a + tangent * r * (2.3 + k * 4.1)
+		_channel(result.tear, a - v * 0.28, tip - v * 0.28, v.normalized(), r * 0.39, r * 0.69, Color(0.66 + k * 0.31, 0.22, 0.04))
 
 
 static func _rim(tear: Array, a: Vector3, b: Vector3, c: Vector3, d: Vector3, normal: Vector3,
@@ -829,7 +932,7 @@ static func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3
 	var normal: Vector3 = sg[2]
 	var outward: Vector3 = sg[3]
 	var across := (right - left).normalized()
-	var length := scale * (0.7 + 1.6 * _hp(mid, 13))
+	var length := scale * (0.61 + 1.22 * _hp(mid, 13))
 	var angle := 0.24 + 0.91 * _hp(mid, 17)
 	var twist := (_hp(mid, 19) - 0.5) * 0.62
 	var gauge := scale * 0.074
@@ -863,7 +966,7 @@ static func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3
 static func _heat(cut: Dictionary, p: Vector3) -> float:
 	var nz: FastNoiseLite = cut.noise
 	var f: float = float(cut.f2) * 0.8
-	var h := clampf(0.45 + 0.9 * nz.get_noise_3d(p.x * f + 7.0, p.y * f - 3.0, p.z * f), 0.0, 1.0)
+	var h := clampf(0.55 + 0.96 * nz.get_noise_3d(p.x * f + 7.0, p.y * f - 3.0, p.z * f), 0.0, 1.0)
 	return h * h * (0.75 + 0.25 * _hp(p, 7))
 
 
@@ -1013,7 +1116,7 @@ static func _drawn_edge(cut: Dictionary, p: Vector3) -> Vector3:
 	var q := p / w
 	var bend := noise.get_noise_3dv(q * 0.75)
 	var kink := noise.get_noise_3dv(q * 1.72)
-	var offset: Vector3 = cut.n * (0.12 + bend * 0.42) + cut.u * (kink * 0.18) + cut.v * (bend * 0.15)
+	var offset: Vector3 = cut.n * (0.19 + bend * 0.69) + cut.u * (kink * 0.37) + cut.v * (bend * 0.34)
 	return p + offset * (w * 0.58)
 
 
@@ -1030,7 +1133,7 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 	var ao: float = _ao[si]
 	var glow := key == GLOW
 	var inside := _chunk(INTERIOR) if inner else []
-	var bend := not inner and edge > 0.0 and not segs.is_empty() and (_cuts[si][0] as Dictionary).has("noise")
+	var bend := edge > 0.0 and not segs.is_empty() and (_cuts[si][0] as Dictionary).has("noise")
 	for k: Array in kept:
 		if bend and bool(k[12]):
 			for v in 3:
@@ -1056,6 +1159,10 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 				q1 = _drawn_edge(_nearest_cut(si, q1), q1)
 			var fn: Vector3 = sg[2]
 			var col := _shade((sg[4] as Color) * 0.85, -2.0, ao)
+			if bend and _hp(q0, 273) < 0.42:
+				var heat := Color(0.31 + 0.56 * _hp(q0, 197), 0.43, 0.06)
+				_quad_raw(result.tear, q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], heat, Color(heat.r * 0.48, 0.57, 0.97))
+				continue
 			_quad_raw(ch if not glow else _chunk(INTERIOR), q0, q1, q1 - fn * edge, q0 - fn * edge, sg[3], col, col)
 
 
@@ -1184,6 +1291,7 @@ func _furnish(g: Dictionary, k: int) -> void:
 	var ts: float = g.ts
 	var tw: float = g.tw
 	var hab: bool = g.hab
+	var pressure: bool = g.cut.get("transverse", false) and not hab
 	var nx: int = g.nx
 	var ny: int = g.ny
 	var sv: PackedFloat32Array = g.s
@@ -1198,18 +1306,18 @@ func _furnish(g: Dictionary, k: int) -> void:
 	for j in ny:
 		for i in nx:
 			var s0 := _state(g, i, j, k)
-			if s0 == OUT:
+			if s0 == OUT or s0 == SOLID:
 				continue
 			var idx := (k * ny + j) * nx + i
 			var p := _cell_p(g, i, j, k)
-			var role := _role(g, i, j, k) if s0 != SOLID else 0
+			var role := _role(g, i, j, k)
 			var keep0 := s0 == OPEN and sv[idx] < -0.1
 			# Walls toward +x and +y, where either side still stands.
 			for dirn in 2:
 				var ni := i + (1 if dirn == 0 else 0)
 				var nj := j + (1 if dirn == 1 else 0)
 				var s1 := _state(g, ni, nj, k)
-				if s1 == OUT or s0 == SOLID or s1 == SOLID:
+				if s1 == OUT or s1 == SOLID:
 					continue
 				var nidx := (k * ny + nj) * nx + ni
 				var keep1 := s1 == OPEN and sv[nidx] < -0.1
@@ -1256,6 +1364,13 @@ func _furnish(g: Dictionary, k: int) -> void:
 			for e: Array in DIRS6:
 				if _state(g, i + int(e[1]), j + int(e[2]), k + int(e[3])) == SOLID:
 					var dn: Vector3 = e[0]
+					if pressure:
+						# The far wall of an open tank bay is a continuous
+						# buckled liner. Only the aft face of each column
+						# contributes, even when neighbours tear decks apart.
+						if dn.dot(g.cut.n) < -0.99:
+							_liner(g, p, hc)
+						continue
 					var half := Vector3(hc, hc, pz * 0.5)
 					var fc := p + dn * half
 					var u := Vector3(dn.y, dn.z, dn.x).abs() * half
@@ -1274,6 +1389,10 @@ func _furnish(g: Dictionary, k: int) -> void:
 						_box(thin, Vector3(p.x, p.y, z1 - 1.4), Vector3(hc * 0.8, hc * 0.8, 1.2), C_SHAFT * 0.8)
 				R_CORR, R_ROOM:
 					_deck(g, tris, i, j, k, p, z1, ts)
+					# Cabins more than two standing decks from the tear are
+					# closed behind bulkheads. Omit concealed furniture there.
+					if g.cut.has("noise") and (not keep0 or sv[idx] < -1.66 * pz):
+						continue
 					if role == R_CORR:
 						_corridor(g, thin, glow, i, j, k, p, z0, z1)
 					else:
@@ -1366,6 +1485,21 @@ func _wall_post(g: Dictionary, p: Vector3, ax: Vector3, along: Vector3, door: bo
 	var ch := _chunk(INTERIOR)
 	var h := float(g.tw) * 0.63
 	var col := _shade(C_STEEL, s, _ao[g.si])
+	if pick > 0.61:
+		# Battery-backed marker at the surviving end of the jamb.
+		var lamp := end + n * h * (0.55 + pick) + z * h * 0.12
+		var led := Color(0.57, 0.065, 0.018) if pick > 0.72 else Color(0.32, 0.4, 0.51)
+		_quad_raw(_chunk(GLOW), lamp - along * h - n * h, lamp + along * h - n * h,
+			lamp + along * h + n * h, lamp - along * h + n * h, z, led, led)
+	# Keep the supply and return together until the tray pulls free.
+	if pick < 0.30:
+		var rise := n * h * 2.3
+		var kink := end + rise + z * h * 3.2
+		var free := end + z * float(g.pz) * (0.24 + pick) + n * float(g.cs) * (0.27 + pick)
+		for lane in 2:
+			var delta := along * h * (1.15 if lane == 0 else -1.15)
+			var metal := C_COPPER if lane == 0 else C_FRAME
+			_pipe(ch, start + rise + delta, kink + delta, free + delta - z * (lane * h * 2.0), (1.0 - lane * 0.38) * h, metal)
 	_channel(ch, start, end, n, h, h, col, pick * h * 1.2)
 	_posts_left -= 1
 	if pick > 0.5:
@@ -1417,8 +1551,18 @@ func _service_face(g: Dictionary, p: Vector3, frame: bool) -> bool:
 	_channel(ch, c - x * 0.86 - y, c - x * 0.86 + y, n, h * 0.75, h, col)
 	_channel(ch, c - x - y * 0.86, c + x - y * 0.86, n, h * 0.52, h * 0.8, col)
 	_frames_left -= 2
+	if pick > 0.78 and not frame:
+		# Protected emergency lights on the edge of the cable tray.
+		# The lamps remain fixed to the last intact section.
+		var run := x * (0.13 if pick > 0.85 else 0.28)
+		var side := y * 0.045
+		var lamp := c - y * 0.86 - x * 0.42 + n * h * 0.87
+		var led := Color(0.59, 0.056, 0.014) if pick > 0.85 else Color(0.33, 0.37, 0.46)
+		_quad_raw(_chunk(GLOW), lamp - run - side, lamp + run - side, lamp + run + side, lamp - run + side, n, led, led)
 	if frame:
-		var end := 0.84 if pick > 0.26 else -0.43 + pick * 3.0
+		if pick < 0.34:
+			return true
+		var end := 0.84 if pick > 0.54 else -0.36 + pick * 1.8
 		var span := x if _hp(p, 132) > 0.5 else -x
 		_channel(ch, c - span * 0.82 + y * 0.91, c + (span - y) * end, n, h * 0.64, h * 0.72, col * 0.84)
 		_frames_left -= 1
@@ -1548,6 +1692,7 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 			shell += Vector3(e[0], e[1], 0)
 		elif _state(g, i + 2 * int(e[0]), j + 2 * int(e[1]), k) == OUT:
 			rim = true
+	var pressure: bool = g.cut.get("transverse", false) and not g.hab
 	if (shell != Vector3.ZERO or rim) and kk % 2 == 0:
 		# Ring frame, two cells deep.
 		var fc := Vector3(p.x, p.y, z0 + ts * 0.5)
@@ -1569,6 +1714,13 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 		for e: Vector2i in [Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(1, 1)]:
 			if _state(g, i + e.x, j + e.y, k) == OUT:
 				fits = false
+		if fits and pressure:
+			# Build once from the last surviving bulkhead, not once for
+			# each deck that the same vessel crosses.
+			var step := int(signf(g.cut.n.z))
+			if _state(g, i, j, k - step) == SOLID:
+				_pressure_bay(g, p - g.cut.n * (float(g.pz) * 0.5), di, dj)
+			return
 		if fits:
 			# Saddles between adjacent cells tie the cylinders into the
 			# frame. Clip the long members with the surrounding plate.
@@ -1611,6 +1763,138 @@ func _frame(g: Dictionary, tris: Array, thin: Array, i: int, j: int, k: int, p: 
 	if kk % 2 == 0 and _h(di, dj, kk, 103) < 0.2:
 		# Cross bracing between the frames.
 		_beam(thin, Vector3(p.x - hc, p.y - hc, z0 + ts), Vector3(p.x + hc, p.y + hc, z0 + ts), clampf(hc * 0.15, 0.1, 0.35), C_FRAME)
+
+
+# Project from a common datum so neighbouring tiles meet despite
+# starting at different depths. No extra subdivision behind the tanks.
+func _liner(g: Dictionary, center: Vector3, half: float) -> void:
+	var n: Vector3 = g.cut.n
+	var x := Vector3.RIGHT * half
+	var y := Vector3.UP * half
+	center.z = g.cut.c.z
+	var plate := [center - x - y, center + x - y, center + x + y, center - x + y]
+	for i in 4:
+		var p: Vector3 = plate[i]
+		plate[i] = p - n * (_field(g.cut, p, true) + float(g.cut.depth))
+	var ch := _chunk(INTERIOR)
+	_quad_raw(ch, plate[0], plate[1], plate[2], plate[3], n, SOOT, C_INNER * 0.53)
+	if _hp(center, 185) < 0.38:
+		_channel(ch, plate[0], plate[1], n, half * 0.12, half * 0.15, C_STEEL * 0.49)
+
+
+# A pressure vessel runs the full length of the exposed bay. A surviving
+# one has a dished head and retaining hoop. An opened one has a dark liner,
+# metal pulled out into a lip and whole segments peeled off on one side.
+func _pressure_bay(g: Dictionary, base: Vector3, i: int, j: int) -> void:
+	var n: Vector3 = g.cut.n
+	var r := float(g.cs) * 1.34
+	var h := _h(i, j, 0, 172)
+	var phi := TAU * _h(i, j, 0, 173)
+	var x := Vector3(cos(phi), sin(phi), 0)
+	var y := n.cross(x)
+	var ch := _chunk(INTERIOR)
+	var depth := clampf(-_S(g.si, base, true), r * 0.7, r * 3.6)
+	var crown := base + n * (depth * (0.49 + 0.54 * _h(i, j, 0, 174)))
+	var radius := r * (0.54 + 0.43 * _h(i, j, 0, 175))
+	var shade := C_TANK.lerp(C_STEEL, _h(i, j, 0, 176))
+	var intact := h > 0.79
+	var ring := C_COPPER if _h(i, j, 0, 179) > 0.58 else C_SHAFT
+	var foot := base - n * (r * 0.79)
+	# Some bays have lost the whole pressure shell. Leave the restraints
+	# and a bent supply manifold anchored in the rear of the bay.
+	var dx := Vector3.RIGHT * r
+	var dy := Vector3.UP * r
+	if h < 0.31 or h > 0.82:
+		_channel(ch, base - dx - dy, base + dx + dy, n, r * 0.076, r * 0.13, C_STEEL)
+		_channel(ch, base - dx + dy, base - dx - dy, n, r * 0.058, r * 0.21, C_FRAME)
+	if h < 0.22 or radius < r * 0.69:
+		var root := base + x * r * (0.88 if h >= 0.22 else 0.52)
+		var bend := root + n * depth * 0.74
+		var tip := bend + (n * 0.73 - x * 1.24 + y * 0.79) * r
+		for lane in 2:
+			var offset := y * r * (0.16 if lane == 0 else -0.16)
+			_pipe(ch, root + offset, bend + offset, tip + offset, r * (0.15 if lane == 0 else 0.089), ring if lane == 0 else C_STEEL)
+		if h < 0.22:
+			return
+	var sides := 14
+	if intact:
+		# A collar and takeoff at the crown sit over the domed shell.
+		var boss := crown + (n * 0.37 + y * 0.35) * radius
+		var run := boss + n * radius * 0.34
+		var reach := 0.43 + _h(i, j, 0, 180)
+		_pipe(ch, boss, run, run + (x + y * 0.55 - n * 0.28) * radius * reach, radius * 0.078, C_FRAME)
+		_channel(ch, boss - x * radius * 0.22, boss + x * radius * 0.22, n, radius * 0.18, radius * 0.13, C_STEEL)
+	var mouth := 0 if intact else 1 + int(_h(i, j, 0, 181) * 9.0)
+	var previous := Vector3.ZERO
+	var edge := Vector3.ZERO
+	for s in range(mouth, sides + 1):
+		var idx := s % sides
+		var theta := float(s) * TAU / sides
+		var radial := x * cos(theta) + y * sin(theta)
+		var lip := crown + radial * radius
+		if not intact:
+			var crush := _h(i, j, idx, 178) - 0.5
+			lip += (n * (crush * 0.89 + sin(theta) * 0.37) + radial * crush * 0.74 - x * 0.31) * radius
+		if s > mouth:
+			var a := foot + previous * radius
+			var b := foot + radial * radius
+			var fn := (previous + radial).normalized()
+			_quad_raw(ch, a, edge, lip, b, fn, shade * 0.25, shade)
+			if intact:
+				var p := crown + (previous * 0.62 + n * 0.36) * radius
+				var q := crown + (radial * 0.62 + n * 0.36) * radius
+				_quad_raw(ch, edge, p, q, lip, (fn + n).normalized(), ring * 0.75, shade)
+				_tri_put(ch, p, q, crown + n * (0.49 * radius), n, shade, shade, shade * 1.2)
+				var band := n * (radius * 0.18)
+				var c := edge + previous * radius * 0.042
+				var d := lip + radial * radius * 0.042
+				_quad_raw(ch, c, d, d - band, c - band, fn, C_STEEL, C_STEEL)
+			else:
+				var p := edge - previous * radius * 0.069
+				var q := lip - radial * radius * 0.069
+				_quad_raw(ch, a, p, q, b, -fn, SOOT, C_INNER)
+				_quad_raw(result.tear, p, edge, lip, q, n, Color(0.76 * h, 0.52, 0.9), Color(0.21 + 0.75 * h, 0.17, 0.04))
+				if s == mouth + 1 or s == sides:
+					var sign_side := -1.0 if s == sides else 1.0
+					var free := a if s == mouth + 1 else b
+					var bent := edge if s == mouth + 1 else lip
+					var extrude := (fn * 0.68 - n.cross(fn) * sign_side) * radius
+					var corner := bent + extrude + n * radius * (0.61 - h)
+					var start := free.lerp(bent, 0.31)
+					var back := start + extrude * 0.34
+					var facing := (corner - bent).cross(start - bent).normalized()
+					_quad_raw(ch, start, bent, corner, back, facing, C_STEEL, shade)
+					_quad_raw(ch, start, bent, corner, back, -facing, SOOT, ring)
+		previous = radial
+		edge = lip
+
+
+# A continuous bend with the section normal bisecting the elbow. A common
+# binormal at all three stations leaves no wedge of daylight at the elbow.
+static func _pipe(ch: Array, a: Vector3, b: Vector3, c: Vector3, radius: float, col: Color) -> void:
+	var start := a.direction_to(b)
+	var end := b.direction_to(c)
+	var axis := start.cross(end).normalized()
+	if axis == Vector3.ZERO:
+		return
+	var middle := (start + end).normalized()
+	var x := axis * radius
+	var tubes := [a, b, c]
+	var radial := [start.cross(x), middle.cross(x) / middle.dot(start), end.cross(x)]
+	var last := [a + x, b + x, c + x]
+	for side in range(1, 7):
+		var angle := TAU * float(side) / 6.0
+		var ca := cos(angle)
+		var sa := sin(angle)
+		var ring := []
+		for k in 3:
+			ring.append(tubes[k] + x * ca + radial[k] * sa)
+		var up: Vector3 = (ring[0] + last[0] - a * 2.0).normalized()
+		var down: Vector3 = (ring[2] + last[2] - c * 2.0).normalized()
+		_quad_raw(ch, last[0], last[1], ring[1], ring[0], up, col * 0.45, col)
+		_quad_raw(ch, last[1], last[2], ring[2], ring[1], down, col, col * 0.65)
+		_tri_put(ch, last[2], ring[2], c, end, C_STEEL, C_STEEL, SOOT)
+		last = ring
 
 
 # --- Machinery ----------------------------------------------------------------
