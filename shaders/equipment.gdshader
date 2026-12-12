@@ -9,6 +9,7 @@ uniform vec4 motion = vec4(0.0);
 uniform vec2 reserves = vec2(1.0);
 // Deck-local position and presence of the active seat.
 uniform vec3 sled = vec3(0.0);
+uniform vec2 bay_seed = vec2(0.0);
 uniform bool cabin = false;
 uniform float detail_scale = 1.0;
 uniform vec4 shell_frame = vec4(0.0);
@@ -67,6 +68,38 @@ vec3 pressure_gauge(vec2 uv) {
 		+ lamp * (needle + cells * bar * (0.11 + step(p.x, 0.525 + air * 0.9)));
 }
 
+// Filter marks using the unwrapped coordinate. Differentiating the
+// wrapped grid itself leaves bright broken lines whenever it rolls.
+float ruling(float phase, float width) {
+	float pixel = max(0.0001, fwidth(phase));
+	float half_line = max(width, 0.41 * pixel);
+	float d = abs(fract(phase + 0.5) - 0.5);
+	float ink = 1.0 - smoothstep(half_line - 0.5*pixel, half_line + 0.5*pixel, d);
+	return mix(ink, 2.0 * width, smoothstep(0.23,0.73,pixel));
+}
+
+// Signed velocity in metres per second. The sign gets its own cell.
+float velocity_digits(vec2 p, float velocity) {
+	const int SEGMENTS[10] = {63,6,91,79,102,109,125,7,127,111};
+	float pixel = max(0.001, length(fwidth(p)) * 0.4);
+	float value = min(99999.0, floor(abs(velocity) + 0.5));
+	float place = floor(p.x);
+	float divisor = round(pow(10.0, clamp(4.0 - place, 0.0, 4.0)));
+	int code = SEGMENTS[int(mod(floor(value / divisor), 10.0))];
+	if (place < 0.0) {
+		code = velocity < 0.0 && value > 0.0 ? 64 : 0;
+	}
+	vec2 q = vec2(fract(p.x)-0.5, p.y);
+	float y = clamp(round(q.y / 0.56), -1.0, 1.0);
+	int h = y == 0.0 ? 64 : (y < 0.0 ? 1 : 8);
+	int v = q.y < 0.0 ? (q.x < 0.0 ? 32 : 2) : (q.x < 0.0 ? 16 : 4);
+	float hor = max(abs(q.y - 0.56*y), abs(q.x)-0.22);
+	float vert = max(abs(abs(q.x)-0.29), abs(abs(q.y)-0.28)-0.21);
+	float d = min((code & h) != 0 ? hor : 1.0, (code & v) != 0 ? vert : 1.0);
+	float lit = 1.0 - smoothstep(0.076-pixel,0.076+pixel,d);
+	return lit * step(-1.0,place) * step(place,4.0) * (1.0 - smoothstep(0.32,0.7,pixel));
+}
+
 // Local horizon with a fixed boresight, ten-degree pitch marks and
 // a load strip. At the poles the sky or ground fills the whole display.
 vec3 horizon(vec2 uv) {
@@ -75,12 +108,13 @@ vec3 horizon(vec2 uv) {
 	float altitude = dot(q, up) - asin(clamp(attitude.z, -1.0, 1.0)) * 0.57;
 	float across = abs(dot(q, vec2(up.y, -up.x)));
 	vec3 field = mix(vec3(0.084, 0.033, 0.021), vec3(0.009, 0.071, 0.13), step(0.0, altitude));
-	float ticks = line(fract(altitude * 10.0 + 0.5) - 0.5, 0.016) * (1.0 - step(0.17, across));
+	float ticks = ruling(altitude * 10.0, 0.016) * (1.0 - step(0.17, across));
+	ticks += ruling(altitude * 20.0, 0.018) * (1.0 - step(0.073, across));
 	float marker = line(q.y, 0.007) * step(0.06, abs(q.x)) * (1.0 - step(0.26, abs(q.x)));
 	marker += line(length(q) - 0.025, 0.005);
 	float rail = line(abs(q.x) - 0.663, 0.002) + line(abs(q.x) - 0.71, 0.002);
 	float load = line(q.x - 0.686, 0.017) * step(q.y, -0.401 + 0.8 * clamp(attitude.w / 12.0, 0.0, 1.0));
-	float scale = line(fract(q.y * 15.0) - 0.5, 0.02) * line(q.x + 0.683, 0.018);
+	float scale = ruling(q.y * 15.0 - 0.5, 0.02) * line(q.x + 0.683, 0.018);
 	vec3 white = vec3(0.53, 0.83, 1.0) * (line(altitude, 0.003) + ticks + rail + scale);
 	return field + white + vec3(1.5, 0.53, 0.093) * (marker + load);
 }
@@ -89,20 +123,24 @@ vec3 horizon(vec2 uv) {
 // of strips shows angular speed and acceleration regardless of speed.
 vec3 motion_bars(vec2 uv) {
 	vec2 q = (uv - 0.5) * vec2(1.67, 1.0);
-	float grid = line(fract(q.x * 12.0 + 0.5) - 0.5, 0.012) + line(fract(q.y * 8.0) - 0.5, 0.012);
+	float grid = ruling(q.x*12.0,0.012) + ruling(q.y*8.0 - 0.5,0.012);
 	vec3 bars = motion.xyz / max(150.0, length(motion.xyz));
+	float axis = q.x + 0.19;
 	float tracks = 0.0;
 	float signal = 0.0;
 	for (int i = 0; i < 3; i++) {
 		float y = q.y + 0.293 - float(i) * 0.163;
-		float value = 0.62 * bars[i];
-		tracks += line(y, 0.049) * (1.0 - step(0.64, abs(q.x)));
-		signal += line(y, 0.03) * step(min(0.0,value),q.x) * step(q.x,max(0.0,value));
-		signal += line(y, 0.054) * line(q.x - value, 0.007);
+		float value = 0.49 * bars[i];
+		tracks += line(y, 0.049) * (1.0 - step(0.51, abs(axis)));
+		signal += line(y, 0.03) * step(min(0.0,value),axis) * step(axis,max(0.0,value));
+		signal += line(y, 0.054) * line(axis - value, 0.007);
 	}
+	float row = clamp(floor((q.y + 0.3745) / 0.163), 0.0, 2.0);
+	float digit = velocity_digits(vec2(q.x - 0.431,q.y + 0.293 - row*0.163) / 0.057, motion[int(row)]);
 	float turn = line(q.y - 0.218, 0.017) * step(q.x, -0.62 + 1.24 * clamp(motion.w, 0.0, 1.0));
 	float thrust = line(q.y - 0.302, 0.017) * step(q.x, -0.62 + 1.24 * clamp(attitude.w / 12.0, 0.0, 1.0));
 	return vec3(0.19,0.68,1.0) * (0.033 + 0.13 * grid + 0.18 * tracks + signal)
+		+ vec3(0.68,0.91,1.0) * digit
 		+ vec3(1.0,0.41,0.07) * (turn + thrust) * step(-0.62, q.x);
 }
 
@@ -147,6 +185,7 @@ void fragment() {
 	} else if (cabin) {
 		// Cross the grain with a second, coarser pass. No two adjacent
 		// cabinets get the same scratches or the same patches of oil.
+		uv += bay_seed;
 		vec2 wide = mat2(vec2(0.21, -0.13), vec2(0.13, 0.21)) * uv + 0.047 * part.zy;
 		surface = vec4(texture(coating, uv * 0.79).rgb, texture(scuff, uv * 0.79).r);
 		surface += (vec4(texture(coating, wide).rgb, texture(scuff, wide).r)
@@ -190,8 +229,12 @@ void fragment() {
 			// Exposed crown and brow take the knocks. Polished undercoat
 			// through chips reflects a narrower highlight than enamel.
 			float exposed = smoothstep(0.065, 0.14, part.y) + 0.5 * edge;
-			wear = smoothstep(0.224, 0.50, grain.r + 0.065 * exposed);
-			ROUGHNESS = mix(clamp(0.43 + 1.1 * smudge, 0.31, 0.62), 0.255, wear);
+			wear = smoothstep(0.225, 0.51, grain.r + 0.072 * exposed);
+			// Shelter the recessed area below the raised crown rails.
+			float channel = abs(abs(part.x) - 0.029);
+			float recess = (1.0 - smoothstep(0.001, 0.011, channel)) * smoothstep(0.09,0.12,part.y);
+			ALBEDO *= 1.0 - 0.59 * recess;
+			ROUGHNESS = mix(clamp(0.47 + 1.35 * smudge, 0.32, 0.66), 0.255, wear);
 		}
 		ALBEDO = mix(ALBEDO, vec3(0.29), wear * 0.68);
 		METALLIC += wear * 0.48;
@@ -264,6 +307,21 @@ void fragment() {
 			METALLIC = 0.28;
 			SPECULAR = 0.74;
 			EMISSION += vec3(0.033,0.107,0.128) * bevel * (0.19 + fresnel);
+			// Residue is carried to the edge of the shield when wiped.
+			// A narrow untinted strip and a second bond line follow the
+			// curved joint in face-shield coordinates.
+			float seal = max(q.x, q.y - 0.012);
+			float dirt = smoothstep(0.33,0.485,seal) * smoothstep(-0.014,0.095,smudge);
+			float bond = line(seal-0.457,0.0024);
+			float rim = line(seal-0.47,0.0032);
+			float abrasion = smoothstep(0.23,0.48,grain.r) * (0.18 + smoothstep(0.27,0.47,seal));
+			float incidence = 1.0-clamp(dot(NORMAL,VIEW),0.0,1.0);
+			float tint = smoothstep(0.08,0.65,incidence);
+			ALBEDO += vec3(0.12,0.10,0.073) * (abrasion + 0.12*dirt);
+			ALBEDO += vec3(0.15,0.19,0.20) * (0.39*bond + 0.83*rim);
+			ROUGHNESS += 0.20*dirt + 0.34*abrasion + 0.11*bond;
+			EMISSION += mix(vec3(0.005,0.013,0.017),vec3(0.035,0.041,0.019),tint)
+				* tint * (1.0 - 0.9*bevel);
 			if (reading) {
 				// The operator's side of the gauge faces -Z in the tester
 				// frame. Reflect its active area in the curved laminate.
@@ -297,6 +355,14 @@ void fragment() {
 		float bay = floor(part.x / 1.6 + 0.5);
 		float slot = mod(bay, 6.0);
 		float x = part.x - 1.6 * bay;
+		// The extrusion around each cassette shelters the backing plate.
+		// Blend this broad ambient loss into the dynamic lamp shadows.
+		float back = 1.0 - smoothstep(-3.23, -2.89, part.z);
+		float shelter = smoothstep(0.38, 0.65, abs(x));
+		float foot = 1.0 - smoothstep(-3.03, -2.39, part.z);
+		AO = (1.0 - back * (0.42 + 0.36 * shelter))
+			* (1.0 - foot * (1.0 - smoothstep(0.05,0.31, part.y)) * 0.76);
+		AO_LIGHT_AFFECT = 0.72;
 		float reserve = smoothstep(0.03, 0.54, pressure);
 		vec3 red = vec3(1.0, 0.065, 0.012);
 		vec3 spill = vec3(0.0);

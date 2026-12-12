@@ -22,6 +22,10 @@ func _run() -> void:
 			if not _fit_collar(helper, patient, side, hz):
 				push_error("Collar contact failed on side %d at %d Hz" % [side, hz])
 				failed = true
+		for item in ["triage", "transfer"]:
+			if not _draw_tool(patient, side, item):
+				push_error("Lost grip, belt attachment or contact cue during " + item)
+				failed = true
 	helper.free()
 	patient.free()
 	if not _release_tester():
@@ -37,6 +41,51 @@ func _run() -> void:
 				push_error("Boot contact failed at %.2f g and %d Hz" % [g, hz])
 				failed = true
 	quit(1 if failed else 0)
+
+
+func _draw_tool(patient: CrewRig, side: float, item: String) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	rig.assisting = item == "transfer"
+	var offset := Vector3(0.15, -0.91 * side, 0.0)
+	rig.partner_offset = offset
+	var hand := rig._gloves[0 if side > 0.0 else 1]
+	var handle := Vector3.UP * 0.157 if rig.assisting else CrewRig.Work.GRIP_L
+	var belt := Vector3.ZERO
+	var drift := 0.0
+	var gap := 0.0
+	var draws := 0
+	var returns := 0
+	var rubs := 0
+	var previous := ""
+	for i in 350:
+		var t := i / 60.0
+		var active := i > 20 and i < 288
+		var job := ("patch_suit" if rig.assisting else item) if active else "station"
+		patient.aboard(offset, offset, "down", false, 0.75, t, 1.0/60.0, false)
+		rig.aboard(Vector3.ZERO, Vector3.ZERO, job, false, 0.75, t, 1.0/60.0, false, patient if active else null)
+		if rig._tester == null or not rig._tester.visible or rig.tester_stroke >= 0.0:
+			rig.free()
+			return false
+		var hips := (_joint(rig._palette, 6) + _joint(rig._palette, 21)) * 0.5
+		if i == 0:
+			belt = rig._tester.position - hips
+		drift = maxf(drift, belt.distance_to(rig._tester.position - hips))
+		if rig.work_contact == "glove_rub" and previous != rig.work_contact:
+			rubs += 1
+		previous = rig.work_contact
+		if rig._work >= 0.32 and rig._work < 1.0:
+			var center := hand.transform * CrewRig.Glove.GRIP
+			gap = maxf(gap, center.distance_to(rig._duty.transform * handle))
+			if active:
+				draws += 1
+			else:
+				returns += 1
+	rig.free()
+	print("%s side %d, belt drift %.3f mm, grip gap %.3f mm, contact cues %d" %
+		[item, side, drift * 1000, gap * 1000, rubs])
+	return drift < 0.001 and gap < 0.001 and draws >= 30 and returns >= 20 and rubs == 1
 
 
 func _fixture(job: String) -> bool:

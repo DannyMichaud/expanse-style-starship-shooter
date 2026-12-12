@@ -33,6 +33,7 @@ var _mount := MeshInstance3D.new()
 var _equipment := MeshInstance3D.new()
 var _lockers := MeshInstance3D.new()
 var _ports := MeshInstance3D.new()
+var _lamps: Array[SpotLight3D] = []
 var _breach: Breach
 var _section := -1
 var _pressure := 1.0
@@ -97,6 +98,38 @@ func _init(trim: Color) -> void:
 	_mount.mesh = _stand
 	_mount.material_override = _finish
 	add_child(_mount)
+	# Every third equipment bay carries a hooded work light. A cone
+	# reaches the equipment face without lighting the open side of F6.
+	for i in range(-WALL_BAYS, WALL_BAYS, 3):
+		var lamp := SpotLight3D.new()
+		lamp.position = _lamp_position(i) + Vector3.DOWN * 0.028
+		lamp.basis = Basis.looking_at(Vector3(0,-1.31,-1.15))
+		lamp.spot_angle = 53
+		lamp.spot_angle_attenuation = 1.35
+		lamp.spot_range = 3.25
+		lamp.light_energy = 6.4
+		lamp.light_specular = 0.56
+		lamp.shadow_enabled = RenderingServer.get_current_rendering_method() == "forward_plus"
+		lamp.shadow_bias = 0.031
+		lamp.shadow_normal_bias = 0.49
+		lamp.shadow_blur = 1.65
+		_lamps.append(lamp)
+		add_child(lamp)
+
+
+static func _lamp_position(index: int) -> Vector3:
+	return Vector3(index*BAY_WIDTH + 0.47,2.668,-1.484)
+
+
+func _locker_order() -> void:
+	# Aisle numbers increase toward -X in deck space. In operations
+	# keep the casualty roll beside NAV instead of beside the pumps.
+	var order := roundi(position.y / (WALL_BAYS * BAY_WIDTH))
+	if _equipment.mesh == _operations:
+		order += 1
+	var stores := _stores[posmod(order,2)]
+	if _lockers.mesh != stores:
+		_lockers.mesh = stores
 
 
 ## The fourth wall is installed only for the lighting bake.
@@ -126,11 +159,11 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	var origin := Vector3(_origin_x, snappedf(p.y, WALL_BAYS * BAY_WIDTH), p.z + 0.94)
 	if climbing:
 		origin = Vector3(p.x, p.y, snappedf(p.z, 2.9))
-	else:
-		var stores := _stores[posmod(roundi(origin.y / (WALL_BAYS * BAY_WIDTH)),2)]
-		if _lockers.mesh != stores:
-			_lockers.mesh = stores
 	transform = Transform3D(DECK, origin)
+	if not climbing:
+		_locker_order()
+	for lamp in _lamps:
+		lamp.visible = not climbing
 	_mount.visible = seated
 	_mount.position = DECK.inverse() * (p - position) - Vector3.UP * 0.94
 	_finish.set_shader_parameter(&"sled", Vector3(_mount.position.x, _mount.position.z, 1.0 if seated else 0.0))
@@ -161,6 +194,12 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 			_equipment.mesh = _ops()
 		else:
 			_equipment.mesh = _life_support
+		_locker_order()
+		_finish.set_shader_parameter(&"bay_seed", Vector2(0.343*si,0.718*si))
+	var task_light := Color("ffe2bc") if _equipment.mesh == _engineering else Color("bcdfff")
+	var tint := Color("ff4724").lerp(task_light,smoothstep(0.03,0.54,p))
+	for lamp in _lamps:
+		lamp.light_color = tint
 	if _equipment.mesh == _operations and _equipment.visible:
 		# Use the same local axes as the pilot. Orbital up points away
 		# from the centre of the planet, even in a zero-g coast.
@@ -767,6 +806,10 @@ static func _ops() -> ArrayMesh:
 	var m := Parts.new()
 	for i in range(-WALL_BAYS, WALL_BAYS + 1):
 		var slot := posmod(i, WALL_BAYS)
+		if slot == 0:
+			_console(m,Vector3(i*BAY_WIDTH,0,-3.43))
+		if slot == 2:
+			_hatch_sign(m,i,"CIC",Color("478cb1"))
 		if slot != 1 and slot != 4:
 			continue
 		var rack := Vector3(i * BAY_WIDTH, 1.40, -3.18)
@@ -777,6 +820,23 @@ static func _ops() -> ArrayMesh:
 		_legend(m,title+Vector3.BACK*0.024,"NAV" if slot == 1 else "DATA",0.065,SKIN)
 		m.box(rack+Vector3(0,-0.789,0.171),Vector3(0.87,0.22,0.028),INK,Parts.GRILLE)
 		if slot == 1:
+			# Rotary selectors with a raised index line and recessed sockets.
+			# Keep a portion of the cooling grille open behind the controls.
+			var keys := rack+Vector3(0,-0.79,0.253)
+			m.box(keys,Vector3(0.804,0.146,0.162),FACE,Parts.PAINT,0.018)
+			_legend(m,keys+Vector3(0.262,0.005,0.083),"MPS",0.037,SKIN)
+			for k in 2:
+				var dial := keys+Vector3(-0.309+k*0.168,0,0.08)
+				var direction := Basis(Vector3.BACK,0.92-1.24*k)
+				m.pipe(dial,dial+Vector3.BACK*0.013,0.062,SEAL,Parts.RUBBER,18,true)
+				m.pipe(dial,dial+Vector3.BACK*0.061,0.048,EDGE,Parts.STEEL,18,true)
+				m.pipe(dial+Vector3.BACK*0.017,dial+Vector3.BACK*0.049,0.05,INK,Parts.RUBBER,18)
+				m.box(dial+direction*Vector3(0,0.023,0.062),Vector3(0.008,0.042,0.004),INK,Parts.RUBBER,0,direction)
+			for k in 3:
+				var key := keys+Vector3(-0.019+k*0.067,0,0.086)
+				m.box(key,Vector3(0.058,0.099,0.025),INK,Parts.RUBBER,0.005)
+				m.box(key+Vector3.BACK*0.016,Vector3(0.048,0.086,0.019),EDGE if k else FACE,Parts.PAINT,0.004)
+				m.box(key+Vector3(0,0.024,0.027),Vector3(0.03,0.01,0.003),COOL if k == 0 else INK,Parts.LIGHT if k == 0 else Parts.RUBBER,0)
 			for j in 2:
 				var screen := rack+Vector3(0,0.43-j*0.69,0.245)
 				var pivot := Basis(Vector3.RIGHT, -0.055 if j == 0 else -0.25)
@@ -818,11 +878,106 @@ static func _plant() -> ArrayMesh:
 	for i in range(-WALL_BAYS, WALL_BAYS + 1):
 		var at := Vector3(i * BAY_WIDTH, 0, -3.43)
 		match posmod(i, WALL_BAYS):
+			0: _coolant(m, at)
 			1: _circulator(m, at)
+			2: _hatch_sign(m,i,"ENG",Color("c27d38"))
 			4: _exchanger(m, at)
 	_jumper(m,true)
 	_engineering = m.build()
 	return _engineering
+
+
+static func _hatch_sign(m: Parts, index: int, label: String, tint: Color) -> void:
+	var badge := Vector3(index*BAY_WIDTH+0.302,2.132,-3.029)
+	m.box(badge,Vector3(0.284,0.129,0.011),tint,Parts.PAINT,0.01)
+	_legend(m,badge+Vector3.BACK*0.006,label,0.069,INK)
+	for side: float in [-1.0,1.0]:
+		var strip := badge + Vector3(side*0.481-0.302,-0.44,-0.004)
+		_decal(m,strip,0.091,0.564,tint)
+		_decal(m,strip-Vector3.UP*0.32,0.091,0.031,tint)
+
+
+## Expansion vessel and a replaceable filter. The retaining bands follow
+## the cylindrical shell, and both feet fasten through the back of the rack.
+static func _coolant(m: Parts, at: Vector3) -> void:
+	var body := at+Vector3(-0.164,1.434,0.432)
+	var enamel := Color("8c918c")
+	var brass := Color("bd9767")
+	var gasket := Color("342d2a")
+	m.box(at+Vector3(0,1.403,0.17),Vector3(1.097,2.01,0.092),INK,Parts.GRILLE,0.024)
+	# Roll the shoulder into each neck, keeping the barrel straight
+	# across both saddles. One continuous strip avoids seams at the bends.
+	var stations := PackedVector2Array()
+	for side: float in [-1.0,1.0]:
+		for j in 7:
+			var theta := PI / 12.0 * (6-j if side < 0 else j)
+			stations.append(Vector2(0.044+0.193*cos(theta),side*(0.509+0.168*sin(theta))))
+	for i in stations.size():
+		var points := PackedVector3Array()
+		var normals := PackedVector3Array()
+		var slope := stations[mini(i+1,stations.size()-1)] - stations[maxi(i-1,0)]
+		for j in 25:
+			var a := TAU*j/24
+			var radial := Vector3(cos(a),0,sin(a))
+			points.append(body+radial*stations[i].x+Vector3.UP*stations[i].y)
+			normals.append((radial*slope.y-Vector3.UP*slope.x).normalized())
+		m.row(points,normals,Color(enamel,Parts.PAINT),float(i)/(stations.size()-1),i == 0)
+	for side: float in [-1.0,1.0]:
+		var neck := body+Vector3.UP*side*0.662
+		m.pipe(neck,neck+Vector3.UP*side*0.105,0.057,INK,Parts.RUBBER,16)
+		m.pipe(neck+Vector3.UP*side*0.035,neck+Vector3.UP*side*0.068,0.071,brass,Parts.STEEL,8,true)
+		var band := body+Vector3.UP*(0.323*side)
+		m.box(band-Vector3.BACK*0.193,Vector3(0.614,0.128,0.155),FACE,Parts.STEEL,0.015)
+		for width: float in [0.066,0.049]:
+			var end := Vector3.UP*0.5*width
+			m.pipe(band-end,band+end,0.243 if width > 0.05 else 0.247,
+				INK if width > 0.05 else FACE,Parts.STEEL,24)
+		var latch := band+Vector3.BACK*0.248
+		m.box(latch,Vector3(0.136,0.105,0.043),INK,Parts.RUBBER,0.013)
+		m.box(latch+Vector3.BACK*0.021,Vector3(0.111,0.061,0.031),EDGE,Parts.STEEL,0.008)
+		for dx: float in [-0.034,0.034]:
+			var stud := latch+Vector3(dx,0,0.037)
+			m.pipe(stud,stud+Vector3.BACK*0.007,0.012,brass,Parts.STEEL,6,true)
+		var line := body+Vector3.UP*side*0.762
+		var bend := PackedVector3Array()
+		for j in 7:
+			var theta := j * PI / 12
+			bend.append(line+Vector3(0.074-0.074*cos(theta),0.074*sin(theta)*side,0))
+		# Run the return to the left of the jumper's low connector.
+		var offset := Vector3.LEFT*0.139 if side < 0 and at.x == 0.0 else Vector3.ZERO
+		bend.append(line+Vector3(0.471,0.074*side,0)+offset)
+		for j in range(1,7):
+			var theta := j * PI / 12
+			bend.append(line+Vector3(0.471+0.058*sin(theta),side*(0.016+0.058*cos(theta)),0)+offset)
+		var pipe_end := bend[-1]
+		if offset != Vector3.ZERO:
+			for j in 13:
+				var u := float(j)/12.0
+				bend.append(pipe_end+Vector3.UP*(0.219+0.193*u)-offset*smoothstep(0,1,u))
+		bend.append(pipe_end-Vector3.UP*side*0.589-offset)
+		_hose(m,bend,0.031,Vector3.BACK,Color(EDGE,Parts.STEEL))
+		var coupling := pipe_end-Vector3.UP*side*0.117
+		m.pipe(coupling,coupling+Vector3.UP*side*0.077,0.05,gasket,Parts.RUBBER,12)
+	var filter := body+Vector3(0.529,0.084,0)
+	m.pipe(filter-Vector3.UP*0.426,filter+Vector3.UP*0.426,0.103,Color("895138"),Parts.PAINT,18,true)
+	for j in 2:
+		var shoulder := filter+Vector3.UP*(0.279-j*0.041)
+		m.pipe(shoulder,shoulder+Vector3.UP*(0.015+0.011*j),0.105,Color("daa75e"),Parts.PAINT,18)
+	var tag := filter+Vector3(0,-0.146,0.093)
+	m.box(tag,Vector3(0.142,0.162,0.033),FACE,Parts.STEEL,0.012)
+	_legend(m,tag+Vector3(0,0.029,0.018),"F2",0.051,SKIN)
+	for j in 5:
+		var w: float = [0.106,0.048,0.092,0.071,0.061][j]
+		_decal(m,tag+Vector3(-0.053+w*0.5,-0.016-j*0.009,0.017),w,0.004,SKIN)
+	for side: float in [-1.0,1.0]:
+		var cap := filter+Vector3.UP*side*0.401
+		m.pipe(cap-Vector3.UP*0.036,cap+Vector3.UP*0.036,0.116,EDGE,Parts.STEEL,18,true)
+		m.pipe(cap+Vector3.UP*side*0.036,cap+Vector3.UP*side*0.068,0.077,INK,Parts.RUBBER,8,true)
+		m.box(cap-Vector3.BACK*0.16,Vector3(0.195,0.064,0.202),FACE,Parts.STEEL,0.012)
+	var plate := body+Vector3.BACK*0.23
+	m.box(plate,Vector3(0.321,0.181,0.036),INK,Parts.RUBBER,0.014)
+	_legend(m,plate+Vector3(0,0.028,0.019),"COOLANT",0.042,SKIN)
+	_decal(m,plate+Vector3(0,-0.035,0.019),0.253,0.026,Color("d9984e"))
 
 
 static func _circulator(m: Parts, at: Vector3) -> void:
@@ -1151,12 +1306,13 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 				m.box(jamb+Vector3(0,0.04,0.086),Vector3(0.064,1.19,0.008),INK,Parts.GRILLE,0)
 				m.box(jamb+Vector3(0,0.797,0.096),Vector3(0.064,0.197,0.025),WARM,Parts.TRIM,0)
 	if mode == 0:
-		_console(m,Vector3(x,0,back))
+		_console(air,Vector3(x,0,back))
 	elif mode == 1:
 		_scrubbers(air,Vector3(x,0,back))
 		_regulator(air,Vector3(x,0,back))
 	elif mode == 2:
 		_hatch(m,glass,Vector3(x,0,back))
+		_hatch_sign(air,index,"AIR",Color("6abb9b"))
 	elif mode == 4:
 		_manifold(air,Vector3(x,0,back))
 	elif mode == 5:
@@ -1181,6 +1337,12 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 		_case(m,Vector3(x,1.995,back+0.236),true)
 	if mode in [0,1,5]:
 		_tray(m,x)
+	if mode in [0,3] and index < WALL_BAYS:
+		var lens := _lamp_position(index)
+		m.box(lens+Vector3.UP*0.082,Vector3(0.114,0.151,0.084),INK,Parts.RUBBER,0)
+		m.box(lens+Vector3.UP*0.033,Vector3(0.534,0.067,0.17),FACE,Parts.PAINT,0.019)
+		m.box(lens,Vector3(0.458,0.013,0.111),Color("b6cbd2"),Parts.LIGHT)
+		m.box(lens+Vector3.BACK*0.082,Vector3(0.512,0.087,0.009),INK,Parts.PAINT,0)
 	# Pressurisation trunk, structure, cold-work strip and kick lights.
 	for top in [false, true]:
 		if mode == 2 and not top:

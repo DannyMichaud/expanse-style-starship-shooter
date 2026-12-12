@@ -111,20 +111,26 @@ func _manifold(shell: Parts, socket: Parts, needle: Parts) -> void:
 			shell.pipe(bolt,bolt+Vector3.BACK*0.011,0.01,BOOT,Parts.STEEL,6,true)
 	# A polished piston sinks into a fixed gland. The orange locking ears
 	# travel with its black sealing face, revealing the stroke of the ram.
-	shell.pipe(Vector3.DOWN*0.09,Vector3.DOWN*0.057,0.089,STEEL,Parts.STEEL,12,true)
-	shell.pipe(Vector3.DOWN*0.057,Vector3.DOWN*0.052,0.057,BOOT,Parts.RUBBER,24,true)
-	socket.pipe(Vector3.DOWN*0.074,Vector3.DOWN*0.011,0.047,PALE,Parts.STEEL,32)
-	socket.pipe(Vector3.DOWN*0.018,Vector3.DOWN*0.003,0.065,LOCK,Parts.PAINT,24,true)
-	socket.pipe(Vector3.DOWN*0.006,Vector3.ZERO,0.048,BOOT,Parts.RUBBER,32,true)
+	shell.pipe(Vector3.DOWN*0.09,Vector3.DOWN*0.057,0.089,STEEL,Parts.STEEL,64,true)
+	shell.pipe(Vector3.DOWN*0.057,Vector3.DOWN*0.052,0.057,BOOT,Parts.RUBBER,48,true)
+	# The cap screws lie outside the maximum sweep of the sliding ring.
+	for i in 8:
+		var p := Basis(Vector3.UP,TAU*(i+0.5)/8.0) * Vector3(0.077,-0.057,0)
+		shell.pipe(p,p+Vector3.UP*0.002,0.007,BOOT,Parts.RUBBER,16,true)
+		shell.pipe(p,p+Vector3.UP*0.006,0.0055,STEEL,Parts.STEEL,6,true)
+		shell.pipe(p,p+Vector3.UP*0.0064,0.0027,BOOT,Parts.STEEL,6,true)
+	socket.pipe(Vector3.DOWN*0.074,Vector3.DOWN*0.011,0.047,PALE,Parts.STEEL,48)
+	socket.pipe(Vector3.DOWN*0.018,Vector3.DOWN*0.003,0.065,LOCK,Parts.PAINT,56,true)
+	socket.pipe(Vector3.DOWN*0.006,Vector3.ZERO,0.048,BOOT,Parts.RUBBER,48,true)
 	for side: float in [-1.0,1.0]:
 		var ear := Vector3(0.063*side,-0.004,0)
 		socket.box(ear,Vector3(0.023,0.033,0.051),LOCK,Parts.PAINT)
 		socket.box(ear+Vector3.BACK*0.026,Vector3(0.013,0.012,0.002),PALE,Parts.STEEL)
 	# The dial can be read from the service aisle as well as from above.
 	var z := Vector3.BACK
-	shell.pipe(GAUGE-z*0.085,GAUGE-z*0.009,0.077,BOOT,Parts.RUBBER,40,true)
-	shell.pipe(GAUGE-z*0.018,GAUGE-z*0.006,0.074,STEEL,Parts.STEEL,40,true)
-	shell.pipe(GAUGE-z*0.006,GAUGE-z*0.004,0.066,BOOT,Parts.PAINT,40,true)
+	shell.pipe(GAUGE-z*0.085,GAUGE-z*0.009,0.077,BOOT,Parts.RUBBER,64,true)
+	shell.pipe(GAUGE-z*0.018,GAUGE-z*0.006,0.074,STEEL,Parts.STEEL,64,true)
+	shell.pipe(GAUGE-z*0.006,GAUGE-z*0.004,0.066,BOOT,Parts.PAINT,64,true)
 	for i in 29:
 		var rot := Basis(z,2.16-i*4.32/28.0)
 		var major := i%4 == 0
@@ -137,6 +143,16 @@ func _manifold(shell: Parts, socket: Parts, needle: Parts) -> void:
 func _grip(frame: Transform3D, at: Vector3, side: float, roll := 0.0) -> Transform3D:
 	var palm := frame.basis * Basis(Vector3.RIGHT,-PI*0.5) * Basis(Vector3.UP,-side*PI*0.5)*Basis(Vector3.RIGHT,roll)
 	return Transform3D(palm,frame*at - palm*Glove.GRIP - _shift)
+
+
+# Slide the carrying hand along the outboard rail before swinging the
+# case in front of the abdomen. Keep the handle outside the pump jaws.
+static func _draw(hip: Vector3, target: Vector3, lift: float) -> Vector3:
+	var arc := sin(PI * lift)
+	var at := hip.lerp(target, lift)
+	at.x -= 0.141 * arc
+	at.z += 0.112 * arc
+	return at
 
 
 func present(task: String, elapsed: float, lift: float, id: float, shift: Vector3, oxygen: float, partner: Vector3,
@@ -211,13 +227,12 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			pointing = 1.0 - 0.72 * scan
 			if press > 0.975:
 				contact = "slate_click"
-			var at := Vector3(-0.057,0.049,0.239).lerp(Vector3(-0.065+0.012*drift,0.258+0.018*check,0.507),lift)
-			at.z += 0.071*sin(PI*lift)
+			var at := _draw(Vector3(-0.23,0.047,-0.1),Vector3(-0.065+0.012*drift,0.258+0.018*check,0.507),lift)
 			# Lower the slate and turn to the actual suit during the
 			# reading interval. The selector is still linked at both taps.
 			if near:
 				at += Vector3(turn*0.049,-0.076,-0.024)*scan
-			var rot := Basis(Vector3.UP,0.14*check*lift+turn*0.19*scan)*Basis(Vector3.RIGHT,0.23*lift-0.13*scan)
+			var rot := Basis(Vector3.UP,1.52*(1.0-lift)+0.14*check*lift+turn*0.19*scan)*Basis(Vector3.RIGHT,0.23*lift-0.13*scan)
 			transform = Transform3D(rot,at + shift)
 			_moving.transform = Transform3D(Basis.IDENTITY,KEY-Vector3.UP*0.004*press)
 			# The exposed strip repeats the linked crew member's air reserve.
@@ -254,6 +269,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			if presenting > 0.0:
 				var load := stroke(t,2.33,2.55,2.69,2.94)
 				pressure_on_suit = load * smoothstep(0.95,1.0,presenting)
+				if pressure_on_suit > 0.0 and t < 2.51:
+					contact = "glove_rub"
 				pointing *= 1.0-smoothstep(0.04,0.51,presenting)
 				_shift += Vector3(0.061,-0.017,0.019)*presenting
 				attitude += Vector3(0.052,0.102,-0.104-0.037*load)*presenting
@@ -272,6 +289,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			extension = stroke(t,0.59,0.94,1.07,1.68)
 			if _throw >= 0.975:
 				contact = "cuff_press"
+			elif t >= 2.45 and t < 2.63:
+				contact = "glove_rub"
 			var twist := 0.16*drift-0.21*_throw
 			var palm := Basis(Vector3.BACK,1.77+twist)*Basis(Vector3.UP,PI-0.32)
 			left = Transform3D(palm,Vector3(0.021+0.019*check,0.264+0.078*_throw,0.373+0.017*drift))
@@ -281,9 +300,8 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			look = Vector2(-0.14+0.052*drift,0.28-0.046*_throw)
 			if task == "transfer":
 				# Prepare a separate collar for a crewmate in the free hand.
-				var collar := Basis(Vector3.BACK,PI*0.5+twist)
-				var at := Vector3(-0.046,0.043,0.256).lerp(Vector3(-0.032,0.274+0.027*check,0.418),lift)
-				at.z += 0.072*sin(PI*lift)
+				var collar := Basis(Vector3.UP,1.52*(1.0-lift))*Basis(Vector3.BACK,PI*0.5+twist)
+				var at := _draw(Vector3(-0.287,0.052,-0.109),Vector3(-0.032,0.274+0.027*check,0.418),lift)
 				if near:
 					var offer := stroke(t,0.88,1.57,1.95,2.69)
 					look = look.lerp(Vector2(turn*0.84,0.327-0.5*partner.y),stroke(t,0.72,1.34,1.94,2.52))

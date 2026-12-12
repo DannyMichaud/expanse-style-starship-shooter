@@ -6,6 +6,7 @@ uniform sampler2D textile : filter_linear_mipmap, repeat_enable;
 uniform sampler2D tapes : filter_linear_mipmap, repeat_disable;
 varying vec3 finish;
 varying vec3 local_pos;
+varying vec3 extent;
 
 void vertex() {
 	float exponent = INSTANCE_CUSTOM.x;
@@ -26,6 +27,7 @@ void vertex() {
 		NORMAL = normalize(NORMAL);
 	}
 	finish = INSTANCE_CUSTOM.yzw;
+	extent = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
 }
 
 float groove(float x, float width, float pixel) {
@@ -80,6 +82,23 @@ void fragment() {
 		ALBEDO = mix(ALBEDO, vec3(0.26), (stud + worn * 0.52) * weight);
 		METALLIC = 0.27 + 0.51 * (stud + worn) * weight;
 		ROUGHNESS = 0.49 + 0.32 * grit + 0.17 * stain + weight * (0.23 * seam - 0.15 * lip);
+	} else if (COLOR.a > 0.81 && COLOR.a < 0.93 && extent.y > 0.06) {
+		// Load-rated webbing. Use physical dimensions so the edge seams
+		// run at the same pitch on the braces and the shorter returns.
+		vec2 at = p.xy * extent.xy;
+		vec2 px = fwidth(at);
+		float margin = extent.x-abs(at.x);
+		float binding = 1.0 - smoothstep(0.001,0.004+px.x,margin);
+		float groove_end = abs(margin-0.0045);
+		float seam = groove(groove_end,0.00076,px.x*0.5) * min(1.0,0.0016/max(px.x,0.00001));
+		float dashed = cos(at.y * TAU / 0.0054) * (1.0-smoothstep(0.001,0.003,px.y));
+		float warp = cos(at.x * TAU / 0.0032) * (1.0-smoothstep(0.0006,0.0017,px.x));
+		vec2 yarn = texture(twill,at*2.8).rg - 0.5;
+		float weft = 0.91 + 0.35*grit + 0.2*stain + 0.06*warp + 0.7*yarn.x;
+		ALBEDO *= weft * (1.0 - 0.61*binding) * (1.0 - 0.55*seam);
+		ALBEDO += vec3(0.35,0.26,0.16)*seam*(0.52+0.48*dashed);
+		ROUGHNESS = 0.73 + 0.13*grit + 0.09*binding;
+		METALLIC = 0.0;
 	} else if (COLOR.a < 0.63 || (COLOR.a > 0.81 && COLOR.a < 0.93)) {
 		float seam = groove(abs(p.x) - 0.65, 0.016, pixel);
 		float thread = sin(43.0 * p.y) * 0.5 + 0.5;
@@ -95,6 +114,19 @@ void fragment() {
 		}
 		ROUGHNESS = 0.79 + grit * 0.21;
 		METALLIC = 0.0;
+	} else if (COLOR.a > 0.98 && finish.z > 0.0 && extent.x < 0.009) {
+		// The work light is edge-sealed. Recess three short diffusers
+		// under a clear cover, divided by the unlit aluminium ribs.
+		vec2 q = p.zy;
+		vec2 width = fwidth(q);
+		float opening = groove(q.x,0.70,width.x*0.5) * groove(q.y,0.65,width.y*0.5);
+		float rib = groove(abs(q.y)-0.219,0.045,width.y*0.5);
+		float lens = opening * (1.0 - 0.97*min(1.0,0.12/max(0.001,width.y))*rib);
+		float roll = groove(max(abs(q.x)-0.80,abs(q.y)-0.74),0.025,pixel);
+		ALBEDO = mix(vec3(0.014)+roll*0.035, COLOR.rgb*0.37,lens);
+		EMISSION *= lens*0.68;
+		ROUGHNESS = 0.29;
+		METALLIC = 0.52*(1.0-lens);
 	} else if (COLOR.a > 0.90 && COLOR.a < 0.97) {
 		// Backlit crash-couch panel, on the pilot-facing side of the bar.
 		vec2 q = vec2(-p.x * 2.71, p.y);

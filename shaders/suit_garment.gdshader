@@ -59,18 +59,39 @@ void fragment() {
 		float panel = abs(fract(UV.x*2.0 + 0.041*sin(UV.y*11.0))-0.5)*0.275;
 		float run = abs(panel-0.051);
 		float piping = seam(run,0.0035,px.x);
-		float stitch = seam(run-0.0048,0.00064,px.x)*step(0.27,fract(uv.y*173.0))*visible;
+		float course = cos(uv.y*TAU*173.0)*(1.0-smoothstep(0.0011,0.003,px.y));
+		float stitch = seam(run-0.0048,0.00064,px.x*0.5)*(0.56+0.44*course)*visible;
 		float binding = 0.0;
 		bool sleeve = COLOR.a < 0.45;
-		float edge = abs(uv.y-(sleeve ? 0.126 : 0.676));
+		float distance_to_tape = uv.y-(sleeve ? 0.126 : 0.676);
+		float edge = abs(distance_to_tape);
 		float tape_width = sleeve ? 0.0125 : 0.007;
 		binding = seam(edge,tape_width,px.y);
-		stitch = mix(stitch,seam(edge-tape_width+0.003,0.00065,px.y)*visible,binding);
+		float strand = cos(uv.x*TAU*171.0)*(1.0-smoothstep(0.0011,0.003,px.x));
+		float welt = seam(edge-tape_width,0.0012,px.y*0.5) * visible;
+		stitch = mix(stitch,seam(edge-tape_width+0.003,0.00065,px.y*0.5)*(0.56+0.44*strand)*visible,binding);
 		ALBEDO = mix(cloth.rgb,trim.rgb,binding)*(1.0 + 0.54*grain + 0.4*stain + 0.45*twine.x);
-		ALBEDO = ALBEDO*(1.0-0.58*piping*(1.0-binding)) + vec3(0.038)*stitch;
+		ALBEDO *= (1.0-0.58*piping*(1.0-binding)) * (1.0-0.61*welt);
+		ALBEDO += vec3(0.14,0.114,0.088)*stitch;
 		vec3 tangent = normalize(cross(NORMAL,fibre));
-		NORMAL = normalize(NORMAL + (tangent*twine.x + cross(tangent,NORMAL)*twine.y)*1.58);
+		float ridge = seam(run-0.003,0.0012,px.x*0.5) * (1.0-binding) * visible;
+		vec3 along = cross(tangent,NORMAL);
+		NORMAL = normalize(NORMAL + 1.58*(tangent*twine.x + along*twine.y)
+			+ 0.28*(tangent*ridge*sign(panel-0.051)+along*welt*sign(distance_to_tape)));
+		RIM = 0.22 + 0.11*grain;
+		RIM_TINT = 0.68;
 		ROUGHNESS = 0.83 + 0.18*grain - 0.14*binding;
+		METALLIC = 0.0;
+	} else if (COLOR.a > 0.25) {
+		// The outer welt recesses between two layers of rubber. Polished
+		// tread faces pick up dust along the footprint.
+		float worn = smoothstep(0.113,0.122,-local.y);
+		float recess = seam(local.y+0.081,0.0015,fwidth(local.y)*0.48);
+		float course = (local.z+abs(local.x)*0.22)*128.0;
+		float grip = cos(course*TAU)*(1.0-smoothstep(0.18,0.58,fwidth(course)));
+		ALBEDO *= (1.0-0.71*recess)*(1.0+0.36*grain);
+		ALBEDO += vec3(0.048,0.043,0.037) * worn * (0.66+stain+0.18*grip);
+		ROUGHNESS = 0.77-0.21*worn+grain*0.19;
 		METALLIC = 0.0;
 	} else if (COLOR.a < 0.05) {
 		float cut = seam(UV.y-0.74,0.009,fwidth(UV.y));

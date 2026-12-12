@@ -31,7 +31,7 @@ const THUMB := Vector3(0.034,-0.022,0.012)
 # farther over the edge. The middle two pads take most of the load.
 const DRAPE := [Vector3(0.26,0.67,0.87),Vector3(0.27,0.79,1.01),
 	Vector3(0.36,0.97,1.24),Vector3(0.46,1.09,1.39)]
-const RING := 16
+const RING := 24
 const CUFF := 15
 # Additional surface finishes used by suit_glove.gdshader.
 const FINGER := 0.4
@@ -50,7 +50,6 @@ const SECTIONS := [
 	Vector4(0.088, 0.050, 0.022, -0.3),
 	Vector4(0.096, 0.047, 0.015, -0.75),
 	Vector4(0.101, 0.035, 0.011, -1.6),
-	Vector4(0.103, 0.0, 0.0, -10.0),
 ]
 static var _palms := {}
 static var _finishes := {}
@@ -94,6 +93,38 @@ func _bind(link: int, blend := 0.0, base := false) -> void:
 		_weights[n+1] = blend
 
 
+# The guards sit over the flexible insulation. Each is pressed from one
+# sheet and rolls down into a flat return where the binding is stitched.
+func _guard(center: Vector3, rot: Basis, span: Vector3, tint: Color) -> void:
+	var h := span*0.5
+	var count := 24
+	for layer in 5:
+		var theta := maxf(0,layer-1)*PI/6.0
+		var z := -h.z if layer == 0 else h.z*sin(theta)
+		var edge := h.z*0.86*(1.0-cos(theta))
+		var ring := _v.size()
+		for k in count:
+			var angle := TAU*k/count
+			var x := cos(angle)
+			var y := sin(angle)
+			var xy := Vector3(signf(x)*pow(absf(x),0.60),signf(y)*pow(absf(y),0.60),0)
+			var v := xy*Vector3(h.x-edge,h.y-edge,0) + Vector3.BACK*z
+			var normal := Vector3(x*pow(absf(x),0.4)/h.x,y*pow(absf(y),0.4)/h.y,0).normalized()
+			normal = normal*cos(theta) + Vector3.BACK*sin(theta)
+			var uv := Vector2(v.x/h.x,-v.y/h.y)*0.5+Vector2(0.5,0.5)
+			_point(center + rot*v,rot*normal,uv,tint)
+		if layer == 0:
+			continue
+		for k in count:
+			var a := ring+k
+			var b := ring+(k+1)%count
+			_face(a-count,b-count,b,a)
+	var top := _v.size()
+	_point(center+rot.z*h.z,rot.z,Vector2(0.5,0.5),tint)
+	for k in count:
+		_idx.append_array(PackedInt32Array([top,top-count+(k+1)%count,top-count+k]))
+
+
 func _model(side: float) -> ArrayMesh:
 	if _palms.has(side):
 		return _palms[side]
@@ -122,9 +153,13 @@ func _model(side: float) -> ArrayMesh:
 				section.z * signf(s) * pow(absf(s), 0.72)))
 			normals.append(Vector3(c,section.w,s).normalized())
 		row(ring, normals, Color(BOOT, PALM), section.x * 8.0, section.x < 0.0)
+	var end := _v.size()
+	_point(Vector3(0,-0.103,0),Vector3.DOWN,Vector2(0.5,0.824),Color(BOOT,PALM))
+	for j in 32:
+		_idx.append_array(PackedInt32Array([end,end-32+j,end-33+j]))
 	var back := Basis(Vector3.UP, PI)
-	box(Vector3(0,-0.046,-0.027), Vector3(0.081,0.055,0.017), BOOT, RUBBER, 0.014, back)
-	box(Vector3(0,-0.046,-0.035), Vector3(0.071,0.045,0.009), SHELL, PAINT, 0.011, back)
+	_guard(Vector3(0,-0.046,-0.027),back,Vector3(0.081,0.055,0.017),Color(BOOT,RUBBER))
+	_guard(Vector3(0,-0.046,-0.035),back,Vector3(0.071,0.045,0.009),Color(SHELL,PAINT))
 	box(Vector3(0,-0.038,-0.040), Vector3(0.054,0.004,0.002), Color.WHITE, TRIM, 0.001, back)
 	for i in 3:
 		box(Vector3(0,-0.046 - i * 0.006,-0.040), Vector3(0.038 - i * 0.006,0.003,0.003),
@@ -133,8 +168,8 @@ func _model(side: float) -> ArrayMesh:
 	for finger in 4:
 		var p := knuckle(side, finger) + Vector3(0,0.012,-0.020)
 		var tilt := back * Basis(Vector3.RIGHT,0.34) * Basis(Vector3.UP,-p.x * 8.0)
-		box(p, Vector3(0.023,0.026,0.012), BOOT,RUBBER,0.008,tilt)
-		box(p + tilt.z * 0.006, Vector3(0.019,0.021,0.004), Color("40434a"),KNUCKLE,0.008,tilt)
+		_guard(p,tilt,Vector3(0.023,0.026,0.012),Color(BOOT,RUBBER))
+		_guard(p+tilt.z*0.006,tilt,Vector3(0.019,0.021,0.004),Color("51545b",KNUCKLE))
 	_bind(0)
 	for finger in 4:
 		var scale := 1.0 - 0.055 * maxf(0.0,finger-1)
@@ -172,6 +207,14 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 			stations.append_array([length-0.003,length,length+cap*0.52,length+cap*0.86,length+cap])
 		for j in stations.size():
 			var d: float = stations[j]
+			if tip and j == stations.size()-1:
+				var pole := _v.size()
+				_point(root+Vector3.DOWN*(start+d),Vector3.DOWN,Vector2(0.25,start+d),
+					Color(BOOT,INDEX if first == 1 else FINGER))
+				for k in RING:
+					_idx.append_array(PackedInt32Array([pole,pole-RING+k,pole-RING-1+k]))
+				_bind(first+i)
+				continue
 			var blend := 1.0 - smoothstep(-0.008,0.006 if i > 0 else 0.003,d)
 			var arc := 0.0 if d <= length else asin(clampf((d-length)/(stations[-1]-length),0,1))
 			var radius := full*cos(arc)

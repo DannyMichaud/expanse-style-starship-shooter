@@ -38,8 +38,8 @@ func model() -> ArrayMesh:
 	_band([[-0.121,-0.076,0.137,0.149],[-0.086,-0.04,0.149,0.183],
 		[0.068,0.042,0.149,0.183],[0.107,0.082,0.138,0.15]],SEAL,RUBBER)
 	var dome := []
-	for i in 17:
-		var u := i / 16.0
+	for i in 25:
+		var u := i / 24.0
 		var d := sin(PI * u)
 		dome.append([lerpf(-0.091,0.073,u),lerpf(-0.037,0.049,u),0.148+0.006*d,0.18+0.018*d])
 	_band(dome,LENS,VISOR,1.347)
@@ -51,6 +51,10 @@ func model() -> ArrayMesh:
 	_band([[0.109,0.081,0.13,0.127],[0.111,0.083,0.128,0.123],
 		[0.111,0.083,0.117,0.099]], SEAL, RUBBER)
 	_band([[0.073,0.049,0.156,0.189],[0.076,0.052,0.156,0.188]],RAIL,STEEL)
+	# The brow catches light across a shallow rolled lip, interrupted
+	# by the gasket between the two outer skins.
+	_band([[0.091,0.064,0.150,0.178],[0.093,0.066,0.149,0.177],
+		[0.095,0.068,0.148,0.174]],SEAL,RUBBER)
 	_band([[-0.151,-0.101,0.121,0.135],[-0.132,-0.08,0.139,0.179],
 		[-0.104,-0.044,0.152,0.189],[-0.089,-0.037,0.155,0.19],
 		[-0.085,-0.033,0.149,0.181]],SHELL,PAINT)
@@ -60,6 +64,7 @@ func model() -> ArrayMesh:
 		box(Vector3((i-3.5)*0.011,-0.119,0.194),Vector3(0.005,0.028,0.005),RAIL,STEEL,0.002,Basis(Vector3.RIGHT,-0.33))
 	for side: float in [-1.0,1.0]:
 		_hardware(side)
+	_crown_lock()
 	_mesh = build()
 	return _mesh
 
@@ -150,12 +155,72 @@ func _bearing(center: Vector3, rot: Basis) -> void:
 			row(points, normals, tint, 0.0 if p == a else 1.0, p == a)
 
 
+## A radiused casing with a rolled front edge. Sweep a quarter arc at
+## each corner and preserve the straight flats between them.
+func _case(center: Vector3, size: Vector3, color: Color, kind: float, radius: float, rot := Basis.IDENTITY) -> void:
+	var tint := Color(color, kind)
+	var h := size * 0.5
+	var bevel := minf(h.z * 0.8, radius * 0.34)
+	var corners := PackedVector3Array()
+	var edges := PackedVector3Array()
+	for j in 4:
+		var corner := Vector3(h.x-radius if j in [0,3] else radius-h.x,
+				h.y-radius if j < 2 else radius-h.y,0)
+		for k in 5:
+			var angle := PI * 0.5 * (j + k * 0.25)
+			corners.append(rot * corner)
+			edges.append(rot * Vector3(cos(angle),sin(angle),0))
+	var n := corners.size()
+	var previous := 0
+	for layer in 5:
+		var a := maxf(layer-1,0) * PI / 6.0
+		var depth := -h.z if layer == 0 else h.z - bevel * (1.0 - sin(a))
+		var r := radius - bevel * (1.0 - cos(a))
+		var pos := center + rot.z * depth
+		var start := _v.size()
+		for i in n:
+			var normal := edges[i] * cos(a) + rot.z * sin(a)
+			_point(pos + corners[i] + edges[i] * r,normal,Vector2(float(i)/n,layer*0.25),tint)
+		if layer > 0:
+			for i in n:
+				var next := (i+1)%n
+				_face(previous+i,previous+next,start+next,start+i)
+		previous = start
+		if layer == 0 or layer == 4:
+			var idx := _v.size()
+			var axis := rot.z if layer == 4 else -rot.z
+			_point(pos,axis,Vector2(0.5,0.5),tint)
+			for i in n:
+				var v := corners[i] + edges[i]*r
+				var uv := Vector2(v.dot(rot.x)/h.x,-v.dot(rot.y)/h.y)
+				_point(pos+v,axis,Vector2(0.5,0.5)+0.5*uv,tint)
+				var p := idx+1+i
+				var q := idx+1+(i+1)%n
+				_idx.append_array(PackedInt32Array([idx,q,p] if layer == 4 else [idx,p,q]))
+
+
+## Captive release for the interchangeable crown strip. The two feet
+## follow the fore and aft radii of the dome.
+func _crown_lock() -> void:
+	for theta: float in [0.72,2.56]:
+		var p := Vector3(0,0.067+0.101*sin(theta),-0.014+0.141*cos(theta))
+		var normal := Vector3(0,sin(theta)/0.101,cos(theta)/0.141).normalized()
+		var rot := Basis(Vector3.RIGHT,normal.cross(Vector3.RIGHT),normal)
+		_case(p+normal*0.003,Vector3(0.035,0.031,0.005),SEAL,RUBBER,0.005,rot)
+		_case(p+normal*0.0055,Vector3(0.031,0.025,0.004),RAIL,STEEL,0.004,rot)
+		pipe(p+normal*0.007,p+normal*0.008,0.008,SEAL,RUBBER,20,true)
+		pipe(p+normal*0.008,p+normal*0.009,0.006,ALLOY,STEEL,20,true)
+		box(p+normal*0.009,Vector3(0.009,0.002,0.001),SEAL,RUBBER,0.0006,rot)
+		for s in [-1,1]:
+			box(p+rot*Vector3(s*0.012,0,0.0075),Vector3(0.002,0.012,0.001),STRIPE,TRIM,0.0005,rot)
+
+
 func _hardware(s: float) -> void:
 	var rot := Basis(Vector3.UP,s*PI*0.5)
 	var port := Vector3(s*0.142,-0.007,-0.014)
-	box(port,Vector3(0.157,0.172,0.044),SHELL,PAINT,0.046,rot)
-	box(port+rot.z*0.022,Vector3(0.139,0.153,0.008),SEAL,RUBBER,0.037,rot)
-	box(port+rot.z*0.027,Vector3(0.127,0.139,0.009),RAIL,STEEL,0.029,rot)
+	_case(port,Vector3(0.157,0.172,0.044),SHELL,PAINT,0.053,rot)
+	_case(port+rot.z*0.022,Vector3(0.139,0.153,0.008),SEAL,RUBBER,0.046,rot)
+	_case(port+rot.z*0.027,Vector3(0.127,0.139,0.009),RAIL,STEEL,0.042,rot)
 	var disk := port + rot.z*0.031
 	_bearing(disk, rot)
 	for i in 6:
@@ -166,21 +231,23 @@ func _hardware(s: float) -> void:
 	box(disk+rot.z*0.008,Vector3(0.038,0.01,0.003),SEAL,RUBBER,0.004,rot)
 	box(disk+rot.z*0.01,Vector3(0.031,0.004,0.004),RAIL,STEEL,0.001,rot)
 	var lamp := Vector3(s*0.147,0.06,0.062)
-	box(lamp,Vector3(0.036,0.034,0.104),SEAL,RUBBER,0.01)
-	box(lamp+Vector3.BACK*0.046,Vector3(0.035,0.033,0.018),RAIL,STEEL,0.006)
-	box(lamp+Vector3.BACK*0.055,Vector3(0.029,0.024,0.003),SEAL,RUBBER,0.006)
+	_case(lamp,Vector3(0.036,0.034,0.104),SEAL,RUBBER,0.013)
+	_case(lamp+Vector3.BACK*0.046,Vector3(0.035,0.033,0.018),RAIL,STEEL,0.011)
+	_case(lamp+Vector3.BACK*0.055,Vector3(0.029,0.024,0.003),SEAL,RUBBER,0.008)
+	for i in 6:
+		box(lamp+Vector3(0,0.017,0.004*i+0.007),Vector3(0.019,0.004,0.002),RAIL,STEEL,0.001)
 	for i in 2:
 		var lens := lamp+Vector3((i-0.5)*0.012,0,0.057)
 		pipe(lens-Vector3.BACK*0.001,lens+Vector3.BACK*0.003,0.0055,ALLOY,STEEL,16)
 		box(lens,Vector3(0.007,0.008,0.003),Color("aeecff"),LIGHT,0.003)
 	var latch := Vector3(0.118*s,-0.083,0.112)
 	var angle := Basis(Vector3.UP,s*0.84)*Basis(Vector3.BACK,-s*0.27)
-	box(latch,Vector3(0.041,0.073,0.021),SEAL,RUBBER,0.008,angle)
-	box(latch+angle.z*0.012,Vector3(0.035,0.063,0.012),RAIL,STEEL,0.006,angle)
+	_case(latch,Vector3(0.041,0.073,0.021),SEAL,RUBBER,0.012,angle)
+	_case(latch+angle.z*0.012,Vector3(0.035,0.063,0.012),RAIL,STEEL,0.010,angle)
 	# A pivot and ribbed thumb tab inside a protective frame.
 	var tab := latch + angle.z * 0.02
-	box(tab, Vector3(0.026,0.046,0.006), SEAL, RUBBER, 0.004, angle)
-	box(tab + angle.z * 0.004, Vector3(0.022,0.031,0.006), STRIPE, TRIM, 0.004, angle)
+	_case(tab, Vector3(0.026,0.046,0.006), SEAL, RUBBER, 0.006, angle)
+	_case(tab + angle.z * 0.004, Vector3(0.022,0.031,0.006), STRIPE, TRIM, 0.006, angle)
 	pipe(tab + angle * Vector3(-0.014,0.019,0.002), tab + angle * Vector3(0.014,0.019,0.002), 0.003, ALLOY)
 	for i in 3:
 		box(tab + angle * Vector3(0,(i-1)*0.007,0.007), Vector3(0.017,0.002,0.003), STRIPE, TRIM, 0.0008, angle)

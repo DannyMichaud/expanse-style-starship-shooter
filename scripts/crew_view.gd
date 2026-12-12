@@ -316,6 +316,10 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_eva = SubViewport.new()
 		_eva.world_3d = _battle.get_viewport().find_world_3d()
 		_eva.msaa_3d = _viewport.msaa_3d
+		# Smooth subpixel highlights on the moving suit in addition to
+		# the MSAA coverage along its silhouette.
+		if RenderingServer.get_current_rendering_method() == "forward_plus":
+			_eva.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		add_child(_eva)
 		_flight_cam = Camera3D.new()
 		_flight_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -357,8 +361,22 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	_eva.size = Vector2i(_frame.size)
 	var normal := body.outward()
 	var up := body.deck_up()
-	var sweep := smoothstep(0.0, 1.12, body.seconds_clear())
-	var dir := normal.rotated(up, _orbit_sign * lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep))
+	var clear := maxf(body.seconds_clear(), 0.0)
+	var sweep := smoothstep(0.0, 1.12, clear)
+	var turn := lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep)
+	# With the sun behind the breach the first swing leaves a silhouette.
+	# Wait until the whole camera orbit clears the local hull plane before
+	# turning farther into the sunlight. Keep the player's orbit offset.
+	var separation := (body.velocity - body._coast).length() * clear
+	var sun: Vector3 = _battle.SUN_DIR
+	var azimuth := atan2(absf(up.cross(normal).dot(sun)), normal.dot(sun))
+	var arc := smoothstep(0.63, 3.12, clear) * smoothstep(1.25, 2.1, separation / _span)
+	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
+	var dir := normal.rotated(up, _orbit_sign * turn)
+	# Let the chase camera settle toward the illuminated side after
+	# the first swing. Keep the deck axis as the horizon during the roll.
+	var rise := up.dot(sun) * 0.42 * smoothstep(0.48, 2.47, clear)
+	dir = (dir + up * rise).normalized()
 	var pose := body.get_global_transform_interpolated()
 	_light_opening(body, pose)
 	preload("res://scripts/cabin_breach.gd").coast(body, pose)
@@ -366,7 +384,6 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	focus += _release_offset(body, pose.basis.y, portrait)
 	# Once the lens has moved to the side, leave space ahead of the
 	# drifter. A short pan catches up as the initial burst subsides.
-	var clear := maxf(body.seconds_clear(), 0.0)
 	var lead := smoothstep(0.12, 0.83, clear) * (1.0 - 0.48 * smoothstep(0.88, 2.34, clear))
 	focus += normal.slide(dir.normalized()) * (lead * minf(0.31 * _span, 1.07))
 	# Carry the lens across a breach, then ease into the wider orbit.
@@ -492,8 +509,8 @@ func _deck_fov() -> float:
 
 
 func _deck_direction(seated: bool, portrait: float) -> Vector3:
-	var azimuth := _angle + (0.08 if seated else 0.0)
-	var elevation := lerpf(0.57, 0.91, portrait) if seated else 0.078
+	var azimuth := _angle + (lerpf(0.12, 0.36, portrait) if seated else 0.0)
+	var elevation := lerpf(0.28, 0.72, portrait) if seated else 0.078
 	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
 
 
@@ -654,7 +671,10 @@ func _process(dt: float) -> void:
 			_deck.station(_focus.pos if crossing else person.position, _focus.buckled, pressure, climbing)
 			dir = _deck_direction(_focus.buckled, portrait)
 			if _focus.buckled:
-				focus += Vector3.FORWARD * lerpf(0.10, 0.016, portrait)
+				# Frame the rail and isolation feet at the wide end, then
+				# come up to the grips and finally centre the helmet.
+				var grips := smoothstep(1.1, 1.64, _span) * (1.0 - smoothstep(1.76, 2.55, _span))
+				focus += Vector3.FORWARD * (0.16 * grips - 0.062)
 			else:
 				focus += Vector3.FORWARD * 0.052
 		# A long lens at deck scale gives depth without bending the room
@@ -663,6 +683,8 @@ func _process(dt: float) -> void:
 		if close:
 			fov = _deck_fov()
 		dist = 0.5 * _span / tan(deg_to_rad(fov * 0.5))
+		if close and _focus.buckled:
+			dist *= 1.0 - 0.085 * smoothstep(1.82, 2.58, _span)
 		_cam.set_perspective(fov, maxf(0.035, dist * 0.005), dist + _subject.length * 2.0 + 40.0)
 		_cam.look_at_from_position(focus + dir * dist, focus, Vector3.FORWARD)
 		if close:
@@ -707,19 +729,31 @@ func _focus_lens(person: CrewRig, body: CrewDrift, supported: bool, dt: float) -
 	var axis := camera.basis.z
 	var eye := pose * (rig._helmet.position + rig._helmet.basis.z * 0.123)
 	var depth := (camera.position - eye).dot(axis)
+	var seated := body == null and _focus.buckled
+	var near_limit := depth - 0.19
+	var far_limit := depth + 0.18
 	if body == null and _focus.task != "adrift":
 		var hands := (rig._gloves[0].position + rig._gloves[1].position) * 0.5
 		var grip := (camera.position - pose * hands).dot(axis)
 		var pull := 0.29 if _focus.buckled else 0.78 * smoothstep(0.25, 0.91, rig._work)
 		depth = lerpf(depth, grip, pull)
+		# A seated pilot is looking at the controls. Keep both glove
+		# planes and the visor sharp, even when orbiting across the bar.
+		if seated:
+			for hand in rig._gloves:
+				var palm: float = (camera.position - pose * hand.position).dot(axis)
+				near_limit = minf(near_limit, palm - 0.09)
+				far_limit = maxf(far_limit, palm + 0.09)
 	if _focus_distance <= 0.0 or absf(_focus_distance - depth) > 0.66:
 		_focus_distance = depth
 	_focus_distance = lerpf(_focus_distance, depth, 1.0 - exp(-18.0 * dt))
-	_lens.dof_blur_far_distance = _focus_distance + 0.18
-	_lens.dof_blur_far_transition = 1.46
-	_lens.dof_blur_near_distance = maxf(0.05, _focus_distance - (0.37 if _focus.buckled else 0.19))
-	_lens.dof_blur_near_transition = 0.76
-	_lens.dof_blur_amount = 0.102 * (1.0 - smoothstep(1.22, 3.22, _span))
+	var far_depth := _focus_distance + 0.18
+	_lens.dof_blur_far_distance = maxf(far_depth, far_limit) if seated else far_depth
+	_lens.dof_blur_far_transition = 2.72 if seated else 1.46
+	var near_depth := _focus_distance - 0.19
+	_lens.dof_blur_near_distance = maxf(0.05, minf(near_depth, near_limit) if seated else near_depth)
+	_lens.dof_blur_near_transition = 1.49 if seated else 0.76
+	_lens.dof_blur_amount = (0.046 if seated else 0.102) * (1.0 - smoothstep(1.22, 3.22, _span))
 
 
 func _draw() -> void:

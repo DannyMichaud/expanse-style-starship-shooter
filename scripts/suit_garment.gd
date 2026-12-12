@@ -2,6 +2,7 @@ extends "res://scripts/close_mesh.gd"
 ## One skinned surface for the near suit's sleeves, legs and joint fittings.
 ## Each side uses the existing upper arm, forearm, thigh, shin and boot poses.
 const SIDES := 24
+const SOLE := 0.3
 const FABRIC := 0.4
 const TROUSER := 0.5
 const GASKET := Color("151a20")
@@ -171,6 +172,56 @@ func _boot(side: float) -> void:
 		box(tab+angle.y*0.011,Vector3(0.058,0.005,0.019),ALLOY,STEEL,0.002,angle)
 		box(tab+angle.x*side*0.06,Vector3(0.018,0.032,0.031),GASKET,RUBBER,0.005,angle)
 	box(Vector3(0,-0.04,-0.071),Vector3(0.119,0.065,0.047),CARBON,RUBBER,0.016)
+	_outsole(side)
+
+
+## The heel and toe faces sit at the same rolling contacts as
+## CrewRig._footprint(). Recess the instep and stagger the intermediate
+## cleats so the rubber can flex between them.
+func _outsole(side: float) -> void:
+	var rings: Array[PackedVector3Array] = []
+	# Height and contour inset in millimetres, beginning inside the upper.
+	for section: Vector2 in [Vector2(-61,12),Vector2(-72,0),Vector2(-78,0),
+			Vector2(-81,3),Vector2(-84,1),Vector2(-92,0),Vector2(-102,2),Vector2(-106,7)]:
+		var pts := PackedVector3Array()
+		for i in SIDES+1:
+			var angle := TAU*i/SIDES
+			var x := cos(angle)
+			var z := sin(angle)
+			var u := signf(z)*pow(absf(z),0.55)
+			var arch := 1.0-smoothstep(0.03,0.53,absf(u+0.26))
+			var width := 77.0+3.0*u-section.y-arch*(8.0-4.0*x*side)
+			var center := -side*(2.0+6.0*smoothstep(0.1,1.0,u))
+			pts.append(Vector3(center+width*signf(x)*pow(absf(x),0.53),
+				section.x,54.0+u*(154.0-section.y))*0.001)
+		rings.append(pts)
+	_loft(rings,Color(CARBON,SOLE))
+	var face := Basis(Vector3.RIGHT,PI*0.5)
+	# Separate bottom facing so the rim can stay round.
+	var center := Vector3(-0.002*side,-0.106,0.054)
+	for i in SIDES:
+		_tri_sole(center,rings.back()[i],rings.back()[i+1])
+	var pitch := 0.004
+	var inset := pitch*0.54  # front bevel of a lug
+	for row_index in 9:
+		var end := row_index == 0 or row_index == 8
+		var z := lerpf(-0.071,0.179,row_index/8.0)
+		var x := -side*(0.002+0.006*smoothstep(0.07,0.17,z))
+		if end:
+			box(Vector3(x,-0.114,z),Vector3(0.083,0.028+2.0*inset,0.018),GASKET,SOLE,pitch,face)
+			continue
+		var width := 0.049 if row_index in [2,3] else 0.057
+		for sign_x: float in [-1.0,1.0]:
+			var rot := Basis(Vector3.UP,0.29*sign_x*(1.0 if row_index > 3 else -1.0))*face
+			var at := Vector3(x+sign_x*(width*0.5+0.006),-0.114,z)
+			box(at,Vector3(width,0.021,0.018),GASKET,SOLE,pitch,rot)
+
+
+func _tri_sole(center: Vector3, a: Vector3, b: Vector3) -> void:
+	var i := _v.size()
+	for p: Vector3 in [center,a,b]:
+		_point(p,Vector3.DOWN,Vector2(p.x,p.z),Color(GASKET,RUBBER))
+	_idx.append_array(PackedInt32Array([i,i+2,i+1]))
 
 
 func _cut(side: float, bone: int) -> void:

@@ -31,9 +31,15 @@ func _process(_dt: float) -> bool:
 		return false
 	var view = current_scene.hud.get_node("CrewView")
 	if body == null:
-		view._open()
 		if not view.visible:
-			return _fail("crew view failed to open")
+			view._open()
+			if not view.visible:
+				return _fail("crew view failed to open")
+			view._span = 1.55
+			return false
+		if view._focus.buckled and not _check_seated_focus(view):
+			return _fail("glove or visor left the seated focus range")
+		view._span = 2.65
 		# Use the normal launch path with a fixed exit and velocity so this
 		# exercises the camera handoff independently of hull damage rolls.
 		var ship = current_scene.player
@@ -102,6 +108,22 @@ func _process(_dt: float) -> bool:
 		if rig.get_layer_mask_value(layer) or rig._helmet.get_layer_mask_value(layer):
 			return _fail("spill layer retained on the suit or helmet")
 	return false
+
+
+func _check_seated_focus(view) -> bool:
+	if RenderingServer.get_current_rendering_method() != "forward_plus":
+		return true
+	var lens: CameraAttributesPractical = view._lens
+	if not lens.dof_blur_near_enabled or not lens.dof_blur_far_enabled:
+		return false
+	var rig: CrewRig = view._suits[view._focus]
+	var local: Transform3D = view._cam.transform.affine_inverse() * rig.transform
+	for point in [rig._helmet.position + rig._helmet.basis.z * 0.123,
+			rig._gloves[0].position, rig._gloves[1].position]:
+		var depth: float = -(local * point).z
+		if depth < lens.dof_blur_near_distance or depth > lens.dof_blur_far_distance:
+			return false
+	return true
 
 
 ## Exercise all three bay types in the same view without moving a real

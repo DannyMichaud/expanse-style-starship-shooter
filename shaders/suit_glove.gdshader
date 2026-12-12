@@ -62,8 +62,10 @@ void fragment() {
 		ALBEDO += vec3(0.083, 0.068, 0.047) * seam;
 	} else if (kind > 0.55) {
 		float slot = band(abs(UV.y - 0.5) - 0.133, 0.052, fwidth(UV.y));
-		ALBEDO *= 1.0 - 0.78 * slot * band(UV.x - 0.5, 0.299, fwidth(UV.x));
-		ROUGHNESS = 0.55 + 0.28 * rub;
+		float lip = band(abs(UV.y - 0.52) - 0.133, 0.057, fwidth(UV.y));
+		float mask = band(UV.x - 0.5, 0.299, fwidth(UV.x));
+		ALBEDO *= 1.0 + (0.61*lip-1.14*slot) * mask;
+		ROUGHNESS = 0.55 + 0.28 * rub + 0.17*slot*mask;
 	} else if (kind < 0.15) {
 		METALLIC = kind < 0.05 ? 0.31 : 0.81;
 		ROUGHNESS = 0.39 + 0.28 * rub;

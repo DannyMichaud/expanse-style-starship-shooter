@@ -18,6 +18,7 @@ const LAUNCHES := ["torpedo_launch", "torpedo_launch_b", "torpedo_launch_c"]
 const PUNCHES := ["rail_pen", "rail_pen_skin", "rail_pen_plate"]
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
 const FOLDS := ["sleeve", "sleeve_b", "sleeve_c"]
+const GLOVES := ["glove_rub", "glove_rub_b", "glove_rub_c"]
 const KEYS := ["slate_click", "slate_click_b", "slate_click_c"]
 const CUFFS := ["cuff_press", "cuff_press_b", "cuff_press_c"]
 const ROLLS := ["seal_roller", "seal_roller_b", "seal_roller_c"]
@@ -25,13 +26,14 @@ const STOPS := ["tester_seat", "tester_seat_b", "tester_seat_c"]
 const LEFT_STEPS := ["boot", "boot_b", "boot_c"]
 const RIGHT_STEPS := ["boot_r", "boot_r_b", "boot_r_c"]
 const VARIANTS := {"railgun": DISCHARGES, "torpedo_launch": LAUNCHES, "rail_pen": PUNCHES,
-	"tester_draw": PULLS, "sleeve": FOLDS, "slate_click": KEYS, "cuff_press": CUFFS,
+	"tester_draw": PULLS, "sleeve": FOLDS, "glove_rub": GLOVES, "slate_click": KEYS, "cuff_press": CUFFS,
 	"seal_roller": ROLLS, "tester_seat": STOPS, "boot": LEFT_STEPS, "boot_r": RIGHT_STEPS}
 ## Relative strength of the cloth heard inside the suit. The hand that
 ## works the jack travels considerably further than one tapping a slate.
 const HANDLING := {
-	"tester_clip": -2.0, "tester_draw": -5.0, "tester_seat": -6.0, "slate_click": -8.0,
-	"brace_ratchet": 0.0, "seal_roller": -4.0, "cuff_press": 1.0, "boot": -1.0, "boot_r": -1.0,
+	"tester_clip": -2.0, "tester_draw": -5.0, "tester_seat": -6.0, "slate_click": -5.0,
+	"brace_ratchet": 1.0, "seal_roller": -2.0, "cuff_press": 3.5, "glove_rub": 2.0,
+	"boot": -1.0, "boot_r": -1.0,
 }
 const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets/hull/skin.wav"),
 	preload("res://assets/hull/brace.wav")]
@@ -46,7 +48,8 @@ const PEAK := 0.84  # -1.5 dBFS
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
 	"tester_clip": -13.0, "tester_draw": -10.5, "tester_seat": -12.0, "sleeve": -22.0,
-	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -14.0, "cuff_press": -17.0,
+	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -14.0, "cuff_press": -14.5,
+	"glove_rub": -15.0,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
@@ -76,7 +79,7 @@ const LOOP_FADE := {
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
-const ALL_KINDS := PULLS + STOPS + FOLDS + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
+const ALL_KINDS := PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
 	"tester_clip", "brace_ratchet", "brace_ratchet_b",
 	"frame_shock", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
@@ -247,7 +250,7 @@ func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 			pitch * _variation.randf_range(0.81, 1.18), SUIT_BUS)
 		pitch *= _variation.randf_range(0.94, 1.05)
 		volume_db += _variation.randf_range(-1.4, 1.2)
-	if kind == "cuff_press":
+	if kind == "cuff_press" or kind == "glove_rub":
 		_play(kind, volume_db, pitch, SUIT_BUS)
 		return
 	var private := kind in UI_KINDS or kind in ["hit_confirm", "frame_shock"]
@@ -449,7 +452,15 @@ func chest_lift() -> float:
 	if _breath.playing:
 		t = clampf(_breath.get_playback_position() / _breath.stream.get_length(), 0.0, 1.0)
 	var fill := 1.0 - smoothstep(0.0, 0.93, sqrt(t)) if _intake else smoothstep(0.0, 0.94, t)
+	if _intake:
+		fill += _held_air() * smoothstep(0.08, 0.29, t) * (1.0 - smoothstep(0.42, 0.82, t))
 	return 0.011 * _depth * fill - 0.005
+
+
+## On a long, loaded exhale the suit holds some air through the middle
+## of the stroke. The second puff and the motion share one sound clock.
+func _held_air() -> float:
+	return 0.18 * smoothstep(0.42, 0.62, _release) * (0.36 + 0.64 * _wind)
 
 
 ## A deep inspiration lends weight to the following release. Recover over
@@ -477,7 +488,10 @@ func _breathe(dt: float) -> void:
 			var rise := smoothstep(0.17, 0.45, t)
 			var fall := smoothstep(_release, _release + 0.38, t)
 			valve += sigh * lerpf(-11.0, 4.5, rise) - 18.0 * fall - 1.7 * (1.0 - _wind)
-			_breath.pitch_scale = _breath_rate * (1.06 - 0.09 * sigh - 0.11 * fall)
+			var held := _held_air()
+			var pause := 1.0 - smoothstep(0.04, 0.198, absf(t - 0.64 * _release))
+			valve += held * (9.0 * rise - 60.0 * pause)
+			_breath.pitch_scale = _breath_rate * (1.06 - 0.09 * sigh - 0.11 * fall - 0.62 * held * pause)
 		else:
 			# Ease into the recorded regulator onset. Sometimes a second
 			# pull of air interrupts the draw, especially under load.
@@ -640,6 +654,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"tester_seat", "tester_seat_b", "tester_seat_c": st = _to_stream(_gen_stop(STOPS.find(kind)))
 		"tester_draw", "tester_draw_b", "tester_draw_c": st = _to_stream(_pull(PULLS.find(kind)))
 		"sleeve", "sleeve_b", "sleeve_c": st = _to_stream(_gen_sleeve(FOLDS.find(kind)))
+		"glove_rub", "glove_rub_b", "glove_rub_c": st = _to_stream(_gen_glove(GLOVES.find(kind)))
 		"brace_ratchet": st = preload("res://assets/hull/ratchet_a.wav")
 		"brace_ratchet_b": st = preload("res://assets/hull/ratchet_b.wav")
 		"seal_roller", "seal_roller_b", "seal_roller_c": st = _to_stream(_gen_roller(ROLLS.find(kind)))
@@ -1274,28 +1289,39 @@ static func _gen_torp_ping() -> PackedFloat32Array:
 	return b
 
 
-## Seamless muffled dual-thump heartbeat under severe high-g pilot stress.
+## Four pressure cycles. Vary the separation, decay and relative force of
+## the two sounds within a beat independently of the live breathing rate.
 static func _gen_heartbeat_loop() -> PackedFloat32Array:
-	var b := _buf(1.0)
-	var ph1 := 0.0
-	var ph2 := 0.0
-	var y := 0.0
-	var a_n := _lp_coef(140.0)
-	for i in b.size():
-		var t := float(i) / RATE
-		var v := 0.0
-		if t >= 0.04 and t < 0.24:
-			var u := t - 0.04
-			ph1 += TAU * (52.0 - 20.0 * minf(u * 8.0, 1.0)) / RATE
-			v += sin(ph1) * (1.0 - exp(-u * 120.0)) * exp(-u * 22.0) * 1.0
-		if t >= 0.26 and t < 0.48:
-			var u2 := t - 0.26
-			ph2 += TAU * (62.0 - 24.0 * minf(u2 * 8.0, 1.0)) / RATE
-			v += sin(ph2) * (1.0 - exp(-u2 * 130.0)) * exp(-u2 * 26.0) * 0.72
-		y += a_n * (randf_range(-1.0, 1.0) - y)
-		var rush := exp(-absf(t - 0.18) * 12.0) * 0.25
-		b[i] = v + y * rush
-	_lowpass_wrap(b, 220.0)
+	var b := _buf(4.0)
+	# Reuse the original one-second noise budget. The eight thumps read
+	# it at half speed so prewarming leaves seeded battles unchanged.
+	var noise := _buf(1.0)
+	for i in noise.size():
+		noise[i] = randf_range(-1.0, 1.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1132
+	for beat in 4:
+		var onset: float = [0.040, 0.017, 0.031, 0.060][beat]
+		var delay: float = [0.215, 0.188, 0.243, 0.205][beat]
+		for second in 2:
+			var at := int((beat + onset + delay * second) * RATE)
+			var weight := rng.randf_range(0.47, 0.72) if second else rng.randf_range(0.83, 1.00)
+			var hz := rng.randf_range(58.0, 67.0) if second else rng.randf_range(48.0, 54.0)
+			var decay := rng.randf_range(21.0, 27.0) + 5 * second
+			var phase := 0.0
+			var grain := 0.0
+			var low := 0.0
+			var cutoff := _lp_coef(203.0 + 34 * second)
+			var start := int((beat * 2 + second) * RATE / 8.0)
+			for i in int(RATE * 0.25):
+				var t := float(i) / RATE
+				phase += TAU * hz * (1.0 - 0.37 * minf(8.0 * t, 1.0)) / RATE
+				grain += 0.042 * (noise[start + (i >> 1)] - grain)
+				var tone := sin(phase) + 0.076 * sin(phase * 2.39)
+				var hit := (1.0 - exp(-t * 114.0)) * exp(-t * decay)
+				var flow := 0.23 * exp(-absf(t - 0.085) * 19.0)
+				low += cutoff * (hit * (tone + 0.67 * grain) + flow * grain - low)
+				b[at + i] += weight * low * (1.0 - smoothstep(0.212, 0.25, t))
 	return b
 
 
@@ -1448,6 +1474,32 @@ static func _friction(b: PackedFloat32Array, rng: RandomNumberGenerator, start: 
 			rub += filter * (rng.randf_range(-1.0, 1.0) - rub)
 			b[at + i] += weight * rub * (1.0 - float(i) / length)
 		at += maxi(1, int(spacing * RATE * rng.randf_range(0.4, 1.6)))
+
+
+## The palm seats against a padded garment. Grip ridges drag across the
+## weave in uneven groups, then break free as the fingers straighten.
+static func _gen_glove(take: int) -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6173 + take
+	var b := _buf(0.48)
+	var drag: float = [0.228, 0.145, 0.311][take]
+	_tap(b, 0.004, 137.0 + 19.0 * take, 70.0, 0.064)
+	var t := 0.012
+	while t < drag:
+		var progress := t / drag
+		var load := sin(PI * progress)
+		var interval := rng.randf_range(0.011, 0.022) / (0.44 + load)
+		_friction(b, rng, t, interval * 1.8, 0.0013, load * rng.randf_range(0.11, 0.32))
+		t += interval
+	# A quieter return when the weight comes off the pads.
+	_friction(b, rng, drag + 0.022, 0.118, 0.0022, 0.09)
+	var low := 0.0
+	var soft := 0.0
+	for i in b.size():
+		soft += 0.44 * (b[i] - soft)
+		low += 0.071 * (soft - low)
+		b[i] = soft * 1.08 - 0.30 * low
+	return b
 
 
 static func _gen_cuff(take: int) -> PackedFloat32Array:

@@ -32,6 +32,30 @@ func _check_clatter() -> void:
 	_check(power > 0.0 and absf(correlation) < 0.30 * power, "Pitched buzz in continuous clatter")
 
 
+# Each beat should have two audible pressure peaks. Measure the gap
+# independently of the breathing and stress automation on the player.
+func _check_pulse() -> void:
+	var pcm: PackedByteArray = mix.stream("heartbeat_loop").data
+	var rate: int = mix.RATE
+	var shortest := INF
+	var longest := 0.0
+	for beat in int(pcm.size() / (2.0 * rate)):
+		var peaks := [0, 0]
+		var times := [0, 0]
+		for i in int(0.5 * rate):
+			var slot := 0 if i < 0.16 * rate else 1
+			var value := absi(pcm.decode_s16(2 * (beat * rate + i)))
+			if value > peaks[slot]:
+				peaks[slot] = value
+				times[slot] = i
+		var gap := float(times[1] - times[0]) / rate
+		_check(peaks[0] > 12000 and peaks[1] > 5000, "Missing pressure peak")
+		_check(gap > 0.14 and gap < 0.29, "Pulse pair out of time")
+		shortest = minf(shortest, gap)
+		longest = maxf(longest, gap)
+	_check(longest - shortest > 0.025, "Identical separation on every heartbeat")
+
+
 # Find when the first half of the energy has arrived. A selector tap
 # should be over before the cuff locks and the wheel reaches full load.
 func _half_energy(kind: String) -> float:
@@ -111,8 +135,12 @@ func _process(_dt: float) -> bool:
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
 		_check_clatter()
+		_check_pulse()
 		_check_steps(mix.LEFT_STEPS)
 		_check_steps(mix.RIGHT_STEPS)
+		for glove in mix.GLOVES:
+			var rub := _half_energy(glove)
+			_check(rub > 0.05 and rub < 0.22, "Glove lost the sustained drag")
 		for key in mix.KEYS:
 			_check(_half_energy(key) < 0.04, "Selector lost its attack")
 		for cuff in mix.CUFFS:
@@ -252,6 +280,10 @@ func _process(_dt: float) -> bool:
 					if voice.stream == mix.stream(fold):
 						cloth = true
 		_check(cloth, "Missing fabric at the helmet microphone")
+	if frames == 59:
+		mix.play("glove_rub")
+		var glove: AudioStreamPlayer = mix._pool[mix._rr - 1]
+		_check(glove.bus == mix.SUIT_BUS and glove.stream == mix.stream(mix.GLOVES[mix._last_take.glove_rub]), "Lost glove contact inside suit")
 	if frames == 63:
 		mix.play("cuff_press")
 		var buckle: AudioStreamPlayer = mix._pool[mix._rr - 1]

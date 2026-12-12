@@ -408,6 +408,8 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var speed := 1.21 if _job == "repair" and work > 0.0 else 1.85
 	if _job == "brace_joint" or _job == "seal":
 		speed = 1.13 if _job == "brace_joint" else 1.36
+	elif _job == "triage" or _job == "transfer":
+		speed = 1.11 if work > 0.0 else 1.62
 	_work = move_toward(_work, work, dt * speed) if planted and not first else work
 	# The hands can still be putting away the tool on a short trip.
 	# Start a new brace from the walking stance even if they are busy.
@@ -447,7 +449,7 @@ func _tool_pose(pull: float, seat: float, belt: Basis) -> Transform3D:
 		_tester.add_child(_pump)
 	var frame := belt * Basis(Vector3.RIGHT,0.02)
 	var center := belt * Vector3(0,0.019,0.222) + _shift
-	if _work > 0.0:
+	if _job == "repair" and _work > 0.0:
 		# Unclip, clear the chest and reach over the port before dropping
 		# straight onto the gasket. Keep the ferrule concentric while the
 		# operator twists against the spring and bears down on the return.
@@ -504,7 +506,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var handling := _close and grounded and _job in ["", "repair"]
 	var working := _close and grounded and _job != "" and _job != "repair" and _work > 0.0
 	var engagement := smoothstep(0.04,0.94,_work) if working else 0.0
-	var dropping := loose and _tester != null and _tester.visible and _work > 0.37
+	var carried := loose and _tester != null and _tester.visible
+	var dropping := carried and _job == "repair" and _work > 0.37
 	var hold := smoothstep(0.0, 0.37, _work) * load_factor if handling or dropping else 0.0
 	var lift_tool := smoothstep(0.37, 1.0, _work) * load_factor if handling or dropping else 0.0
 	# Draw slowly against resistance, compress, then pause to check the gauge.
@@ -567,6 +570,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_duty.hide()
 		add_child(_duty)
 	if working:
+		var drawing := _job == "triage" or _job == "transfer"
 		var fixture := _job == "brace_joint" or _job == "seal"
 		if fixture and (task == _job or not _duty.visible):
 			_station = transform
@@ -577,6 +581,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			# Keep the base planted when the operator starts to walk away.
 			_duty.deploy(transform.affine_inverse() * _station, smoothstep(0.0,0.68,_work))
 			engagement = smoothstep(0.36,0.98,_work)
+		elif drawing:
+			# Bend toward the carrier before lifting. Unwind under the weight.
+			var reach := Work.stroke(_work,0.0,0.31,0.37,0.85)
+			lean -= 0.102 * reach
 		lean += engagement * _duty.attitude.x
 		if _work >= 1.0:
 			work_contact = _duty.contact
@@ -592,7 +600,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_duty.hide()
 	var tool := Transform3D.IDENTITY
 	var follow_handle := 0.0
-	if handling:
+	# Keep the tester clipped during unrelated work. Only a tester in
+	# the hands at the breach may tumble away from its owner.
+	if _close and (grounded or (carried and not dropping)):
 		tool = _tool_pose(pull, seat, pelvis)
 	elif dropping:
 		# In the cabin crossing, let the released case tumble independently
@@ -705,6 +715,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	if working:
 		gaze = lerpf(gaze, _duty.look.x - yaw * 0.63, engagement)
 		pitch = lerpf(pitch, _duty.look.y, engagement)
+		if _job == "triage" or _job == "transfer":
+			var glance := Work.stroke(_work,0.0,0.28,0.34,0.83)
+			gaze = lerpf(gaze, -0.61 * _duty.probe_side, glance)
+			pitch = lerpf(pitch, 0.44, glance)
 	var tilt := -roll * 0.81 + 0.018 * follow
 	if limp:
 		gaze = 0.0
@@ -854,6 +868,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			touch = engagement
 			if _job == "patch_suit":
 				touch = smoothstep(0.09,0.64,_work) if side < 0.0 else smoothstep(0.44,1.0,_work)
+			elif _job == "triage" or _job == "transfer":
+				# The carrying hand holds the entire draw. The other glove
+				# approaches only after the case has cleared the belt.
+				touch = smoothstep(0.61,0.98,_work) if side == _duty.probe_side else smoothstep(0.01,0.32,_work)
 		if seated or touch > 0.0:
 			# The control bars on the couch run vertically. Their diameter
 			# puts the wrist 9 mm farther outboard than the pump handle.
@@ -1046,12 +1064,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			_part(foot + shin.y * 0.217, Vector3(0.095, 0.115, 0.102), _plate, shin, 0.55)
 			_part(foot + shin.y * 0.112, Vector3(0.095, 0.019, 0.10), _trim, shin, 0.51)
 			_part(foot + boot.z * 0.032, Vector3(0.075, 0.076, 0.132), SEAL, boot, 0.45)
-		_part(foot + boot.z * 0.055 - boot.y * 0.087, Vector3(0.078, 0.024, 0.154), WEAVE, boot, 0.34)
-		if not _close:
+			_part(foot + boot.z * 0.055 - boot.y * 0.087, Vector3(0.078, 0.024, 0.154), WEAVE, boot, 0.34)
 			_part(foot + boot.z * 0.151 - boot.y * 0.028, Vector3(0.075, 0.047, 0.055), _plate, boot, 0.43)
-		for lug in 4:
-			_part(foot + boot.z * (lug * 0.078 - 0.063) - boot.y * 0.114,
-				Vector3(0.069, 0.009, 0.022), SEAL, boot, 0.33)
+			for lug in 4:
+				_part(foot + boot.z * (lug * 0.078 - 0.063) - boot.y * 0.114,
+					Vector3(0.069, 0.009, 0.022), SEAL, boot, 0.33)
 	if _close:
 		_garment.material_override.set_shader_parameter(&"palette",_palette)
 	# The last instances are the gimballed couch and its instrument bar.
