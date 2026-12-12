@@ -32,6 +32,7 @@ varying flat float flow_time;
 varying flat float pressure;
 varying flat float spread;
 varying flat vec2 profile; // divergence and strength of the ionized mantle
+varying flat vec2 burn; // bright column and residual glow
 varying flat float length_in_radii;
 varying flat vec3 jet_basis;
 #else
@@ -61,7 +62,14 @@ void vertex() {
 	float radius = max(0.1, 0.1 * round(10.0 * length(VERTEX.xz) / ring));
 	float scale = smoothstep(3.0, 21.0, radius);
 	vec3 nozzle = fract(vec3(0.71, 1.33, 2.51) * seed + vec3(0.29, 0.81, 0.42));
-	flow_time = battle_now * (0.91 + 0.35 * nozzle.x - 0.29 * scale);
+	// Each liner has its own pressure threshold. At low flow the hot
+	// column breaks up before the diffuse gas and nozzle light die out.
+	// The latter share a response curve with drive_flare.gdshader.
+	float phase = fract(0.37 + seed * 0.618034);
+	burn.x = smoothstep(0.049 + 0.20 * phase, 0.257 + 0.425 * phase, throttle);
+	burn.y = smoothstep(0.01, 0.078 + 0.214 * phase, throttle);
+	// A shear layer takes longer to cross a large aperture.
+	flow_time = battle_now * (0.96 + 0.29 * nozzle.x - 0.52 * scale);
 	pressure = nozzle.y - 0.5 + 0.22 * sin(flow_time * 4.1 + seed * 3.1);
 	spread = 0.46 + 0.58 * nozzle.z + 0.22 * throttle - 0.19 * pressure;
 	// Larger drives hold a hotter central column for longer.
@@ -69,6 +77,7 @@ void vertex() {
 	// Keep the length independent of the pressure wave so that even
 	// the slowest streams continue downstream during a pressure dip.
 	float reach = min(1.0, 0.625 + 0.15 * throttle + 0.53 * (nozzle.y - 0.5) - 0.18 * damage);
+	reach *= 0.78 + 0.22 * burn.y;
 	length_in_radii = reach * length(MODELVIEW_MATRIX[1].xyz) / radius;
 
 	// Project the cross sections onto a plane through the axis. Sampling
@@ -175,15 +184,19 @@ void fragment() {
 	float split = smoothstep(0.012, 0.22 + 0.14 * pressure, free_jet);
 	// A tightly collimated stream inside the more mobile mantle.
 	// Let pressure fronts pass along it without bending the whole jet.
-	vec2 centre = sway * (0.012 + split * (0.084 + 0.36 * spread));
+	vec2 centre = sway * (0.012 + split * (0.19 + 0.49 * spread));
 	float wake = smoothstep(0.51, 1.73, neck);
-	float half_width = (0.031 + 0.20 * pinch + 0.047 * pulse + 0.019 * wake)
-			* (0.63 + 0.36 * throttle) * profile.x;
-	float core_x = x - dot(0.23 * centre + sway * (0.12 * wake), cross_dir);
+	// Compression fronts brighten and widen as they advect out of
+	// the throat. Let them merge into the mantle within a few radii.
+	float front = smoothstep(0.24, 0.76, feed + 0.32 * sway.x - 0.47 * sway.y);
+	float half_width = (0.049 + 0.19 * pinch + 0.036 * pulse + 0.051 * wake * front)
+			* (0.79 + 0.23 * throttle) * profile.x;
+	float core_x = x - dot(0.53 * centre + sway * (0.13 * wake), cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
 	float decay = exp(-(3.65 + 2.4 * profile.x - 1.38 * pressure) * mix(a, free_jet, 0.77));
-	hot *= mix(1.0, 0.108 + 0.81 * pulse * pulse, split);
+	hot *= mix(1.0, 0.039 + 0.86 * front * pulse, split);
+	hot *= burn.x * (1.0 - smoothstep(0.32, 0.82, free_jet));
 	float frost = smoothstep(0.38, 2.12 + 0.62 * pressure, neck - 0.24 * pulse);
 	vec3 filament = mix(vec3(0.91, 0.94, 1.0), vec3(0.064, 0.34, 1.0), frost)
 			* hot * decay * (2.25 + 6.35 * pulse) * (0.47 + 0.63 * throttle) * tip_kill;
@@ -194,13 +207,14 @@ void fragment() {
 	float lip = abs(core_x - dot(sway, depth_dir) * 0.12) - waist;
 	float spread2 = 0.0011 + 0.019 * split + 0.11 * footprint * footprint;
 	float rim_light = exp(-lip * lip / spread2) * 0.053 * inversesqrt(spread2);
-	float skirt = rim_light * (0.44 + 0.88 * pulse) * throttle * exp(-0.31 * age);
+	float skirt = rim_light * (0.44 + 0.88 * pulse) * throttle * exp(-0.31 * age) * burn.x;
 	filament += vec3(0.24, 0.56, 1.0) * skirt * tip_kill;
 
 	// Sample the near and far sides of a sheared jet. The hot gas near
 	// the axis is nearly transparent. Narrow folds of the slower outer
 	// stream catch the light as they pull clear of the inner column.
 	float radius = 0.34 + 0.34 * pinch + (0.33 + 0.89 * spread) * a;
+	radius += (1.0 - burn.x) * (0.13 + 0.16 * pulse);
 	radius *= 1.0 + split * (0.35 * (feed - 0.5) + 0.24 * pressure);
 	float fog = 0.0;
 	float light = 0.0;
@@ -225,13 +239,14 @@ void fragment() {
 		light += gas * (0.23 + 0.53 * layer + 0.30 * streak);
 	}
 	vec3 throat_glow = mix(edge_color, core_color, 0.025 + 0.36 * pinch) * light
-			* exp(-age * 0.54) * (0.12 + 0.94 * throttle) * tip_kill;
+			* exp(-age * 0.54) * (0.33 + 0.42 * front + 0.39 * throttle) * tip_kill;
 	// Longer, cooler sheets have gaps between lit parcels. Damp the
 	// transverse ripples near the end of a nearly axial view.
-	float scatter = mix(0.23, 1.0, axis_fade) * (0.22 + 0.86 * throttle);
+	float scatter = mix(0.23, 1.0, axis_fade) * (0.35 + 0.82 * throttle);
 	vec3 sheath = mix(vec3(0.045, 0.19, 0.99), vec3(0.37, 0.79, 1.0),
 			smoothstep(0.24, 0.97, 0.57 * fog + 0.45 * pulse)) * fog
-			* (0.43 + 0.76 * pulse) * profile.y * scatter;
+			* (0.28 + 0.74 * pulse + 0.24 * front) * profile.y * scatter;
+	intensity *= burn.y;
 #else
 	float th = a * 23.0;
 	float throat = exp(-th * th);

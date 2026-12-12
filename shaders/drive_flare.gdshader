@@ -38,6 +38,13 @@ void vertex() {
 	aperture = smoothstep(0.82, 0.995, cosine) * smoothstep(2.0, 6.15, tint.b);
 	transmission = mix(0.74 * smoothstep(-0.05, 0.73, cosine),
 		0.34 * smoothstep(0.67, 0.99, cosine), streak);
+	if (streak < 0.5) {
+		// The blue channel carries linear(2.2) * (0.45 + 0.85 * throttle)
+		// up to saturation. Match the residual mantle in torch.gdshaderinc.
+		float throttle = (tint.b / 6.1908 - 0.45) / 0.85;
+		float phase = fract(0.37 + source_phase * 0.618034);
+		transmission *= smoothstep(0.01, 0.078 + 0.214 * phase, throttle);
+	}
 	// Both images start at the column root. Slide along the sightline,
 	// with the same angular size, to clear the rim when looking into it.
 	float diameter = sz.x;
