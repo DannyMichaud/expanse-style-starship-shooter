@@ -79,7 +79,20 @@ void fragment() {
 		float lip = smoothstep(-0.041,0.002,part.y);
 		shade = mix(0.19,1.0,lip)*(0.55+0.45*smoothstep(0.009,0.071,seam));
 		height = 0.00022*grit;
-		if (id < 0.15) {
+		if (id > 0.115 && id < 0.15) {
+			// The two steel lips share a row of keyholes at 100 mm pitch.
+			// Let the slot flare out for the sled pins, smoothing across
+			// a pixel at low angles. Keep each lip bright over the seam.
+			float pin = abs(fract(p.x*10.0)-0.5)*0.10;
+			float rail = abs(fract((p.y-0.003)/2.64)-0.5)*2.64 - 0.62;
+			float clearance = line(length(vec2(pin,rail)),0.022);
+			float margin = line(abs(rail)-0.013,0.003);
+			paint = mix(steel*age*(0.63+0.28*margin+0.14*grit),vec3(0.011),clearance);
+			height -= 0.0016*clearance;
+			shade = mix(0.18,1.0,lip);
+			rough = 0.38+grit*0.17+clearance*0.33;
+			metal = 0.77-0.63*clearance;
+		} else if (id < 0.15) {
 			float rim = 1.0-smoothstep(0.014,0.031,seam);
 			float nick = smoothstep(0.238,0.31,scan.r+0.065*grit+rim*0.084);
 			metal = id < 0.05 ? 0.43 : 0.8;
@@ -135,6 +148,12 @@ void fragment() {
 		float toe = part.z + mix(3.03,2.867,smoothstep(0.48,0.81,hatch));
 		float shelter = 0.23 + 0.36*smoothstep(-0.02,0.13,toe) + 0.41*smoothstep(0.0,0.92,toe);
 		shade *= shelter;
+		// The two pallets sit at the aisle ends on the first pair of
+		// rails. Occlude the deck under the cross-member and feet.
+		if (abs(part.x) > 8.8) {
+			vec2 offset = abs(vec2(abs(part.x)-9.668,part.z+1.317))-vec2(0.308,0.674);
+			shade *= 0.11+0.89*smoothstep(0.0,0.29,length(max(offset,vec2(0.0))));
+		}
 		AO_LIGHT_AFFECT = 0.64;
 		if (part.z < -0.48 && facet.y > 0.0) {
 			// The two amber fixtures are recessed behind the kick plate.

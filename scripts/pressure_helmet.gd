@@ -15,6 +15,18 @@ const FILTER := {
 	"captain": Color("465363"), "pilot": Color("714c25"), "gunner": Color("423950"),
 	"engineer": Color("294644"), "crew": Color("223949")
 }
+# Dimensions in millimetres, stored with the original assignment just like
+# the helmet finish. The slot supplies the finer left/right differences.
+#   Half eye spacing, bridge width, socket depth, cheek projection
+#   Brow height and thickness, upper lid height, outer corner slope
+#   Skin pigment, undertone, iris lightness, expression line strength
+const WEARER := {
+	"captain": [Vector4(31.0,8.2,13.0,6.5), Vector4(14.5,3.5,4.0,0.045), Vector4(0.36,0.6,0.35,0.91)],
+	"pilot": [Vector4(30.4,7.5,11.0,5.5), Vector4(17.0,2.6,5.2,-0.018), Vector4(0.07,0.1,0.93,0.32)],
+	"gunner": [Vector4(34.1,11.5,12.0,8.5), Vector4(13.5,3.1,4.8,0.105), Vector4(0.89,0.4,0.06,0.44)],
+	"engineer": [Vector4(32.6,9.7,9.0,8.0), Vector4(12.8,3.8,3.2,0.145), Vector4(0.27,0.9,0.11,0.74)],
+	"crew": [Vector4(32.1,8.5,14.0,5.0), Vector4(15.0,4.3,4.4,0.062), Vector4(0.49,0.7,0.26,0.52)]
+}
 static var _models := {}
 
 
@@ -35,6 +47,10 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	material.set_shader_parameter(&"enamel",enamel)
 	material.set_shader_parameter(&"flash_filter",FILTER.get(role,FILTER.crew))
 	material.set_shader_parameter(&"helmet_stripe",stripe)
+	var wearer: Array = WEARER.get(role, WEARER.crew)
+	material.set_shader_parameter(&"facial_bones", wearer[0])
+	material.set_shader_parameter(&"lid_shape", wearer[1])
+	material.set_shader_parameter(&"complexion", wearer[2])
 	return material
 
 

@@ -542,20 +542,23 @@ void fragment() {
 	// Diffuse spill from the fixed strips in crew_deck._bay. The work
 	// lamps face down over the racks. The amber pair at the foot of
 	// each instrument bay faces the deck. Both turn red on air loss.
-	if (cabin && part.z < -1.9 && part.z > -3.6 && (id < 0.25 || id > 0.45)) {
+	if (cabin && part.z < -1.9 && part.z > -4.27 && (id < 0.25 || id > 0.45)) {
 		float bay = floor(part.x / 1.6 + 0.5);
 		float slot = mod(bay, 6.0);
 		float x = part.x - 1.6 * bay;
 		// The extrusion around each cassette shelters the backing plate.
 		// Blend this broad ambient loss into the dynamic lamp shadows.
-		float back = 1.0 - smoothstep(-3.23, -2.89, part.z);
+		// Slot three is set back 630 mm. The unlock handles and
+		// straps project into the light well in front of the cupboard.
+		float depth = part.z + (slot == 3.0 ? 0.63 : 0.0);
+		float back = 1.0 - smoothstep(-3.23, -2.89, depth);
 		float shelter = smoothstep(0.38, 0.65, abs(x));
-		float foot = 1.0 - smoothstep(-3.03, -2.39, part.z);
+		float foot = 1.0 - smoothstep(-3.03, -2.39, depth);
 		float recess = (1.0 - back * (0.48 + 0.37 * shelter))
 			* (1.0 - foot * (1.0 - smoothstep(0.05,0.31,part.y)) * 0.79);
 		// The frame cuts skylight from the backs of the shelves. Allow
 		// for the actual depth of the console and the stepped equipment.
-		float behind = 1.0-smoothstep(-3.12,-2.84,part.z);
+		float behind = 1.0-smoothstep(-3.12,-2.84,depth);
 		float jamb = smoothstep(0.49,0.67,abs(x));
 		recess *= 1.0-0.39*behind*jamb;
 		if (bridge && (slot == 0.0 || slot == 1.0 || slot == 5.0)) {
@@ -586,7 +589,11 @@ void fragment() {
 		float reserve = smoothstep(0.03, 0.54, pressure);
 		vec3 red = vec3(1.0, 0.065, 0.012);
 		vec3 spill = vec3(0.0);
-		if (slot != 2.0 && slot != 3.0) {
+		if (slot == 3.0) {
+			vec3 offset = vec3(max(abs(x) - 0.42, 0.0), part.y - 2.39, part.z + 3.122);
+			float wash = (0.77 + max(face.y,0.0))/(1.0+dot(offset,offset)*3.1);
+			spill += mix(red, vec3(0.51,0.77,1.0), reserve)*wash;
+		} else if (slot != 2.0) {
 			float reach = slot == 0.0 ? 0.385 : (slot == 4.0 ? 0.32 : 0.515);
 			float gap = max(abs(x + (slot == 0.0 ? 0.104 : 0.0)) - reach, 0.0);
 			if (slot == 5.0) {
