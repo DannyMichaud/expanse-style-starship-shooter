@@ -132,9 +132,28 @@ void fragment() {
 			paint = mix(paint*1.23,mat,0.019+0.32*polish+0.093*relief);
 			paint *= clamp(0.80+0.28*grit+0.26*path,0.46,1.35);
 			paint += vec3(0.072,0.061,0.044)*transfer*(0.31+path);
+			// Replacement mats come in shorter runs than the steel skins.
+			// A single strip often survives either side of a worn panel.
+			vec2 pad = floor(sheet+0.5);
+			float slot = mod(pad.x,6.0);
+			bool wide = (slot==2.0 || slot==5.0) && mod(pad.y-slot,2.0)==0.0;
+			float lane = wide ? step(pad.x,sheet.x) : floor((sheet.x-pad.x)*3.272+0.5);
+			float lot = fract(dot(pad,vec2(0.373,0.746))+0.419*lane);
+			paint *= mix(vec3(0.73,0.79,0.88),vec3(1.13,1.09,0.94),lot);
 			height += relief*(0.0018-0.0008*worn);
 			metal = 0.04;
 			rough = 0.68 + 0.13*grit - 0.35*polish;
+			// The route ends in two broad arrows at the pressure door.
+			// Ink breaks up on polished ridges and at cassette joints.
+			float dash = line(joint.y-0.35,0.259);
+			float stripe = line(hatch-0.586,0.031)+line(hatch-0.647,0.008);
+			float arrow = line(abs(aisle-0.817-0.64*hatch)-0.102,0.043);
+			arrow *= (1.0-smoothstep(0.374,0.393,hatch))*step(1.3,-part.z);
+			float guide = clamp(max(arrow,stripe*dash),0.0,1.0);
+			float bare = smoothstep(0.138,0.273,rub.r+0.116*grit+0.072*relief);
+			vec3 ink = plant ? vec3(0.49,0.219,0.058) : vec3(0.081,0.319,0.392);
+			ink = mix(ink,vec3(0.56,0.52,0.42),arrow);
+			paint = mix(paint,ink*age,guide*(0.062+0.502*(1.0-bare))*(0.84-0.28*polish));
 		} else {
 			float stripe = step(0.5,fract((UV.x+UV.y*0.05)*11.0));
 			paint = id < 0.7 ? paint*(0.09+0.91*stripe) : (plant ? vec3(0.46,0.21,0.05) : vec3(0.08,0.34,0.48));
@@ -159,6 +178,8 @@ void fragment() {
 		if (abs(part.x) > 5.1) {
 			vec2 base = abs(vec2(abs(part.x)-6.4,part.z+1.317))-vec2(0.366,0.739);
 			float dist = length(max(base,vec2(0.0)));
+			vec2 cart = abs(part.xz-vec2(6.4,0.169))-vec2(0.366,0.573);
+			dist = min(dist,length(max(cart,vec2(0.0))));
 			shade *= 0.1+0.54*smoothstep(0.0,0.135,dist)+0.36*smoothstep(0.02,0.69,dist);
 		}
 		if (abs(part.x) > 8.8) {
