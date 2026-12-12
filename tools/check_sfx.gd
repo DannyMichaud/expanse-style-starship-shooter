@@ -72,6 +72,22 @@ func _check_attacks(family: Array) -> void:
 	_check(brightest > 3.5 * darkest, "Repeated attack spectrum for " + family[0])
 
 
+# At 22.05 kHz a 920 Hz whistle has a half-cycle of 12 samples. Strong
+# negative correlation at this lag marks the shared tone on the raw takes.
+func _check_exhales() -> void:
+	for i in mix.EXHALES.size():
+		var pcm: PackedByteArray = mix.stream(mix.EXHALES[i]).data
+		if i < mix.RETURNS.size():
+			_check(pcm.size() == mix.RETURNS[i].data.size(), "Exhale changed the chest timing")
+		var energy := 0.0
+		var cross := 0.0
+		for j in range(24, pcm.size(), 2):
+			var sample := pcm.decode_s16(j)
+			energy += sample * sample
+			cross += sample * pcm.decode_s16(j - 24)
+		_check(cross > -0.4 * energy, "Mask whistle dominates " + mix.EXHALES[i])
+
+
 # Each beat should have two audible pressure peaks. Measure the gap
 # independently of the breathing and stress automation on the player.
 func _check_pulse() -> void:
@@ -307,6 +323,7 @@ func _process(_dt: float) -> bool:
 				"tester_clip", "hull_hit_skin", "hull_hit_brace",
 				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop", "mount_settle", "explosion_large"]
 		kinds.append_array(mix.SHORT_BREATHS)
+		kinds.append_array(mix.EXHALES.slice(0, 2))
 		kinds.append_array(mix.HALF_PULLS)
 		kinds.append_array(mix.JACK_LONG + mix.JACK_SHORT)
 		for family in mix.VARIANTS.values():
@@ -332,6 +349,7 @@ func _process(_dt: float) -> bool:
 		for family in [mix.BURSTS, mix.PUNCHES, mix.DISCHARGES]:
 			_check_attacks(family)
 		_check(_half_energy("railgun_c") > 1.8 * _half_energy("railgun"), "Missing slower frame response")
+		_check_exhales()
 		_check_pulse()
 		_check_steps(mix.LEFT_STEPS)
 		_check_steps(mix.RIGHT_STEPS)
@@ -572,7 +590,8 @@ func _process(_dt: float) -> bool:
 		slow_pulse = minf(slow_pulse, pulse.pitch_scale)
 		fast_pulse = maxf(fast_pulse, pulse.pitch_scale)
 	if frames == 121:
-		_check(mix._breath.stream in mix.RETURNS and mix._breath.playing, "No exhalation in vacuum")
+		_check(mix._return_take >= 0 and mix._breath.stream == mix.stream(mix.EXHALES[mix._return_take])
+				and mix._breath.playing, "No exhalation in vacuum")
 	if frames == 131:
 		_check(mix._pulse_surge < 0.80, "Repeated listener updates kept retriggering the pulse")
 		_check(fast_pulse - slow_pulse > 0.02, "Pulse stayed locked to a fixed interval")
