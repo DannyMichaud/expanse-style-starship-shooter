@@ -149,6 +149,11 @@ static func _lamp_position(index: int) -> Vector3:
 	return Vector3(index*BAY_WIDTH + 0.47,2.668,-1.484)
 
 
+static func _kit_position(run: int) -> Vector2:
+	var rack := 2*BAY_WIDTH - WALL_BAYS*BAY_WIDTH*(0.5-posmod(run,2))
+	return Vector2(rack+0.184,FIRST_PANEL)
+
+
 func _locker_order() -> void:
 	# Aisle numbers increase toward -X in deck space. In operations
 	# keep the casualty roll beside NAV instead of beside the pumps.
@@ -158,6 +163,7 @@ func _locker_order() -> void:
 		stores = _bridge_stores[posmod(order+1,2)]
 	elif _equipment.mesh == _engineering:
 		stores = _plant_stores[posmod(order,2)]
+		_lining.set_shader_parameter(&"kit", _kit_position(order))
 	if _lockers.mesh != stores:
 		_lockers.mesh = stores
 	# The standby bank runs at half brightness. Like the stores, it
@@ -189,9 +195,10 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	_floor.visible = not climbing
 	_lockers.visible = not climbing
 	_ports.visible = not climbing
-	# Allow for short crossings of a cell boundary without shifting the
-	# rear wall halfway through a stride.
-	if absf(_origin_x - p.x) > 2.46 or seated or climbing:
+	# The equipment occupies the first row. Use the rest of the open
+	# floor before rebasing, so crossing a bay leaves the far wall fixed.
+	var row := (p.x-_origin_x-FIRST_PANEL)/PITCH
+	if row < 0.70 or row > 5.46 or seated or climbing:
 		_origin_x = snappedf(p.x, 2*PITCH)
 	var origin := Vector3(_origin_x, snappedf(p.y, WALL_BAYS * BAY_WIDTH), p.z + 0.94)
 	if climbing:
@@ -1088,6 +1095,36 @@ static func _bridge_console(m: Parts, index: int) -> void:
 	m.box(Vector3(x,0.852,-2.779),Vector3(1.576,0.119,0.102),INK,Parts.RUBBER,0.037)
 	m.box(Vector3(x,0.832,-2.724),Vector3(1.35,0.012,0.007),Color("478cb1"),Parts.PAINT,0)
 	_bridge_controls(m,deck+slope.z*0.081,slope,wing)
+	if wing < 0:
+		_watch_headset(m, Vector3(x+0.708,0.858,-2.593))
+
+
+## Comms headset clipped beneath the wrist rail. The return lead
+## stays captive at both ends even when the deck loses gravity.
+static func _watch_headset(m: Parts, hook: Vector3) -> void:
+	m.box(hook-Vector3.BACK*0.083,Vector3(0.084,0.043,0.209),FACE,Parts.PAINT,0.014)
+	m.box(hook+Vector3(0,0.021,0.027),Vector3(0.081,0.066,0.019),WARM,Parts.PAINT,0.006)
+	var band := PackedVector3Array()
+	for i in 25:
+		var a := i*PI/24
+		band.append(hook+Vector3(0.134*cos(a),0.143*sin(a)-0.108,0.024*cos(a)))
+	_hose(m,band,0.014,Vector3.BACK,Color(INK,Parts.RUBBER))
+	_hose(m,band.slice(4,21),0.019,Vector3.BACK,Color(Color("7a6245"),WEBBING))
+	for side: float in [-1.0,1.0]:
+		var end := band[0] if side > 0 else band[-1]
+		var cup := end-Vector3.UP*0.086
+		var axis := Vector3(side,0,side*0.18)
+		m.pipe(end,cup,0.009,EDGE)
+		m.pipe(cup-axis*0.081,cup-axis*0.038,0.062,INK,Parts.RUBBER,16,true)
+		m.pipe(cup-axis*0.04,cup,0.068,FACE,Parts.PAINT,16,true)
+		m.pipe(cup,cup+axis*0.006,0.043,INK,Parts.GRILLE,12,true)
+		m.pipe(cup+axis*0.006,cup+axis*0.011,0.021,WARM,Parts.PAINT,12,true)
+	var wire := PackedVector3Array()
+	for i in 25:
+		var t := i/24.0
+		wire.append(hook+Vector3(0.126+0.153*t,-0.228*(1.0-t)-0.203*sin(PI*t),0.025-0.16*t))
+	_hose(m,wire,0.006,Vector3.BACK,Color(INK,Parts.RUBBER),6)
+	m.pipe(wire[-1]-Vector3.UP*0.079,wire[-1],0.014,EDGE,Parts.STEEL,8,true)
 
 
 ## Taper the sides into the key bed. Only the top and four sides show.
@@ -1272,6 +1309,8 @@ static func _plant() -> ArrayMesh:
 		_case(cases,tools+Vector3(0,1.995,0.236),true)
 		_umbilical(cases,tools+Vector3(0,1.475,0.236))
 		_tool_roll(cases,tools)
+		var kit := _kit_position(order)
+		_field_bag(cases, Vector3(kit.x,0,kit.y))
 		var power := Vector3(BAY_WIDTH+x,0,-3.43)
 		var air := power+Vector3.RIGHT*BAY_WIDTH
 		_distribution(cases,power)
@@ -1281,6 +1320,66 @@ static func _plant() -> ArrayMesh:
 	_jumper(m)
 	_engineering = m.build()
 	return _engineering
+
+
+## A soft repair kit clipped to the track under the tool roll. The two
+## straps pinch the canvas. Keep the loose grip folded under the stays.
+static func _field_bag(m: Parts, p: Vector3) -> void:
+	var duck := Color("a5794b")
+	var tape := Color("393636")
+	var center := p + Vector3.UP*0.265
+	m.box(p+Vector3.UP*0.034,Vector3(1.094,0.066,0.452),INK,Parts.RUBBER,0.026)
+	for j in 41:
+		var x := (j-20)*0.026
+		var gather := 1.0 - smoothstep(0.019,0.095,absf(absf(x)-0.286))
+		var end := smoothstep(0.395,0.534,absf(x))
+		var radius := 1.0 - 0.105*gather - 0.236*end
+		var points := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for k in 33:
+			var a := k*TAU/32
+			var y := cos(a)
+			var z := sin(a)
+			var fold := 0.017*sin(35*x+4*a) + 0.011*cos(63*x-9*a)
+			var r := radius + fold*(1.0-gather)
+			var dy := signf(y)*pow(absf(y),0.53)
+			var dz := signf(z)*pow(absf(z),0.53)
+			points.append(center+Vector3(x, 0.228*dy*r, 0.207*dz*r))
+			var slope := signf(x)*(end-0.23*gather) - 0.14*cos(35*x+4*a)
+			normals.append(Vector3(slope,y*absf(y),z*absf(z)).normalized())
+		m.row(points,normals,Color(duck,WEBBING),j/40.0,j==0)
+		if j == 0 or j == 40:
+			var axis := Vector3.RIGHT*signf(x)
+			for i in range(0,32,2):
+				m.quad(center+axis*0.52,points[i],points[i+1],points[i+2],Color(duck,WEBBING),axis)
+			_hose(m,points,0.009,axis,Color(INK,Parts.RUBBER),6)
+	# A clipped manifest in the outside pocket, clear of the buckles.
+	var pocket := center+Vector3(0,-0.049,0.203)
+	m.box(pocket,Vector3(0.418,0.193,0.059),tape,WEBBING,0.039)
+	m.box(pocket+Vector3(0,0.036,0.029),Vector3(0.411,0.113,0.017),duck,WEBBING,0.016)
+	_tag(m,pocket+Vector3(0.012,0.036,0.039),"ENG")
+	for side: float in [-1.0,1.0]:
+		var eye := p+Vector3.RIGHT*0.286*side
+		# Webbing rises in front, wraps the crown and returns to the rail.
+		var path := PackedVector3Array([Vector3(0,0.042,0.212),Vector3(0,0.313,0.195),
+			Vector3(0,0.422,0.176),Vector3(0,0.464,0.121),Vector3(0,0.479,0.057),
+			Vector3(0,0.479,-0.084),Vector3(0,0.441,-0.169),Vector3(0,0.37,-0.201),
+			Vector3(0,0.043,-0.215)])
+		for i in range(1,path.size()):
+			var a := eye+path[i-1]
+			var b := eye+path[i]
+			var y := a.direction_to(b)
+			var frame := Basis(Vector3.RIGHT,y,Vector3.RIGHT.cross(y))
+			m.box(a.lerp(b,0.5),Vector3(0.061,a.distance_to(b)+0.006,0.013),INK,WEBBING,0,frame)
+		var latch := eye+Vector3(0,0.184,0.212)
+		m.box(latch,Vector3(0.091,0.108,0.034),EDGE,Parts.STEEL,0.008)
+		m.box(latch+Vector3.BACK*0.017,Vector3(0.067,0.084,0.019),INK,Parts.RUBBER,0.005)
+		m.box(latch+Vector3(0,-0.012,0.031),Vector3(0.051,0.041,0.017),WARM,Parts.PAINT,0.004)
+		m.box(eye+Vector3(0,0.051,0.223),Vector3(0.119,0.075,0.056),FACE,Parts.STEEL,0.009)
+		var grip := center+Vector3(0.15*side,0.161,0.18)
+		m.pipe(grip,grip+Vector3(0.098*side,-0.047,-0.06),0.016,tape,WEBBING,8)
+	var grip := center+Vector3(0,0.161,0.18)
+	m.pipe(grip-Vector3.RIGHT*0.15,grip+Vector3.RIGHT*0.15,0.024,INK,Parts.RUBBER,12,true)
 
 
 static func _hatch_sign(m: Parts, index: int, label: String, tint: Color) -> void:

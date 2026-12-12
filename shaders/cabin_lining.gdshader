@@ -11,6 +11,7 @@ uniform bool plant = false;
 uniform float pressure = 1.0;
 uniform vec2 deck_origin = vec2(0.0);
 uniform vec3 sled = vec3(0.0);
+uniform vec2 kit;
 varying vec3 part;
 varying vec3 facet;
 
@@ -148,6 +149,11 @@ void fragment() {
 		float toe = part.z + mix(3.03,2.867,smoothstep(0.48,0.81,hatch));
 		float shelter = 0.23 + 0.36*smoothstep(-0.02,0.13,toe) + 0.41*smoothstep(0.0,0.92,toe);
 		shade *= shelter;
+		if (plant) {
+			vec2 foot = abs(part.xz-kit)-vec2(0.536,0.221);
+			float r = length(max(foot,vec2(0.0)));
+			shade *= 0.14+0.53*smoothstep(0.0,0.094,r)+0.33*smoothstep(0.02,0.38,r);
+		}
 		// The two pallets sit at the aisle ends on the first pair of
 		// rails. Occlude the deck under the cross-member and feet.
 		if (abs(part.x) > 8.8) {
@@ -155,6 +161,20 @@ void fragment() {
 			shade *= 0.11+0.89*smoothstep(0.0,0.29,length(max(offset,vec2(0.0))));
 		}
 		AO_LIGHT_AFFECT = 0.64;
+		// Reflect the overhead rows in the more polished deck plates.
+		// The farther rows broaden into the existing sky reflection.
+		vec3 ray = transpose(mat3(MODEL_MATRIX))*mat3(INV_VIEW_MATRIX)*reflect(-VIEW,NORMAL);
+		if (facet.y > 0.94 && ray.y > 0.16) {
+			vec2 cover = part.xz + ray.xz*(2.734/ray.y);
+			vec2 tile = mod(cover+vec2(0.8,1.32),vec2(1.6,2.64))-vec2(0.8,1.32);
+			vec2 lip = max(abs(tile)-vec2(0.54,0.043),vec2(0.0));
+			float blur = 0.15+rough*rough*1.81+0.11*abs(grit);
+			float light = exp(-dot(lip,lip)/(blur*blur));
+			float falloff = smoothstep(-2.65,-1.12,cover.y)*(1.0-smoothstep(5.28,6.3,cover.y));
+			float shine = (0.025+0.26*metal+0.033*worn)/(0.42+blur);
+			vec3 lamp = mix(vec3(1.0,0.078,0.021),vec3(0.43,0.72,1.0),smoothstep(0.03,0.54,pressure));
+			EMISSION += lamp*light*shine*shade*falloff*smoothstep(0.16,0.49,ray.y)*(OUTPUT_IS_SRGB ? 0.36 : 1.0);
+		}
 		if (part.z < -0.48 && facet.y > 0.0) {
 			// The two amber fixtures are recessed behind the kick plate.
 			// Use the distance to the finite luminous strips, not an
@@ -168,7 +188,6 @@ void fragment() {
 			float guide = (1.0-smoothstep(-1.15,-0.86,part.z))/(1.0+dot(sill,sill)*56.0);
 			// A reflected highlight stretches away from each tube, moving
 			// with the lens. Worn ridges break it up across the rubber.
-			vec3 ray = transpose(mat3(MODEL_MATRIX))*mat3(INV_VIEW_MATRIX)*reflect(-VIEW,NORMAL);
 			vec2 hit = part.xz + ray.xz * (0.29/max(0.01,ray.y));
 			float sx = abs(fract((hit.x-1.6)/9.6+0.5)-0.5)*9.6;
 			vec2 off = vec2(max(0.0,abs(sx-0.306)-0.199),hit.y+3.01);

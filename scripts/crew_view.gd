@@ -395,11 +395,15 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# little transverse motion instead of matching the belt exactly.
 	var pass_by := smoothstep(2.44, 7.42, clear)
 	var travel := minf(_span * 0.43, 1.48) * (1.0 - portrait)
-	focus += up.cross(dir).normalized() * (_orbit_sign * pass_by * travel)
-	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.31 * pass_by))
+	# Let the suit cross back into the frame as the lens falls behind.
+	# This is a single correction following the roll, with no idle sway.
+	var settle := smoothstep(6.2, 13.8, clear)
+	focus += up.cross(dir).normalized() * (_orbit_sign * (pass_by - 0.59 * settle) * travel)
+	focus += up * (travel * (0.18 * smoothstep(1.4, 3.1, clear) - 0.31 * pass_by + 0.32 * settle))
 	# After the debris has passed, tighten a full-length view on the
 	# wearer. Leave manual close-ups and fleet-scale views unchanged.
 	var follow := smoothstep(0.92, 3.4, clear) * smoothstep(2.15, 3.3, _span)
+	follow *= 1.0 - 0.82 * smoothstep(5.8, 12.6, clear)
 	var fov := 48.0 - 6.0 * follow * (1.0 - smoothstep(3.6, 5.8, _span))
 	var dist := _span * 1.18
 	if _span < 4.0 and clear < 0.52:
@@ -576,7 +580,7 @@ func _deck_direction(seated: bool, portrait: float) -> Vector3:
 	var room := 1.0 - absf(_angle) / 0.81
 	var orbit := _work_orbit * _turn_weight
 	var azimuth := _angle + (lerpf(0.12, 0.36, portrait) if seated else room * orbit.x)
-	var elevation := lerpf(0.28, 0.72, portrait) if seated else 0.078 + orbit.y
+	var elevation := lerpf(0.28, 1.08, portrait) if seated else 0.078 + orbit.y
 	return Vector3(cos(azimuth), sin(azimuth), -elevation).normalized()
 
 
@@ -660,7 +664,13 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 	var travel := 0.0
 	if active and _focus.task in ["transit", "brace"]:
 		var right := Vector3.FORWARD.cross(_deck_direction(false, 0.0)).normalized()
-		travel = clampf(person.basis.z.dot(right) * 1.85, -0.23, 0.23)
+		travel = clampf(person.basis.z.dot(right) * 0.42, -0.22, 0.22)
+		# Track a walk from the quarter, leaving the boots and the
+		# changing depth of the aisle visible. Ease out on approach.
+		var pace := smoothstep(0.0, 0.93, person._gait) * (1.0 - person._work)
+		var along := person.basis.z
+		var angle := 0.25 + 0.23 * smoothstep(0.18, 3.2, person._remaining)
+		orbit += Vector2(along.x * angle + along.y * 0.42, 0.055) * pace
 	_walk_lead = travel if reset else lerpf(_walk_lead, travel, 1.0 - exp(-4.3 * dt))
 	# Hold the last sight line while stowing a tool. If another job
 	# starts, glide to the new shoulder without re-centring in between.
@@ -839,7 +849,7 @@ func _process(dt: float) -> void:
 	if not outside:
 		env.background_mode = Environment.BG_COLOR
 		# The cabin occupies less of the visor as the wearer passes the jamb.
-		env.ambient_light_energy = 0.25 - 0.076 * clear
+		env.ambient_light_energy = (0.19 if close else 0.25) - 0.04 * clear
 		env.background_energy_multiplier = 1.0 - 0.63 * clear
 		env.sky = _cabin
 		env.sky_rotation = Vector3.ZERO
@@ -851,7 +861,8 @@ func _process(dt: float) -> void:
 				dir = _through_opening(body, dir)
 			if _focus.buckled:
 				# Leave room in front of the suit for the instrument bank.
-				focus += Vector3.FORWARD.cross(dir).normalized() * (0.19 * _span)
+				var screen_space := 0.19 - 0.16 * smoothstep(0.0, 0.62, portrait)
+				focus += Vector3.FORWARD.cross(dir).normalized() * (screen_space * _span)
 				# Frame the rail and isolation feet at the wide end, then
 				# come up to the grips and finally the helmet.
 				var grips := smoothstep(1.1, 1.64, _span) * (1.0 - smoothstep(1.76, 2.55, _span))
@@ -898,10 +909,33 @@ func _process(dt: float) -> void:
 		_rim.position = person.position + RIM_MOUNT
 		_rim.light_energy = 8.4 - 0.8 * clear
 		_rim.light_color = Color("89caff")
+		if not climbing:
+			# Use the fixed banks over the aisle. Blend to the known
+			# launch mounts before the exterior lights take over.
+			var cabin := 1.0 if body == null else 1.0 - smoothstep(0.0, minf(0.22, body._duration), body.age)
+			_light.position += _ceiling_offset(_light.position) * cabin
+			_rim.position += _ceiling_offset(_rim.position) * cabin
+			var strip := cos(person.position.x * PI / Deck.PITCH)
+			_light.light_energy *= 1.0 + cabin * (0.23 * strip - 0.09)
+			_rim.light_energy *= 1.0 - cabin * (0.16 * strip + 0.14)
+			if _focus.buckled:
+				# A restrained pilot faces up toward the cold display.
+				# Let that spill reach the eyes below the visor brow.
+				_rim.position += Vector3(0.37, 1.76, 0.26) * cabin
+				_rim.light_energy *= 1.0 + 0.24 * cabin
 		if crossing or _bridge_active:
 			_light.light_color = Color("ffe5c5").lerp(Color("ff6541"), smoothstep(0.11, 0.31, body.age))
 	_viewport.size = Vector2i(_frame.size)
 	queue_redraw()
+
+
+## Approximate the centre of light from adjacent overhead strips with
+## two shadow maps. Hold each pool near a fixture, then cross the gap
+## smoothly. Use ship coordinates so a rebased floor keeps its phase.
+func _ceiling_offset(p: Vector3) -> Vector3:
+	var row := p.x * PI / Deck.PITCH
+	var bay := p.y * TAU / Deck.BAY_WIDTH
+	return Vector3(-0.38 * sin(row), -0.18 * sin(bay), -0.07)
 
 
 # Follow the actual optical distance, including the lens match as the
