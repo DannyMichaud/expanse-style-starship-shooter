@@ -2013,13 +2013,22 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		# mesh doesn't hide them.
 		var base := mp + (cp - mp).normalized() * blen * 0.08
 		if charged:
-			# One to three arcs crawl along the channel between the rails,
-			# more of them as the charge tops up.
-			var count := 1 + int(_vfx_rng.randf() * 3.0 * (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE))
-			for k in count:
-				var s0 := _vfx_rng.randf_range(0.2, 1.0)
-				var s1 := maxf(0.0, s0 - _vfx_rng.randf_range(0.2, 0.5))
-				_arc(base - dir * blen * s0, base - dir * blen * s1, cp, blen * 0.02, w)
+			# Keep each luminous thread alive for several frames. Its
+			# envelope dies away before the next one appears elsewhere.
+			var fill := (rg.charge - RAIL_ARC_CHARGE) / (1.0 - RAIL_ARC_CHARGE)
+			var phase := now * 6.9 + (hash(rg.ship.ship_name) & 255) * 0.139
+			for k in 2:
+				var clock := phase + 0.58 * k
+				var age := fposmod(clock, 1.0)
+				var pulse := smoothstep(0.0, 0.13, age) * (1.0 - smoothstep(0.23, 0.82, age))
+				pulse *= 0.31 + 0.45 * fill if k == 0 else 0.38 * fill
+				if pulse < 0.03:
+					continue
+				var pattern := floorf(clock) * 4.615 + 7.71 * k
+				var s0 := 0.59 + 0.25 * sin(pattern) - 0.12 * age
+				var s1 := maxf(0.02, s0 - 0.14 - 0.09 * sin(0.31 * pattern) - 0.055 * age)
+				_arc_colored(base - dir * blen * s0, base - dir * blen * s1, cp, blen * 0.009,
+					w, Color(0.74, 0.92, 1.0, pulse), Color(0.24, 0.48, 0.95, pulse), pattern + age)
 		if now < until.y:
 			# Lightning tendrils off the mount, reaching up to its size again.
 			for k in 3:
@@ -2151,7 +2160,7 @@ func _arc(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float) -> void:
 	_arc_colored(a, b, cp, jag, w, Color(RAIL_ARC_CORE, 0.7), Color(RAIL_ARC_GLOW, 0.7))
 
 
-func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, core_c: Color, glow_c: Color) -> void:
+func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, core_c: Color, glow_c: Color, phase := INF) -> void:
 	if _cam_fwd.dot(a - cp) < 0.0 and _cam_fwd.dot(b - cp) < 0.0:
 		return
 	var seg := b - a
@@ -2162,16 +2171,13 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 	var up := side.cross(seg).normalized()
 	var steps := 5 if a.distance_squared_to(cp) > 2250000.0 else 10
 	var inv_steps := 1.0 / float(steps)
-	# Keep each cross-section shared by its neighbours. A bright centre
-	# fading to transparent edges replaces two overlapping flat strips.
-	# Both layouts use twelve vertices per span.
+	# Two triangles per span. The shader resolves the filament inside
+	# the wider scattered light, including at subpixel widths.
 	if not _trail_open:
 		_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 		_trail_open = true
-	_trail_mesh.surface_set_uv(Vector2.ZERO) # Arc edges already fade through vertex alpha.
-	var radius := minf(maxf(w * 1.42, a.distance_to(cp) * 0.00125), seg.length() * 0.076)
-	var edge := Color(glow_c, 0.0)
-	var spine := core_c.lerp(glow_c, 0.24)
+	var radius := minf(maxf(w * 2.7, a.distance_to(cp) * 0.0018), seg.length() * 0.15)
+	var color := core_c.lerp(glow_c, 0.54)
 	var prev := a
 	var offset := Vector3.ZERO
 	var jitter := Vector3.ZERO
@@ -2180,24 +2186,19 @@ func _arc_colored(a: Vector3, b: Vector3, cp: Vector3, jag: float, w: float, cor
 		var p := a + seg * f
 		var profile := minf(1.0, minf(f, 1.0 - f) * 4.0)
 		if k < steps:
-			var kick := side * _vfx_rng.randfn(0, 1) + up * _vfx_rng.randfn(0, 0.5)
+			var kick: Vector3
+			if is_finite(phase):
+				kick = side * (sin(phase + k * 2.83) + 0.62 * sin(phase * 3.4 + k * 1.69))
+				kick += up * (0.46 * sin(phase + k * 0.71))
+			else:
+				kick = side * _vfx_rng.randfn(0, 1) + up * _vfx_rng.randfn(0, 0.5)
 			jitter = jitter * 0.42 + kick * 0.72
 			p += jitter * jag * profile
 		var local_side := (p - prev).cross(p - cp).normalized()
 		if local_side.dot(side) < 0.0:
 			local_side = -local_side
 		var reach := side.lerp(local_side, 0.75).normalized() * radius * profile * (1.0 - f * 0.36)
-		for edge_index in 2:
-			var sign_x := 1.0 if edge_index else -1.0
-			_trail_mesh.surface_set_color(spine)
-			_trail_mesh.surface_add_vertex(prev)
-			_trail_mesh.surface_add_vertex(p)
-			_trail_mesh.surface_set_color(edge)
-			_trail_mesh.surface_add_vertex(p + reach * sign_x)
-			_trail_mesh.surface_add_vertex(p + reach * sign_x)
-			_trail_mesh.surface_add_vertex(prev + offset * sign_x)
-			_trail_mesh.surface_set_color(spine)
-			_trail_mesh.surface_add_vertex(prev)
+		_trace_span(prev - offset, prev + offset, p - reach, p + reach, -2.0 - (k - 1) * inv_steps, -2.0 - f, color, color)
 		prev = p
 		offset = reach
 
@@ -2240,6 +2241,11 @@ func _ribbon(a: Vector3, b: Vector3, cp: Vector3, width_per_m: float, min_w: flo
 	var b0 := b - side * wb
 	var b1 := b + side * wb
 	var end := offset + sqrt(seg_len_sq) if offset >= 0.0 else offset
+	_trace_span(a0, a1, b0, b1, offset, end, ca, cb)
+
+
+func _trace_span(a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3, offset: float, end: float,
+		ca: Color, cb: Color) -> void:
 	_trail_mesh.surface_set_color(ca)
 	_trail_mesh.surface_set_uv(Vector2(-1.0, offset))
 	_trail_mesh.surface_add_vertex(a0)
@@ -2342,27 +2348,29 @@ func _debris_mesh(livery: String, shape: Scrap) -> Mesh:
 		Scrap.TRUSS:
 			_scrap_truss(scrap)
 		Scrap.FRAME:
-			# A twisted I-section with one torn flange.
-			for side: float in [-1.0, 1.0]:
-				var flange := Transform3D(Basis(Vector3.FORWARD, side * 0.14), Vector3(0, side * 0.14, 0))
-				ShipBuilder._emit_box(scrap, "metal", flange, Vector3(0.3, 0.045, 1.5 + 0.12 * side))
-			ShipBuilder._emit_box(scrap, "metal", Transform3D.IDENTITY, Vector3(0.055, 0.28, 1.52))
+			# The upper flange has parted from the web and curled out.
+			_scrap_bar(scrap, "hull2", Vector3(0,0,-0.68), Vector3(0,0,0.56), 0.046, 0.28)
+			_scrap_bar(scrap, "hull3", Vector3(0,-0.14,-0.79), Vector3(0,-0.14,0.65), 0.31, 0.042)
+			_scrap_bar(scrap, "hull", Vector3(0,0.14,-0.61), Vector3(0,0.14,0.37), 0.27, 0.043)
+			_scrap_bar(scrap, "hull3", Vector3(0,0.14,0.35), Vector3(0.08,0.28,0.76), 0.24, 0.037)
 		Scrap.DUCT:
-			# A folded channel with an exposed bundle on the ripped side.
-			ShipBuilder._emit_loft(scrap, {"sections": [[-0.63,0.36,0.17,0,0],
-				[0.12,0.36,0.17,0,0], [0.44,0.26,0.1,0.13,0.08]], "xf": Transform3D.IDENTITY,
-				"chamfer": 0.34, "round": 0, "mat": "hull"})
-			for i in 3:
-				var wire := Transform3D(Basis(Vector3.RIGHT, -0.29 * i), Vector3(0.02 + 0.064 * i, 0.073 * i, 0.5))
-				ShipBuilder._emit_box(scrap, "metal", wire, Vector3(0.035, 0.035, 0.48 + 0.11 * i))
+			# Open cable tray with a bent sidewall and one surviving clamp.
+			_scrap_bar(scrap, "hull2", Vector3(0,-0.07,-0.64), Vector3(0,-0.07,0.34), 0.35, 0.041)
+			_scrap_bar(scrap, "hull", Vector3(-0.16,0,-0.62), Vector3(-0.16,0,0.39), 0.04, 0.17)
+			_scrap_bar(scrap, "hull3", Vector3(0.16,0,-0.64), Vector3(0.16,0,0.09), 0.04, 0.17)
+			_scrap_bar(scrap, "hull3", Vector3(0.16,0,0.08), Vector3(0.27,-0.08,0.34), 0.04, 0.15)
+			_scrap_bar(scrap, "hull", Vector3(-0.18,0.07,-0.17), Vector3(0.18,0.07,-0.17), 0.11, 0.043)
+			_scrap_bar(scrap, "accent", Vector3(-0.06,0,-0.59), Vector3(-0.05,0.02,0.55), 0.073, 0.088)
+			_scrap_bar(scrap, "hull2", Vector3(0.053,0,-0.57), Vector3(0.073,0,0.34), 0.088, 0.09)
+			_scrap_bar(scrap, "hull3", Vector3(0.073,0,0.32), Vector3(0.12,0.17,0.78), 0.044, 0.048)
 		Scrap.PLATE:
 			ShipBuilder._emit_loft(scrap, {"sections": [[-0.54, 0.56, 0.16, 0.14, 0.12],
 				[-0.23, 0.93, 0.23, -0.12, 0.0], [0.3, 0.86, 0.14, -0.04, -0.06],
 				[0.48, 0.38, 0.09, 0.28, -0.26]], "xf": Transform3D.IDENTITY,
-				"chamfer": 0.45, "round": 0, "mat": "hull2"})
-			for side in [-1.0, 1.0]:
-				ShipBuilder._emit_box(scrap, "metal", Transform3D(Basis(Vector3.UP, side * 0.14),
-					Vector3(side * 0.19, -0.18, 0)), Vector3(0.07, 0.32, 0.85))
+				"chamfer": 0.45, "round": 0, "mat": "hull2"}, true)
+			_scrap_bar(scrap, "hull3", Vector3(0.18,-0.12,-0.49), Vector3(0.18,-0.20,0.43), 0.073, 0.29)
+			_scrap_bar(scrap, "hull", Vector3(-0.16,-0.11,-0.42), Vector3(-0.27,-0.18,0.31), 0.072, 0.27)
+			_scrap_bar(scrap, "hull3", Vector3(-0.25,-0.28,0.10), Vector3(0.21,-0.29,0.10), 0.09, 0.08)
 	var bm := ArrayMesh.new()
 	var merged := {}
 	for key: String in scrap:

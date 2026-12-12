@@ -1,8 +1,7 @@
 shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, shadows_disabled;
 
-// One surface also holds thin streaks (negative distance) and electrical
-// arcs (zero UV). Their falloff comes from the profile and vertex alpha.
+// Streaks use -1, arcs run from -2 to -3 and long wakes use metres.
 void fragment() {
 	float x = UV.x;
 	float z = UV.y;
@@ -28,6 +27,14 @@ void fragment() {
 		light += vec3(1.5, 1.84, 2.05) * core * (0.7 + energy * 3.0);
 		energy *= energy * (1.0 - smoothstep(0.72, 1.0, abs(x)));
 		energy *= smoothstep(0.0, 35.0 + t*t * 4200.0, z);
+	} else if (z < -1.5) {
+		float along = -2.0 - z;
+		float heat = smoothstep(0.0, 0.18, along) * (1.0 - smoothstep(0.66, 1.0, along));
+		float sigma = sqrt(0.0036 + 0.15 * width * width);
+		float thread = exp2(-x*x / (sigma * sigma)) * 0.06 / sigma;
+		float air = exp2(-x*x * 5.9) * (1.0 - smoothstep(0.65, 1.0, abs(x)));
+		light = light * air * 0.28 + mix(light, vec3(1.0), 0.68) * thread * 3.7;
+		energy *= heat;
 	} else {
 		energy *= 1.0 - smoothstep(0.14, 1.0, abs(x));
 	}
