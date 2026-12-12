@@ -24,12 +24,99 @@ func _run() -> void:
 				failed = true
 	helper.free()
 	patient.free()
+	if not _release_tester():
+		push_error("Fingers should open before the wrists leave the tester")
+		failed = true
+	for job in ["brace_joint", "seal"]:
+		if not _fixture(job):
+			push_error("Deck fixture moved with the operator or snapped into place during " + job)
+			failed = true
 	for hz: int in [30, 60, 120]:
 		for g: float in [0.55, 2.8]:
 			if not _walk(hz, g):
 				push_error("Boot contact failed at %.2f g and %d Hz" % [g, hz])
 				failed = true
 	quit(1 if failed else 0)
+
+
+func _fixture(job: String) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var start := Vector3(2.0, 1.5, -3.0)
+	var dt := 1.0 / 60.0
+	rig.aboard(start, start, "station", false, 0.75, 0.0, dt, false)
+	var mount := rig.transform
+	var off_axis := 0.0
+	var rise := 0.0
+	var initial := Vector3.ZERO
+	var last := 0.0
+	var jump := 0.0
+	for frame in range(1, 122):
+		var walking := frame > 60
+		var at := start + Vector3.UP * maxf(0, frame-60) * dt
+		rig.aboard(at, start + Vector3.UP * 5, "transit" if walking else job,
+			false, 0.75, frame * dt, dt, false)
+		if rig._duty == null or not rig._duty.visible:
+			break
+		var base := mount.affine_inverse() * rig.transform * rig._duty.position
+		if frame == 1:
+			initial = base
+		else:
+			jump = maxf(jump, absf(base.y - last))
+		if frame == 60:
+			rise = base.y - initial.y
+		last = base.y
+		if walking:
+			off_axis = maxf(off_axis, Vector2(base.x - initial.x, base.z - initial.z).length())
+	var stowed := rig._duty != null and not rig._duty.visible
+	rig.free()
+	print("%s rise %.2f m, lateral drift %.3f mm" % [job, rise, off_axis * 1000.0])
+	return stowed and off_axis < 0.001 and rise > 1.25 and absf(last - initial.y) < 0.02 and jump < 0.14
+
+
+func _release_tester() -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var initial := 0.0
+	var separation := INF
+	var opening := INF
+	var extension := INF
+	for phase: float in [0.01, 0.70]:
+		# Sample both ends of the piston travel during a forward ejection.
+		rig.aboard(Vector3.ZERO, Vector3.ZERO, "repair", false, 0.75, 0.0, 1.0/60.0, false)
+		rig._testing_time = phase
+		rig.pose(5.0, "repair", false)
+		var launch := rig.transform
+		for frame in 3:
+			var t := frame / 30.0
+			rig.transform = launch * Transform3D(Basis(Vector3.UP, -1.2*t), Vector3.BACK * (9.0*t*t))
+			rig.pose(t, "adrift", false)
+			for i in 2:
+				var side := i * 2.0 - 1.0
+				var hand := rig._gloves[i]
+				var x := side * CrewRig.Tester.GRIP + i * rig._pump.position.x
+				var handle := rig._tester.transform * Vector3(x, 0, 0)
+				var gap := handle.distance_to(hand.transform * CrewRig.Glove.GRIP)
+				if frame < 2:
+					initial = maxf(initial, gap)
+				else:
+					separation = minf(separation, gap)
+				var digits := hand.get_child(0) as Skeleton3D
+				for finger in 4:
+					var base := CrewRig.Glove.knuckle(side, finger)
+					var lengths: Vector3 = CrewRig.Glove.LENGTHS[finger]
+					var tip := base + Vector3.DOWN * (lengths.x + lengths.y + lengths.z)
+					var bent := digits.get_bone_pose(3 + 3*finger) * tip
+					if frame == 1 and finger == 0:
+						opening = minf(opening, base.y - bent.y)
+					if frame == 2:
+						extension = minf(extension, base.y - bent.y)
+	rig.free()
+	print("Tool release at 33/67 ms, wrist gaps %.1f/%.1f mm, index %.1f mm, shortest digit %.1f mm" %
+		[initial * 1000, separation * 1000, opening * 1000, extension * 1000])
+	return initial < 0.01 and separation > 0.04 and opening > 0.04 and extension > 0.055
 
 
 func _joint(p: PackedVector4Array, i: int) -> Vector3:

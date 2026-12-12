@@ -334,6 +334,17 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 	return _shift
 
 
+## Slide the brace or service cassette up from below the deck. The handles
+## are already posed by present(), relative to the unshifted shoulders.
+func deploy(deck: Transform3D, travel: float) -> void:
+	var height := 2.84 if _kind == "brace_joint" else 1.39
+	var seat := deck.translated_local(Vector3.DOWN * height * (1.0 - travel))
+	transform = seat * transform
+	var grips := seat.translated_local(_shift).translated(-_shift)
+	left = grips * left
+	right = grips * right
+
+
 # Bind the wrap to the solved sleeve. The second wrist then follows the
 # over-centre buckle, including during the low-gravity inspection roll.
 func sleeve(wrist: Vector3, fore: Basis) -> void:

@@ -406,6 +406,8 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		_job = job
 	var work := 1.0 if _job == job and job != "" else 0.0
 	var speed := 1.21 if _job == "repair" and work > 0.0 else 1.85
+	if _job == "brace_joint" or _job == "seal":
+		speed = 1.13 if _job == "brace_joint" else 1.36
 	_work = move_toward(_work, work, dt * speed) if planted and not first else work
 	# The hands can still be putting away the tool on a short trip.
 	# Start a new brace from the walking stance even if they are busy.
@@ -565,8 +567,16 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_duty.hide()
 		add_child(_duty)
 	if working:
+		var fixture := _job == "brace_joint" or _job == "seal"
+		if fixture and (task == _job or not _duty.visible):
+			_station = transform
 		_shift = _duty.present(_job,_testing_time,smoothstep(0.32,1.0,_work),_offset,_shift,linked_oxygen,
 			basis.inverse() * partner_offset, _sleeve, _sleeve_weight, _opposite)
+		if fixture:
+			# Let the column clear the deck before reaching across it.
+			# Keep the base planted when the operator starts to walk away.
+			_duty.deploy(transform.affine_inverse() * _station, smoothstep(0.0,0.68,_work))
+			engagement = smoothstep(0.36,0.98,_work)
 		lean += engagement * _duty.attitude.x
 		if _work >= 1.0:
 			work_contact = _duty.contact
@@ -581,6 +591,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	elif _duty != null:
 		_duty.hide()
 	var tool := Transform3D.IDENTITY
+	var follow_handle := 0.0
 	if handling:
 		tool = _tool_pose(pull, seat, pelvis)
 	elif dropping:
@@ -590,7 +601,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		dropped.origin += dropped.basis * Vector3(-1.6 * t,0.78 * t - 3.1 * t * t,1.1 * t)
 		dropped.basis *= Basis(Vector3.RIGHT, t * 3.1) * Basis(Vector3.UP, t * 2.6)
 		_tester.transform = transform.affine_inverse() * dropped
-		tool = _held_tool
+		# Follow the actual bars as the fingers peel off. Let the arms
+		# carry on from the launch pose once the case spins clear.
+		follow_handle = 1.0 - smoothstep(0.025,0.115,t)
+		tool = _held_tool.interpolate_with(_tester.transform.translated(-_shift),follow_handle)
 	elif _tester != null:
 		_tester.hide()
 	var roll := (0.053 + 0.009*variation) * follow + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
@@ -833,6 +847,9 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		var grasp := Basis.IDENTITY
 		var seated := _close and buckled and not limp
 		var touch := hold
+		if dropping:
+			# The pads start to open before the wrists pull away.
+			touch = 1.0 - smoothstep(0.021,0.24,t)
 		if working:
 			touch = engagement
 			if _job == "patch_suit":
@@ -848,8 +865,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				# roll, the right wrist folds back against the cuff.
 				var roll_grip := (-0.64 + side * 0.32 * pull + maxf(side,0.0) * (0.17 * pull - 0.24 * seat)) * lift_tool
 				grasp = tool.basis * grasp * Basis(Vector3.RIGHT, roll_grip)
-				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * Tester.STROKE * pull,0,0)
-				target = wrist.lerp(handle - grasp * Glove.GRIP, hold)
+				var stroke := Tester.STROKE * pull
+				if dropping:
+					stroke = lerpf(stroke,_pump.position.x,follow_handle)
+				var handle := tool * Vector3(side * Tester.GRIP + maxf(side,0.0) * stroke,0,0)
+				target = wrist.lerp(handle - grasp * Glove.GRIP, touch)
 				guide = Vector3(1.4*side,-0.55,-0.28)
 			elif working:
 				var goal := _duty.left if side < 0.0 else _duty.right
@@ -919,7 +939,12 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			hand = grasp
 		elif touch > 0.0:
 			hand = hand.slerp(grasp, touch)
-			grip = lerpf(grip, 1.02 + 0.065 * pull, touch)
+			# Keep the wrist turning with the case while the last pads
+			# come away. The fingers unload much faster than the arm.
+			if dropping:
+				touch *= 1.0 - smoothstep(0.0,0.074 + 0.006*side,t)
+				grip = lerpf(0.08,grip,smoothstep(0.067,0.16,t))
+			grip = lerpf(grip, 1.02 + 0.065 * pull, touch*touch if dropping else touch)
 		if _close:
 			var point := 0.0
 			var palm := 0.0
