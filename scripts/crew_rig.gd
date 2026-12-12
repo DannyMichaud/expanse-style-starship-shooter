@@ -60,6 +60,8 @@ var _testing_time := 0.0
 ## Negative until both gloves touch the tester. The listener follows the
 ## rendered grip so pinning, a lost task or a release also stops the cues.
 var tester_stroke := -1.0
+## Only the camera subject hears a recorded breathing cycle.
+var chest_lift := NAN
 var _heading := 0.0
 var _shift := Vector3.ZERO
 var _last_pos := Vector3.INF
@@ -354,7 +356,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var loose := task == "adrift"
 	var moving := task in ["transit", "brace"] and not buckled
 	var time := t + _offset
-	var breath := 0.0 if limp else sin(time * 2.3 + 0.16 * sin(time * 0.75)) * 0.006
+	var breath := 0.0 if limp else chest_lift
+	if is_nan(breath):
+		breath = sin(time * 2.3 + 0.16 * sin(time * 0.75)) * 0.006
 	var grounded := walking or (not moving and not buckled and not loose and not limp)
 	# For a departing suit t is its flight age. Preserve the last loaded
 	# stance briefly while the torso unloads and the arms fly out.

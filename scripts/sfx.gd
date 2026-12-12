@@ -21,6 +21,7 @@ const CONTACTS := [preload("res://assets/hull/plate.wav"), preload("res://assets
 	preload("res://assets/hull/brace.wav")]
 const STRAIN := preload("res://assets/hull/strain.wav")
 const MIX_BUS := &"SfxMix"
+const SUIT_BUS := &"SfxSuit"
 const HULL_BUS := &"SfxHull"
 const SPACE_BUS := &"SfxSpace"
 const PEAK := 0.84  # -1.5 dBFS
@@ -89,8 +90,12 @@ var _room: AudioEffectReverb
 var _bay := 0.4
 var _room_size := 0.0
 var _breath: AudioStreamPlayer
+var _mask: AudioEffectLowPassFilter
 var _breathing := false
 var _effort := 0.0
+var _wind := 0.0
+var _depth := 1.0
+var _take := -1
 var _breath_gain := 0.0
 var _breath_gap := 0.0
 var _intake := true
@@ -120,7 +125,7 @@ func _ready() -> void:
 	_setup_buses()
 	_breath = AudioStreamPlayer.new()
 	_breath.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
-	_breath.bus = MIX_BUS
+	_breath.bus = SUIT_BUS
 	add_child(_breath)
 	for i in POOL_SIZE:
 		var p := AudioStreamPlayer.new()
@@ -272,15 +277,20 @@ func stop_all() -> void:
 	if _breath != null:
 		_breath.stop()
 	_breathing = false
-	_breath_gain = 0.0
-	_breath_gap = 0.0
-	_intake = true
+	_reset_respiration()
 	for p in _pool:
 		p.stop()
 	for n in _loops:
 		_loops[n].stop()
 		_loop_gain[n] = 0.0
 		_loop_target[n] = 0.0
+
+
+func _reset_respiration() -> void:
+	_wind = 0.0
+	_breath_gain = 0.0
+	_breath_gap = 0.0
+	_intake = true
 
 
 # --- Internals ----------------------------------------------------------------
@@ -368,28 +378,56 @@ func set_crew_listener(active: bool, adrift := false, pressure := 1.0, effort :=
 	_pulse()
 
 
-## Sample a take for each stroke. Shorten the rest first under exertion,
-## with only a small change to pitch, fixed for the duration of the stroke.
+## Upper chest travel in metres. _intake names the NEXT stroke, so during
+## the pause after drawing air the suit stays expanded. Use the sound clock
+## to keep hands and harness in step with the valve even at low frame rates.
+func chest_lift() -> float:
+	if not _breathing or _breath == null or _breath.stream == null:
+		return NAN
+	var t := 1.0
+	if _breath.playing:
+		t = clampf(_breath.get_playback_position() / _breath.stream.get_length(), 0.0, 1.0)
+	var fill := 1.0 - smoothstep(0.0, 0.93, sqrt(t)) if _intake else smoothstep(0.0, 0.94, t)
+	return 0.011 * _depth * fill - 0.005
+
+
+## A deep inspiration lends weight to the following release. Recover over
+## several seconds, so dropping the tool doesn't instantly silence the suit.
 func _breathe(dt: float) -> void:
 	if not _breathing and _breath_gain == 0.0:
 		return
 	_breath_gain = move_toward(_breath_gain, 1.0 if _breathing else 0.0, dt * 7.0)
 	if _breath_gain <= 0.0:
 		_breath.stop()
-		_breath_gap = 0.0
-		_intake = true
+		_reset_respiration()
 		return
-	_breath.volume_db = linear_to_db(_breath_gain) + lerpf(-20.0, -11.0, _effort)
-	if _breath.playing or not _breathing:
-		return
-	_breath_gap -= dt * lerpf(1.0, 6.0, _effort)
-	if _breath_gap > 0.0:
-		return
-	var take := _variation.randi_range(0, 1)
-	_breath.stream = INTAKES[take] if _intake else RETURNS[take]
-	_breath.pitch_scale = lerpf(0.94, 1.13, _effort) * _variation.randf_range(0.96, 1.04)
+	_wind = move_toward(_wind, _effort, dt * (1.65 if _effort > _wind else 0.15))
+	if not _breath.playing and _breathing:
+		_breath_gap -= dt * lerpf(1.0, 5.0, _wind)
+		if _breath_gap <= 0.0:
+			_start_breath()
+	var valve := -3.8 if not _intake else -0.5
+	_breath.volume_db = linear_to_db(_breath_gain * _depth) + lerpf(-20.0, -12.0, _wind) + valve
+
+
+func _start_breath() -> void:
+	if _intake:
+		_depth = _variation.randf_range(0.68, 1.10) + _wind * 0.18
+		if _take < 0 or _variation.randf() < 0.78:
+			_take = _variation.randi_range(0, 1) if _take < 0 else 1 - _take
+		_breath.stream = INTAKES[_take]
+		_breath_gap = _variation.randf_range(0.12, 0.48)
+	else:
+		_breath.stream = RETURNS[_variation.randi_range(0, 1)]
+		_breath_gap = _variation.randf_range(0.47, 1.64) * _depth
+	# Set the muffling of the seal in the silent gap. A hard draw opens
+	# the regulator more and lets the higher hiss through.
+	var flow := clampf((_depth - 0.68) * 0.95 + _wind * 0.54, 0.0, 1.0)
+	_mask.cutoff_hz = lerpf(1600.0, 4250.0, flow) if _intake else lerpf(2200.0, 3900.0, flow)
+	_mask.resonance = 0.14
+	var rate := lerpf(0.95, 1.12, _wind) * _variation.randf_range(0.94, 1.06)
+	_breath.pitch_scale = clampf(rate / sqrt(_depth), 0.89, 1.18)
 	_breath.play()
-	_breath_gap = _variation.randf_range(0.14, 0.42) if _intake else _variation.randf_range(0.56, 1.20)
 	_intake = not _intake
 
 
@@ -444,6 +482,11 @@ func _setup_buses() -> void:
 		limiter.ceiling_db = -1.5
 		limiter.release = 0.14
 		AudioServer.add_bus_effect(mix, limiter)
+	# Dry inside the helmet, independent of cabin pressure and reverb.
+	var suit := _bus(SUIT_BUS, MIX_BUS)
+	if AudioServer.get_bus_effect_count(suit) == 0:
+		AudioServer.add_bus_effect(suit, AudioEffectLowPassFilter.new())
+	_mask = AudioServer.get_bus_effect(suit, 0)
 	_hull_bus = _bus(HULL_BUS, MIX_BUS)
 	_space_bus = _bus(SPACE_BUS, HULL_BUS)
 	if AudioServer.get_bus_effect_count(_hull_bus) == 0:

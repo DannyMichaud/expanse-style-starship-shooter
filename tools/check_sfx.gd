@@ -151,21 +151,26 @@ func _process(_dt: float) -> bool:
 		mix.play("tester_seat")
 	if frames == 68:
 		_check(mix._room.wet > 0.2, "Cabin lacks room reflections")
-		_check(mix._breath.bus == mix.MIX_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")
+		_check(mix._breath.bus == mix.SUIT_BUS and mix._breath.playing and mix._breath.stream in mix.INTAKES, "Missing dry intake")
+		var suit := AudioServer.get_bus_index(mix.SUIT_BUS)
+		_check(AudioServer.get_bus_send(suit) == mix.MIX_BUS and mix._mask.cutoff_hz < 4400.0, "Breath lost suit acoustics")
 		mix.set_vent(1.0)
 		mix.play("frame_shock")
 		mix.set_crew_listener(true, false, 0.18, 0.7)
 	if frames == 92:
+		_check(mix.chest_lift() > 0.001, "Suit did not expand on the intake")
 		_check(mix._filter.cutoff_hz < 1000 and mix._hull_gain > 0.5, "Air loss should leave hull contact")
 		mix.set_crew_listener(true, true, 0.0, 0.9)
 	if frames == 121:
 		_check(mix._breath.stream in mix.RETURNS and mix._breath.playing, "No exhalation in vacuum")
 	if frames == 131:
+		_check(mix.chest_lift() < 0.0, "Suit did not relax with the exhale")
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
 		_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
 		mix.set_vent(0.0)
 		mix.set_drive(0.0)
 		mix.set_crew_listener(false)
+		_check(is_nan(mix.chest_lift()), "Inactive listener still driving the pose")
 		_check(mix._loop_target.heartbeat_loop > 0.7, "Pilot pulse failed to return")
 		mix.set_heartbeat(0.0)
 		mix.play("joint_tear")

@@ -225,6 +225,8 @@ func _untrack() -> void:
 		_bounce.hide()
 	if is_instance_valid(_tracked_body):
 		_spill_layers(_tracked_body, false)
+		if is_instance_valid(_tracked_body._rig):
+			_tracked_body._rig.chest_lift = NAN
 		_tracked_body.follow(false)
 	_tracked_body = null
 
@@ -468,8 +470,19 @@ func _process(dt: float) -> void:
 	var outside := body != null and not crossing
 	var pressure: float = 0.0 if body != null else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var effort := clampf(0.17 * _subject.g_load + (1.0 - pressure) * 0.53 + (1.0 - _focus.oxygen), 0.0, 1.0)
+	if body == null and _focus.capable() and not _focus.buckled:
+		match _focus.task:
+			"brace_joint", "transfer":
+				effort += 0.34
+			"transit", "brace":
+				effort += 0.22
+			"seal", "repair", "triage", "patch_suit":
+				effort += 0.13
 	var pulse := 1.0 if _focus.unconscious else clampf((_focus.g_stress - 3.2) / (CrewMember.BLACKOUT_STRESS - 3.2), 0.0, 1.0)
 	_battle.sfx.set_crew_listener(true, outside, pressure, effort, not _focus.dead(), _subject.power(), pulse)
+	var chest: float = _battle.sfx.chest_lift()
+	if body != null and is_instance_valid(body._rig):
+		body._rig.chest_lift = chest
 	if _listener == _focus and _aboard and (body != null or _last_pressure - pressure > 0.21):
 		_battle.sfx.play("frame_shock", -1.0 if body != null else -4.0)
 	_aboard = body == null
@@ -499,6 +512,7 @@ func _process(dt: float) -> void:
 	person.partner_offset = person.partner_offset.lerp(offset_to_partner,1.0-exp(-8.0*dt))
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
+		rig.chest_lift = chest if c == _focus else NAN
 		rig.visible = (crossing and c == _focus) or (not outside and roster.has(c) and not _battle.effects.adrift.has(c))
 		if close and c != _focus:
 			# The near bay ends at the adjacent decks and the cut plane.
