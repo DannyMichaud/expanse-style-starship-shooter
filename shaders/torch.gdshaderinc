@@ -57,10 +57,10 @@ void vertex() {
 	vec3 nozzle = fract(vec3(0.71, 1.33, 2.51) * seed + vec3(0.29, 0.81, 0.42));
 	flow_time = battle_now * (0.91 + 0.35 * nozzle.x - 0.29 * scale);
 	pressure = nozzle.y - 0.5 + 0.22 * sin(flow_time * 4.1 + seed * 3.1);
-	spread = 0.58 + 0.48 * nozzle.z + 0.34 * throttle - 0.15 * pressure;
+	spread = 0.46 + 0.71 * nozzle.z + 0.34 * throttle - 0.27 * pressure;
 	// Keep the length independent of the pressure wave so that even
 	// the slowest streams continue downstream during a pressure dip.
-	float reach = min(1.0, 0.68 + 0.17 * throttle + 0.44 * (nozzle.y - 0.5) - 0.18 * damage);
+	float reach = min(1.0, 0.64 + 0.17 * throttle + 0.61 * (nozzle.y - 0.5) - 0.18 * damage);
 	length_in_radii = reach * length(MODELVIEW_MATRIX[1].xyz) / radius;
 
 	// Project the cross sections onto a plane through the axis. Sampling
@@ -143,8 +143,9 @@ void fragment() {
 	float pulse = texture(flow, vec2(travel * 1.14 - flow_time * 0.48, seed * 0.71)).r;
 	float curl = texture(flow, vec2(travel * 0.67 - flow_time * 0.28, seed * 1.81)).r - 0.5;
 	float flux = smoothstep(0.19, 0.81, pulse + 0.21 * pressure);
-	float x = radial.x + curl * (0.018 + 0.23 * a);
-	float wake = x / (0.73 + 2.95 * spread * a);
+	float x = radial.x + curl * (0.018 + 0.31 * a);
+	// A pressure front broadens the brilliant inner gas locally.
+	float wake = x / (0.71 + 2.98 * spread * a + 0.06 * flux);
 	vec2 path = vec2(travel * 0.82 - flow_time * 0.36, seed + 0.147 * wake);
 	float coarse = texture(flow, path).r;
 	float fold = coarse - 0.5;
@@ -164,23 +165,23 @@ void fragment() {
 	// just outside the nozzle and is rapidly stripped into filaments.
 	float neck = d / (1.17 + 0.97 * bell + 0.45 * pressure);
 	float funnel = exp(-neck * neck);
-	float skin = abs(x + 0.075 * fold) - (0.124 + 0.36 * funnel);
-	float shell = exp(-skin * skin * 76.0 - neck * 0.59);
-	vec3 throat_glow = mix(edge_color, core_color, 0.10 + 0.25 * funnel)
-			* (0.76 * funnel * exp(-x * x * 3.5) + 1.34 * shell)
-			* (0.41 + 0.52 * gas + 0.61 * strands) * (0.61 + 0.51 * throttle) * tip_kill;
+	float skin = abs(x + 0.075 * fold) - (0.124 + (0.31 + 0.10 * flux) * funnel);
+	float shell = exp(-skin * skin * 92.0 - neck * 0.52);
+	vec3 throat_glow = mix(edge_color, core_color, 0.062 + 0.24 * funnel)
+			* (0.52 * funnel * exp(-x * x * 4.3) + 1.58 * shell)
+			* (0.29 + 0.58 * gas + 0.78 * strands) * (0.61 + 0.51 * throttle) * tip_kill;
 
 	// Local pressure controls the width and brightness of the hot
 	// column. Different cooling rates across the flow break the core
 	// into hot knots separated by pockets of transparent gas.
 	float centre = x + fold * (0.055 + 0.18 * a);
-	float width_hot = 0.048 + 0.15 * funnel + 0.12 * flux + 0.045 * gas;
+	float width_hot = 0.032 + 0.13 * funnel + 0.15 * flux + 0.036 * gas;
 	float hot = exp(-centre * centre / (width_hot * width_hot));
-	float heat = clamp(0.028 + 0.61 * bell + 0.42 * pressure + 0.62 * flux, 0.0, 1.0);
+	float heat = clamp(0.063 + 0.68 * bell + 0.59 * pressure + 0.61 * flux, 0.0, 1.0);
 	float age = a * (1.43 - 0.43 * strands - 0.48 * gas + 0.68 * abs(centre));
-	float cooling = smoothstep(0.0, 0.076 + 0.19 * heat, age);
+	float cooling = smoothstep(0.0, 0.082 + 0.24 * heat, age);
 	vec3 filament = mix(core_color, vec3(0.076, 0.40, 1.0), cooling)
-			* hot * exp(-age * (18.6 - 8.5 * heat))
+			* hot * exp(-age * (18.1 - 11.5 * heat))
 			* (2.6 + 2.7 * throttle) * (0.37 + 0.69 * gas + 0.33 * strands)
 			* (0.30 + 1.15 * flux) * tip_kill;
 
@@ -193,9 +194,10 @@ void fragment() {
 			- 0.35 * abs(shroud), 0.42, 1.0);
 	fade *= 1.0 - smoothstep(0.17, reach, a);
 	float braid = smoothstep(0.48, 0.82, wind + 0.39 * fold + 0.27 * (wisps - 0.5));
-	vec3 cool = mix(vec3(0.097, 0.142, 0.68), vec3(0.036, 0.37, 0.97), 0.72 * gas + 0.28 * flux);
+	vec3 cool = mix(vec3(0.097, 0.142, 0.68), vec3(0.036, 0.37, 0.97),
+			0.51 * gas + 0.24 * flux + 0.25 * heat);
 	vec3 sheath = mix(cool, core_color, 0.093 * strands * (1.0 - mixing) + 0.061 * braid)
-			* density * (0.055 + 0.23 * veil * veil + 0.58 * lace + (0.16 + 0.58 * lace) * braid * braid)
+			* density * (0.027 + 0.22 * veil * veil + 0.57 * lace + (0.25 + 0.77 * lace) * braid * braid)
 			* (0.42 + 0.58 * throttle);
 #else
 	float th = a * 23.0;

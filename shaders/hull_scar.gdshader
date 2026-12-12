@@ -26,18 +26,18 @@ void vertex() {
 	float size = abs(custom.z);
 	float r = length(UV);
 	float a = atan(UV.y, UV.x + 0.00001);
-	// Buckle adjacent pieces unevenly. Perturb the torn edge independently
-	// of the broader folds to keep a rolled corner from looking stamped.
-	float tooth = sin(13.0*a + seed*0.89 + 1.24*cos(5.0*a + seed*0.35));
-	float shear = 0.067*sin(a*5.0+seed) + 0.053*sin(a*9.0-seed) + 0.074*cos(a*3.0+seed);
-	shear += tooth*0.092 - 0.047*cos(a + seed*0.79);
-	float fold = 0.5 + 0.5 * sin(7.0 * a + 1.9 * sin(a * 3.0) + seed);
+	// Keep the dominant bends broad on the twenty-sided crest.
+	// Perturb the torn corners independently of the broader folds.
+	float tooth = sin(8.0*a + seed*0.89 + 1.24*cos(3.0*a + seed*0.35));
+	float shear = 0.084*sin(a*2.0+seed) + 0.038*sin(a*5.0-seed) + 0.052*cos(a*3.0+seed);
+	shear += tooth*0.052 - 0.036*cos(a + seed*0.79);
+	float fold = smoothstep(-0.84, 0.98, 0.69*sin(4.0*a + seed) + 0.5*cos(7.0*a - seed*1.1));
 	float wall = smoothstep(0.194, 0.332, r) * (1.0 - smoothstep(0.332, 0.505, r));
 	float exit_scale = custom.z < 0.0 ? 0.86 : 0.49;
 	// Compress the bore and lip of glancing hits without shrinking the soot.
 	float relief = 1.0 - smoothstep(0.39, 0.83, r);
 	VERTEX.xy *= 1.0 + relief * (mix(0.42, 1.0 + shear, size) - 1.0);
-	rise = mix(0.011,exit_scale * (0.028 + 0.100 * fold + 0.012 * tooth),size) * (1.0 + 0.22 * cos(a));
+	rise = mix(0.011,exit_scale * (0.018 + 0.079 * fold + 0.010 * tooth),size) * (1.0 + 0.22 * cos(a));
 	VERTEX.z += wall * rise;
 	torn = vec3(0.0);
 	if (recessed) {
@@ -57,7 +57,7 @@ void vertex() {
 		float kink = sin(seed * 1.21 - id * 4.78);
 		vec2 radial = normalize(UV);
 		vec2 tangent = vec2(-radial.y, radial.x);
-		float reach = t * (0.084 + 0.043 * jerk + 0.024 * edge * kink);
+		float reach = t * (0.069 + 0.034 * jerk + 0.027 * edge * kink);
 		VERTEX.xy += radial * reach * (0.15 + 0.85 * kink + 0.39 * t);
 		VERTEX.xy += tangent * (0.035 * jerk * t - 0.013 * edge * t * t);
 		VERTEX.z += reach * (0.86 + 0.43 * exit_scale - 0.21 * t);
@@ -80,41 +80,67 @@ float wall_depth(vec2 p, vec2 ray, float radius, float taper) {
 	return clamp(c/max(0.00001,b+sqrt(disc)),0.0,1.0);
 }
 
+// Keep the integrated brightness of a thin edge when it becomes subpixel.
+float filament(float distance_to_edge, float width, float pixel) {
+	float aa = max(pixel * 0.60, 0.0001);
+	return (1.0 - smoothstep(max(0.0, width-aa), width+aa, abs(distance_to_edge)))
+		* min(1.0, width/aa);
+}
+
 void fragment() {
 	vec2 p = UV;
 	float r = length(p);
-	float a = atan(p.y, p.x + 0.00001);
 	bool recessed = custom.y > 1.5;
 	float seed = fract(custom.y) * 61.0;
 	float size = abs(custom.z);
 	float pixel = max(fwidth(r), 0.0001);
 	float detail = 1.0 - smoothstep(0.016, 0.10, pixel);
-	vec2 sample_at = p + vec2(0.41, 0.29) * torn.x;
-	float grain = 2.5 * (texture(damage_noise, sample_at * 2.7 + seed).r - 0.5);
-	grain += 1.26 * (texture(damage_noise, sample_at * 6.4 - seed).r - 0.5);
-	grain = clamp(grain, -1.0, 1.0);
-	// Suppress polar aliasing where every angular ridge meets at the centre.
-	float ripple = sin(31.0 * a + seed + 1.2 * sin(23.0 * a)) * smoothstep(0.025,0.13,r);
-	float edge = r - 0.012 * detail * (grain + ripple);
+	// Project wear across the deformed sheet. The free strips use
+	// distance along their length as they curl away from it.
+	vec2 sample_at = mix(sheet, p + vec2(0.12, 0.17)*torn.x, torn.z);
+	float patchwork = 2.4 * (texture(damage_noise, sample_at * 0.27 + seed).r - 0.5);
+	float flake = 2.4 * (texture(damage_noise, sample_at * 0.96 - seed).r - 0.5);
+	float grain = 2.5 * (texture(damage_noise, sample_at * 3.3 + seed).r - 0.5);
+	float grit = 2.5 * (texture(damage_noise, sample_at * 7.4 - seed).r - 0.5);
+	float edge = r - detail * (0.021 * flake + 0.009 * grain);
 	float hole = (1.0 - smoothstep(0.23, 0.252 + pixel, edge)) * smoothstep(0.0, 0.36, size);
-	// Follow individual splits from the folded rim out into the paint.
-	float turn = 7.0 * a + seed + 1.9 * sin(3.0 * a) + 0.18 * grain;
-	float split = fract(turn / 6.283185 + 0.75) - 0.5;
-	float fork = abs(split - 0.64 * max(0.0, edge - 0.44));
-	float seam = min(abs(split), fork + 0.007);
-	float jag = 0.09 * sin(3.0 * a + seed) + 0.09 * grain;
-	float reach = 1.0 - smoothstep(0.49 + jag, 0.72 + jag, r);
-	float crack = (1.0 - smoothstep(0.004, 0.025 + pixel, seam)) * reach * size * detail;
 	float root = 1.0 - smoothstep(0.0, 0.126, abs(edge - 0.309));
-	float chip = smoothstep(0.48, 0.88, grain + ripple * 0.18) * reach * detail;
-	float metal = clamp((root + chip * 0.37) * (1.0 - crack), 0.0, 1.0);
-	float soot = 1.0 - smoothstep(0.43, 0.89 + 0.06 * sin(a * 11.0 + seed) + 0.04 * grain, r);
+	// Two offset faults in the sheet. The paint peels back on the long
+	// side of a split and the dark gap narrows towards the tip.
+	vec2 bend = vec2(seed, seed*1.67 + 0.83);
+	vec2 fault = sheet.x*cos(bend) + sheet.y*sin(bend) + vec2(0.094,-0.132);
+	fault += vec2(0.031,-0.052)*patchwork + 0.014*flake + 0.004*grain;
+	float split = abs(fault.x) < abs(fault.y) ? fault.x : fault.y;
+	float sweep = dot(sheet, vec2(cos(seed*0.29), sin(seed*0.29)));
+	float reach = 1.0 - smoothstep(0.29, 0.655, r + 0.35*sweep + 0.057*patchwork);
+	reach *= 1.0 - smoothstep(0.72, 0.86, r);
+	float span = max(fwidth(abs(split)), 0.5*pixel);
+	float crack = filament(split, 0.0045*reach, span) * size * detail;
+	float peel = filament(split - 0.005*reach, 0.006*reach, span) * size * detail;
+	float bare = r + 0.052*patchwork + 0.038*flake + 0.014*grain - 0.067*peel;
+	float chip = smoothstep(0.56, 0.95, grain + grit*0.20 - 0.44*flake) * reach * detail;
+	// Shallow marks retain a patch of rough blackened coating inside.
+	float blister = smoothstep(0.11, 0.28, r + 0.09*patchwork + 0.064*flake);
+	float skin = (1.0 - smoothstep(0.301, 0.343 + pixel, bare)) * mix(blister, 1.0, size);
+	float glint = peel * smoothstep(-0.47,0.28,grain - 0.57*flake);
+	float metal = max(max(skin, glint), chip) * (1.0-crack);
+	// Ragged coating, a narrow oxide film on the exposed stock, then
+	// polished folds. The steel stays visible between glowing edges.
+	float ash = length(mix(p,sheet,size) - vec2(0.043,0.0)) + 0.13*patchwork + 0.045*flake + 0.018*grain;
+	ash += 0.04*grit*detail;
+	float soot = 1.0 - smoothstep(0.40, 0.82, ash);
+	float oxide = smoothstep(0.253, 0.336, bare);
+	float shine = smoothstep(-0.47,0.64,flake + 0.58*grain - 0.28*patchwork);
+	vec3 steel = mix(vec3(0.076,0.082,0.093), vec3(0.34,0.36,0.38), shine);
+	steel *= mix(vec3(1.0), mix(vec3(0.68,0.75,0.91), vec3(0.92,0.60,0.39), oxide), oxide);
 	float elapsed = battle_now - custom.x;
 	float fraction = clamp(elapsed / max(abs(custom.w), 0.001), 0.0, 1.0);
-	float heat = max(0.0, 1.0 - fraction * (1.34 + 0.26 * grain + 0.22 * cos(turn)));
-	float gloss = smoothstep(-0.59, 0.68, 0.63 * grain + 0.31 * sin(turn) + 0.4 * cos(5.0 * a + seed));
-	float glow = root * root * (0.009 + 0.93 * gloss * gloss);
-	vec3 steel = mix(vec3(0.17,0.082,0.041), vec3(0.24,0.25,0.27), smoothstep(0.12, 0.81, fraction));
+	float heat = max(0.0, 1.0 - fraction * (1.42 + 0.17*grain - 0.25*patchwork));
+	float molten = smoothstep(-0.31, 0.49, patchwork + 0.51*flake + 0.21*grain - 0.42*fraction);
+	float bead = filament(edge-0.279 + 0.012*patchwork, 0.008, pixel);
+	bead *= 0.55 + 0.52*shine + 0.23*grit;
+	float glow = molten * (bead * (0.68 + 2.37*molten) + root*root * (0.009 + 0.28*molten));
+	glow *= 1.0 - 0.88*crack;
 	// Clip the mark where its supporting opaque plate ends. Account for
 	// both the raised lip and the longer sight line at grazing angles.
 	float depth = texture(hull_depth, SCREEN_UV).r;
@@ -133,7 +159,7 @@ void fragment() {
 	NORMAL = normalize(NORMAL * 0.000001 + normal * sign_z);
 	// Small curls in the bright torn edge break up broad specular facets.
 	vec3 radial = (across*p.x + along*p.y) / max(0.001,r);
-	vec3 curl = cross(radial,plate) * ripple + radial * grain;
+	vec3 curl = cross(radial,plate) * (flake+0.6*grit) + radial * grain;
 	// Blend the face normals with the slope of the actual raised profile.
 	// Keep a sharp crease at a split, a rolled edge on the intact lip.
 	float inside = clamp((r-0.194)/0.138,0.0,1.0);
@@ -141,19 +167,21 @@ void fragment() {
 	float slope = rise*12.0*(inside*(1.0-inside)/0.138 - outside*(1.0-outside)/0.173);
 	vec3 rolled = normalize(plate - radial*slope);
 	NORMAL = normalize(mix(NORMAL,rolled,detail*0.64*(1.0-crack)) + 0.22*detail*root*curl);
-	ALBEDO = mix(vec3(0.008,0.006,0.005), steel * (0.75 + grain*0.30), metal) * (1.0 - crack);
-	ROUGHNESS = 0.93 - 0.46 * metal;
-	METALLIC = metal;
-	ALPHA = backed * clamp(soot * 0.9 + hole + crack + chip, 0.0, 1.0);
+	vec3 charred = vec3(0.008,0.007,0.007) * (1.0 + 0.61*flake + 0.29*grain);
+	ALBEDO = mix(charred, steel * (0.37 + 0.29*shine + 0.15*grit), metal) * (1.0-crack);
+	ROUGHNESS = mix(0.93, 0.68 - 0.32*shine, metal);
+	METALLIC = metal * 0.84;
+	ALPHA = backed * clamp(soot * (0.92 + 0.11*grain) + hole + crack + 0.56*peel + metal, 0.0, 1.0);
 	if (recessed) {
-		ALPHA = max(ALPHA, 1.0 - smoothstep(0.41, 0.54, r));
+		ALPHA = max(ALPHA, 1.0 - smoothstep(0.39, 0.49, r));
 	}
-	vec3 hot = mix(vec3(1.0, 0.029, 0.002), vec3(1.0, 0.31, 0.061), pow(heat, 5.0));
-	EMISSION = hot * (glow + 0.24 * crack) * heat * heat * (0.24 + 3.25 * size);
+	vec3 hot = mix(vec3(1.0, 0.018, 0.002), vec3(1.0, 0.17, 0.016), pow(heat, 5.0) * molten);
+	EMISSION = hot * glow * heat * heat * (0.18 + 1.56 * size);
 	if (torn.z > 0.5) {
-		// A free edge cools independently of the sheet under it.
+		// Roll the reflection around the strip and expose a hairline of
+		// brighter material along its ragged edges.
 		float ragged = min(1.0 - abs(torn.y), (1.0 - torn.x) * 3.0);
-		ragged -= 0.16 * (grain + 0.33 * ripple);
+		ragged -= 0.24 * (grain + 0.53 * flake);
 		if (ragged < -0.025) {
 			discard;
 		}
@@ -162,28 +190,30 @@ void fragment() {
 		if (dot(NORMAL,VIEW) < 0.0) {
 			NORMAL *= -1.0;
 		}
-		NORMAL = normalize(NORMAL + 0.097 * curl);
-		ALBEDO = steel * (0.18 + 0.17 * grain + 0.23 * torn.x + 0.39 * edge_glow);
+		vec3 across_strip = cross(radial, plate);
+		NORMAL = normalize(NORMAL + 0.17*curl + across_strip*torn.y*(0.24 + 0.46*edge_glow));
+		ALBEDO = steel * (0.22 + 0.14 * grain + 0.19 * torn.x + 0.43 * edge_glow);
 		METALLIC = 0.76;
 		ROUGHNESS = 0.56 - 0.19 * grain;
 		ALPHA = 1.0;
-		EMISSION = hot * heat * heat * (0.09 * torn.x + edge_glow * (0.65 + 1.11 * gloss));
+		EMISSION = hot * heat * heat * (0.038*torn.x + edge_glow * (0.075 + 1.24 * molten));
 	} else if (recessed && r < 0.287) {
 		float wall = 1.0 - smoothstep(0.258, 0.287, r);
-		// Exposed laminations at different depths. Score them across
-		// the wall instead of stretching paint over the new faces.
-		float scar = grain + ripple * 0.13 + sin(turn * 1.11) * 0.38;
-		float layer = r + 0.009 * scar + 0.010 * sin(4.0 * a + seed);
-		float backing = smoothstep(0.124, 0.21, layer);
-		float groove = min(abs(layer - 0.178), abs(layer - 0.228 + 0.011 * grain));
-		float lip = (1.0 - smoothstep(0.0009, 0.0035 + pixel, groove)) * detail;
-		float seam = 1.0 - smoothstep(0.002, 0.009 + pixel, abs(layer - 0.19));
-		float facing = smoothstep(0.02, 0.25, r);
-		float chipped = smoothstep(-0.52, 0.83, scar);
-		lip *= smoothstep(-0.9, 0.25, grain - 0.28 * ripple);
-		float carbon = (0.024 + 0.58 * chipped * chipped + 0.12 * backing) * backing;
-		vec3 exposed = mix(vec3(0.014, 0.017, 0.021), steel, carbon);
-		exposed *= (1.0 - 0.83 * lip) * (1.0 - 0.89 * crack);
+		// Unwrap the laminations around the cut. Whole repeats hide
+		// the angular seam. Take the mip level from the radial footprint.
+		vec2 strip = vec2(atan(p.y,p.x+0.00001)/TAU, r*1.74);
+		float lod = log2(max(1.0, pixel*float(textureSize(damage_noise,0).x)));
+		float scale = textureLod(damage_noise, strip + seed, lod).r - 0.5;
+		float grit_wall = textureLod(damage_noise, strip*3.0 - seed, lod+1.6).r - 0.5;
+		float layer = r + 0.012*scale + 0.005*grit_wall;
+		float backing = smoothstep(0.12, 0.235, layer);
+		float groove = filament(layer-0.192, 0.004, pixel);
+		float lip = filament(layer-0.198, 0.0026, pixel) + filament(layer-0.237+0.008*flake, 0.0017, pixel);
+		lip *= smoothstep(-0.39, 0.16, scale + 0.75*grit_wall);
+		float facing = smoothstep(0.044, 0.24, r);
+		float carbon = clamp(0.19 + 0.71*scale + 0.37*grit_wall + 0.36*lip, 0.0, 1.0) * backing;
+		vec3 exposed = mix(vec3(0.008, 0.011, 0.015), vec3(0.20,0.215,0.24), carbon);
+		exposed *= (1.0 - 0.76*groove) * (1.0 - 0.89*crack*backing);
 		vec3 face = normalize(normal * sign_z + 1e-9 * plate);
 		vec3 bevel = normalize(plate * (0.39 + 0.55 * lip) - radial);
 		NORMAL = normalize(mix(NORMAL, mix(face, bevel, 0.67) + curl * 0.19 * detail, wall));
@@ -191,11 +221,12 @@ void fragment() {
 		METALLIC = mix(METALLIC, 0.81 * carbon, wall);
 		ROUGHNESS = mix(ROUGHNESS, 0.87 - 0.40 * carbon, wall);
 		SPECULAR = 0.5 * (1.0 - wall + wall * carbon);
-		vec3 ember = hot * heat * heat * (seam * (0.04 + 0.50 * chipped * chipped)
-			+ lip * (0.17 + 0.93 * gloss * gloss) + backing * chipped * chipped * 0.22);
+		float pools = smoothstep(-0.17,0.22, scale + 0.41*grit_wall);
+		vec3 ember = hot * heat * heat * (0.023 * backing + molten * pools *
+			(lip * (0.38 + 1.35*molten) + backing * (0.035 + 0.37*pools)));
 		if (custom.w < 0.0 && elapsed > 0.2 && elapsed < 0.8) {
 			float pulse = smoothstep(0.2, 0.28, elapsed) * (1.0 - smoothstep(0.26, 0.8, elapsed));
-			ember += vec3(0.11, 0.36, 0.78) * pulse * (1.0 - backing) * (1.0 - facing * 0.75);
+			ember += vec3(0.046, 0.15, 0.34) * pulse * (1.0 - backing) * (1.0 - facing * 0.75);
 		}
 		EMISSION = mix(EMISSION, ember, wall);
 		ALPHA = 1.0;
@@ -203,7 +234,7 @@ void fragment() {
 		// The outer skin and a smaller, offset pressure liner expose an
 		// intermediate step. Solve both wall intersections analytically.
 		vec2 ray = -vec2(dot(VIEW,across),dot(VIEW,along)*aspect) * (0.275/plane);
-		float radius = 0.248 + 0.011*detail*(grain+ripple);
+		float radius = 0.248 + 0.62*(r-edge);
 		float front = wall_depth(p,ray,radius,0.073);
 		vec2 shift = vec2(0.022, 0.017*sin(seed));
 		vec2 at_liner = sheet + ray*0.31 - shift;
@@ -225,30 +256,37 @@ void fragment() {
 		// Anchor scoring to the visible cut, not the front of the plate.
 		float lod = max(0.0,log2(pixel*1.57*float(textureSize(damage_noise,0).x)));
 		float wear = textureLod(damage_noise, wall*1.57 + vec2(seed+z*0.29,z*0.72),lod).r;
-		float oxide = smoothstep(0.23,0.75,wear);
+		float wear_mask = smoothstep(0.23,0.75,wear);
 		float stratum = z + 0.085*(wear-0.5);
 		float inset = 1.0-smoothstep(0.0,0.044,abs(length(at_liner)-throat));
-		float flake = smoothstep(0.45,0.71,wear) * detail;
+		float scratch = smoothstep(0.45,0.71,wear) * detail;
 		float band = min(abs(stratum-0.095), min(abs(stratum-0.238),abs(stratum-0.54)));
-		float seam_light = (1.0-smoothstep(0.005,0.027+pixel,band))*detail*(0.32+0.68*flake);
+		float seam_light = (1.0-smoothstep(0.005,0.027+pixel,band))*detail*(0.32+0.68*scratch);
 		float occlusion = side * (1.0-0.81*z) * (1.0-0.36*liner*inner);
 		vec3 edge_normal = across*inward.x + along*inward.y + plate*(0.18 + 0.4*wear);
-		edge_normal = mix(edge_normal,plate,lip*(0.52 + 0.45*flake));
+		edge_normal = mix(edge_normal,plate,lip*(0.52 + 0.45*scratch));
 		NORMAL = normalize(mix(NORMAL,normalize(edge_normal),hole*side));
-		vec3 cut = mix(vec3(0.041,0.025,0.019),steel,0.22*oxide + 0.48*seam_light + 0.11*lip + 0.18*flake);
+		vec3 cut = mix(vec3(0.024,0.020,0.018), steel, 0.16*wear_mask + 0.44*seam_light + 0.09*lip + 0.13*scratch);
+		cut *= 1.0 - 0.58*lip*inset;
 		ALBEDO = mix(ALBEDO,cut*occlusion,hole);
 		SPECULAR = 0.5 * (1.0-hole + hole*occlusion*0.54);
 		METALLIC = mix(METALLIC,0.74*occlusion,hole);
 		ROUGHNESS = mix(ROUGHNESS,0.91-0.41*occlusion,hole);
-		float embers = occlusion*(0.058 + 1.46*seam_light + lip*(0.045 + 0.88*inset*flake))*oxide;
-		EMISSION = mix(EMISSION,hot*embers*heat*heat*size,hole);
+		float embers = occlusion*(0.058 + 1.46*seam_light + lip*(0.045 + 0.88*inset*scratch))*wear_mask;
+		EMISSION = mix(EMISSION,hot*embers*heat*heat*size*(0.22 + 0.78*molten),hole);
 		// Keep the brief electrical bloom inside the cavity. The far wall
 		// masks its core, while exposed seams catch some light at a slant.
 		if (custom.w < 0.0 && elapsed > 0.2 && elapsed < 0.8) {
 			float pulse = smoothstep(0.2,0.28,elapsed) * (1.0-smoothstep(0.26,0.8,elapsed));
 			float core = (1.0-side) * (1.0-smoothstep(0.02,0.18,length(wall)));
-			float spill = occlusion * (0.13 + 0.24*seam_light + 0.11*oxide);
+			float spill = occlusion * (0.13 + 0.24*seam_light + 0.11*wear_mask);
 			EMISSION += vec3(0.18,0.49,0.71) * (0.53*core + spill) * pulse * hole;
 		}
+	}
+	// Compatibility shades in sRGB. Lift dark metal into that space
+	// and compress highlights so individual hot flecks remain visible.
+	if (OUTPUT_IS_SRGB) {
+		ALBEDO = sqrt(max(vec3(0.0), ALBEDO));
+		EMISSION = sqrt(EMISSION / (1.0 + EMISSION)) * vec3(1.0, 0.85, 0.79);
 	}
 }
