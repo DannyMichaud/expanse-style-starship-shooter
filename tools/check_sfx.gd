@@ -37,11 +37,14 @@ func _process(_dt: float) -> bool:
 		current_scene.set_process(false)
 		if mix._pool.is_empty():
 			mix._setup_buses()
+		# The movie assertions sample the sound clock at specific frames.
+		# Make the randomized gap and stroke durations repeatable.
+		mix._variation.seed = 6271
 		mix.stop_all()
 		for kind in ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
-				"tester_clip", "tester_draw", "tester_seat", "hull_hit_skin", "hull_hit_brace",
+				"tester_clip", "tester_seat", "cuff_press", "hull_hit_skin", "hull_hit_brace",
 				"brace_ratchet", "brace_ratchet_b", "seal_roller", "slate_click",
-				"rail_ricochet"] + mix.DISCHARGES + mix.LAUNCHES + mix.PUNCHES:
+				"rail_ricochet"] + mix.DISCHARGES + mix.LAUNCHES + mix.PUNCHES + mix.PULLS + mix.FOLDS:
 			var stream: AudioStreamWAV = mix.stream(kind)
 			_check(stream.format == AudioStreamWAV.FORMAT_16_BITS and not stream.stereo and stream.mix_rate == mix.RATE, "Incorrect sample format " + kind)
 			var bytes := stream.data
@@ -100,8 +103,14 @@ func _process(_dt: float) -> bool:
 			mix.set_compartment(box, Vector3.ZERO, true)
 			mix._perspective(1.0)
 			_check(mix._room.predelay_msec < 4.0, "Shaft has no close reflection")
-			mix.set_crew_listener(true, true, 0.0, 0.9)
+			mix.set_crew_listener(true, false, 1.0, 0.0, true, 1.0, 0.0, 3.25)
 			mix._perspective(1.0)
+			_check(AudioServer.get_bus_volume_db(mix._suit_bus) < -7.0, "Wide cabin still sounds like a helmet closeup")
+			mix.set_crew_listener(true, true, 0.0, 0.9, true, 1.0, 0.0, 3.25)
+			mix._perspective(0.05)
+			_check(mix._suit_db > -7.0 and mix._suit_db < -1.0, "Suit microphone did not fade in")
+			mix._perspective(1.0)
+			_check(is_zero_approx(AudioServer.get_bus_volume_db(mix._suit_bus)), "Lost suit microphone on release")
 			_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
 			_finish()
 			return false
@@ -147,6 +156,19 @@ func _process(_dt: float) -> bool:
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Tester bypassed compartment acoustics")
 	if frames == 56:
 		mix.play("tester_draw")
+		var pull: AudioStreamPlayer = mix._pool[mix._rr - 1]
+		_check(pull.bus == mix.HULL_BUS, "Tool did not contact the hull")
+		var cloth := false
+		for voice: AudioStreamPlayer in mix._pool:
+			if voice.playing and voice.bus == mix.SUIT_BUS:
+				for fold in mix.FOLDS:
+					if voice.stream == mix.stream(fold):
+						cloth = true
+		_check(cloth, "Missing fabric at the helmet microphone")
+	if frames == 63:
+		mix.play("cuff_press")
+		var buckle: AudioStreamPlayer = mix._pool[mix._rr - 1]
+		_check(buckle.bus == mix.SUIT_BUS and buckle.stream == mix.stream("cuff_press"), "Cuff bypassed the suit")
 	if frames == 66:
 		mix.play("tester_seat")
 	if frames == 68:
