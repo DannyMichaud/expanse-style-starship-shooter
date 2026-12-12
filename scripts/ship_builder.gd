@@ -19,7 +19,7 @@ static var _frac_jobs: Array = []   # torn hulls being built: [geometry, livery,
 
 const TEAR_SHADER := preload("res://shaders/torn_metal.gdshader")
 ## Buckets drawn with vertex colours (each vertex its own colour).
-const VC_BUCKETS := ["_hull_panel", "_paint", "_nav_light", "_interior", "_alien"]
+const VC_BUCKETS := ["engine", "_hull_panel", "_paint", "_nav_light", "_interior", "_alien"]
 
 
 ## Returns {"mesh": ArrayMesh, "hull_boxes": Array[AABB], "hull_bounds": AABB,
@@ -148,7 +148,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	for l: Dictionary in def.lights:
 		_emit_beacon(sec_surf[_item_section(lay, l, "pos")], l)
 	var exterior := _port_clearance(sec_surf, fittings)
-	# Keep the skin, lights, engine liners, radiator fins and rolled jackets
+	# Keep the skin, lights, engine rims, radiator fins and rolled jackets
 	# at every distance. Only omit the surface fittings, as whole assemblies.
 	# Jets and glazing are added after these ranges and stay on the ship.
 	for si in fittings.size():
@@ -440,6 +440,12 @@ static func _merge_bucket(livery: String, key: String) -> Array:
 		var painted := _merge_bucket(livery, key.trim_prefix("cover_"))
 		return [painted[0], Color(painted[1], 1.0 - painted[1].a)]
 	match key:
+		"engine":
+			return ["engine", Color(0.21, 0.22, 0.24)]
+		"oxide":
+			return ["engine", Color(0.33, 0.275, 0.218)]
+		"scorched":
+			return ["engine", Color(0.106, 0.099, 0.108)]
 		"hull":
 			return ["_hull_panel", info.hull]
 		"hull2":
@@ -1122,6 +1128,8 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := f
 	var smooth: bool = part.round > 0
 	var sweep := _sweep_normals(secs, rings, n) if smooth and part.get("smooth_sweep", false) else PackedVector3Array()
 	var hollow: bool = part.get("hollow", false)   # open exit, interior walls visible
+	var bell: bool = hollow and part.mat == "engine"
+	var inside := _surf(surfaces, "dark") if bell else sf
 	for i in range(secs.size() - 1):
 		var z0: float = secs[i][0]
 		var z1: float = secs[i + 1][0]
@@ -1155,8 +1163,8 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := f
 				_tri(sf, xf, a, b, c, out, na, nb, nc)
 				_tri(sf, xf, a, c, d, out, na, nc, nd)
 				if hollow:
-					_tri(sf, xf, a, b, c, -out, -na, -nb, -nc)
-					_tri(sf, xf, a, c, d, -out, -na, -nc, -nd)
+					_tri(inside, xf, a, b, c, -out, -na, -nb, -nc)
+					_tri(inside, xf, a, c, d, -out, -na, -nc, -nd)
 			else:
 				_tri(sf, xf, a, b, c, out)
 				_tri(sf, xf, a, c, d, out)
@@ -1165,7 +1173,7 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := f
 	for end in caps:
 		var s: Array = secs[end]
 		var ring: PackedVector2Array = rings[end]
-		var zc: float = s[0]
+		var zc: float = _liner_seat(secs) if bell else s[0]
 		var ctr := Vector3(s[4], s[3], zc)
 		var out := Vector3(0, 0, -1) if end == 0 else Vector3(0, 0, 1)
 		if hollow:
@@ -1179,7 +1187,7 @@ static func _emit_loft(surfaces: Dictionary, part: Dictionary, compact_caps := f
 			continue
 		for k in n:
 			var k2 := (k + 1) % n
-			_tri(sf, xf, ctr, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k2].x, ring[k2].y, zc), out)
+			_tri(inside, xf, ctr, Vector3(ring[k].x, ring[k].y, zc), Vector3(ring[k2].x, ring[k2].y, zc), out)
 
 
 static func _emit_box(surfaces: Dictionary, key: String, xf: Transform3D, size: Vector3, compact_caps := false) -> void:
@@ -2508,22 +2516,29 @@ static func _turn_profile(xf: Transform3D, radius: float, sides: int, profile: P
 		a = b
 
 
-## The root of each bell is lined with overlapping refractory tiles.
-## Each one returns into the dark gap on its trailing side. Stagger the
-## laps so a look up the column shows individual raised leading edges.
-static func _liner_tiles(xf: Transform3D, radius: float, sides: int, liner: Array, metal: Array, groove: Array) -> void:
-	var count := sides * 2
-	var arc := TAU / count
-	for i in count:
+## The structural stern plate can overlap the start of an engine bell.
+## Seat the visible backing plate inside the flare. The exhaust source,
+## first ring and drive mount stay at their authored positions.
+static func _liner_seat(secs: Array) -> float:
+	return lerpf(secs[0][0], secs[-1][0], 0.31)
+
+
+## Root tiles lap the dished chamber. Each raised edge returns to its
+## bed in shadow. The offsets clock the hottest sectors around a cluster.
+static func _liner_tiles(xf: Transform3D, radius: float, sides: int, phase: int,
+		liner: Array, oxide: Array, groove: Array) -> void:
+	var arc := TAU / sides
+	for i in sides:
 		var a := Vector3.RIGHT.rotated(Vector3.BACK, i * arc)
-		var b := a.rotated(Vector3.BACK, 0.85 * arc)
-		var lip := 0.023 if i % 4 == 0 else 0.0
-		var u := radius * (0.49 * a + (0.086 + lip) * Vector3.BACK)
-		var v := radius * (0.49 * b + 0.071 * Vector3.BACK)
-		var w := radius * (0.835 * a.rotated(Vector3.BACK, 0.31 * arc) + (0.145 + lip) * Vector3.BACK)
-		var z := radius * (0.835 * b.rotated(Vector3.BACK, 0.31 * arc) + 0.102 * Vector3.BACK)
-		var drop := radius * 0.074 * Vector3.BACK
-		var face := metal if i % 11 == 0 else liner
+		var b := a.rotated(Vector3.BACK, 0.87 * arc)
+		var k := (i + phase) % 7
+		var lip := 0.032 if k == 2 else 0.0
+		var u := radius * (0.47 * a + (0.086 + lip) * Vector3.BACK)
+		var v := radius * (0.47 * b + 0.071 * Vector3.BACK)
+		var w := radius * (0.84 * a.rotated(Vector3.BACK, 0.26 * arc) + (0.164 + lip) * Vector3.BACK)
+		var z := radius * (0.84 * b.rotated(Vector3.BACK, 0.26 * arc) + 0.115 * Vector3.BACK)
+		var drop := radius * 0.103 * Vector3.BACK
+		var face := oxide if k == 1 or k == 2 else liner
 		_tri(face, xf, u, w, v, Vector3.BACK)
 		_tri(face, xf, v, w, z, Vector3.BACK)
 		var tangent := a.cross(Vector3.BACK)
@@ -2533,66 +2548,90 @@ static func _liner_tiles(xf: Transform3D, radius: float, sides: int, liner: Arra
 		_tri(liner, xf, z, z - drop, w - drop, a)
 
 
-## The inner channels share their corners across slope changes. Both
-## ends disappear behind the flanges, leaving just three exposed faces.
+## A row of folded refractory panels. Follow the actual wall profile
+## and roll each free end back into the dark outer shell. The staggered
+## joint reveals the backing at a different depth in adjacent panels.
+static func _liner_row(xf: Transform3D, secs: Array, a: Vector3, b: Vector3,
+		front: float, back: float, inset: float, tile: Array, edge: Array, groove: Array) -> void:
+	var r0: float = ShipDefs.hull_extent(secs, front)[0] * 0.5
+	var r1: float = ShipDefs.hull_extent(secs, back)[0] * 0.5
+	var pa := a * (r0 - inset) + Vector3.BACK * front
+	var pb := b * (r0 - inset) + Vector3.BACK * front
+	var qa := a * (r1 - inset) + Vector3.BACK * back
+	var qb := b * (r1 - inset) + Vector3.BACK * back
+	var inward := -(a + b).normalized()
+	var tangent := inward.cross(Vector3.BACK)
+	_tri(tile, xf, pa, pb, qa, inward)
+	_tri(tile, xf, qa, pb, qb, inward)
+	_tri(groove, xf, pa, qa, qa + a * inset, -tangent)
+	_tri(groove, xf, pa, qa + a * inset, pa + a * inset, -tangent)
+	var ret := Vector3.BACK * (0.29 * inset)
+	_tri(edge, xf, qa, qb, qa + a * inset + ret, Vector3.BACK)
+	_tri(edge, xf, qb, qb + b * inset + ret, qa + a * inset + ret, Vector3.BACK)
+
+
 static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 	var secs: Array = part.sections
 	var xf: Transform3D = part.xf
 	var radius: float = secs[-1][1] * 0.5
 	var sides: int = part.round
 	var rim: float = secs[-1][0]
-	var throat: float = secs[0][0]
+	var seat := _liner_seat(secs)
+	var depth := rim - seat
+	var bore: float = ShipDefs.hull_extent(secs, seat)[0] * 0.5
 	var metal := _surf(surfaces, "metal")
 	var liner := _surf(surfaces, "engine")
+	var oxide := _surf(surfaces, "oxide")
+	var charred := _surf(surfaces, "scorched")
 	var groove := _surf(surfaces, "dark")
-	# A stepped reveal separates the turned rim from the liner.
+	# Keep the silhouette, the throat recess and the dark backing at
+	# fleet distance. Only the thin overlaps and clips need to drop out.
 	_turn_profile(xf.translated_local(Vector3.BACK * rim), radius, sides * 2,
-		PackedVector2Array([Vector2(0.928, -0.083), Vector2(0.938, 0.017), Vector2(0.951, 0.03),
-			Vector2(0.964, 0.03), Vector2(0.970, 0.015), Vector2(0.984, 0.015),
-			Vector2(0.989, 0.034), Vector2(1.013, 0.034), Vector2(1.026, 0.014),
-			Vector2(1.026, -0.061), Vector2(0.928, -0.083)]),
-		[liner, metal, liner, groove, groove, metal, metal, metal, liner, liner])
-	# Size the dished recess to the root of this particular bell.
-	var root := xf.translated_local(Vector3.BACK * throat)
-	var bore: float = secs[0][1] * 0.5
+		PackedVector2Array([Vector2(0.921, -0.091), Vector2(0.933, 0.015), Vector2(0.953, 0.033),
+			Vector2(0.976, 0.033), Vector2(0.986, 0.012), Vector2(1.018, 0.014),
+			Vector2(1.026, -0.061), Vector2(0.921, -0.091)]),
+		[charred, liner, oxide, groove, liner, liner, charred])
+	var root := xf.translated_local(Vector3.BACK * seat)
+	var rise := minf(1.0, depth / bore)
 	_turn_profile(root, bore, sides * 2,
-		PackedVector2Array([Vector2(0.245, 0.0), Vector2(0.267, 0.121), Vector2(0.295, 0.16),
-			Vector2(0.32, 0.16), Vector2(0.36, 0.095), Vector2(0.43, 0.031), Vector2(0.48, 0.062),
-			Vector2(0.835, 0.012), Vector2(0.93, 0.079), Vector2(1.0, 0.0)]),
-		[groove, liner, metal, liner, groove, metal, groove, liner, liner])
-	_liner_tiles(root, bore, sides, liner, metal, groove)
-	var inset := cos(PI / sides)
+		PackedVector2Array([Vector2(0.23, -0.012), Vector2(0.25, 0.186 * rise),
+			Vector2(0.284, 0.219 * rise), Vector2(0.339, 0.219 * rise), Vector2(0.411, 0.038 * rise),
+			Vector2(0.49, 0.028 * rise), Vector2(0.838, 0.017 * rise),
+			Vector2(0.872, 0.11 * rise), Vector2(0.94, 0.137 * rise), Vector2(1.0, 0.0)]),
+		[groove, liner, oxide, charred, liner, groove, charred, liner, groove])
+	var layers := [liner, oxide, charred, metal, groove]
+	var starts := PackedInt32Array()
+	for layer: Array in layers:
+		starts.append(layer[0].size())
+	var phase := posmod(roundi(xf.origin.x * 1.67 + xf.origin.y * 2.47 + rim * 0.17), sides)
+	_liner_tiles(root.scaled_local(Vector3(1, 1, rise)), bore, sides, phase, charred, liner, groove)
+	var arc := TAU / sides
 	for i in sides:
-		var angle := TAU * (i + 0.5) / sides
+		var angle := arc * (i + 0.5)
 		var radial := Vector3(cos(angle), sin(angle), 0)
-		var tangent := Vector3.BACK.cross(radial)
-		var wide := i % 2 == 0
-		var cap := liner if wide else groove
-		var side := metal if wide else liner
-		var prev := Vector3.ZERO
-		var foot := tangent * radius * (0.033 if wide else 0.016)
-		var top := foot * 0.63
-		var height := radial * radius * (0.034 if wide else 0.019)
-		for j in secs.size():
-			var at: Vector3 = radial * (secs[j][1] * 0.5 * inset) + Vector3.BACK * secs[j][0]
-			if j > 0:
-				var a := prev - height
-				var b := at - height
-				_tri(cap, xf, a - top, b - top, b + top, -radial)
-				_tri(cap, xf, a - top, b + top, a + top, -radial)
-				for signum: float in [-1.0, 1.0]:
-					var lip := top * signum
-					var base := foot * signum
-					_tri(side, xf, prev + base, a + lip, b + lip, base)
-					_tri(side, xf, prev + base, b + lip, at+base, base)
-			prev = at
+		var a := radial.rotated(Vector3.BACK, 0.07 * arc)
+		var b := radial.rotated(Vector3.BACK, 0.95 * arc)
+		var k := (i + phase) % 7
+		var cut := seat + depth * (0.47 + 0.086 * (k % 3))
+		var inset := minf(radius * 0.063, depth * 0.13)
+		_liner_row(xf, secs, a, b, seat, cut, inset, charred if k != 4 else liner,
+			oxide if k == 3 or k == 4 else liner, groove)
+		_liner_row(xf, secs, a, b, cut + depth * 0.037, rim - depth * 0.08, inset * 0.77,
+			liner if k in [0, 3, 5] else charred, liner, groove)
+		if k == 0 or k == 3 or k == 6:
+			# Raised clips bridge the overlapping root panels.
+			var clip := root.rotated_local(Vector3.BACK, angle).scaled_local(Vector3(bore, bore, bore * rise))
+			_emit_box(surfaces, "engine", clip.translated_local(Vector3(0.798, 0, 0.139)), Vector3(0.137, 0.072, 0.08), true)
+			_emit_box(surfaces, "oxide", clip.translated_local(Vector3(0.817, 0, 0.18)), Vector3(0.05, 0.041, 0.013), true)
 		# Saddle the edge with a tapered keeper and a metal tongue.
 		var lock := Transform3D(Basis(Vector3.BACK, angle), radial * radius + Vector3.BACK * rim)
 		var keeper := [[-0.112, 0.082, 0.101, 0, 0], [-0.014, 0.080, 0.105, 0, 0.018],
 			[0.043, 0.047, 0.081, 0, 0.008]]
-		var seat := xf * lock.scaled_local(Vector3.ONE * radius)
-		_emit_loft(surfaces, {"sections": keeper, "xf": seat, "round": 0, "chamfer": 0.0, "mat": "engine"}, true)
-		_emit_box(surfaces, "metal", seat.translated_local(Vector3(0.011, 0, 0.043)), Vector3(0.022, 0.052, 0.009), true)
+		var mount := xf * lock.scaled_local(Vector3.ONE * radius)
+		_emit_loft(surfaces, {"sections": keeper, "xf": mount, "round": 0, "chamfer": 0.0, "mat": "engine"}, true)
+		_emit_box(surfaces, "metal", mount.translated_local(Vector3(0.011, 0, 0.043)), Vector3(0.022, 0.052, 0.009), true)
+	for i in layers.size():
+		_mark_detail(layers[i], starts[i], layers[i][0].size())
 
 
 ## Surface-mounted equipment covers. The foot follows the slope between
@@ -2846,7 +2885,7 @@ static func material(livery: String, key: String) -> Material:
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
 	if key in ["_hull_panel", "_paint", "_fairing", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
-		var vc := key in ["_hull_panel", "_interior", "_paint"]
+		var vc := key in ["engine", "_hull_panel", "_interior", "_paint"]
 		var base := Color.WHITE
 		var metal: float = info.get("metallic", 0.3)
 		var rough: float = info.roughness

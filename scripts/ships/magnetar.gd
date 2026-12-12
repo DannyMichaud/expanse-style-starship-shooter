@@ -622,10 +622,19 @@ static func _arch_tip(d: Dictionary, lead: Array, xf: Transform3D, scale: float,
 # A narrow lobe grows from the back of the arch. It leaves the main
 # sweep at the turn, opening a sliver of sky between the two edges.
 static func _arch_fork(d: Dictionary, xf: Transform3D, scale: float, chord: float) -> void:
+	# The dorsal branch curls towards the outer arch. The two on
+	# the flanks open out further, with unequal trailing lobes.
 	var stem: Array = []
 	var keel: Array = []
-	for key: Array in [[41,66,4,1], [56,76,5,14], [73,82,6,24], [87,95,7,22],
-			[100,114,6,17], [110,132,3,13], [119,148,0,7], [128,158,-2,0.2]]:
+	var profile := [[41,66,4,1], [56,76,5,14], [73,82,6,24], [87,98,7,27],
+			[100,122,6,18], [110,144,3,12], [121,158,0,6], [133,165,-2,0.2]]
+	if xf.basis.z.y > 0.5:
+		profile = [[41,66,4,1], [56,76,5,14], [73,85,6,26], [87,109,8,30],
+				[98,135,8,23], [111,152,4,16], [126,161,-1,9], [148,157,-6,0.2]]
+	elif xf.basis.z.x < 0.0:
+		profile = [[41,66,4,1], [56,76,5,14], [73,85,6,24], [84,102,9,22],
+				[93,123,6,18], [99,146,3,15], [103,160,0,8], [111,173,-2,0.2]]
+	for key: Array in profile:
 		var z: float = key[0] * scale
 		var x: float = key[1] * chord
 		var width: float = key[3]
@@ -908,7 +917,35 @@ static func _deck_rim(d: Dictionary, hab: Array, spon: Array, side: float) -> vo
 		var mats := ["alien2", "alien", "cover_alien2", "alien2", "alien"]
 		var sides := [10, 8, 6, 10, 8]
 		for i in paths.size():
-			_loft(d, _smooth(paths[i], 2), mats[i], Transform3D.IDENTITY, {"round": sides[i], "collide": false})
+			# The thinner lips can follow the primary stations directly.
+			var profile_path: Array = paths[i] if i == 2 or i == 4 else _smooth(paths[i], 2)
+			_loft(d, profile_path, mats[i], Transform3D.IDENTITY, {"round": sides[i], "collide": false})
+			if i == 1 and dir == side:
+				_gallery_coaming(d.parts.back(), dir)
+
+
+# The pressure gallery is fixed to the upper lip by three lengths
+# of metal coaming. Leave the slot above each swept support open.
+# Sample the roll at each joint to bury the inboard half of its shoe.
+static func _gallery_coaming(part: Dictionary, side: float) -> void:
+	for limits: Vector2 in [Vector2(-36.5, -17.8), Vector2(-10.4, 14.8), Vector2(22.3, 47.5)]:
+		var shoe: Array = []
+		var cap: Array = []
+		var span := limits.y - limits.x
+		var stations := [0.0, 0.46, 1.85, span * 0.5, span - 1.85, span - 0.46, span]
+		for i in stations.size():
+			var z: float = limits.x + stations[i]
+			var e := hull_extent(part.sections, z)
+			var x: float = e[3] + side * e[0] * 0.5
+			var y: float = e[2] - 0.14
+			var end := i == 0 or i == stations.size() - 1
+			shoe.append(_sec(z, 1.54 if end else 1.93, 0.42 if end else 0.88, y, x - side * 0.65))
+			cap.append(_sec(z, 0.38 if end else 0.72, 0.12 if end else 0.26, y, x + side * 0.088))
+			if i == 2 or i == stations.size() - 3:
+				_skin(part, [_sec(z - 0.24, 2.12, 1.14, y, x - side * 0.52),
+						_sec(z + 0.24, 2.12, 1.14, y, x - side * 0.52)], "hull3", 0.36)
+		_skin(part, shoe, "dark", 0.33)
+		_skin(part, cap, "metal", 0.43)
 
 
 # The smaller aft gallery follows the falling roof of the sponson.
@@ -1326,10 +1363,14 @@ static func build() -> Dictionary:
 					f + side * (0.08 + i * 0.15), 15 + i * 2.0, 5.5 + 1.5 * sin(phase + i), true)
 			# Overlapping tendons draw the rim around the soft hinge.
 			for j in 3:
-				var size := 11.5 - 2.0 * j
-				var angle := f + side * (0.14 + 0.21 * j)
+				var wave := sin(phase + 2.27 * j)
+				var size := 10.7 - 1.8 * j + 2.4 * wave
+				var angle := f + side * (0.14 + 0.21 * j + 0.042 * wave)
 				var start := -259.0 + 21.0 * j + 8.0 * sin(phase)
-				_rib(d, jaw, start, -107.0 - 4.0 * j, angle, angle - side * (0.62 + 0.06 * j), size, 1.9, "alien2")
+				# Let the outer strand disappear under the cheek early.
+				var end := -142.0 + 9.0 * wave if j == 2 else -107.0 - 4.0 * j
+				_rib(d, jaw, start, end, angle, angle - side * (0.62 + 0.06 * j), size,
+						1.3 + 0.7 * wave, "alien" if j == 1 else "alien2")
 			_light(d, round_point(jaw, tip + 15, f, 0.6), "red" if sx < 0 else "green", 2.6)
 		for z: float in stations:
 			var p := round_point(jaw, z, PI * 0.5 * dir, 2.2)
