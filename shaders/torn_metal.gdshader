@@ -1,5 +1,6 @@
 shader_type spatial;
 // Opaque torn edges use A=1, R=heat, G=carbon, B=depth into the plate.
+// The lining uses A=0.95, R=heat, G=proximity to cut, B=exposure.
 // On exposed fittings A selects the profile and RGB carry UV and alloy.
 render_mode cull_back;
 
@@ -18,33 +19,69 @@ float band(float distance_to_edge, float half_width, float pixel) {
 		* min(1.0, half_width / aa);
 }
 
+// Sample all four corners of one lattice plane together. The pattern
+// lives in the original hull frame, including on the moving half.
+vec4 corners(float cell) {
+	vec4 h = fract((cell + vec4(0.0, 1.0, 37.0, 38.0)) * 0.1031);
+	h *= h + 33.33;
+	return fract(h * (h + h));
+}
+
+// Return the value and its analytic gradient. Differencing the projected
+// height at grazing angles made the inner lining shimmer as the ship rolled.
+vec4 deposit(vec3 p) {
+	float cell = dot(floor(p), vec3(1.0, 37.0, 113.0));
+	vec3 f = fract(p);
+	vec3 w = f * f * (3.0 - 2.0 * f);
+	vec4 near_face = corners(cell);
+	vec4 far_face = corners(cell + 113.0);
+	vec4 face = mix(near_face, far_face, w.z);
+	vec2 row = mix(face.xy, face.zw, w.y);
+	vec4 dz = far_face - near_face;
+	vec2 z = mix(dz.xy, dz.zw, w.y);
+	vec2 dy = face.zw - face.xy;
+	vec3 gradient = vec3(row.y - row.x, mix(dy.x, dy.y, w.x), mix(z.x, z.y, w.x));
+	return vec4(mix(row.x, row.y, w.x) - 0.5, gradient * 6.0 * f * (1.0 - f));
+}
+
 void fragment() {
 	float age = max(battle_now - break_time, 0.0);
-	float depth = COLOR.b;
+	// MSAA can shade a narrow edge at a pixel centre outside its
+	// triangle. Bound the extrapolated coordinates before cooling.
+	vec4 profile = clamp(COLOR, vec4(0.0), vec4(1.0));
+	float depth = profile.b;
 	// Oxidised patches stay on the torn metal as it tumbles. Filter
 	// the fine striations separately from the larger burn pattern.
 	float pixel = length(fwidth(obj_pos));
-	float grain = 1.0 - smoothstep(0.035, 0.19, pixel);
-	float grit = sin(dot(obj_pos, vec3(3.3, 2.3, 4.1))) * sin(dot(obj_pos, vec3(1.1, 2.7, -1.8)));
-	grit *= 1.0 - smoothstep(0.25, 0.92, pixel);
-	float split = sin(dot(obj_pos, vec3(14.7, -21.9, 19.8)) + 3.0 * grit);
-	float scale = smoothstep(0.57, 0.93, split) * grain;
+	float grain = 1.0 - smoothstep(0.036, 0.24, pixel);
+	vec3 drift = vec3(mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * obj_pos.xy, obj_pos.z);
+	float plume = deposit(drift * vec3(0.20, 0.20, 0.11)).x;
+	float resolved = 1.0 - smoothstep(0.24, 1.27, pixel);
+	vec4 pits = deposit(obj_pos * 1.33 + plume);
+	float grit = 2.4 * pits.x * resolved;
+	vec4 blisters = deposit(obj_pos * 5.8 + grit * 0.27);
+	float flakes = blisters.x * grain;
+	float scale = smoothstep(0.06, 0.36, flakes + grit * 0.11);
+	vec3 slope = 0.14 * pits.yzw * resolved + 0.082 * blisters.yzw * grain;
+	slope = mat3(VIEW_MATRIX) * (mat3(MODEL_MATRIX) * slope);
+	NORMAL = normalize(NORMAL - (slope - NORMAL * dot(NORMAL, slope)));
 	// The opaque tear mesh carries lathe coordinates on intact hardware.
 	// Turn and profile station are independent of ship attitude and size.
-	if (COLOR.a < 0.9) {
-		float u = COLOR.r;
-		float t = COLOR.g;
-		float alloy = COLOR.b;
+	if (COLOR.a < 0.93) {
+		float u = profile.r;
+		float t = profile.g;
+		float alloy = profile.b;
 		float du = fwidth(u);
 		float dt = fwidth(t);
-		// Fire leaves full-length streaks where it has run up a seam.
-		float spray = sin(dot(obj_pos, vec3(-0.91, 1.68, 0.37)) + 0.53 * grit);
-		spray += 0.53 * sin(dot(obj_pos, vec3(5.7, -3.8, 9.7)) + 1.07 * grit) * grain;
-		float scorch = smoothstep(-0.16, 0.84, 0.55 * spray + 0.67 * sin(u * 12.5664 + alloy * 8.0)
-			+ 0.31 * grit + 0.16 * split * grain);
-		float patina = clamp(0.34 + 0.26 * grit + 0.16 * split * grain, 0.0, 1.0);
-		vec3 metal = mix(vec3(0.26, 0.31, 0.35), vec3(0.61, 0.62, 0.62), patina);
-		vec3 paint = mix(vec3(0.079, 0.143, 0.21), vec3(0.48, 0.46, 0.39), smoothstep(0.21, 0.62, alloy));
+		// Streaks along the pressure shell outlast the flash. Damaged
+		// enamel blisters at the boundary of the carbon deposit.
+		float streak = deposit(drift * vec3(2.75, 2.75, 0.19) + 0.14 * grit).x;
+		streak *= 1.0 - smoothstep(0.13, 0.78, pixel);
+		float burn = plume + 0.14 * grit + 0.41 * streak + 0.38 * flakes;
+		float scorch = smoothstep(-0.04, 0.43, burn);
+		float patina = clamp(0.42 + 0.34 * grit + 0.54 * flakes, 0.0, 1.0);
+		vec3 metal = mix(vec3(0.16, 0.19, 0.22), vec3(0.54, 0.55, 0.57), patina);
+		vec3 paint = mix(vec3(0.076, 0.137, 0.18), vec3(0.37, 0.35, 0.29), smoothstep(0.21, 0.62, alloy));
 		vec3 accent = alloy < 0.51 ? vec3(0.75, 0.26, 0.04) : vec3(0.77, 0.57, 0.20);
 		vec3 finish;
 		float contact;
@@ -61,7 +98,7 @@ void fragment() {
 			float pick = step(0.67, alloy);
 			// Protect the smaller head with a folded insulating wrap.
 			float wrap = step(0.78, alloy) * smoothstep(0.06, 0.35, t);
-			float crumple = 0.49 * grit + 0.21 * split * grain;
+			float crumple = 0.43 * grit + 0.42 * flakes;
 			finish = mix(paint, metal, 0.14 + pick * 0.44);
 			finish = mix(finish, vec3(0.62, 0.34, 0.094) * (0.83 + crumple), wrap);
 			finish = mix(finish, accent, ring * (0.89 - 0.48 * patina));
@@ -83,8 +120,9 @@ void fragment() {
 			finish = mix(paint * 0.86, accent, stripe * (0.95 - 0.44 * patina));
 			finish = mix(finish, metal, strap);
 			polished = 0.23 + 0.55 * strap;
-			contact = (0.22 + 0.78 * smoothstep(0.0, 0.53, t)) * (1.0 - 0.48 * seam);
+			contact = (0.054 + 0.94 * smoothstep(0.0, 0.74, t)) * (1.0 - 0.63 * seam);
 			contact *= (1.0 - 0.93 * hole) * (1.0 - 0.83 * line);
+			contact *= 0.41 + 0.59 * smoothstep(0.0, 0.14, abs(fract(u * 2.0 + 0.5) - 0.5));
 		} else if (COLOR.a < 0.73) {
 			// Brass or stainless split coupling over a dark gasket.
 			float fastener = abs(fract(8.0 * u + 0.5) - 0.5);
@@ -94,7 +132,7 @@ void fragment() {
 			finish = mix(finish, vec3(0.036, 0.032, 0.026), max(seat, lock * 0.81));
 			contact = 0.29 + 0.71 * band(t - 0.51, 0.37, dt);
 			polished = 0.74;
-		} else {
+		} else if (COLOR.a < 0.86) {
 			// Pressed cover, recessed grip and a row of louvres. Wide
 			// border occlusion survives after individual slots disappear.
 			vec2 margin = abs(vec2(u, t) - 0.5);
@@ -111,45 +149,69 @@ void fragment() {
 			contact = (1.0 - smoothstep(0.38, 0.51, edge) * 0.95) * (1.0 - 0.88 * cavity);
 			contact *= 1.0 - cover * (0.33 + 0.60 * slot * step(0.39, alloy));
 			polished = 0.18 + 0.63 * max(lip, screw);
+		} else {
+			// Torn line beyond the elbow. The last section of sheath has
+			// drawn back from the crimped mouth, uncovering bare tube.
+			float peel = smoothstep(0.55, 0.72, t + 0.24 * grit + 0.21 * flakes);
+			float mark = max(band(t - 0.26, 0.054, dt), band(t - 0.36, 0.015, dt));
+			vec3 tube = mix(vec3(0.10, 0.14, 0.17), vec3(0.42, 0.15, 0.045), step(0.72, alloy));
+			finish = mix(mix(tube, accent, 0.65 * mark), metal, peel);
+			polished = 0.44 + 0.42 * peel;
+			contact = 0.39 + 0.61 * smoothstep(0.0, 0.23, t);
+			scorch = max(scorch, smoothstep(0.75, 1.0, t) * 0.79);
 		}
-		finish *= 0.81 + 0.25 * patina - 0.21 * scale;
-		finish = mix(finish, vec3(0.021, 0.017, 0.014), 0.72 * scorch);
-		polished *= 1.0 - 0.72 * scorch;
+		float chips = smoothstep(0.21, 0.39, abs(flakes)) * (1.0 - scorch);
+		finish = mix(finish, metal, chips) * (0.74 + 0.38 * patina - 0.28 * scale);
+		finish *= mix(vec3(1.0), vec3(0.81, 0.62, 0.47), smoothstep(-0.24, 0.09, burn));
+		finish = mix(finish, vec3(0.009, 0.008, 0.007), 0.94 * scorch);
+		polished = mix(polished, 0.82, chips) * (1.0 - 0.84 * scorch);
 		ALBEDO = finish * contact;
-		ROUGHNESS = clamp(0.78 - 0.49 * polished + 0.23 * patina, 0.25, 0.95);
+		ROUGHNESS = clamp(0.62 - 0.47 * polished + 0.18 * patina + 0.21 * scorch, 0.24, 0.95);
 		METALLIC = polished * 0.96;
 		SPECULAR = 0.54 * contact;
 		AO = contact;
 	} else {
 		float blur = min(fwidth(depth) * 0.65, 0.48);
 		float core = smoothstep(0.18 - blur, 0.26 + blur, depth) * (1.0 - smoothstep(0.73 - blur, 0.83 + blur, depth));
-		// Long folds cool together. Stable object-space variation keeps each
-		// hot spot on its own piece as the separated sections rotate.
-		float fold = sin(dot(obj_pos, vec3(0.141, -0.115, 0.096)) + 0.82 * sin(obj_pos.z * 0.23));
-		float seam = sin(dot(obj_pos, vec3(-0.093, 0.172, 0.129)));
-		float mass = smoothstep(-0.65, 0.87, 0.55 * fold + 0.45 * seam + 0.16 * grit);
-		float soot = clamp(0.11 + 0.52 * COLOR.g + 0.46 * core + grit * 0.19
+		// Most metal shears cold. Concentrate heat at a few pinched
+		// folds, interrupting even those with patches of oxide.
+		float stress = profile.r + 0.51 * plume + 0.17 * grit;
+		float mass = smoothstep(0.39, 0.94, stress);
+		float soot = clamp(0.11 + 0.52 * profile.g + 0.46 * core + grit * 0.19
 			+ (1.0 - mass) * 0.21 + scale * 0.23, 0.0, 1.0);
-		vec3 steel = mix(vec3(0.39, 0.36, 0.31), vec3(0.13, 0.151, 0.19), depth);
-		ALBEDO = mix(steel, vec3(0.022, 0.017, 0.014), soot);
+		vec3 steel = mix(vec3(0.29, 0.28, 0.26), vec3(0.086, 0.103, 0.14), depth);
+		ALBEDO = mix(steel, vec3(0.008, 0.007, 0.006), soot);
 		METALLIC = 0.88 - 0.64 * soot;
 		ROUGHNESS = 0.31 + 0.52 * soot;
 		// The outer skin flashes, then the backing holds a deeper red.
-		float initial = COLOR.r * (0.93 + 0.23 * mass + 0.18 * grit - 0.23 * scale);
+		float initial = mass * (0.56 + 0.56 * profile.r - 0.35 * scale);
 		float retained = mass * mass;
 		// A line of scale on the thin face sheet breaks up the hot lip.
-		float oxide = smoothstep(0.31, 0.83, 0.78 * grit + 0.24 * split * grain);
-		initial *= 1.0 - oxide * 0.68;
+		float oxide = smoothstep(0.21, 0.68, -0.73 * grit + flakes);
+		initial *= 1.0 - oxide * 0.83;
 		ALBEDO *= (1.0 - core * 0.46) * (1.0 - oxide * 0.72);
 		AO = 1.0 - 0.52 * core;
-		float sheet = exp(-age / (0.57 + 6.2 * retained));
-		float backing = exp(-age / (2.1 + 13.0 * retained + depth * 3.1));
+		float sheet = exp(-age / (0.38 + 4.9 * retained));
+		float backing = exp(-age / (1.0 + 11.0 * retained + depth * 2.4));
 		float heat = initial * (0.76 * sheet + (0.23 + 0.12 * depth) * backing);
 		// Preserve the combined radiance of both bright face sheets when
 		// the entire sandwich projects to a single pixel.
 		float unresolved = smoothstep(0.23, 0.94, pixel);
 		heat *= 1.0 - core * mix(0.71, 0.31, unresolved);
 		heat *= 1.0 + 0.17 * unresolved;
+		if (COLOR.a < 0.97) {
+			// The lining recedes from the opening into shadow. Adjacent
+			// to a hot fold, a short temper stain stays as the glow fades.
+			float lip = profile.g;
+			float stain = smoothstep(0.12, 0.89, lip + plume + 0.17 * grit);
+			vec3 insulation = vec3(0.027, 0.026, 0.025) * (1.0 + 0.40 * grit + 0.43 * flakes);
+			vec3 burnt = mix(vec3(0.007, 0.009, 0.012), vec3(0.054, 0.023, 0.011), mass);
+			AO = 0.22 + 0.78 * depth;
+			ALBEDO = mix(insulation, burnt, stain) * AO;
+			METALLIC = 0.59 - 0.37 * stain;
+			ROUGHNESS = 0.52 + 0.23 * stain + 0.12 * scale;
+			heat = initial * sheet * lip * lip * (0.15 + 0.46 * pow(lip, 7.0));
+		}
 		vec3 hot = mix(vec3(0.93, 0.043, 0.004), vec3(1.0, 0.30, 0.049), smoothstep(0.18, 0.68, heat));
 		hot = mix(hot, vec3(1.0, 0.86, 0.54), smoothstep(0.78, 1.12, heat));
 		EMISSION = hot * heat * heat * 9.0;

@@ -20,7 +20,7 @@ extends RefCounted
 ##   "extra": material key -> [verts, normals, colours]: interior and wreckage
 ##   "tear":  [verts, normals, colours]: the hot torn edge (tear_glow),
 ##            alpha 1 carries heat, soot and layer. Other values select
-##            the surface finish on exposed vessel heads and couplings.
+##            the exposed lining, vessel heads, jackets, lines and couplings.
 ## Colours are final, so putting it in place is only array copies.
 
 const INTERIOR := "_interior"     # vertex-coloured interior (ShipBuilder.material)
@@ -36,6 +36,8 @@ const HEAD := 0.12
 const JACKET := 0.39
 const CLAMP := 0.65
 const COVER := 0.81
+const PIPE := 0.90
+const LINING := 0.95
 
 # Interior palette (sRGB vertex colours).
 const SOOT := Color(0.03, 0.027, 0.024)
@@ -769,7 +771,7 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 	var ov: PackedVector3Array = out[0]
 	var on: PackedVector3Array = out[1]
 	var ot: PackedColorArray = out[2]
-	var inner := _chunk(INTERIOR)
+	var tear: Array = result.tear
 	var cut0: Dictionary = _cuts[si][0]
 	var th: float = cut0.t
 	# Alpha names the coating on the skin, including hardware above it.
@@ -802,13 +804,20 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 			on.append(k[3 + v] if tilt == Vector3.ZERO else ((k[3 + v] as Vector3) + tilt).normalized())
 			ot.append(base.lerp(charred, m))
 		if shell and smax > -band:
-			# The back of the plating, seen through the tear.
+			# Conduct some of the heat around the inner lip. The outer
+			# skin casts the shadow. Pack heat, proximity and shelter into
+			# the lining itself, with no additional layer of geometry.
 			for v: int in [0, 2, 1]:
 				var n: Vector3 = k[3 + v]
-				_put(inner, (k[v] as Vector3) - n * th, -n, _shade(C_INNER, k[9 + v], _ao[si]))
+				var s: float = k[9 + v]
+				var p: Vector3 = k[v]
+				var lip := maxf(0.0, 1.0 + s / (th * 4.2))
+				var h := _heat(_nearest_cut(si, p), p) if lip > 0.0 else 0.0
+				var exposed := maxf(0.0, 1.0 + s / float(_ao[si]))
+				_put(tear, p - n * th, -n, Color(h, lip, exposed, LINING))
 	if segs.is_empty() or not shell:
 		return
-	var tear: Array = result.tear
+	var inner := _chunk(INTERIOR)
 	for sg: Array in segs:
 		var patch := _nearest_cut(si, (sg[0] + sg[1]) * 0.5)
 		var q0 := _fold(si, sg[0], 0.0)
@@ -953,7 +962,7 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 	var back_r := right - normal * gauge
 	var charred := Color(SOOT, base.a)
 	var face := base.lerp(charred, 0.27)
-	var heat := Color(0.19 + 0.55 * (h0 + h1), 0.31, 0.14)
+	var heat := Color(0.48 * (h0 + h1), 0.31, 0.14)
 	for i in 2:
 		var a := angle * (0.35 if i == 0 else 1.17)
 		var tangent := outward * cos(a) + normal * sin(a)
@@ -966,8 +975,9 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		var burnt := base.lerp(charred, 0.48 if i == 0 else 0.72)
 		_quad_raw(out, left, tip_l, tip_r, right, folded, face, burnt)
 		_quad_raw(inner, back_l, under_l, under_r, back_r, -folded, C_INNER, SOOT)
-		_quad_raw(tear, left, tip_l, under_l, back_l, -across, heat, heat)
-		_quad_raw(tear, right, tip_r, under_r, back_r, across, heat, heat)
+		var split := Color(heat.r * (0.59 + 0.56 * _hp(mid, 25 + i)), 0.51, 0.08)
+		_quad_raw(tear, left, tip_l, under_l, back_l, -across, heat, split)
+		_quad_raw(tear, right, tip_r, under_r, back_r, across, split, heat)
 		if i == 1 and _notches_left > 0 and gauge > 0.039 and twist < 0.03:
 			_notches_left -= 1
 			_torn_tip(out, inner, tear, tip_l, tip_r, tangent, folded, gauge, burnt, heat, _hp(mid, 20))
@@ -1460,9 +1470,18 @@ func _add_whole(si: int, tris: Array, key: String, s: float) -> void:
 	var ch := _chunk(key)
 	var glow := key == GLOW
 	var ao: float = _ao[si]
+	# The same deposit crosses adjacent fittings close to the breach.
+	# Use hull coordinates so cabinet edges and corners agree. The
+	# clean viewer has no tear noise and keeps its original colours.
+	var dust: FastNoiseLite = _cuts[si][0].get("noise") if not glow and s > -4.8 else null
+	var amount := 0.71 * smoothstep(-4.8, -0.65, s)
 	for t: Array in tris:
 		for v in 3:
 			var col: Color = t[6 + v]
+			if dust != null:
+				var p: Vector3 = t[v]
+				var streak := dust.get_noise_3d(p.x * 0.74, p.y * 0.74, p.z * 0.36)
+				col = col.lerp(SOOT, amount * smoothstep(-0.48, 0.56, streak))
 			_put(ch, t[v], t[3 + v], col if glow else _shade(col, s, ao))
 	tris.clear()
 
@@ -1922,15 +1941,26 @@ func _head(crown: Vector3, n: Vector3, x: Vector3, radius: float, depth: float,
 	var end := seat + n * radius * (0.17 + 0.22 * alloy)
 	var dir := (x + y * 0.55 - n * (0.19 + 0.54 * alloy)).normalized()
 	var length := 0.24 + alloy * 0.53 + _hp(crown, 180) * 0.61
-	# The barrel and the takeoff stay in the shadow-casting interior
-	# draw. Nest the turned jacket over the upper part of the barrel.
-	var back := -minf(1.45, 0.89 * depth / radius)
+	# Keep the barrel in the shadow-casting interior draw. Run the
+	# jacket back to the saddle, leaving the heel exposed.
+	var back := -0.96 * depth / radius
 	var jacket := [Vector4(0.99, back, -0.8, 0), Vector4(1.014, back + 0.04, 0, 0.05),
 		Vector4(1.014, -0.19, 0, 0.76), Vector4(1.049, -0.16, -0.34, 0.79),
 		Vector4(1.049, -0.026, 0.24, 0.97), Vector4(1, 0, 1.12, 1)]
 	_turn(crown, n, x, radius, sides, jacket, alloy, JACKET)
 	_turn(crown, n, x, radius, sides, DOME, alloy, HEAD)
 	_turn(crown, n, x, radius, 12, SOCKET, alloy, CLAMP)
+	# A thin strip torn from the retaining hoop. Register both ends
+	# on actual profile vertices and pull the loose side off the shell.
+	var station := int(_hp(crown, 217) * sides)
+	if station % 3 != 0:
+		var side_a := x.rotated(n, TAU * station / sides)
+		var side_b := x.rotated(n, TAU * (station + 1) / sides)
+		var root := crown - n * (radius * 0.026)
+		var a := root + side_a * (radius * 1.049)
+		var b := root + side_b * (radius * 1.049)
+		var sheet := [a, b, (side_a + side_b).normalized(), n]
+		_peel(ch, ch, result.tear, sheet, a.lerp(b, 0.5), C_SHAFT, radius * 0.39, alloy * 0.62, 0.23)
 	if alloy < 0.38:
 		# Recessed plug where the entire delivery line has gone.
 		_turn(seat, n, x, radius * 0.147, 8, STRAP, alloy, CLAMP)
@@ -2009,6 +2039,11 @@ func _pressure_bay(g: Dictionary, base: Vector3, i: int, j: int) -> void:
 		if detail:
 			_head(crown, n, x, radius, crown.distance_to(foot), sides, alloy)
 		else:
+			# Keep the stained jacket beyond the fitting budget. Use
+			# two spans instead of the rolled edges and takeoff.
+			var back := -0.96 * crown.distance_to(foot) / radius
+			var jacket := [Vector4(0.99, back, 0, 0), Vector4(1.023, back + 0.07, 0, 0.09), Vector4(1, 0, 0, 1)]
+			_turn(crown, n, x, radius, sides, jacket, alloy, JACKET)
 			_turn(crown, n, x, radius, sides, DOME, alloy, HEAD)
 	var mouth := 0 if intact else 1 + int(_h(i, j, 0, 181) * sides * 0.61)
 	var previous := Vector3.ZERO
@@ -2031,22 +2066,23 @@ func _pressure_bay(g: Dictionary, base: Vector3, i: int, j: int) -> void:
 			var b := foot + radial * radius
 			if intact:
 				_rolled(ch, a, edge, lip, b, previous, previous, radial, radial,
-					shade * 0.13, shade, shade, shade * 0.13)
+					shade * 0.11, shade * 0.76, shade * 0.76, shade * 0.11)
 				_tri_put(ch, edge, lip, crown, n, SOOT, SOOT, SOOT)
 			else:
 				var fn := (previous + radial).normalized()
-				var wall := shade * 0.79
+				var wall := shade * (0.44 + 0.32 * _hp(joint, 190))
 				_rolled(ch, a, crease, joint, b, previous, previous, radial, radial,
 					shade * 0.13, wall, wall, shade * 0.13)
 				var tilt := (lip - edge).cross(edge - crease).normalized()
-				_quad_raw(ch, crease, edge, lip, joint, tilt, wall, shade * (0.38 + h))
+				_quad_raw(ch, crease, edge, lip, joint, tilt, wall, shade * (0.16 + 0.76 * h))
 				var p := edge - previous * radius * 0.051
 				var q := lip - radial * radius * 0.051
 				var c := crease - previous * radius * 0.043
 				var d := joint - radial * radius * 0.043
 				_quad_raw(ch, a, c, d, b, -fn, SOOT, C_INNER * 0.47)
-				_quad_raw(ch, c, p, q, d, -tilt, C_INNER * 0.47, C_SHAFT * 0.69)
 				var heat := Color(0.25 + 0.81 * _hp(lip, 191), 0.18, 0.04)
+				var inside := Color(heat.r, 0.87, 1.0, LINING)
+				_quad_raw(result.tear, c, p, q, d, -tilt, Color(0.0, 0.0, 0.13, LINING), inside)
 				_quad_raw(result.tear, p, edge, lip, q, n, Color(0.76 * h, 0.52, 0.9), heat)
 				if s == mouth + 1 or s == sides:
 					var left := s == mouth + 1
@@ -2082,30 +2118,47 @@ func _pipe(ch: Array, a: Vector3, b: Vector3, c: Vector3, radius: float, col: Co
 		_clamps_left -= 1
 	var ra := x
 	var rb := x
-	var rc := x
+	# The torn end flattens across one diameter and splits on a rake.
+	# Share the mouth ring with the bore and close its last vertex
+	# exactly on the first, even at a jagged split.
+	var crush := 0.12 + 0.56 * _hp(c, 195)
+	var shear := minf(reach * 0.21, radius * 0.89)
+	var alloy := (0.82 if col == C_COPPER else 0.23) + _hp(c, 199) * 0.16
+	var tear: Array = result.tear
+	var rc := x * (1.0 - crush)
+	var down := axis
+	var offset := end * shear * _hp(c, 213)
 	var heat := Color(0.14 + 0.73 * _hp(c, 194), 0.34, 0.08)
 	for side in range(1, sides + 1):
-		var angle := TAU * float(side) / sides
+		var u := float(side) / sides
+		var angle := TAU * float(side % sides) / sides
 		var ca := cos(angle)
 		var sa := sin(angle)
 		var qa: Vector3 = x * ca + radial[0] * sa
 		var qb: Vector3 = x * ca + radial[1] * sa
-		var qc: Vector3 = x * ca + radial[2] * sa
+		var qc: Vector3 = x * (ca * (1.0 - crush)) + radial[2] * sa
+		var next := end * shear * (ca * 0.58 + _hp(c, 213 + side % sides) - 0.58)
 		var up := ra / radius
 		var un := qa / radius
-		var down := rc / radius
-		var dn := qc / radius
+		var dn: Vector3 = (x * ca + radial[2] * sa) / radius
 		_rolled(ch, a + ra, b + rb, b + qb, a + qa, up, up, un, un,
-			col * 0.19, col, col, col * 0.19)
-		_rolled(ch, b + rb, c + rc, c + qc, b + qb, down, down, dn, dn,
-			col * 0.94, col * 0.64, col * 0.64, col * 0.94)
-		var p := c + rc * 0.72
-		var q := c + qc * 0.72
-		_quad_raw(result.tear, p, c + rc, c + qc, q, end, Color(0.1, 0.65, 0.91), heat)
-		_tri_put(ch, p, q, c - end * radius * 1.6, -(rc + qc).normalized(), C_INNER, C_INNER, SOOT)
+			col * 0.15, col * 0.74, col * 0.74, col * 0.15)
+		var left := c + offset
+		var right := c + next
+		var prev := u - 1.0 / sides
+		_rolled(tear, b + rb, left + rc, right + qc, b + qb, down, down, dn, dn,
+			Color(prev, 0, alloy, PIPE), Color(prev, 1, alloy, PIPE), Color(u, 1, alloy, PIPE), Color(u, 0, alloy, PIPE))
+		var p := left + rc * 0.72
+		var q := right + qc * 0.72
+		_quad_raw(tear, p, left + rc, right + qc, q, end, Color(0.1, 0.65, 0.91), heat)
+		# Keep the drawn bore in the shadow-casting mesh.
+		_quad_raw(ch, b + rb * 0.72, p, q, b + qb * 0.72, -(rc + qc).normalized(), SOOT, C_INNER * 0.42)
+		_tri_put(ch, b + rb * 0.72, b + qb * 0.72, b, middle, SOOT, SOOT, SOOT)
 		ra = qa
 		rb = qb
 		rc = qc
+		down = dn
+		offset = next
 
 
 # --- Machinery ----------------------------------------------------------------

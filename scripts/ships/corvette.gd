@@ -42,6 +42,7 @@ static func build() -> Dictionary:
 		_plate(d, fwd, -20.5, -8.8, f, -0.8, 0.8, 0.2, "hull2", ch)
 	for f in ["left", "right"]:
 		_plate(d, fwd, -20.8, -8.6, f, -0.28, 0.28, 0.28, "accent", ch)
+		_bow_covers(d.parts[-1])
 	for f in ["top", "bottom"]:
 		_plate(d, fwd, -18.0, -12.8, f, -0.5, 0.5, 0.3, "hull3", ch)
 	_hatch(d, hull_point(fwd, -10.6, "top", 0.0, ch, 0.2), Vector3.UP, 2.4, 2.2, 0.3)
@@ -161,3 +162,50 @@ static func build() -> Dictionary:
 	_crew(d, "engineer", Vector3(0.8, 0.5, 8.0))
 	_crew(d, "crew", Vector3(-1.0, -1.0, 4.6))
 	return d
+
+
+## A recessed bed and three replaceable covers along the back of the
+## bow stripe. Seat each part against the taper of the existing plate.
+## All pieces use the parent section and leave the contact hull intact.
+static func _bow_covers(plate: Dictionary) -> void:
+	var cuts := [-13.93, -12.74, -10.16, -8.68]
+	var bed := []
+	for z: float in [cuts[0], cuts[-1]]:
+		var p := _plate_top(plate, z)
+		bed.append(_sec(z, p.x * 0.97, 0.042, p.y + 0.003))
+	_skin(plate, bed, "hull2")
+	for i in cuts.size() - 1:
+		var a: float = cuts[i] + 0.018
+		var b: float = cuts[i + 1] - 0.018
+		var rim := []
+		for z: float in [a, a + 0.044, b - 0.044, b]:
+			var p := _plate_top(plate, z)
+			var drop := 0.036 if z == a or z == b else 0.0
+			rim.append(_sec(z, p.x * 0.92 - 2.0 * drop, 0.086 - drop, p.y + 0.052 - drop * 0.5))
+		_skin(plate, rim, "accent", 0.81)
+		for z: float in [a + 0.114, b - 0.114]:
+			var p := _plate_top(plate, z)
+			if i == 1:
+				# A folding grip at each end of the long centre panel.
+				_skin(plate, [_sec(z - 0.063, 0.47, 0.026, p.y + 0.099),
+					_sec(z + 0.063, 0.47, 0.026, p.y + 0.099)], "dark", 0.65)
+				_skin(plate, [_sec(z - 0.023, 0.38, 0.025, p.y + 0.15),
+					_sec(z + 0.023, 0.38, 0.025, p.y + 0.15)], "metal", 0.8)
+			for side: float in [-1.0, 1.0]:
+				if i == 1:
+					_skin(plate, [_sec(z - 0.042, 0.057, 0.061, p.y + 0.13, side * 0.176),
+						_sec(z + 0.042, 0.057, 0.061, p.y + 0.13, side * 0.176)], "hull2", 0.48)
+				var x := (p.x * 0.46 - 0.104) * side
+				var seat := Transform3D(Basis(Vector3.RIGHT, -PI * 0.5), Vector3(x, p.y, z))
+				seat.basis = seat.basis.rotated(Vector3.UP, z * side)
+				# The washer disappears into the paint. The hexagonal
+				# head sits inside its lip, slightly proud of the panel.
+				plate.skins.append({"xf": plate.xf * seat, "mat": "dark", "chamfer": 0.0, "round": 10,
+					"sections": [_sec(0.086, 0.092, 0.092), _sec(0.104, 0.084, 0.084)]})
+				plate.skins.append({"xf": plate.xf * seat, "mat": "metal", "chamfer": 0.0, "round": 6,
+					"sections": [_sec(0.098, 0.061, 0.061), _sec(0.119, 0.053, 0.053)]})
+
+
+static func _plate_top(plate: Dictionary, z: float) -> Vector2:
+	var size := hull_extent(plate.sections, z)
+	return Vector2(size[0], size[2] + size[1] * 0.5)
