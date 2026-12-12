@@ -295,8 +295,8 @@ func _build_environment() -> void:
 		we.compositor.compositor_effects = [preload("res://scripts/orbital_lens.gd").new(SUN_DIR)]
 	add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.light_energy = 5.68
-	sun.light_specular = 0.95
+	sun.light_energy = 8.95
+	sun.light_specular = 0.85
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
@@ -316,8 +316,8 @@ func _build_environment() -> void:
 	# The sunlit crescent fills a broad patch of sky. A wide, low energy
 	# return catches curved trim even when it faces away from the sun.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.78
-	earthshine.light_specular = 0.24
+	earthshine.light_energy = 1.17
+	earthshine.light_specular = 0.31
 	earthshine.light_angular_distance = 41.0
 	earthshine.light_color = Color(0.70, 0.84, 1.0)
 	earthshine.shadow_enabled = false

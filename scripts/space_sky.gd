@@ -63,13 +63,13 @@ static func apply_lighting(env: Environment) -> void:
 	# Let the day side of the planet supply most of the diffuse fill.
 	# Leave a low floor on faces looking into deep space.
 	env.ambient_light_color = Color("a6b4c7")
-	env.ambient_light_sky_contribution = 0.68
-	env.ambient_light_energy = 1.10
+	env.ambient_light_sky_contribution = 0.71
+	env.ambient_light_energy = 1.04
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	# Leave headroom for grazing metal highlights before the glow pass.
 	env.tonemap_agx_white = 23.0
-	env.tonemap_agx_contrast = 1.085
+	env.tonemap_agx_contrast = 1.105
 	env.tonemap_exposure = 0.98
 	env.glow_enabled = true
 	env.glow_intensity = 0.525

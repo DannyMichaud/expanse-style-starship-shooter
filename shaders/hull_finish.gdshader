@@ -395,8 +395,8 @@ void fragment() {
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
 	float residue = smoothstep(0.33, 0.71, 0.38 * dust + 0.36 * polish + 0.26 * pits);
-	float stain = 0.10 * smoothstep(0.51, 0.74, age);
-	stain += 0.28 * rubbed_paint * exposure * relief_scale;
+	float stain = 0.074 * smoothstep(0.51, 0.74, age);
+	stain += (0.19 - 0.13 * enamel) * rubbed_paint * exposure * relief_scale;
 	stain += (0.52 + 0.47 * rub_zone) * trapped;
 	stain += (0.21 + 0.79 * residue) * contact * (1.0 - 0.68 * rub_zone);
 	stain = clamp(stain, 0.0, 1.0);
@@ -408,7 +408,7 @@ void fragment() {
 	}
 	// Move most scanned variation to gloss and slope. Separate stock lots
 	// by panel, keeping the face of each sheet relatively even in sunlight.
-	float patina = 1.0 - 0.10 * enamel - 0.28 * ceramic - 0.18 * alloy;
+	float patina = 1.0 - 0.49 * enamel - 0.28 * ceramic - 0.18 * alloy;
 	// Scattered deposits build up at the lee edge of a joint. Avoid
 	// stretching noise into parallel stripes across an entire return.
 	float trace = texture(grain, stock_uv * vec2(0.59, 0.34)).r;
@@ -462,7 +462,7 @@ void fragment() {
 	// Desaturate the faded binder first, then scrub down to exposed
 	// primer. Strong safety pigments show this most on small craft.
 	float bleach = (0.025 + 0.24 * worn + 0.21 * contact) * (0.42 + 0.58 * relief_scale);
-	bleach += safety * (0.041 + 0.071 * exposure + 0.19 * rubbed_paint);
+	bleach += safety * (0.041 + 0.071 * exposure + 0.045 * rubbed_paint);
 	paint = mix(paint, vec3(dot(paint, vec3(0.26, 0.67, 0.07))), bleach * patina);
 	paint *= 0.94 - 0.39 * (1.0 - shelter) - 0.13 * contact;
 	// Leave heat tint on the refractory liner. Machined steel has
@@ -496,6 +496,14 @@ void fragment() {
 	METALLIC = mix(mix(finish.y * (1.0 - 0.82 * coated), 0.68 + raw * 0.24 - (0.14 - 0.1 * fitting) * brace, alloy), 0.90, bare);
 	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge) * shelter * mix(0.18, 1.0, shelter);
 	AO_LIGHT_AFFECT = 0.9;
+	// Fresh naval paint retains a second, tighter reflection above the
+	// pigmented coat. Exposed stock and grit interrupt that reflection.
+	// Coarse camera footprints integrate the glints into a wider band.
+	float seal = clamp((0.68 * lacquer + 0.92 * enamel + 0.27 * coated) *
+		(1.0 - stain) * (1.0 - bare) * (1.0 - 0.74 * worn) * shelter, 0.0, 1.0);
+	CLEARCOAT = seal * (0.23 - 0.175 * weathered);
+	CLEARCOAT_ROUGHNESS = clamp(0.55 + 0.18 * (1.0 - detail) + 0.16 * exposure
+		- 0.17 * bay_gloss + 0.26 * sheen, 0.46, 0.86);
 	vec2 camber = 0.144 * vec2(panel.g - 0.6, panel.r - 0.85)
 		+ (0.048 + 0.018*alloy) * (vec2(polish, dust) - 0.5);
 	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth * rolled_weight + camber;
