@@ -144,6 +144,9 @@ func _fixture(job: String) -> bool:
 	var last := 0.0
 	var jump := 0.0
 	var lowest := INF
+	var last_opening := 0.0
+	var widest := 0.0
+	var opening_jump := 0.0
 	for frame in range(1, 122):
 		var walking := frame > 60
 		var at := start + Vector3.UP * maxf(0, frame-60) * dt
@@ -151,6 +154,13 @@ func _fixture(job: String) -> bool:
 			false, 0.75, frame * dt, dt, false)
 		if rig._duty == null or not rig._duty.visible:
 			break
+		# Check the width exposed at deck level, including the first
+		# frame of the job. The moving mast alone can hide a popping sill.
+		var sill := rig._duty._sill
+		var opening := sill.scale.x if sill.visible else 0.0
+		widest = maxf(widest, opening)
+		opening_jump = maxf(opening_jump, absf(opening - last_opening))
+		last_opening = opening
 		var fixture := mount.affine_inverse() * rig.transform * rig._duty.transform
 		var base := fixture.origin
 		# The lowest collar carries the sole plate. Check it directly
@@ -179,7 +189,8 @@ func _fixture(job: String) -> bool:
 	print("%s stroke %.2f m, base drift %.3f mm, floor clearance %.1f mm" %
 		[job, rise, off_axis * 1000.0, (lowest+0.94)*1000])
 	return (stowed and off_axis < 0.001 and rise > 0.60 and absf(rise-stroke) < 0.03 and lowest > -0.94
-		and absf(last - initial.y) < 0.02 and jump < 0.06)
+		and absf(last - initial.y) < 0.02 and jump < 0.06
+		and widest > 0.99 and opening_jump < 0.5 and last_opening < 0.1)
 
 
 func _release_tester() -> bool:

@@ -284,7 +284,7 @@ func _hatch(task: String) -> void:
 			var leaf := MeshInstance3D.new()
 			leaf.material_override = _finish
 			_leaves.append(leaf)
-			_sill.add_child(leaf)
+			_mast[0].add_child(leaf)
 	_sill.mesh = _hatches[task][0]
 	_well.set_shader_parameter(&"socket_size",Vector2(size.z,size.w))
 	for leaf in _leaves:
@@ -332,18 +332,22 @@ static func _shutter(m: Parts, span: float, d: float) -> void:
 
 func _open_hatch(travel: float) -> void:
 	var well: Vector4 = SOCKETS[_kind]
-	# Free the gasket before the centre seam parts. Once open, both
-	# leaves stay folded against the stops for the entire working stroke.
-	var lift := smoothstep(0.0,0.088,travel)
-	var angle := 1.475*smoothstep(0.047,0.195 if _kind == "brace_joint" else 0.245,travel)
-	_sill.position = Vector3(well.x,FOOT.y+lerpf(-0.026,0.006,lift),well.y)
+	# The deck is continuous under the doors. Expose the well from the
+	# centre seam as the two folds lift, keeping each blade rigid and
+	# the hinge pins at the full width of the opening.
+	var stroke := smoothstep(0.0,0.195 if _kind == "brace_joint" else 0.245,travel)
+	var angle := 1.475*stroke
+	var pivot := Vector3(well.x,FOOT.y+0.006,well.y)
+	_sill.position = pivot
+	_sill.scale.x = maxf(0.001,stroke)
+	_sill.visible = stroke > 0.005
 	var link := well.z*0.5
-	var height := 0.019 + link*0.5*sin(angle)
+	var height := 0.019 + link*0.5*sin(angle) - 0.058*(1.0-stroke)
 	for i in 4:
 		var s := -1.0 if i<2 else 1.0
 		var x := well.z-link*cos(angle)*(0.5 if i%2==0 else 1.5)
 		var rot := Basis(Vector3.BACK,angle*s*(-1.0 if i%2==0 else 1.0))
-		_leaves[i].transform = Transform3D(rot,Vector3(s*x,height,0))
+		_leaves[i].transform = Transform3D(rot,pivot+Vector3(s*x,height,0))
 
 
 # Leave a visible shoulder on each sleeve at full retraction. The head
