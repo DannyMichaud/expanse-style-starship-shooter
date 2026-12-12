@@ -57,10 +57,18 @@ var _count := 0
 var _stripe: Color
 var _offset := 0.0
 var _ready_parts := false
-const STRIDE := 0.968 # mean metres between heel strikes on the same side
-const STANCE := 0.55  # includes the overlap when both boots carry weight
+const STRIDE := 1.16 # mean metres between heel strikes on the same side
+const STANCE := 0.59  # includes the overlap when both boots carry weight
+const LEAD := STRIDE * 0.25 # distance from belt to planted ankle at contact
 var _phase := 0.0
 var _gait := 0.0
+var _first_step := -1
+var _launch := Vector2.ZERO
+var _remaining := INF
+var _stopping := false
+var _right_first := false
+var _braced := 0.0
+var _plant := Vector2.ZERO
 var _approach := 0.0
 var _effort := 0.0
 var _work := 0.0
@@ -68,6 +76,7 @@ var _testing_time := 0.0
 ## Negative until both gloves touch the tester. The listener follows the
 ## rendered grip so pinning, a lost task or a release also stops the cues.
 var tester_stroke := -1.0
+var tester_rate := 1.0
 ## Only the camera subject hears a recorded breathing cycle.
 var chest_lift := NAN
 var _heading := 0.0
@@ -254,12 +263,73 @@ func _step_length(step: int) -> float:
 func _advance_walk(travel: float) -> void:
 	var step := floori(_phase / PI)
 	var length := _step_length(step)
+	if _gait == 0.0:
+		# Start over a stationary foot, accounting for a staggered
+		# work stance. Remember the other boot's starting depth too.
+		_first_step = step
+		_launch = Vector2(-_plant.x, _plant.y) * 0.13
+		_phase = (step + (LEAD - _launch[step % 2]) / length) * PI
 	var distance := (_phase / PI - step) * length + travel
 	while distance >= length:
 		distance -= length
 		step += 1
 		length = _step_length(step)
 	_phase = (step + distance / length) * PI
+
+
+# Heel and toe match the tread endpoints used for the contact shadow.
+# Keep them in deck space until the ankle is solved against the moving hip.
+func _footprint(side: float, gait: float, strain: float, variation: float, plant: float) -> Transform3D:
+	var boot := Basis(Vector3.UP, side * 0.071)
+	var at := Vector3(side * (0.134 + 0.028 * strain), -0.817 + 0.035 * sin(PI * plant), 0.13 * side * plant)
+	if gait <= 0.0:
+		return Transform3D(boot, at)
+	var step := floori(_phase / PI)
+	var length := _step_length(step)
+	var advance := fposmod(_phase / PI, 1.0) * length
+	var phase := fposmod(_phase / TAU + (0.5 if side > 0.0 else 0.0), 1.0)
+	var previous := _step_length(step - 1) if phase >= 0.5 else 0.0
+	var depth := minf(LEAD - previous - advance, _remaining)
+	# The first and last steps meet the wider standing stance.
+	var narrow := smoothstep(0.0, 0.21, _remaining - depth)
+	if step - (1 if phase >= 0.5 else 0) <= _first_step:
+		narrow = 0.0
+	var pitch := 0.52 * smoothstep(0.36, 0.64, phase)
+	var fulcrum := 0.193
+	if phase < STANCE:
+		# Roll from heel to sole. Push off on the leading tread.
+		if phase < 0.08:
+			pitch = -0.185 * (1.0 - smoothstep(0.0, 0.08, phase))
+			fulcrum = -0.085
+	else:
+		var start := step == _first_step
+		var from := LEAD - _launch[step % 2] if start else 0.0
+		var launch := 0.5 + 0.5 * from / length if start else STANCE
+		var u := smoothstep(launch, 1.0, phase)
+		# Interpolate between fixed footprints. Shorten the last
+		# step before it reaches the work site.
+		var landing := minf(LEAD + length - advance, _remaining)
+		if start:
+			depth = from + _launch[1 - step % 2] - advance
+		depth = lerpf(depth, landing, u)
+		narrow = lerpf(narrow, smoothstep(0.0, 0.21, _remaining - landing), u)
+		var arc := 4.0 * u * (1.0 - u)
+		at.y += (0.050 + 0.008 * variation + 0.005 * side) * arc * (1.47 - u) * gait
+		at.x += side * (0.025 - 0.005 * variation) * arc * gait
+		# The ankle trails the flexing knee before the toes rise.
+		# Transfer the pivot while the entire sole clears the deck.
+		pitch *= 0.0 if start else 1.0 - smoothstep(0.63, 0.88, phase)
+		pitch -= 0.185 * (u if start else smoothstep(0.79, 0.965, phase))
+		fulcrum = -0.085 if start else lerpf(0.193, -0.085, smoothstep(0.76, 0.89, phase))
+	var settle := smoothstep(0.0, 1.0, gait) if _stopping else 1.0
+	if _stopping and phase >= 0.5 and depth < 0.0:
+		# Recover the trailing foot when the waypoint drops out.
+		at.y += 0.037 * sin(PI * settle) * smoothstep(0.0, 0.18, -depth)
+	at.x -= side * 0.022 * narrow * settle
+	at.z += depth * settle
+	var pivot := Vector3(0, -0.123, fulcrum)
+	var rock := Basis(Vector3.RIGHT, pitch * gait)
+	return Transform3D(boot * rock, at + boot * (pivot - rock * pivot))
 
 
 ## Couch backs face aft. Under thrust feet point toward the drive. In free
@@ -306,13 +376,23 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var travel := 0.0
 	if not first:
 		travel = _last_pos.distance_to(local_pos) if section_view else position.distance_to(before)
-		if walk:
+		if walk and (_gait > 0.0 or travel > dt * 0.04):
 			_advance_walk(minf(travel, 1.0))
-		elif moving:
+			_remaining = delta.length() if section_view else position.distance_to(goal)
+		elif moving and not walk:
 			_phase += minf(travel, 1.0) * 1.3
+		elif _gait > 0.0:
+			_remaining = maxf(0.0, _remaining - travel)
 	_last_pos = local_pos
 	var planted := not buckled and task not in ["down", "kia"] and (walk or not moving)
 	var active := walk and travel > dt * 0.04
+	# Finish the swing into the work stance. Keep the supporting
+	# boot down until its partner has taken the load.
+	if first or not planted:
+		_right_first = false
+	elif not active and not _stopping:
+		_right_first = _gait > 0.0 and fposmod(_phase, TAU) < PI
+	_stopping = not active
 	_gait = move_toward(_gait, 1.0 if active else 0.0, dt * (8.0 if active else 4.6)) if planted and not first else 0.0
 	if walk:
 		_approach = move_toward(_approach, 1.0 - smoothstep(0.1, 0.78, delta.length()), dt * 5.0)
@@ -327,6 +407,14 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var work := 1.0 if _job == job and job != "" else 0.0
 	var speed := 1.21 if _job == "repair" and work > 0.0 else 1.85
 	_work = move_toward(_work, work, dt * speed) if planted and not first else work
+	# The hands can still be putting away the tool on a short trip.
+	# Start a new brace from the walking stance even if they are busy.
+	_braced = move_toward(_braced, _work, dt * speed) if planted and not first else _work
+	if active:
+		_braced = 0.0
+	var initial := smoothstep(0.0, 0.48, _braced)
+	var second := smoothstep(0.48, 0.96, _braced)
+	_plant = Vector2(second, initial) if _right_first else Vector2(initial, second)
 	if _work == 0.0:
 		_testing_time = 0.0
 	elif _work >= 1.0 and g <= CrewMember.PIN_G:
@@ -423,8 +511,12 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var seat := 0.0
 	var pressure := 0.0
 	var inspect := 0.0
+	tester_rate = 1.0
 	if lift_tool > 0.0:
-		var beat := fposmod(_testing_time * (0.95 + 0.06 * sin(_offset)), 2.56)
+		tester_rate = 0.95 + 0.06 * sin(_offset)
+		var beat := fposmod(_testing_time * tester_rate, 2.56)
+		if beat >= 1.34:
+			tester_rate *= 1.55
 		pull = lift_tool * (Work.stroke(beat,0.09,0.7,0.79,1.15) + 0.73 * Work.stroke(beat,1.34,1.73,1.81,2.15))
 		# Take the load before each draw, then follow the piston into
 		# its seat. Let the case settle while reading the instrument.
@@ -441,28 +533,31 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	# The pelvis drops during double support and shifts over the stance
 	# foot. The opposite arm leads at heel strike, half a step before the
 	# maximum lateral shift. Lower the centre of mass during a hard burn.
-	var step := floori(_phase / PI)
-	var step_size := _step_length(step) if gait > 0.0 else 0.0
 	var variation := sin(_phase * 0.37 + _offset)
-	var shift := sin(_phase - 0.21) * gait
-	var compression := (0.5 + 0.5 * cos(2.0 * _phase - 0.63)) * gait
-	# The pack tips forward just after the leading foot takes the load.
-	var follow := sin(_phase-0.62) * gait
-	lean += 0.045 * compression + (0.036 * _approach - 0.012 * variation) * gait
+	var shift := sin(_phase - 0.16) * gait
+	# Sink into the new support, then vault over a lengthening leg.
+	# Under load keep some knee flexion even at the top of the step.
+	var compression := (0.5 + 0.5 * cos(2.0 * _phase - 1.31) - 0.12 * cos(4.0 * _phase - 0.20)) * gait
+	var follow := sin(_phase - 0.58) * gait
+	lean += (0.031 * cos(2.0 * _phase - 1.37) + 0.024 * _approach - 0.012 * variation) * gait
 	# The belt leads the stepping leg. The pack and shoulders counterturn.
-	var pelvis := Basis(Vector3.BACK, -0.073 * shift) * Basis(Vector3.UP, 0.111 * cos(_phase) * gait)
-	_shift = Vector3(-(0.04 + 0.007 * variation) * shift,
-		-0.042 * strain - 0.028 * work - (0.035 + 0.005 * variation) * compression, 0.0)
+	var pelvis := Basis(Vector3.BACK, -0.059 * shift) * Basis(Vector3.UP, 0.14 * cos(_phase + 0.24) * gait)
+	_shift = Vector3(-(0.044 + 0.006 * variation) * shift, -0.042 * strain - 0.028 * work, 0.0)
+	_shift.y += (0.019 + 0.034 * strain) * gait - (0.032 + 0.002 * variation) * compression
+	_shift.z += (0.007 * sin(2.0 * _phase - 0.40) - 0.004 * _approach) * gait
 	_shift += Vector3(0.027 * brace - 0.017 * seat,-0.02 * brace - 0.029 * seat,0.021 * seat - 0.022 * brace)
 	if slumped:
 		_shift += Vector3(0.023*sin(_offset) + 0.007*sin(time*1.37), -0.056 + 0.004*heave, -0.033)
+		# A limp patient yields at the knee under the helper's hand.
+		# Let the belt settle after the shoulder and counterturn under
+		# the pack. Both ankles remain fixed through the recoil.
+		pelvis = Basis(Vector3.BACK, -0.137 * _lag) * Basis(Vector3.UP, -0.108 * _lag)
+		_shift += Vector3(-0.026 * _lag, -0.041 * absf(_lag), -0.012 * absf(_lag))
+		lean += 0.119 * absf(_lag)
 	_shift += Vector3(-0.018*_lag,-0.019*absf(_load),-0.014*absf(_lag))
-	# Step back with one boot, then brace with the other. Shift the load
-	# to the planted side instead of sliding both feet apart on the deck.
-	var step_back := smoothstep(0.0,0.48,_work)
-	var step_in := smoothstep(0.48,0.96,_work)
+	# Brace with one boot at a time, shifting onto the planted side.
 	if grounded:
-		_shift.x += 0.019 * (sin(PI * step_back) - sin(PI * step_in))
+		_shift.x += 0.019 * (sin(PI * _plant.x) - sin(PI * _plant.y))
 	work_contact = ""
 	var testing := handling and _work > 0.0
 	if (working or testing) and _duty == null:
@@ -498,12 +593,12 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		tool = _held_tool
 	elif _tester != null:
 		_tester.hide()
-	var roll := (0.071 + 0.009*variation) * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
+	var roll := (0.053 + 0.009*variation) * follow + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
 	roll += 0.103*_load
 	if slumped:
-		roll += 0.083*cos(_offset) + 0.021*sin(time*1.42)
-	var stride_swing := -cos(_phase - 0.25)
-	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.154 + 0.021 * variation) * stride_swing, gait)
+		roll += 0.083*cos(_offset) + 0.021*sin(time*1.42) - 0.054*_lag
+	var stride_swing := -cos(_phase - 0.16)
+	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.169 + 0.021 * variation) * stride_swing, gait)
 	yaw += 0.165 * pull - 0.058 * seat
 	yaw += 0.108*_load
 	var recover := smoothstep(0.41,1.23,t) if loose else 0.0
@@ -587,7 +682,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var pitch := 0.49 if limp else lerpf(-0.11, 0.09 + 0.064 * sin(time * 1.9), 1.0 if buckled else work)
 	# The neck damps the pack's bounce with a short delay. Look down to
 	# place the last step, then pick up the instrument at the belt.
-	pitch += (0.031*cos(2.0*_phase-1.37) + 0.036*variation + 0.141*_approach) * gait
+	pitch += (-0.025*cos(2.0*_phase-1.89) + 0.036*variation + 0.141*_approach) * gait
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull - 0.31 * inspect, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull + 0.16 * inspect, hold)
 	if recover > 0.0:
@@ -596,11 +691,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	if working:
 		gaze = lerpf(gaze, _duty.look.x - yaw * 0.63, engagement)
 		pitch = lerpf(pitch, _duty.look.y, engagement)
-	var tilt := -roll * 0.81 + 0.042 * follow
+	var tilt := -roll * 0.81 + 0.018 * follow
 	if limp:
 		gaze = 0.0
 	if slumped:
-		tilt = 0.132*sin(_offset + 0.4) + 0.049*sin(1.64*time-0.68) + 0.115*_lag - 0.18*(_load-_lag)
+		tilt = 0.132*sin(_offset + 0.4) + 0.049*sin(1.64*time-0.68) + 0.185*_lag - 0.23*(_load-_lag)
 		gaze = 0.168*cos(_offset) + 0.037*sin(1.31*time-0.51) + 0.16*_lag
 		pitch += 0.041*sin(time*2.05-0.53) + 0.14*(absf(_load)-absf(_lag))
 	var head := Basis(Vector3.BACK, tilt) * torso * Basis(Vector3.UP, gaze) * Basis(Vector3.RIGHT, pitch)
@@ -702,11 +797,20 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			if slumped:
 				raise += 0.102*side*cos(_offset) + 0.034*sin(2.05*time-0.8+side)
 				bend += 0.08*side + 0.065*sin(1.4*time-0.6*side)
+				# The far glove swings clear as the shoulders go down.
+				var free_arm := maxf(0.0, -side * _lag)
+				spread += 0.22 * free_arm
+				raise += 0.17 * free_arm
 		elif grounded:
 			raise = lerpf(0.14, 0.55 + cycle * 0.32, work)
-			raise = lerpf(raise, -0.084 + side * cos(_phase - 0.41) * (0.40 + 0.057 * variation), gait)
 			bend = lerpf(0.36, 0.87 + 0.27 * sin(time * 3.1 + side), work)
-			bend = lerpf(bend, 0.54 + 0.15 * side * cos(_phase - 0.68) - 0.047 * variation, gait)
+			if gait > 0.0:
+				# The elbow clears the belt before the forearm swings past.
+				# Raise the returning hand to balance a heavy pack.
+				var drive := side * cos(_phase - 0.32)
+				raise = lerpf(raise, -0.07 + drive * (0.415 + 0.042 * variation), gait)
+				bend = lerpf(bend, 0.60 + 0.13 * strain + 0.245 * side * cos(_phase - 0.83) - 0.047 * variation, gait)
+				spread += gait * (0.069 + 0.054 * (1.0 - drive * drive) - 0.032 * drive)
 		elif moving:
 			raise = 1.3 - cycle * 1.13
 			bend = 0.63 - cycle * 0.37
@@ -717,6 +821,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			raise += 0.16*pushed
 			spread += 0.23*maxf(0.0,side*_lag)
 		var upper := torso * Basis(Vector3.BACK, side * spread) * Basis(Vector3.RIGHT, -raise)
+		if grounded and gait > 0.0:
+			upper *= Basis(Vector3.UP, -side * (0.24 + 0.11 * side * cos(_phase - 0.48)) * gait)
 		if recover > 0.0:
 			upper *= Basis(Vector3.UP,-side*recover*(0.31 + 0.12*guard - 0.22*reach_back + 0.16*side*balance))
 		var fore := upper * Basis(Vector3.RIGHT, -bend) * Basis(Vector3.UP, -side * 0.23)
@@ -884,32 +990,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			boot *= Basis(Vector3.RIGHT,recover*(0.11 + 0.19*side*trail - 0.12*turn.x - 0.18*guard))
 			boot *= Basis(Vector3.UP,recover*(0.13*side - 0.14*turn.y + 0.13*balance))
 		if grounded or slumped:
-			var phase := fposmod(_phase / TAU + (0.5 if side > 0.0 else 0.0), 1.0)
-			var previous := _step_length(step - 1) if phase >= 0.5 and gait > 0.0 else 0.0
-			var distance_z := STRIDE * 0.5 * STANCE - previous - fposmod(_phase / PI, 1.0) * step_size
-			var clearance := 0.0
-			var outward := 0.0
-			var pitch_boot := 0.0
-			if phase < STANCE:
-				# Roll from heel to sole and push off the ball of the boot.
-				pitch_boot = -0.12 * (1.0 - smoothstep(0.0, 0.09, phase)) + 0.26 * smoothstep(0.4, STANCE, phase)
-			else:
-				var u := (phase - STANCE) / (1.0 - STANCE)
-				# Match the backwards speed at each end of the swing.
-				distance_z += (previous + step_size) * smoothstep(0.0, 1.0, u)
-				var swing_arc := sin(PI * u) * sin(PI * u)
-				clearance = (0.087 + 0.014 * variation + 0.008 * side) * swing_arc * (1.25 - 0.5 * u)
-				outward = (0.018 - 0.006 * variation) * swing_arc * gait
-				pitch_boot = lerpf(0.26, -0.12, smoothstep(0.12, 0.88, u))
-			pitch_boot *= gait
-			var pivot := Vector3(0.0, -0.123, 0.193 if pitch_boot > 0.0 else -0.085)
-			var rock := Basis(Vector3.RIGHT, pitch_boot)
-			boot = Basis(Vector3.UP, side * 0.071)
-			var plant := step_back if side < 0.0 else step_in
-			foot = Vector3(side * (0.134 + 0.028 * strain + outward),
-				-0.817 + clearance * gait + 0.035 * sin(PI * plant), distance_z * gait + 0.13 * side * plant)
-			foot += boot * (pivot - rock * pivot) - _shift
-			boot *= rock
+			var plant := _plant.x if side < 0.0 else _plant.y
+			var placement := _footprint(side, gait, strain, variation, plant)
+			boot = placement.basis
+			foot = placement.origin - _shift
 			var down := (foot - hip).normalized()
 			var axis := Vector3.BACK.cross(down).normalized()
 			var forward := down.cross(axis)

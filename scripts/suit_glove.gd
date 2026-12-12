@@ -6,16 +6,26 @@ const SHELL := Color("454d58")
 const ALLOY := Color("8a9196")
 const GRIP := Vector3(0, -0.088, 0.049)
 const GANTRY := Vector3(0, -0.088, 0.058) # 50 mm couch control
-# Lengths between the three knuckles and the centre of the fingertip.
-const LENGTHS := [Vector3(0.0392,0.028,0.019),Vector3(0.038,0.029,0.021),
-	Vector3(0.0368,0.027,0.020),Vector3(0.034,0.024,0.017)]
+# The middle knuckle projects past the index. The outside of the hand
+# cups forward and the little finger starts closer to the wrist.
+const ROOTS := [Vector3(0.0375,-0.095,-0.001),Vector3(0.0125,-0.100,-0.002),
+	Vector3(-0.0125,-0.096,0.001),Vector3(-0.0375,-0.088,0.003)]
+const LENGTHS := [Vector3(0.0392,0.028,0.019),Vector3(0.040,0.030,0.021),
+	Vector3(0.038,0.028,0.020),Vector3(0.032,0.022,0.016)]
 # Grip angles fit the middle pads tangent to the handle, allowing for
 # compressed insulation. The wider couch yoke needs a shallower grip.
-const TOOL := [Vector3(1.041,1.492,2.419),Vector3(1.081,1.499,2.454),
-	Vector3(1.067,1.407,2.324),Vector3(0.988,1.162,2.007)]
-const COUCH := [Vector3(0.969,1.192,1.915),Vector3(1.008,1.202,1.949),
-	Vector3(1.002,1.12,1.831),Vector3(0.944,0.984,1.6)]
-const PROBE := Vector3(0.0375,-0.1932,-0.001)
+const TOOL := [Vector3(1.027,1.563,2.374),Vector3(1.137,1.645,2.536),
+	Vector3(1.032,1.623,2.419),Vector3(0.911,1.187,1.931)]
+const COUCH := [Vector3(0.961,1.251,1.876),Vector3(1.060,1.329,2.020),
+	Vector3(0.961,1.296,1.905),Vector3(0.868,0.922,1.486)]
+# Across a cylinder the index stands off, the middle pair stay together
+# and the little finger turns back in. Angles are in palm space.
+const SPLAY := [Vector3(0.166,0.035,-0.104),Vector3(0.023,-0.038,-0.072),
+	Vector3(-0.046,-0.062,-0.029),Vector3(-0.163,-0.058,0.072)]
+const RELAXED := [Vector3(0.10,0.32,0.44),Vector3(0.25,0.64,0.87),
+	Vector3(0.36,0.85,1.16),Vector3(0.51,1.10,1.45)]
+# The selector is tapped obliquely, on the inside of the index cap.
+const PROBE := Vector3(0.029,-0.18744,-0.001)
 const THUMB := Vector3(0.034,-0.022,0.012)
 # Fingers spread across a shoulder, with the outside pair dropping
 # farther over the edge. The middle two pads take most of the load.
@@ -23,6 +33,11 @@ const DRAPE := [Vector3(0.26,0.67,0.87),Vector3(0.27,0.79,1.01),
 	Vector3(0.36,0.97,1.24),Vector3(0.46,1.09,1.39)]
 const RING := 16
 const CUFF := 15
+# Additional surface finishes used by suit_glove.gdshader.
+const FINGER := 0.4
+const INDEX := 0.5
+const KNUCKLE := 0.6
+const PALM := 0.7
 var _bones := PackedInt32Array()
 var _weights := PackedFloat32Array()
 # Wrist to knuckles. Distances, half-widths, half-depths and slope of the
@@ -38,13 +53,14 @@ const SECTIONS := [
 	Vector4(0.103, 0.0, 0.0, -10.0),
 ]
 static var _palms := {}
+static var _finishes := {}
 
 
 static func knuckle(side: float, finger: int) -> Vector3:
-	return Vector3(side * (1.5 - finger) * 0.025, -0.097 + 0.002 * (finger - 1) ** 2, -0.001)
+	return ROOTS[finger] * Vector3(side,1,1)
 
 
-func fitted(side: float, finish: Material) -> MeshInstance3D:
+func fitted(side: float, finish: ShaderMaterial) -> MeshInstance3D:
 	var glove := MeshInstance3D.new()
 	var joints := Skeleton3D.new()
 	joints.name = "Digits"
@@ -54,7 +70,15 @@ func fitted(side: float, finish: Material) -> MeshInstance3D:
 	glove.skeleton = ^"Digits"
 	glove.skin = joints.create_skin_from_rest_transforms()
 	glove.mesh = _model(side)
-	glove.material_override = finish
+	var trim: Color = finish.get_shader_parameter(&"trim")
+	if not _finishes.has(trim):
+		var material := ShaderMaterial.new()
+		material.shader = preload("res://shaders/suit_glove.gdshader")
+		material.set_shader_parameter(&"trim",trim)
+		material.set_shader_parameter(&"twill",preload("res://assets/finishes/denim_fabric_03_nor_gl_1k.jpg"))
+		material.set_shader_parameter(&"wear",preload("res://scripts/hull_finish.gd").noise_map())
+		_finishes[trim] = material
+	glove.material_override = _finishes[trim]
 	return glove
 
 
@@ -97,7 +121,7 @@ func _model(side: float) -> ArrayMesh:
 			ring.append(Vector3(section.y * signf(c) * pow(absf(c), 0.72), -section.x,
 				section.z * signf(s) * pow(absf(s), 0.72)))
 			normals.append(Vector3(c,section.w,s).normalized())
-		row(ring, normals, Color(BOOT, RUBBER), section.x * 8.0, section.x < 0.0)
+		row(ring, normals, Color(BOOT, PALM), section.x * 8.0, section.x < 0.0)
 	var back := Basis(Vector3.UP, PI)
 	box(Vector3(0,-0.046,-0.027), Vector3(0.081,0.055,0.017), BOOT, RUBBER, 0.014, back)
 	box(Vector3(0,-0.046,-0.035), Vector3(0.071,0.045,0.009), SHELL, PAINT, 0.011, back)
@@ -107,10 +131,10 @@ func _model(side: float) -> ArrayMesh:
 			BOOT, RUBBER, 0.001, back)
 	box(Vector3(0.043 * side,-0.033,-0.011),Vector3(0.012,0.023,0.024),ALLOY,STEEL,0.004)
 	for finger in 4:
-		var p := knuckle(side, finger) + Vector3(0,0.012,-0.020 + absf(finger - 1.5) * 0.002)
+		var p := knuckle(side, finger) + Vector3(0,0.012,-0.020)
 		var tilt := back * Basis(Vector3.RIGHT,0.34) * Basis(Vector3.UP,-p.x * 8.0)
 		box(p, Vector3(0.023,0.026,0.012), BOOT,RUBBER,0.008,tilt)
-		box(p + tilt.z * 0.006, Vector3(0.019,0.021,0.004), Color("343a40"),RUBBER,0.008,tilt)
+		box(p + tilt.z * 0.006, Vector3(0.019,0.021,0.004), Color("40434a"),KNUCKLE,0.008,tilt)
 	_bind(0)
 	for finger in 4:
 		var scale := 1.0 - 0.055 * maxf(0.0,finger-1)
@@ -144,11 +168,12 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 		var end := length-(0.005 if tip else 0.009)
 		var stations := [-0.008,-0.005,-0.002,0.0,0.003,0.005,0.007,(end+0.007)*0.5,end]
 		if tip:
-			stations.append_array([length-0.003,length,length+0.004*scale,length+0.0064*scale,length+0.007*scale])
+			var cap := (0.012 if first == 1 else 0.009) * scale
+			stations.append_array([length-0.003,length,length+cap*0.52,length+cap*0.86,length+cap])
 		for j in stations.size():
 			var d: float = stations[j]
 			var blend := 1.0 - smoothstep(-0.008,0.006 if i > 0 else 0.003,d)
-			var arc := 0.0 if d < length else asin(clampf((d-length)/(0.007*scale),0,1))
+			var arc := 0.0 if d <= length else asin(clampf((d-length)/(stations[-1]-length),0,1))
 			var radius := full*cos(arc)
 			# Pinch the gusset on either side of the bearing. The
 			# cap tapers towards the nail but leaves the grip pad full.
@@ -174,14 +199,15 @@ func _digit(root: Vector3, first: int, lengths: Vector3, scale: float) -> void:
 				normal.z *= cos(arc)
 				if z < -0.34:
 					normal.y += 0.45*shield if j == 6 else (-0.32*shield if j == 8 else 0.0)
-				var ink := Color("857769") if seam else BOOT.lerp(SHELL,shield)
+				var ink := Color("564d45") if seam else BOOT.lerp(SHELL,shield)
 				if j == 3 and z < -0.34:
 					ink = Color("50545a")
 				if z > 0.35 and d > 0.005:
 					ink = Color("323337")
-				# All sides use the same finish. Interpolating material IDs
-				# across this continuous skin would cross the lamp range.
-				_point(root+point,normal.normalized(),Vector2(float(k)/RING,d/length),Color(ink,RUBBER))
+				# A single run of thread follows the whole finger through
+				# the folds. UV.y is distance in metres before skinning.
+				var uv := Vector2(float(k)/RING,start+d)
+				_point(root+point,normal.normalized(),uv,Color(ink,INDEX if first == 1 else FINGER))
 				if k > 0 and (i > 0 or j > 0):
 					var n := first_vertex+k
 					_face(n-RING-2,n-RING-1,n,n-1)
@@ -198,40 +224,47 @@ static func pose(glove: MeshInstance3D, side: float, grip: float, hold: float, s
 	if seated:
 		hold = 1.0
 		grip = 1.0
+	# Carry the loose selector pose into the reach. Otherwise the fingers
+	# briefly close around an empty grip before the palm opens.
+	point = minf(1.0,point + smoothstep(0.025,0.43,palm))
 	for finger in 4:
 		var rest := knuckle(side,finger)
 		var joint := rest
-		var angles: Vector3 = COUCH[finger] if seated else TOOL[finger]
+		var closed: Vector3 = COUCH[finger] if seated else TOOL[finger]
 		var lengths: Vector3 = LENGTHS[finger]
-		var free := clampf(grip+(finger-1.5)*0.13,0.0,1.0)
-		var grasp := smoothstep((3-finger)*0.04,0.90+(3-finger)*0.03,hold)
-		var curl := lerpf(free,1.0,grasp)
-		# The outer two fingers fan a few millimetres along the grip.
-		var spread := side*(1.5-finger)*lerpf(0.106,0.043,curl)
+		var grasp := smoothstep((3-finger)*0.10,1.0-finger*0.037,hold)
+		# First flex at the middle joint. The index remains loose as the
+		# ring and little fingers fold across the palm, then seats last.
+		var angles: Vector3 = RELAXED[finger] * smoothstep(-0.08,0.4,grip)
+		var fold := smoothstep(0.39-finger*0.064,1.06-finger*0.05,grip)
+		angles = angles.lerp(Vector3(0.86,1.97,2.59),fold).lerp(closed,grasp)
+		angles.z += maxf(0.0,grip-1.0)*grasp*0.77
+		var fan := (1.5-finger)*lerpf(0.137,0.015,fold)
+		var spread := (SPLAY[finger] as Vector3).lerp(Vector3.ONE*fan,1.0-grasp)
 		if finger == 0:
-			curl *= 1.0-point
+			angles *= 1.0-point
 			spread *= 1.0-point
-		var open := smoothstep(0.02+0.05*finger,0.48+0.05*finger,palm)
-		spread = lerpf(spread,side*(1.5-finger)*(0.175-0.06*palm),open)
-		var axis := Basis(Vector3.BACK,spread)
+		elif point > 0.5:
+			# The selector has no bar under the remaining fingers.
+			angles = angles.lerp(RELAXED[finger] * 1.15,smoothstep(0.5,1.0,point))
+		var open := smoothstep(0.04+0.07*finger,0.51+0.05*finger,palm)
+		var drape := smoothstep(0.69-0.035*finger,1.0,palm)
+		angles = angles.lerp(DRAPE[finger] * lerpf(0.18,1.0,drape),open)
+		spread = spread.lerp(Vector3.ONE*(1.5-finger)*(0.175-0.06*palm),open)
 		for segment in 3:
-			var angle := angles[segment]*curl
-			if segment == 0:
-				angle *= 0.82+0.18*grasp
-			if segment == 2:
-				angle += maxf(0.0,grip-1.0)*0.92*curl
-			angle = lerpf(angle, DRAPE[finger][segment] * smoothstep(0.68,1.0,palm),open)
-			var rot := axis*Basis(Vector3.RIGHT,-angle)
+			var rot := Basis(Vector3.RIGHT,-angles[segment])*Basis(Vector3.BACK,side*spread[segment])
 			rig.set_bone_pose(1+finger*3+segment,Transform3D(rot,joint-rot*rest))
 			rest -= Vector3.UP*lengths[segment]
 			joint -= rot.y*lengths[segment]
 	# The thumb opposes the fingers at the near face of the handle.
 	var rest := Vector3(THUMB.x*side,THUMB.y,THUMB.z)
 	var joint := rest
+	var flex := minf(grip,1.0)
 	for i in 2:
-		var dir := Vector3((0.025-0.014*hold)*side,-0.017 if seated else -0.026,0.044 if seated else 0.022+0.013*grip)
+		var dir := Vector3((0.026-0.015*hold)*side,-0.017 if seated else -0.028,0.044 if seated else 0.021+0.013*flex)
 		if i == 1:
-			dir = Vector3((0.003-0.024*hold)*side,-0.033+0.016*hold,0.004+0.021*grip)
+			dir = Vector3((0.003-0.024*hold-0.012*flex*(1.0-hold))*side,-0.033+0.016*hold,0.004+0.021*flex)
+		dir = dir.lerp(Vector3(0.017*side,-0.028,0.021) if i == 0 else Vector3(-0.009*side,-0.032,0.006),smoothstep(0.55,1.0,point))
 		dir = dir.lerp(Vector3(0.031*side,-0.021,0.014 if i == 0 else 0.026),smoothstep(0.04,0.62,palm))
 		var up := -dir.normalized()
 		var back := -Vector3.RIGHT.slide(up).normalized()*side

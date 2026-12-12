@@ -48,6 +48,38 @@ func _half_energy(kind: String) -> float:
 	return -1.0
 
 
+# Both feet should have firm heel strikes and lighter steps where most
+# of the energy arrives as the rest of the sole touches down.
+func _check_steps(steps: Array) -> void:
+	var earliest := INF
+	var latest := 0.0
+	for step in steps:
+		var weight := _half_energy(step)
+		_check(weight > 0.0 and weight < 0.14, "Footfall out of step " + step)
+		earliest = minf(earliest, weight)
+		latest = maxf(latest, weight)
+	_check(earliest < 0.04 and latest > 0.065, "Missing heel or sole emphasis for " + steps[0])
+
+
+# Check that the pawl leaves distinct energy above the low rumble,
+# even after taking off the high frequencies lost inside the cabin.
+func _check_pawl(kind: String) -> void:
+	var pcm: PackedByteArray = mix.stream(kind).data
+	var broad := 0.0
+	var low := 0.0
+	var lows := 0.0
+	var clicks := 0.0
+	var a: float = mix._lp_coef(1900.0)
+	var b: float = mix._lp_coef(270.0)
+	for i in range(0, pcm.size(), 2):
+		var sample := pcm.decode_s16(i)
+		broad += a * (sample - broad)
+		low += b * (sample - low)
+		lows += low * low
+		clicks += (broad - low) * (broad - low)
+	_check(lows > 0.0 and clicks > 2.5 * lows, "Tester lost the steel clicks " + kind)
+
+
 func _process(_dt: float) -> bool:
 	if current_scene == null or current_scene.name != "Battle":
 		return false
@@ -62,7 +94,7 @@ func _process(_dt: float) -> bool:
 		# Make the randomized gap and stroke durations repeatable.
 		mix._variation.seed = 6271
 		mix.stop_all()
-		var kinds := ["frame_shock", "boot", "boot_r", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
+		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
 				"rail_ricochet", "heartbeat_loop"]
 		for family in mix.VARIANTS.values():
@@ -79,6 +111,8 @@ func _process(_dt: float) -> bool:
 				_check(stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Missing loop " + kind)
 				_check(absi(bytes.decode_s16(0) - bytes.decode_s16(bytes.size()-2)) < 3200, "Loop seam " + kind)
 		_check_clatter()
+		_check_steps(mix.LEFT_STEPS)
+		_check_steps(mix.RIGHT_STEPS)
 		for key in mix.KEYS:
 			_check(_half_energy(key) < 0.04, "Selector lost its attack")
 		for cuff in mix.CUFFS:
@@ -89,6 +123,7 @@ func _process(_dt: float) -> bool:
 		for draw in mix.PULLS:
 			var travel := _half_energy(draw)
 			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")
+			_check_pawl(draw)
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -206,9 +241,10 @@ func _process(_dt: float) -> bool:
 		mix.play("tester_clip")
 		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Tester bypassed compartment acoustics")
 	if frames == 56:
-		mix.play("tester_draw")
+		mix.play("tester_draw", 0.0, 1.48)
 		var pull: AudioStreamPlayer = mix._pool[mix._rr - 1]
 		_check(pull.bus == mix.HULL_BUS, "Tool did not contact the hull")
+		_check(absf(pull.pitch_scale - 1.48) < 0.10, "Tester ignored the faster return stroke")
 		var cloth := false
 		for voice: AudioStreamPlayer in mix._pool:
 			if voice.playing and voice.bus == mix.SUIT_BUS:

@@ -11,6 +11,8 @@ var closed := 0
 var spill: OmniLight3D
 var bounce: OmniLight3D
 var ejecta: Node3D
+var matte: SubViewport
+var spray: TextureRect
 
 
 func _fail(reason: String) -> bool:
@@ -53,7 +55,9 @@ func _process(_dt: float) -> bool:
 		if frames - closed >= 5:
 			if is_instance_valid(ejecta) or is_instance_valid(spill) or is_instance_valid(bounce) or body._rig._close:
 				return _fail("exterior lights or close-up rig survived closure")
-			print("F6 handoff, active light release and deferred cleanup passed.")
+			if is_instance_valid(matte) or is_instance_valid(spray):
+				return _fail("handoff viewport or compositor survived closure")
+			print("F6 handoff, suit silhouette, active light release and deferred cleanup passed.")
 			quit()
 		return false
 	if view._drifter != body:
@@ -71,6 +75,18 @@ func _process(_dt: float) -> bool:
 			return _fail("lost the deck view during the close handoff")
 		if view._viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS or not is_equal_approx(view._cam.fov, view._flight_cam.fov):
 			return _fail("stale deck image or unmatched lenses during the handoff")
+		matte = view._matte
+		spray = view._spray
+		if not spray.is_visible_in_tree() or not view._matched or matte.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
+			return _fail("missing handoff compositor or suit mask")
+		# Read back the rendered alpha. A valid camera mask can still
+		# produce an empty image on the compatibility renderer.
+		var silhouette := matte.get_texture().get_image()
+		var bounds := silhouette.get_used_rect()
+		if bounds.size.y < silhouette.get_height() * 0.35 or bounds.size.x > silhouette.get_width() * 0.85:
+			return _fail("empty suit mask or deck scenery leaked into it")
+		if not view._matte_cam.transform.is_equal_approx(view._cam.transform) or not is_equal_approx(view._matte_cam.fov, view._cam.fov):
+			return _fail("suit mask camera drifted from the deck lens")
 		ejecta = body.get_node_or_null(^"CabinEjecta")
 		if ejecta == null or not ejecta.is_visible_in_tree():
 			return _fail("missing exterior debris at handoff")

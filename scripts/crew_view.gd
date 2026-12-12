@@ -22,6 +22,10 @@ var _eva: SubViewport
 var _flight_cam: Camera3D
 var _contact: MeshInstance3D
 var _bridge_active := false
+var _matched := false
+var _spray: TextureRect
+var _matte: SubViewport
+var _matte_cam: Camera3D
 var _tracked_body: CrewDrift
 var _drifter: CrewDrift
 var _spill: OmniLight3D
@@ -165,6 +169,11 @@ func _close() -> void:
 	_cabin = null
 	_drifter = null
 	if _eva != null:
+		_spray.queue_free()
+		_spray = null
+		_matte.queue_free()
+		_matte = null
+		_matte_cam = null
 		_eva.queue_free()
 		_eva = null
 		_flight_cam = null
@@ -218,6 +227,8 @@ func _untrack() -> void:
 	# Unpair the lights before changing layers. Removing both on the same
 	# frame while lit can leave the renderer pointing at freed geometry.
 	if _eva != null:
+		_spray.hide()
+		_matte.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		_spill.hide()
 		_bounce.hide()
 	if is_instance_valid(_tracked_body):
@@ -289,6 +300,10 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		var out := body.outward()
 		var axis := body.deck_up()
 		_orbit_sign = 1.0 if axis.cross(out).dot(_battle.SUN_DIR) >= 0 else -1.0
+		# Sides facing the deck camera can share its shoulder angle.
+		# Looking back through the hull would lose the suit in the armor.
+		var shoulder := body._rotation * _deck_direction(false, portrait)
+		_matched = axis == -body._rotation.z and shoulder.dot(out) > 0.04
 	_drifter = body
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
 	if body == null:
@@ -314,6 +329,30 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		_spill.light_color = Color("ff724e")
 		_bounce = _spill_light()
 		_bounce.light_color = Color("89caff")
+		# Move the scenery off the first layer in the private deck world.
+		# The normal camera sees both layers. The half-size alpha pass
+		# sees just the wearer, keeping the dense cloud behind the suit.
+		_matte = SubViewport.new()
+		_matte.world_3d = _viewport.find_world_3d()
+		_matte.transparent_bg = true
+		_matte.debug_draw = Viewport.DEBUG_DRAW_UNSHADED
+		add_child(_matte)
+		_matte_cam = Camera3D.new()
+		_matte_cam.cull_mask = 1
+		_matte_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		_matte_cam.environment = Environment.new()
+		_matte.add_child(_matte_cam)
+		_spray = TextureRect.new()
+		_spray.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_spray.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_spray.texture = _viewport.get_texture()
+		var mist := ShaderMaterial.new()
+		mist.shader = preload("res://shaders/crew_spray.gdshader")
+		mist.set_shader_parameter(&"outside", _eva.get_texture())
+		mist.set_shader_parameter(&"wearer", _matte.get_texture())
+		_spray.material = mist
+		_spray.hide()
+		add_child(_spray)
 	_eva.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_eva.size = Vector2i(_frame.size)
 	var normal := body.outward()
@@ -330,23 +369,24 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var clear := maxf(body.seconds_clear(), 0.0)
 	var lead := smoothstep(0.12, 0.83, clear) * (1.0 - 0.48 * smoothstep(0.88, 2.34, clear))
 	focus += normal.slide(dir.normalized()) * (lead * minf(0.31 * _span, 1.07))
-	# Carry the last shoulder angle and lens across a near-side breach.
-	# For other exit faces this would put the camera inside solid armor.
+	# Carry the lens across a breach, then ease into the wider orbit.
 	var fov := 48.0
 	var dist := _span * 1.18
 	var shoulder := body._rotation * _deck_direction(false, portrait)
-	if _span < 4.0 and body.seconds_clear() < 0.45 and up == -body._rotation.z:
-		var match_weight := smoothstep(0.5, 0.79, shoulder.dot(normal))
-		match_weight *= (1.0 - smoothstep(3.6, 4.0, _span)) * (1.0 - smoothstep(0.0, 0.45, body.seconds_clear()))
+	if _span < 4.0 and clear < 0.52:
+		var match_weight := 1.0 - smoothstep(0.0, 0.52, clear)
 		var deck_fov := _deck_fov()
 		dist = lerpf(dist, 0.5 * _span / tan(deg_to_rad(deck_fov * 0.5)), match_weight)
 		fov = lerpf(fov, deck_fov, match_weight)
 		focus += up * (0.052 * match_weight)
-		dir = dir.slerp(shoulder, match_weight)
+		if _matched:
+			dir = dir.slerp(shoulder, match_weight)
 	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
 	if _bridge_active:
-		_departure(body, pose)
+		_departure(body, pose, focus, dist)
+	_spray.visible = _bridge_active
+	_matte.render_target_update_mode = SubViewport.UPDATE_ALWAYS if _bridge_active and _matched else SubViewport.UPDATE_DISABLED
 
 
 ## The lens initially stays with the compartment as the wearer accelerates.
@@ -369,16 +409,12 @@ func _release_offset(body: CrewDrift, spine: Vector3, portrait: float) -> Vector
 	return offset * close
 
 
-# Keep the two lenses and the live suit registered in both coordinate
-# systems for a few frames. Composite after depth testing so a nearby
-# hull plate cannot suddenly cover the opening, tool or loose wiring.
-func _departure(body: CrewDrift, pose: Transform3D) -> void:
+# Keep the two lenses and the live suit registered as the camera passes
+# through the escaping condensate. Its near edge reveals the real hull.
+func _departure(body: CrewDrift, pose: Transform3D, focus: Vector3, dist: float) -> void:
 	var clear := body.seconds_clear()
 	var normal := body._start.direction_to(body._exit)
-	# Only the front cutaway has a torn wall. Stop projecting the bay
-	# if the lens has orbited behind it or zoomed back to section scale.
-	if clear >= BRIDGE_TIME or _span >= 4.0 or normal.dot(body._rotation.x) <= 0.77 \
-			or _flight_cam.basis.z.dot(normal) <= 0.42:
+	if clear >= BRIDGE_TIME or _span >= 4.0:
 		_bridge_active = false
 		return
 	_deck.show()
@@ -387,9 +423,28 @@ func _departure(body: CrewDrift, pose: Transform3D) -> void:
 	var inverse := body._rotation.transposed()
 	var travel := (body._exit - body._start) + (body.velocity - body._coast) * clear
 	var wearer := body.member.pos + inverse * travel
-	var lens := wearer + inverse * (_flight_cam.position - pose.origin)
-	_cam.transform = Transform3D(inverse * _flight_cam.basis, lens)
+	if _matched:
+		var lens := wearer + inverse * (_flight_cam.position - pose.origin)
+		_cam.transform = Transform3D(inverse * _flight_cam.basis, lens)
+		if not _spray.visible:
+			_deck.layers = 2
+			for part in _deck.find_children("*", "GeometryInstance3D", true, false):
+				part.layers = 2
+		_matte.size = _eva.size / 2
+		_matte_cam.transform = _cam.transform
+		_matte_cam.set_perspective(_flight_cam.fov, _flight_cam.near, 25.0)
+	else:
+		# Opposite exits need two angles. Continue the interior shot to
+		# the dense part of the plume before revealing the outside shot.
+		var target := wearer + inverse * (focus - pose.origin)
+		_cam.look_at_from_position(target + _deck_direction(false, 0.0) * dist, target, Vector3.FORWARD)
 	_cam.fov = _flight_cam.fov
+	_spray.position = _frame.position
+	_spray.size = _frame.size
+	var mist := _spray.material as ShaderMaterial
+	mist.set_shader_parameter(&"progress", clear / BRIDGE_TIME)
+	mist.set_shader_parameter(&"matched", _matched)
+	mist.set_shader_parameter(&"offset", normal.dot(_flight_cam.basis.x))
 	_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
 	var person: CrewRig = _suits[_focus]
 	person.show()
@@ -557,7 +612,7 @@ func _process(dt: float) -> void:
 		if _last_stroke < 0.0:
 			_battle.sfx.play("tester_clip")
 		elif _last_stroke < 0.06 and stroke >= 0.06:
-			_battle.sfx.play("tester_draw")
+			_battle.sfx.play("tester_draw", 0.0, person.tester_rate)
 		elif _last_stroke > 0.025 and stroke <= 0.025 and person._work >= 1.0:
 			_battle.sfx.play("tester_seat")
 	_last_stroke = stroke
@@ -683,10 +738,8 @@ func _draw() -> void:
 	var pressure := 0.0 if outside else _subject.crew_sys.section_pressure[_focus.section_idx]
 	var color := ALERT if outside or pressure < 0.4 else CYAN
 	draw_rect(Rect2(Vector2.ZERO, size), INK)
-	draw_texture_rect((_eva if is_instance_valid(_drifter) and _eva != null else _viewport).get_texture(), _frame, false)
-	if _bridge_active and is_instance_valid(_drifter):
-		var opacity := 1.0 - smoothstep(0.0, BRIDGE_TIME, _drifter.seconds_clear())
-		draw_texture_rect(_viewport.get_texture(), _frame, false, Color(Color.WHITE, opacity))
+	if _spray == null or not _spray.visible:
+		draw_texture_rect((_eva if is_instance_valid(_drifter) and _eva != null else _viewport).get_texture(), _frame, false)
 	draw_rect(_frame, Color(color, 0.48), false, 1.5)
 	draw_string(font, at - Vector2(0, 34), "CREW   /   %s     ·     %02d / %02d" % [_subject.ship_name.to_upper(), roster.find(_focus) + 1, roster.size()], HORIZONTAL_ALIGNMENT_LEFT, inner, 14, CYAN)
 	draw_string(font, at, "%s    /    %s" % [_focus.title().to_upper(), _focus.task_label], HORIZONTAL_ALIGNMENT_LEFT, inner * 0.6, 22, TEXT)

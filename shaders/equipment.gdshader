@@ -9,6 +9,7 @@ uniform vec4 motion = vec4(0.0);
 uniform vec2 reserves = vec2(1.0);
 // Deck-local position and presence of the active seat.
 uniform vec3 sled = vec3(0.0);
+uniform bool cabin = false;
 uniform float detail_scale = 1.0;
 uniform vec4 shell_frame = vec4(0.0);
 uniform bool reading = false;
@@ -45,6 +46,25 @@ vec3 instrument(vec2 uv, float id) {
 	vec3 blue = vec3(0.21, 0.69, 1.0);
 	vec3 amber = vec3(1.0, 0.38, 0.048);
 	return blue * (0.042 + grid * 0.055 + reticle + bars * 0.9) + amber * (rule + scan * 1.9);
+}
+
+// The engineering rack repeats the local compartment pressure. Both
+// the needle and the segmented bar read the same input as the HUD.
+vec3 pressure_gauge(vec2 uv) {
+	vec2 p = vec2(uv.x * 2.2, uv.y) - vec2(0.58, 0.56);
+	float air = clamp(pressure, 0.0, 1.0);
+	float r = length(p);
+	float a = atan(p.x, -p.y);
+	float arc = step(abs(a), 2.18);
+	float ticks = step(0.48, cos(a * 14.4)) * line(r - 0.342, 0.044);
+	float ring = arc * (ticks + line(r - 0.406, 0.01));
+	float needle = line(a - mix(-2.18, 2.18, air), 0.045) * step(r, 0.29) + step(r, 0.058);
+	float bar = step(0.525, p.x) * step(p.x, 1.425);
+	float cells = (1.0 - smoothstep(0.24, 0.40, abs(fract((p.x - 0.525) / 0.09) - 0.5))) * line(p.y, 0.128);
+	float scale = line(abs(p.y) - 0.225, 0.012);
+	vec3 lamp = mix(vec3(1.0, 0.16, 0.04), vec3(0.17, 0.87, 0.68), smoothstep(0.36, 0.65, air));
+	return vec3(0.28, 0.66, 0.89) * (0.034 + ring + bar * scale)
+		+ lamp * (needle + cells * bar * (0.11 + step(p.x, 0.525 + air * 0.9)));
 }
 
 // Local horizon with a fixed boresight, ten-degree pitch marks and
@@ -124,6 +144,13 @@ void fragment() {
 		vec3 p = part * (0.72 * detail_scale);
 		surface = shell_sample(p.yz) * w.x + shell_sample(p.zx + 0.37) * w.y
 		        + shell_sample(p.xy + 0.69) * w.z;
+	} else if (cabin) {
+		// Cross the grain with a second, coarser pass. No two adjacent
+		// cabinets get the same scratches or the same patches of oil.
+		vec2 wide = mat2(vec2(0.21, -0.13), vec2(0.13, 0.21)) * uv + 0.047 * part.zy;
+		surface = vec4(texture(coating, uv * 0.79).rgb, texture(scuff, uv * 0.79).r);
+		surface += (vec4(texture(coating, wide).rgb, texture(scuff, wide).r)
+			- vec4(0.161, 0.244, 0.30, 0.284)) * 0.78;
 	} else {
 		surface = vec4(texture(coating, uv * 0.72).rgb, texture(scuff, uv * 0.72).r);
 	}
@@ -142,7 +169,24 @@ void fragment() {
 		EMISSION = suit_display(UV) * step(0.99, face.z);
 		ROUGHNESS = 0.16;
 	} else if (id < 0.05 || id > 0.85) {
-		if (helmet) {
+		if (cabin) {
+			// Convert the distance to a UV edge to metres. This keeps the
+			// exposed primer narrow on large doors and off the lettering.
+			vec3 dx = dFdx(part);
+			vec3 dy = dFdy(part);
+			vec2 du = dFdx(UV);
+			vec2 dv = dFdy(UV);
+			vec2 span = length(cross(dx, dy)) / max(vec2(1e-9),
+				vec2(length(dx * dv.x - dy * du.x), length(dx * dv.y - dy * du.y)));
+			vec2 gap = (0.5 - q) * span;
+			// Quads around a hatch span the rim to the window. Their
+			// radial joins lie in one continuous sheet of metal.
+			float lip = 1.0 - smoothstep(0.001, 0.013, id > 0.02 && id < 0.05 ? gap.y : min(gap.x, gap.y));
+			lip *= smoothstep(0.009, 0.024, min(span.x, span.y));
+			float chips = smoothstep(0.208, 0.304, grain.r + 0.071 * lip);
+			wear = max(wear, chips * (0.13 + 0.87 * lip));
+			ROUGHNESS = mix(ROUGHNESS, 0.26, wear);
+		} else if (helmet) {
 			// Exposed crown and brow take the knocks. Polished undercoat
 			// through chips reflects a narrower highlight than enamel.
 			float exposed = smoothstep(0.065, 0.14, part.y) + 0.5 * edge;
@@ -174,13 +218,34 @@ void fragment() {
 		EMISSION = lamp * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
 	} else if (id < 0.45) {
 		vec3 screen = id > 0.429 ? motion_bars(UV) : (id > 0.41 ? horizon(UV) : instrument(UV, floor(part.x * 1.7)));
+		if (cabin && part.z < -2.0) {
+			if (id < 0.385) {
+				screen = pressure_gauge(UV);
+			}
+			// Only the front glass carries pixels, including the two
+			// tilted screens. The sides of the bezels stay dark.
+			screen *= step(0.96, face.z);
+		}
 		EMISSION = screen * (1.0 - smoothstep(0.45, 0.48, border));
 		ROUGHNESS = 0.19;
-	} else if (id < 0.55) {
+	} else if (id < 0.55 && !cabin) {
 		vec2 cell = fract(uv * vec2(26.0, 46.0)) - 0.5;
 		float tread = line(length(cell * vec2(0.82, 1.6)) - 0.27, 0.053);
 		ALBEDO *= 0.69 + 0.74 * tread;
 		ROUGHNESS += 0.16 - tread * 0.26;
+	} else if (id < 0.55) {
+		// Filter the tread using the unwrapped pitch. Glancing views
+		// converge to its mean coverage instead of producing moiré.
+		vec2 pitch = uv * vec2(26.0, 46.0);
+		float footprint = length(fwidth(pitch));
+		vec2 cell = fract(pitch) - 0.5;
+		float crest = abs(length(cell * vec2(0.82, 1.6)) - 0.27);
+		float aa = max(0.001, 0.45 * footprint);
+		float tread = 1.0 - smoothstep(0.053 - aa, 0.053 + aa, crest);
+		tread = mix(tread, 0.14, smoothstep(0.12, 0.5, footprint));
+		float polish = smoothstep(0.14, 0.24, grain.r);
+		ALBEDO *= 0.74 + 0.74 * tread + 0.38 * polish;
+		ROUGHNESS += 0.16 - tread * 0.26 - 0.13 * polish;
 	} else if (id < 0.65) {
 		ALBEDO *= 0.08 + 0.92 * step(0.49, fract((uv.x + uv.y) * 7.5));
 	} else if (id < 0.75) {
@@ -224,6 +289,31 @@ void fragment() {
 		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));
 		ALBEDO *= 0.038 + slot;
 		ROUGHNESS -= 0.18 * slot;
+	}
+	// Diffuse spill from the fixed strips in crew_deck._bay. The work
+	// lamps face down over the racks. The amber pair at the foot of
+	// each instrument bay faces the deck. Both turn red on air loss.
+	if (cabin && part.z < -1.9 && part.z > -3.6 && (id < 0.25 || id > 0.45)) {
+		float bay = floor(part.x / 1.6 + 0.5);
+		float slot = mod(bay, 6.0);
+		float x = part.x - 1.6 * bay;
+		float reserve = smoothstep(0.03, 0.54, pressure);
+		vec3 red = vec3(1.0, 0.065, 0.012);
+		vec3 spill = vec3(0.0);
+		if (slot != 2.0 && slot != 3.0) {
+			float reach = slot == 0.0 ? 0.385 : (slot == 4.0 ? 0.32 : 0.515);
+			float gap = max(abs(x + (slot == 0.0 ? 0.104 : 0.0)) - reach, 0.0);
+			vec3 offset = vec3(gap, part.y - 2.51, part.z + 3.01);
+			float falloff = 1.0 / (1.0 + dot(offset, offset) * 11.0);
+			float wash = (0.29 + 0.48 * face.y) * falloff * (1.0 - smoothstep(0.0, 0.25, gap));
+			spill += mix(red, vec3(0.57, 0.81, 1.0), reserve) * max(0.0, wash);
+		}
+		if (slot == 1.0) {
+			vec3 offset = vec3(max(abs(abs(x) - 0.306) - 0.199, 0.0), part.y - 0.29, part.z + 3.01);
+			float wash = (0.35 + 0.64 * abs(face.y)) / (1.0 + dot(offset, offset) * 8.0);
+			spill += mix(red, vec3(1.0, 0.36, 0.085), reserve) * wash * (1.0 - smoothstep(0.0, 0.28, offset.x));
+		}
+		EMISSION += ALBEDO * spill * (1.0 - smoothstep(-2.6, -1.9, part.z)) * (OUTPUT_IS_SRGB ? 0.45 : 1.0);
 	}
 	// Short contact shadow at the gasket, broad shelter under the
 	// carriage. Both follow the seated crew member when the bay moves.

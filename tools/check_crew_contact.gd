@@ -1,5 +1,5 @@
 extends SceneTree
-## Check the visible joints against the pressure suit and the two contact points.
+## Check the visible suit joints against the collar, tool and deck.
 ## godot --headless -s tools/check_crew_contact.gd
 
 func _initialize() -> void:
@@ -24,7 +24,63 @@ func _run() -> void:
 				failed = true
 	helper.free()
 	patient.free()
+	for hz: int in [30, 60, 120]:
+		for g: float in [0.55, 2.8]:
+			if not _walk(hz, g):
+				push_error("Boot contact failed at %.2f g and %d Hz" % [g, hz])
+				failed = true
 	quit(1 if failed else 0)
+
+
+func _joint(p: PackedVector4Array, i: int) -> Vector3:
+	return Vector3(p[i].w, p[i+1].w, p[i+2].w)
+
+
+func _walk(hz: int, g: float) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var planted := [Vector3.INF, Vector3.INF, Vector3.INF, Vector3.INF]
+	var drift := 0.0
+	var floor_error := 0.0
+	var extension := PI
+	var flexion := 0.0
+	var site := Vector3.RIGHT * 4.544
+	for frame in 6 * hz:
+		var t := float(frame) / hz
+		# Stop to press the tester, then walk on from staggered feet.
+		var testing := t >= 4.0 and t < 5.0
+		var at := Vector3.RIGHT * 1.136 * (t - clampf(t - 4.0, 0.0, 1.0))
+		rig.aboard(at, site if t < 5.0 else site * 2.0, "repair" if testing else "transit",
+			false, g, t, 1.0 / hz, false)
+		var p := rig._palette
+		var lowest := INF
+		for side in 2:
+			var i := 12 + 15 * side
+			var hip := _joint(p, i-6)
+			var knee := _joint(p, i-3)
+			var ankle := _joint(p, i)
+			var bend := (knee - hip).angle_to(ankle - knee)
+			extension = minf(extension, bend)
+			flexion = maxf(flexion, bend)
+			var up := Vector3(p[i+1].x, p[i+1].y, p[i+1].z)
+			var forward := Vector3(p[i+2].x, p[i+2].y, p[i+2].z)
+			# Track the same tread until it lifts, including startup.
+			for end in 2:
+				var lug := ankle - up * 0.123 + forward * (-0.085 if end == 0 else 0.193)
+				lowest = minf(lowest, lug.y)
+				var slot := 2 * side + end
+				if testing or lug.y > -0.939999:
+					planted[slot] = Vector3.INF
+				elif planted[slot].is_finite():
+					drift = maxf(drift, planted[slot].distance_to(rig.transform * lug))
+				else:
+					planted[slot] = rig.transform * lug
+		floor_error = maxf(floor_error, absf(lowest + 0.94))
+	rig.free()
+	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg" %
+		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion)])
+	return drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0
 
 
 func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
@@ -35,6 +91,7 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 	var contacts := 0
 	var gap := 0.0
 	var lead := INF
+	var drop := 0.0
 	var elbow_row := 15 * far + 3
 	helper.partner_offset = offset
 	for frame in 5 * hz:
@@ -52,6 +109,8 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 		if duty.presenting < 0.999:
 			continue
 		contacts += 1
+		var hips := (_joint(patient._palette, 6) + _joint(patient._palette, 21)) * 0.5
+		drop = maxf(drop, -0.106 - hips.y)
 		# The back of the near glove rests on the patient's sleeve.
 		var sleeve := helper._sleeve * Vector3(-0.083, -0.148, 0)
 		sleeve.x *= side
@@ -63,6 +122,6 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 		var elbow := Vector3(p[elbow_row].w, p[elbow_row+1].w, p[elbow_row+2].w)
 		var chest := helper._controls.transform.affine_inverse()
 		lead = minf(lead, minf((chest * elbow).z, (chest * helper._gloves[far].position).z))
-	print("Collar %d at %d Hz, %d contacts, max gap %.3f mm, forearm depth %.3f m" %
-		[side, hz, contacts, gap * 1000.0, lead])
-	return contacts > hz / 4 and gap < 0.001 and lead > 0.26
+	print("Collar %d at %d Hz, %d contacts, max gap %.3f mm, forearm depth %.3f m, hip drop %.1f mm" %
+		[side, hz, contacts, gap * 1000.0, lead, drop * 1000.0])
+	return contacts > hz / 4 and gap < 0.001 and lead > 0.26 and drop > 0.023
