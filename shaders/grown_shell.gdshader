@@ -8,8 +8,13 @@ varying vec3 surface_normal;
 varying float enamel;
 
 void vertex() {
-	point = VERTEX;
-	surface_normal = NORMAL;
+	// The articulated shells have no tint and are instanced at unit
+	// size. Recover their scale without letting the grain slide as they
+	// turn. Hull sections are already in metres, including after a break.
+	vec3 scale = mix(vec3(1.0), vec3(length(MODEL_MATRIX[0].xyz),
+			length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz)), step(0.97, COLOR.r));
+	point = VERTEX * scale;
+	surface_normal = NORMAL / max(scale, vec3(0.001));
 	// The Magnetar's enamel and its raised lips share the same batch
 	// as the bare carbon-silicate used on smaller ships.
 	enamel = smoothstep(0.082, 0.112, COLOR.r);
@@ -59,6 +64,10 @@ void fragment() {
 	float deposit = sin(0.073 * strata + 0.052 * flow.z + 2.6 * bed + drift.y + 1.37 * face.z);
 	float chalk = smoothstep(-0.39, 1.03, deposit + (crystal - 0.52) * 0.51);
 	float rind = smoothstep(0.34, 0.75, 0.75 * crystal + bed * 0.25);
+	// Bands of old enamel have shed their vitreous skin. Streak the
+	// exposed mineral along the grain and let chips cross the boundary.
+	float scuff = smoothstep(0.46, 0.63, 0.54 * crystal + 0.35 * bed + 0.11 * pores
+			+ 0.095 * inclusion - 0.045 * face.z);
 
 	// Keep the physical scale of the seam as the camera pulls back.
 	// Filter its albedo separately from the height field so derivatives
@@ -70,6 +79,25 @@ void fragment() {
 	float relief = 0.023 * crystal + 0.004 * pores + 0.006 * flake
 			- 0.006 * pit - 0.007 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
 			+ 0.039 * band * (0.35 + 0.65 * weather);
+
+	// The mobile shell grows out in two layers. The upper lip curls
+	// back into the thick end, leaving a graphite seam between layers.
+	float underside = 0.0;
+	float cleft = 0.0;
+	float ridge = 0.0;
+	if (COLOR.r > 0.97) {
+		float curl = sin(point.z * 0.096 + 0.71);
+		float gap = point.y + 0.14 * abs(point.x) + 0.2 * curl + 0.36 * (crystal - 0.5)
+				- smoothstep(-67.0, 16.0, point.z) * (3.5 + 1.3 * curl) + 0.1;
+		float footprint = max(0.005, fwidth(gap));
+		float thickness = 0.23 + 0.49 * smoothstep(-46.0, 14.0, point.z);
+		underside = 1.0 - smoothstep(-footprint, footprint, gap);
+		cleft = 1.0 - smoothstep(0.0, max(thickness, footprint), abs(gap));
+		cleft *= min(1.0, thickness / footprint);
+		ridge = 1.0 - smoothstep(0.0, max(0.33, footprint), abs(gap - thickness));
+		ridge *= min(1.0, 0.33 / footprint);
+		relief += 0.22 * smoothstep(0.0, thickness, abs(gap)) + 0.11 * smoothstep(0.0, thickness, gap);
+	}
 
 	// Surface gradients give the rotated lofts a physical bump scale
 	// without UV tangents. Fade the relief at grazing angles.
@@ -92,13 +120,14 @@ void fragment() {
 	// mineral along each exposed edge. Light is scattered within the
 	// mineral skin but reflected by the outer layer of nacre.
 	float glaze = enamel * COLOR.a;
-	float polish = 0.06 + 0.35 * glaze + 0.34 * weather + 0.15 * flake;
+	float polish = (0.06 + 0.35 * glaze + 0.34 * weather + 0.15 * flake) * (1.0 - 0.46 * scuff);
 	vec3 slate = mix(vec3(0.011, 0.023, 0.043), vec3(0.037, 0.052, 0.066), chalk);
-	vec3 carbon = mix(vec3(0.0014, 0.004, 0.007), slate, glaze);
+	vec3 carbon = mix(vec3(0.002, 0.006, 0.010) + vec3(0.005, 0.007, 0.008) * chalk, slate, glaze);
 	vec3 nacre = mix(vec3(0.006, 0.097, 0.104), vec3(0.089, 0.072, 0.119),
 			clamp(rim + 0.22 * inclusion * flake, 0.0, 1.0));
 	vec3 mineral = mix(carbon, nacre, 0.032 + glaze * (0.21 * weather + 0.31 * rim));
 	mineral += vec3(0.020, 0.012, 0.006) * glaze * chalk * rind;
+	mineral = mix(mineral, mineral * vec3(0.70, 0.77, 0.83) + vec3(0.003, 0.003, 0.002), scuff);
 	// The exposed edges reveal a warmer substrate in thin broken lines.
 	float wear = (1.0 - weather) * glaze * smoothstep(0.41, 0.67, crystal);
 	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.48 * thread + 1.4 * lip)
@@ -107,6 +136,8 @@ void fragment() {
 	mineral *= (0.81 + 0.21 * crystal + 0.16 * pores - 0.27 * pit - 0.35 * crack)
 			* (1.0 + striation * (0.06 + 0.34 * weather));
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;
+	mineral *= 1.0 - 0.67 * underside;
+	mineral = mineral * (1.0 - 0.94 * cleft) + ridge * vec3(0.030, 0.056, 0.064);
 
 	// The luminous mineral shows its pale interior through the thickest
 	// part of a curved lens. The thin edges retain a blue absorption tint
@@ -121,8 +152,13 @@ void fragment() {
 	// A small fraction of the vein light escapes through the outer
 	// enamel along the roll of each scale. Opaque roots and occluded
 	// valleys stay dark even on the unlit side of the ship.
-	float access = sky_access(point, surface_normal);
-	float escape = glaze * access * access * (0.042 + 0.16 * rim) * (0.52 + 0.48 * rind);
+	float access = sky_access(point, surface_normal) * (1.0 - 0.71 * cleft);
+	// Deep folds retain more graphite dust. Fade the stripes and
+	// colour contrast toward a common blue-black along parting lines.
+	float shelter = 1.0 - smoothstep(0.36, 0.95, access);
+	mineral = mix(mineral, mineral * 0.45 + vec3(0.001, 0.002, 0.004), shelter * COLOR.a);
+	float escape = (0.46 + 0.54 * glaze) * access * access * (0.049 + 0.17 * rim)
+			* (0.52 + 0.48 * rind) * COLOR.a;
 	scatter += mineral * vec3(0.52, 0.84, 1.04) * escape;
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
@@ -131,8 +167,9 @@ void fragment() {
 	METALLIC = (0.19 + 0.47 * polish + 0.11 * fleck) * (1.0 - 0.46 * glaze * chalk);
 	SPECULAR = 0.34;
 	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
-			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation
-			- 0.39 * bed_light + glaze * (0.14 * chalk - 0.078 * rind), 0.26, 0.94);
+			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation + 0.07 * scuff
+			- 0.39 * bed_light + glaze * (0.14 * chalk - 0.078 * rind)
+			+ 0.16 * underside + 0.21 * cleft - 0.15 * ridge + 0.09 * shelter, 0.26, 0.94);
 	CLEARCOAT = (0.018 + 0.43 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = access;

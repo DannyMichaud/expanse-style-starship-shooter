@@ -583,6 +583,22 @@ static func _arch_tip(d: Dictionary, lead: Array, xf: Transform3D, scale: float,
 	_loft(d, _smooth(vane, 3), "alien2", xf, {"round": 8, "collide": false})
 
 
+# A narrow lobe grows from the back of the arch. It leaves the main
+# sweep at the turn, opening a sliver of sky between the two edges.
+static func _arch_fork(d: Dictionary, xf: Transform3D, scale: float, chord: float) -> void:
+	var stem: Array = []
+	var keel: Array = []
+	for key: Array in [[41,66,4,1], [56,76,5,14], [73,82,6,24], [87,95,7,22],
+			[100,114,6,17], [110,132,3,13], [119,148,0,7], [128,158,-2,0.2]]:
+		var z: float = key[0] * scale
+		var x: float = key[1] * chord
+		var width: float = key[3]
+		stem.append(_sec(z, width * chord, width * 0.81, key[2], x))
+		keel.append(_sec(z, width * chord * 0.42, width * 0.35, key[2], x + width * chord * 0.41))
+	_loft(d, _smooth(stem, 3), "alien", xf, {"round": 10, "collide": false})
+	_loft(d, _smooth(keel, 3), "alien2", xf, {"round": 6, "collide": false})
+
+
 # Two roots grow together around an open fenestra, then sweep back into
 # one hooked tip. The three processes differ in length, rake and camber.
 # Local Z grows out from the axis, local X points toward the drive crown.
@@ -604,6 +620,7 @@ static func _vertebral_arch(d: Dictionary, axis: Vector3, root: Vector3, scale: 
 	_loft(d, lead, "alien2", xf, {"round": 14})
 	_loft(d, trailing, "alien2", xf, {"round": 12})
 	_arch_tip(d, lead, xf, scale, chord)
+	_arch_fork(d, xf, scale, chord)
 	for side: float in [-1.0, 1.0]:
 		_arch_vein(d, lead, xf, side, scale)
 		# A shallow fork sweeps from the leading edge down towards
@@ -706,7 +723,51 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 		var crest := _smooth(fold, 3)
 		_loft(d, crest, "alien", xf, {"round": 14, "collide": false})
 		_loft(d, _smooth(ridge, 2), "alien2", xf, {"round": 8, "collide": false})
+		_mantle_lip(d, crest, z, side, dir, sweep)
 		_flutes(d, crest, base, z, side, dir, sweep)
+
+
+# A second growth curls over the crest. Its thin margin lifts away in
+# the middle, exposing a dark undercut before it rejoins the shoulder.
+static func _mantle_lip(d: Dictionary, crest: Array, z: float, side: float, dir: float, sweep: float) -> void:
+	var web: Array = []
+	var margin: Array = []
+	var bead: Array = []
+	var aft := z > 0.0
+	# Axial station, breadth, lift above the parent surface and roll.
+	var keys := [[-56,0.5,-2,0.24],[-44,5,0,0.19],[-30,9,1,0.24],[-19,10,3.8,0.31],
+			[-8,8,5.6,0.34],[5,7,4,0.31],[21,6,1,0.26],[35,3,0,0.17],[42,0.4,-2,0.13]]
+	if aft:
+		keys = [[-47,0.5,-2,0.17],[-33,5,0,0.27],[-17,7,2,0.34],[-6,9,1.6,0.31],
+				[8,12,2,0.24],[24,10,5,0.33],[34,8,4.5,0.37],[45,4,1,0.32],[53,0.4,-2,0.27]]
+	for p: Array in keys:
+		var at_z: float = z + p[0] * sweep
+		var e := hull_extent(crest, at_z)
+		var width: float = p[1]
+		var lift: float = p[2] * (1.03 + 0.16 * side * dir)
+		var x: float = e[3] + side * e[0] * p[3]
+		var y: float = e[2] + dir * 0.5 * e[1] * sqrt(1.0 - 4.0 * p[3] * p[3])
+		web.append(_sec(at_z, width, width * 0.76, y + dir * (0.5 * lift - 1.4), x))
+		margin.append(_sec(at_z, width * 0.81, width * 0.45, y + dir * lift, x + side * width * 0.24))
+		bead.append(_sec(at_z, width * 0.23, width * 0.18, y + dir * (lift + width * 0.08),
+				x + side * width * 0.60))
+	var xf := Transform3D.IDENTITY
+	var bed := _smooth(web, 2)
+	_loft(d, bed, "cover_alien2", xf, {"round": 8, "collide": false})
+	_loft(d, _smooth(margin, 3), "alien2", xf, {"round": 10, "collide": false})
+	_loft(d, _smooth(bead, 2), "alien", xf, {"round": 6, "collide": false})
+	# A fine strand shows through the undercut only where the outer
+	# enamel lifts. Bury both ends in the dark supporting membrane.
+	var vein: Array = []
+	for i in range(2, 15):
+		var row: Array = bed[i]
+		var t := (i - 2) / 12.0
+		var phase := t * 9.5 + side * dir + z * 0.09
+		var width := 0.05 + 0.33 * sin(PI * t)
+		var x: float = row[4] + side * (0.50 * row[1] + 0.14 * sin(phase) + width - 0.42)
+		var y: float = row[3] + dir * 0.08 * row[2] * cos(phase)
+		vein.append(_sec(row[0], width, width, y, x))
+	_loft(d, vein, "cover_alien", xf, {"round": 4, "collide": false})
 
 
 # Span the shoulder from its shadowed root to the overhanging lip.
@@ -745,8 +806,8 @@ static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: fl
 			flute.append(_sec(height, width * 0.72, width, y, outer - width * 0.36))
 			edge.append(_sec(height, width * 0.39, width * (0.14 + 0.18 * u),
 					y + side * dir * width * (0.38 - 0.2 * u), outer - width * 0.08))
-		_loft(d, flute, "cover_alien2", local, {"round": 5, "collide": false, "open": true})
-		_loft(d, edge, "alien2", local, {"round": 5, "collide": false, "open": true})
+		_loft(d, flute, "cover_alien2", local, {"round": 6, "collide": false, "open": true})
+		_loft(d, edge, "alien2", local, {"round": 6, "collide": false, "open": true})
 
 
 # Wrap the flat end of each sponson and turn inward toward the narrow
