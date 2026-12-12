@@ -465,7 +465,9 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 		# after it cools. Ordinary hits keep their brief spray.
 		if shedding:
 			span *= 3.6
-			scale *= 1.46
+			scale *= 1.13
+		else:
+			scale *= 0.49
 		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(battle.time, span, angle, heat))
 
 
@@ -535,7 +537,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		var amber := randf_range(0.55, 0.78)
 		var warmth := inverse_lerp(0.55, 0.78, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
-		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.31, scale * 5.7,
+		_spawn_streak(w_entry, v, Vector3(1.0, amber, 0.2), scale * 0.14, scale * 4.7,
 			0.00049, randf_range(0.4, 0.85), 4.5, 0.85, sp_dir)
 	for k in (14 if not ex.is_empty() else 0):
 		var ej_dir := (w_dir + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * 0.32).normalized()
@@ -543,7 +545,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 		var amber := randf_range(0.48, 0.72)
 		var warmth := inverse_lerp(0.48, 0.72, amber)
 		var scale := slag_scale * (0.50 + warmth * warmth * 0.53)
-		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.35, scale * 8.0,
+		_spawn_streak(w_exit, v, Vector3(1.0, amber, 0.16), scale * 0.16, scale * 6.6,
 			0.00056, randf_range(0.45, 0.95), 5.0, 0.9, ej_dir)
 	# Brief internal violet/cyan electrical arcs leaping across the entry/exit breach rims.
 	if not ex.is_empty() and _hit_arcs.size() < 24:
@@ -1026,7 +1028,9 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	var contact: bool = ship == battle._audio_ship or (ship.is_player and not battle.observer)
 	var pitch := lerpf(1.25, 0.69, smoothstep(2.0, 75.0, sqrt(j.area)))
 	battle.play_sound("joint_tear", wp, contact, pitch)
-	_add_light(wp, Color(1.0, 0.49, 0.16), size * 1.85, size * size * 0.77, 0.53, 2.1, null, Vector3.ZERO, drift)
+	# Light the gap only for the initial impulse. An unshadowed point
+	# at the centroid otherwise lights every partition from behind.
+	_add_light(wp, Color(1.0, 0.78, 0.55), size * 1.13, size * size * 0.29, 0.23, 2.1, null, Vector3.ZERO, drift)
 	# Stress concentrates on one flank. A few short, directional
 	# discharges light the gap while the colder fragments keep moving.
 	var phase := _vfx_rng.randf_range(0.0, TAU)
@@ -1043,7 +1047,8 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		var hot := _vfx_rng.randf() * 0.54 + 0.46 * maxf(0.0, cos(theta - phase))
 		var span := size * (0.14 + hot * 0.51)
 		if near and k % 3 == 0:
-			_add_light(burst, Color(1.0,0.58,0.29), size * 0.95, size * size * 0.51, 0.32, 2.3, null, Vector3.ZERO, local_drift)
+			_add_light(burst, Color(1.0,0.59,0.29), size * (0.32 + 0.34 * hot),
+				size * size * (0.035 + 0.17 * hot), 0.24 + 0.37 * hot, 2.3, null, Vector3.ZERO, local_drift)
 		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0, near)
 		_spawn_flash(burst, local_drift, span, span * 0.85, Color(1.0, 0.68 + 0.21 * hot, 0.49),
 			0.065 + hot * 0.11, 1.3 + hot * 2.9, 2.6)
@@ -1185,9 +1190,12 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 		# Reflected light from one side of the opening cools with the torn
 		# edge. Keep the source with the rotating section, even in shadow.
 		var span := clampf(minf(tf.hu, tf.hv), 1.0, 42.0)
-		var rim: Vector3 = c + n * span * 0.37 + tf.u * span * 0.46 - tf.v * span * 0.23
-		_add_light(node.global_transform * rim, Color(1.0,0.57,0.31), span * 1.14,
-			span * span * 0.098, 3.4, 2.0, node, rim)
+		# Follow one torn edge into the receding section. Reproject on
+		# the sloping break so the lamp cannot light a whole deck below it.
+		var edge: Vector3 = c + tf.u * span * 0.63 - tf.v * span * 0.34
+		var rim := HullFracture.release_point(tf, edge, true) + n * span * 0.12
+		_add_light(node.global_transform * rim, Color(1.0,0.47,0.21), span * 0.53,
+			span * span * 0.022, 2.15, 2.0, node, rim)
 		var fx := TearFx.new()
 		fx.source = node
 		fx.point = c
@@ -1241,7 +1249,7 @@ func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 		for k in (3 if life > 0.75 else 1):
 			var dir := (nw + _random_direction() * 0.93).normalized()
 			var speed := _vfx_rng.randf_range(4.0,18.0)
-			_spawn_streak(p, drift + dir * speed, Vector3(1.0,0.48,0.13), span * 0.29, speed * 0.034,
+			_spawn_streak(p, drift + dir * speed, Vector3(1.0,0.48,0.13), span * 0.16, speed * 0.034,
 				0.00019, _vfx_rng.randf_range(0.15,0.46), 3.7, 0.4, dir)
 		if fx.held > 0 and TEAR_FX_TIME - fx.remaining >= fx.shed_at and life > 0.89:
 			var outward := (nw + node.global_basis * offset.normalized() * 0.71).normalized()

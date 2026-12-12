@@ -190,9 +190,9 @@ static func _fold_plate(sheet: Array, a: Vector3, b: Vector3, c: Vector3,
 		return
 	var depth := minf(sqrt(span),9.0)
 	var p := a.lerp(b,0.12+0.73*_hp(b+c,seed)).lerp(c,0.08+0.63*_hp(a+c,seed))
-	p += n * depth * (0.075+0.51*_hp(p,seed))
-	var root := Color(0.18,0.83,0.95)
-	var ridge := Color(0.27+0.56*_hp(p,seed+1),0.28,0.06)
+	p += n * depth * (0.063 + 0.32 * _hp(p, seed))
+	var root := Color(0.13, 0.91, 0.95)
+	var ridge := Color(0.21 + 0.52 * _hp(p, seed + 1), 0.46, 0.06)
 	_tri_put(sheet,a,b,p,(p-a).cross(b-a).normalized(),root,root,ridge)
 	_tri_put(sheet,b,c,p,(p-b).cross(c-b).normalized(),root,root,ridge)
 	_tri_put(sheet,c,a,p,(p-c).cross(a-c).normalized(),root,root,ridge)
@@ -1358,7 +1358,7 @@ static func _drawn_edge(cut: Dictionary, p: Vector3) -> Vector3:
 	var bend := noise.get_noise_3dv(q * 0.75)
 	var kink := noise.get_noise_3dv(q * 1.72)
 	var offset: Vector3 = cut.n * (0.19 + bend * 0.69) + cut.u * (kink * 0.37) + cut.v * (bend * 0.34)
-	return p + offset * (w * 0.58)
+	return p + offset * (w * 0.34)
 
 
 func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax := 0.0) -> void:
@@ -1626,6 +1626,17 @@ func _furnish(g: Dictionary, k: int) -> void:
 					# Only the exposed course is cut through. Deeper partitions
 					# and the clean ship viewer keep their complete door frames.
 					var exposed: bool = g.cut.has("noise") and maxf(sv[idx], sv[nidx]) > -maxf(cs, pz) * 0.55
+					if exposed:
+						# The outer course loses entire partition panels in
+						# groups. Leave part of the framing in the opening.
+						var span := _h(i >> 1, j >> 1, kk, 73 + dirn)
+						if span < 0.36 and role != R_SHAFT and r1 != R_SHAFT:
+							if span < 0.17:
+								var stud := wc - along * (hc - tw) - Vector3.BACK * ts * 0.5
+								_box(partitions, stud, Vector3(tw, tw, (pz - ts) * 0.5), C_STEEL)
+							continue
+						if col != C_SHAFT:
+							col = Color(col * (0.37 + 0.42 * span), col.a)
 					_wall(partitions if exposed else thin, wc, ax, along, cs, z0, z1 - ts, tw, door, col.lerp(C_CEIL, _h(i, j, kk, 37) * 0.3))
 					if exposed and _posts_left > 1:
 						_wall_post(g, wc, ax, along, door)
@@ -1664,7 +1675,8 @@ func _furnish(g: Dictionary, k: int) -> void:
 					if _h(i, j, kk, 41) < 0.12:
 						_box(thin, Vector3(p.x, p.y, z1 - 1.4), Vector3(hc * 0.8, hc * 0.8, 1.2), C_SHAFT * 0.8)
 				R_CORR, R_ROOM:
-					_deck(g, tris, i, j, k, p, z1, ts)
+					if not _deck(g, tris, i, j, k, p, z1, ts):
+						continue
 					# Cabins more than two standing decks from the tear are
 					# closed behind bulkheads. Omit concealed furniture there.
 					if g.cut.has("noise") and (not keep0 or sv[idx] < -1.66 * pz):
@@ -1709,7 +1721,8 @@ func _add_whole(si: int, tris: Array, key: String, s: float) -> void:
 
 
 ## The deck plate under a cell (toward the drive, +z, is down under thrust).
-func _deck(g: Dictionary, tris: Array, i: int, j: int, k: int, p: Vector3, z1: float, ts: float) -> void:
+## Suppress floor-mounted equipment where only the joist survived.
+func _deck(g: Dictionary, tris: Array, i: int, j: int, k: int, p: Vector3, z1: float, ts: float) -> bool:
 	var hc: float = float(g.cs) * 0.5
 	var faces := 48   # top and bottom
 	var sides := [[0, -1, 0], [1, 1, 0], [2, 0, -1], [3, 0, 1]]
@@ -1720,10 +1733,22 @@ func _deck(g: Dictionary, tris: Array, i: int, j: int, k: int, p: Vector3, z1: f
 		var nr := _role(g, ni, nj, k) if ns == OPEN or ns == GONE else 0
 		if ns == OUT or ns == SOLID or nr == R_SHAFT or nr >= R_MACH:
 			faces |= 1 << int(e[0])
+	# In the outer course some deck sheets have pulled away entirely.
+	# The remaining longitudinal members are clipped with their deck.
+	if g.cut.has("noise") and g.cut.transverse:
+		var s := _S(g.si, Vector3(p.x, p.y, z1), true)
+		if absf(s) < 0.62 * float(g.pz):
+			faces = 63  # Adjacent tiles may have torn away.
+		if s > -0.62 * float(g.pz) and _h(i, j, k, 317) < 0.41:
+			var y := hc - ts * 0.38
+			var beam := Vector3(p.x, p.y - y, z1 - ts * 0.5)
+			_box(tris, beam, Vector3(hc, ts * 0.36, ts * 0.49), C_STEEL)
+			return false
 	var top := C_FLOOR.lerp(Color(0.3, 0.3, 0.28), _h(i, j, k, 3) * 0.5)
 	if _service_face(g, Vector3(p.x, p.y, z1 - ts * 0.5), false):
 		top *= 0.68
 	_box(tris, Vector3(p.x, p.y, z1 - ts * 0.5), Vector3(hc, hc, ts * 0.5), top, faces)
+	return true
 
 
 # A hat section fixed along a panel. Both sloping returns and the cap
@@ -2599,10 +2624,19 @@ func _stubs(si: int, cut: Dictionary) -> void:
 		made += 1
 		var kind := rng.randf()
 		var dir := (n + u * rng.randf_range(-0.25, 0.25) + v * rng.randf_range(-0.25, 0.25)).normalized()
+		# Stringers project out of the inboard deck and follow its
+		# setback. Using the outer plating datum can leave a whole
+		# beam suspended in the gap on a diagonal rupture.
+		if cut.transverse:
+			p = release_point(cut, p, true)
+			if not _inside(si, p - dir * 1.2, float(cut.t) + 0.3):
+				continue
 		var start := p - dir * rng.randf_range(2.0, 5.0)
 		var pts: Array = [start, p]
 		var segs := 2 if kind < 0.8 else 5
 		var out_len := rng.randf_range(0.4, 1.0) * (float(cut.amp) * 0.6 + 1.0) * (1.8 if kind >= 0.8 else 1.0)
+		if cut.transverse and cut.hab:
+			out_len = minf(out_len, float(cut.pitch) * (1.04 + kind * 1.86))
 		var bend_ax := dir.cross(u if absf(dir.dot(u)) < 0.9 else v).normalized().rotated(dir, rng.randf() * TAU)
 		var bend := rng.randf_range(0.1, 0.5) * (2.2 if kind >= 0.8 else 1.0)
 		var d := dir

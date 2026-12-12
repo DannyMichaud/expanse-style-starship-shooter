@@ -61,6 +61,8 @@ void fragment() {
 	float a2 = along * along;
 	float core = pow(across, 2.2) * pow(along, 1.25);
 	float hot_head = pow(across, 3.5) * (a2 * a2 * along) * (1.0 - life_t * 0.6) * alive;
-	ALBEDO = tint * core + vec3(1.0, 0.95, 0.85) * hot_head * 2.4;
+	// The leading droplet rounds off before the end of the card.
+	float cap = 1.0 - smoothstep(0.90, 1.0, along + 0.075*q.x*q.x);
+	ALBEDO = (tint * core + vec3(1.0, 0.95, 0.85) * hot_head * 2.4) * cap;
 	ALPHA = 1.0;
 }

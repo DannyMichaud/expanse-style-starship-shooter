@@ -57,7 +57,7 @@ void vertex() {
 		float kink = sin(seed * 1.21 - id * 4.78);
 		vec2 radial = normalize(UV);
 		vec2 tangent = vec2(-radial.y, radial.x);
-		float reach = t * (0.069 + 0.034 * jerk + 0.027 * edge * kink);
+		float reach = t * (0.051 + 0.029 * jerk + 0.016 * edge * kink);
 		VERTEX.xy += radial * reach * (0.15 + 0.85 * kink + 0.39 * t);
 		VERTEX.xy += tangent * (0.035 * jerk * t - 0.013 * edge * t * t);
 		VERTEX.z += reach * (0.86 + 0.43 * exit_scale - 0.21 * t);
@@ -117,6 +117,12 @@ void fragment() {
 	float span = max(fwidth(abs(split)), 0.5*pixel);
 	float crack = filament(split, 0.0045*reach, span) * size * detail;
 	float peel = filament(split - 0.005*reach, 0.006*reach, span) * size * detail;
+	// A short fault branches off the larger split through the
+	// coating. Keep the branch inside the shattered paint.
+	float fork = fault.x - 0.53 * (fault.y - 0.33) + 0.009 * grain;
+	float branch = filament(fork, 0.0027 * reach, max(fwidth(fork), pixel));
+	branch *= smoothstep(0.31, 0.35, fault.y) * (1.0 - smoothstep(0.36, 0.53, fault.y));
+	crack = max(crack, branch * size * detail);
 	float bare = r + 0.052*patchwork + 0.038*flake + 0.014*grain - 0.067*peel;
 	float chip = smoothstep(0.56, 0.95, grain + grit*0.20 - 0.44*flake) * reach * detail;
 	// Shallow marks retain a patch of rough blackened coating inside.
@@ -168,8 +174,8 @@ void fragment() {
 	vec3 rolled = normalize(plate - radial*slope);
 	NORMAL = normalize(mix(NORMAL,rolled,detail*0.64*(1.0-crack)) + 0.22*detail*root*curl);
 	vec3 charred = vec3(0.008,0.007,0.007) * (1.0 + 0.61*flake + 0.29*grain);
-	ALBEDO = mix(charred, steel * (0.37 + 0.29*shine + 0.15*grit), metal) * (1.0-crack);
-	ROUGHNESS = mix(0.93, 0.68 - 0.32*shine, metal);
+	ALBEDO = mix(charred, steel * (0.31 + 0.24*shine + 0.13*grit), metal) * (1.0-crack);
+	ROUGHNESS = mix(0.93, 0.72 - 0.27*shine, metal);
 	METALLIC = metal * 0.84;
 	ALPHA = backed * clamp(soot * (0.92 + 0.11*grain) + hole + crack + 0.56*peel + metal, 0.0, 1.0);
 	if (recessed) {
@@ -226,7 +232,7 @@ void fragment() {
 			(lip * (0.38 + 1.35*molten) + backing * (0.035 + 0.37*pools)));
 		if (custom.w < 0.0 && elapsed > 0.2 && elapsed < 0.8) {
 			float pulse = smoothstep(0.2, 0.28, elapsed) * (1.0 - smoothstep(0.26, 0.8, elapsed));
-			ember += vec3(0.046, 0.15, 0.34) * pulse * (1.0 - backing) * (1.0 - facing * 0.75);
+			ember += vec3(0.027, 0.089, 0.23) * pulse * facing * (1.0 - backing) * (0.48 + 0.71*pools);
 		}
 		EMISSION = mix(EMISSION, ember, wall);
 		ALPHA = 1.0;

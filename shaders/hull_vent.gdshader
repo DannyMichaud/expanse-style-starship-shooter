@@ -37,7 +37,7 @@ void vertex() {
 		float extent = scale*0.82 + reach*0.156;
 		float back = min(reach, extent);
 		float f = VERTEX.x + 0.5;
-		float base_width = scale*0.34 + reach*0.31;
+		float base_width = scale*0.29 + reach*0.285;
 		float taper = mix(mix(0.24,1.0,1.0-stretch),1.0,smoothstep(0.0,extent,reach-back));
 		float width = base_width*mix(taper,1.0,f);
 		vec3 offset = mix(-back,extent,f) * axis + (along*VERTEX.x + side*VERTEX.y)*width;
@@ -69,13 +69,13 @@ void fragment() {
 	float volume = max(0.0,1.0-dot(q,q));
 	vec2 card = UV*2.0-1.0;
 	float fade = 1.0-smoothstep(0.38,1.0,dot(card,card));
-	// Map the three slices in the packet's expanding frame. Profiles
-	// along the jet are slightly longer than across it. Weight each
+	// Stretch the ice along the flow at the throat. As the packet
+	// expands the filaments separate into soft clumps. Weight each
 	// slice by its projected area so a grazing view cannot stretch
 	// individual clumps into flat streaks.
 	float along = dot(q, jet_axis);
 	vec3 rim = q - jet_axis * along;
-	float squeeze = clamp(0.41 / packet.w, 0.88, 2.16);
+	float squeeze = mix(0.39, 1.04, smoothstep(0.0, 0.24, plume.x));
 	mat3 to_world = mat3(INV_VIEW_MATRIX);
 	vec3 flow = to_world * (rim + jet_axis * (along * squeeze));
 	// q lies in a plane normal to ray. Apply the inverse transpose
@@ -87,12 +87,12 @@ void fragment() {
 	float yz = texture(vapor, flow.yz * 0.31 + seed.yx).r;
 	float zx = texture(vapor, flow.zx * 0.28 + seed).r;
 	float ice = dot(area, vec3(yz, zx, xy)) / max(0.01, area.x + area.y + area.z);
-	float folds = smoothstep(0.26, 0.74, ice);
-	float core = exp(-6.0 * dot(rim,rim)) * (1.0 - smoothstep(0.0,0.24,plume.x));
+	float folds = smoothstep(0.37, 0.74, ice);
+	float core = exp(-12.0 * dot(rim,rim)) * (1.0 - smoothstep(0.0,0.24,plume.x));
 	ALBEDO = mix(vec3(0.72,0.88,1.0),vec3(0.54,0.72,0.89),plume.x);
 	EMISSION = ALBEDO * vec3(0.043,0.065,0.10);
 	float column = density * fade * volume * volume * plume.w
-		* (0.038 + 0.23 * folds + 0.12 * core) * (0.76 + ice * 0.48);
+		* (0.022 + 0.25 * folds + 0.12 * core) * (0.39 + ice * 1.11);
 	column *= min(path,1.6)*(0.57+0.43*plume.z)*(1.0-smoothstep(0.03,0.68,plume.x));
 	ALPHA = 1.0 - exp(-column);
 }

@@ -216,7 +216,9 @@ void fragment() {
 		float heat = initial * (0.76 * sheet + (0.23 + 0.12 * depth) * backing);
 		// Filter the two hot skins down to an area-weighted mean.
 		float unresolved = smoothstep(0.23, 0.94, pixel);
-		heat *= mix(1.0 - core * 0.77, 0.54, unresolved);
+		// Average the radiance of the hot skins at distance. Averaging
+		// temperature first loses most of the light from the narrow lip.
+		heat *= mix(1.0 - core * 0.77, 0.73, unresolved);
 		if (COLOR.a < 0.97) {
 			// The lining recedes from the opening into shadow. Adjacent
 			// to a hot fold, a short temper stain stays as the glow fades.
