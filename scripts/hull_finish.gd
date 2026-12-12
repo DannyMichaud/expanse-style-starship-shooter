@@ -16,9 +16,8 @@ var _height := Image.create(SIZE, SIZE, false, Image.FORMAT_L8)
 
 # Small hex heads and their washers end in six and ten triangle fans.
 # Store the cap in radius units in the same frame as the shader, positive
-# U for heads, negative for washers. Plain metal needs no UV allocation.
-static func fastener_uv(points: PackedVector3Array, normals: PackedVector3Array) -> PackedVector2Array:
-	var uv := PackedVector2Array()
+# U for heads, negative for washers. Leave the edge codes of larger parts intact.
+static func stamp_fasteners(uv: PackedVector2Array, points: PackedVector3Array, normals: PackedVector3Array) -> void:
 	for i in range(0, points.size() - 17, 3):
 		var center := points[i]
 		if points[i + 15] != center or points[i + 3] != center or (i > 0 and points[i - 3] == center):
@@ -43,12 +42,9 @@ static func fastener_uv(points: PackedVector3Array, normals: PackedVector3Array)
 		var v := n.cross(u)
 		if v.dot(Vector3.UP if axis == Vector3.AXIS_Z else Vector3.BACK) < 0.0:
 			v = -v
-		if uv.is_empty():
-			uv.resize(points.size())
 		for j in range(i, end):
 			var p := (points[j] - center) / radius
 			uv[j] = Vector2(offset + p.dot(u), p.dot(v))
-	return uv
 
 
 static func noise_map() -> ImageTexture:

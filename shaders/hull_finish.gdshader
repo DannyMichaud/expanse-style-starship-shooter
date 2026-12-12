@@ -35,6 +35,9 @@ void vertex() {
 	// One altitude per corner and three slopes packed by ShipBuilder.
 	// Other materials use this shader without the rolled armor profile.
 	int packed_bend = panel_depth > 0.99 ? int(UV.y + 0.5) : 0;
+	if (panel_depth < 0.05 && UV.y > 1.5) {
+		packed_bend = int(UV.y + 0.5) - 2;
+	}
 	bend = vec3(float(packed_bend & 15), float((packed_bend >> 4) & 15), float((packed_bend >> 8) & 15)) / 15.0;
 	edge_distance = vec3(0.0);
 	edge_distance[VERTEX_ID % 3] = UV.x;
@@ -187,7 +190,7 @@ void fragment() {
 	vec3 sheet = texture(coating, mill).rgb;
 	// Resolve corrosion at arm's length. At fleet scale only long, uneven
 	// runs of paint and residue remain visible.
-	vec3 wash = texture(coating, stock_uv * vec2(0.011, 0.059) + vec2(0.52, 0.11)).rgb;
+	vec3 wash = texture(coating, stock_uv * vec2(0.078, 0.015) + vec2(0.52, 0.11)).rgb;
 	float sheen = texture(scuff, mill).r - 0.284;
 	vec2 tooth = (texture(rolled, mill).xy - 0.5) * vec2(2.0, -2.0);
 	float chips = smoothstep(0.20, 0.52, sheet.r + 0.055 * (dust - 0.5));
@@ -213,7 +216,7 @@ void fragment() {
 		vec3 tx = cross(sy, NORMAL);
 		vec3 ty = cross(NORMAL, sx);
 		float area = dot(sx, tx);
-		vec3 width = (0.035 + 0.122 * plating) * (0.42 + 0.58 * bend);
+		vec3 width = (0.035 + 0.122 * plating) * min(1.0, finish.z / 16.0) * (0.42 + 0.58 * bend);
 		vec3 pixel_span = abs(du) + abs(dv);
 		vec3 slope = bend * (1.0 - smoothstep(vec3(0.0), width + 0.54 * pixel_span, edge_distance));
 		slope *= min(vec3(1.0), width / max(pixel_span, vec3(0.00001)));
@@ -258,7 +261,13 @@ void fragment() {
 	float patina = 1.0 - 0.10 * enamel - 0.28 * ceramic - 0.18 * alloy;
 	float chalking = mix(0.28, 0.87, relief_scale) * (sheet.g - 0.244);
 	chalking += clamp(0.66 * (wash.g - 0.244), -0.055, 0.055) + 0.14 * (age - 0.5);
-	float value = 1.0 + patina * clamp(1.28 * chalking, -0.29, 0.24);
+	// Broad plating sees long, intermittent streaks of residue running
+	// aft from raised lips. The fine scuffs disappear first at distance.
+	float trace = texture(grain, stock_uv * vec2(0.62, 0.035)).r;
+	float deposit = (smoothstep(0.42, 0.74, trace) - 0.32)
+		* smoothstep(0.36, 0.72, 0.64 * dust + 0.36 * polish);
+	chalking -= deposit * (0.26 + 0.21 * contact);
+	float value = 1.0 + patina * clamp(1.48 * chalking, -0.4, 0.31);
 	value *= 1.0 + 0.081 * (rub_zone - 0.5) * patina;
 	// Uneven powdering near the edges of previously refinished panels.
 	value -= enamel * (0.026 + 0.16 * wear * contact);
@@ -283,7 +292,7 @@ void fragment() {
 	float satin = mix(finish.x * 0.88, 0.49, enamel);
 	satin = mix(satin, 0.83, ceramic);
 	satin = mix(satin, 0.44 + 0.23 * mill_line, alloy);
-	float rough = satin * (0.48 + panel.g * 0.80) + (0.69 * sheen + 0.23 * (0.5 - polish)) * patina;
+	float rough = 0.19 * deposit + satin * (0.48 + panel.g * 0.80) + (0.69 * sheen + 0.23 * (0.5 - polish)) * patina;
 	rough -= bay_gloss * (0.55 - 0.27 * ceramic);
 	rough += (1.0 - alloy) * detail * (0.16 * mill_line - 0.24 * scratch);
 	// Rolled panels have shallow waves between the ribs. Resolve the
@@ -303,7 +312,7 @@ void fragment() {
 	normal += vec2(mill_line, pits - 0.5) * detail * (1.0 - alloy) * (0.045 + 0.16 * scoured);
 	// The real hexagonal fittings have a recessed drive and a polished
 	// rim. Round over the edge and let the socket close up at distance.
-	if (panel_depth < 0.05 && UV.x < -0.5) {
+	if (panel_depth < 0.05 && UV.y < 1.5 && UV.x < -0.5) {
 		vec2 local = UV + vec2(2.0, 0.0);
 		float radius = length(local);
 		float rim = smoothstep(0.81, 0.96, radius);
@@ -312,7 +321,7 @@ void fragment() {
 		ROUGHNESS = 0.53 - 0.2 * rim + 0.16 * (pits - 0.5);
 		AO *= 0.25 + 0.75 * seat;
 		normal += local * (0.62 * rim - 0.48 * (1.0 - seat)) * detail;
-	} else if (panel_depth < 0.05 && UV.x > 0.5) {
+	} else if (panel_depth < 0.05 && UV.y < 1.5 && UV.x > 0.5) {
 		vec2 local = UV - vec2(2.0, 0.0);
 		float radius = length(local);
 		float drive = max(abs(local.y), dot(abs(local), vec2(0.866, 0.5)));

@@ -7,6 +7,8 @@ extends ShipDefs
 ## Everything human is bolted on in panelled plate: the command block on its
 ## back, gun barbettes, habitat decks on the sponsons, PDC mounts and masts.
 
+const BELL_PROFILE := [[378.3, 16.0], [394.0, 21.0], [410.0, 25.0]]
+
 
 # A ridge follows the ellipse around a loft as it tapers. The leading end
 # grows out of the skin and the broader trailing lip casts a shadow into
@@ -101,7 +103,7 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		var edge := base.x + side * (11.1 * swell - 1.7)
 		var half_gap := (1.1 + gap * 1.6) * swell
 		paths[0].append(_sec(z, 9.6 * swell, 9.6 * swell, base.y, edge - side * 4.8 * swell))
-		paths[1].append(_sec(z, 0.86 * swell, (0.48 + gap * 0.34) * swell, base.y, edge))
+		paths[1].append(_sec(z, 0.54 * swell, (0.31 + gap * 0.25) * swell, base.y, edge))
 		paths[2].append(_sec(z, 16 * swell, 36 * swell, base.y, edge - side * 10.4 * swell))
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
@@ -164,11 +166,13 @@ static func _brow(d: Dictionary, jaw: Array, dir: float, stations: Array) -> voi
 # so no daylight is visible beneath the light along a grazing ray.
 static func _lit_ridge(d: Dictionary, path: Array, xf: Transform3D, depth: float) -> void:
 	var bed := []
+	var core: Array = []
 	for row: Array in path:
 		var size: float = row[1]
 		bed.append(_sec(row[0], size * depth, size * 8.5, row[3], row[4] - size * depth * 0.5))
+		core.append(_sec(row[0], row[1] * 0.62, row[2] * 0.62, row[3], row[4]))
 	_loft(d, bed, "cover_alien", xf, {"round": 6, "collide": false})
-	_loft(d, path, "glow", xf, {"round": 4, "collide": false})
+	_loft(d, core, "glow", xf, {"round": 4, "collide": false})
 
 
 static func _filaments(d: Dictionary, hull: Array, z0: float, z1: float, angle: float, side: float) -> void:
@@ -239,7 +243,7 @@ static func _arch_vein(d: Dictionary, lead: Array, xf: Transform3D, side: float,
 		var crest := at.x + 6.9 * k - 1.1 - 3.1 * (1.0 - smoothstep(0.23, 0.42, t))
 		var thickness := 10.3 * k
 		layers[0].append(_sec(z, thickness, 17.2 * k, at.y, crest - thickness * 0.5))
-		var vein := k * (1.21 + 0.17 * sin(t * 24.0 + side))
+		var vein := k * (0.78 + 0.19 * sin(t * 24.0 + side))
 		layers[1].append(_sec(z, vein, vein, at.y, crest))
 		# Both lips thicken at the fan, then diverge asymmetrically
 		# before they sweep in under the thread at the tip.
@@ -486,14 +490,89 @@ static func _drive_root(d: Dictionary, collar: Array, angle: float, sweep: float
 	var inv := rot.transposed()
 	var roll: Array = []
 	for key: Array in [[294, 1, 2, -2], [312, 11, 17, 1], [333, 14, 25, 1],
-			[353, 15, 26, 2], [366, 14, 24, 1], [372, 12, 23, 0],
-			[378, 10, 20, -1], [384, 6, 16, -2], [390, 2, 6, -2]]:
+			[353, 15, 26, 2], [366, 14, 28, 2], [372, 12, 28, 2],
+			[378, 11, 24, 1], [384, 11, 21, 2], [391, 9, 17, 3.6],
+			[398, 7, 14, 4], [403, 4, 10, 2.5], [407, 1, 4, 1.9]]:
 		var z: float = key[0]
 		var u := smoothstep(300.0, 367.0, z)
-		var lift: float = key[3] + (1.1 if raised else -0.55) * u
+		var lift: float = key[3] + (1.1 if raised else -0.55) * u * (1.0 - smoothstep(393.0, 406.0, z))
 		var pt := inv * round_point(collar, minf(z, 378.0), angle - sweep * (1.0 - u), lift)
-		roll.append(_sec(z, key[1], key[2], pt.y, pt.x - smoothstep(378.0, 390.0, z) * 3.5))
-	_loft(d, _smooth(roll, 2), "alien2", Transform3D(rot, Vector3.ZERO), {"round": 8, "collide": false})
+		var curl := smoothstep(367.0, 401.0, z) * (4.7 if raised else -4.7)
+		roll.append(_sec(z, key[1], key[2], pt.y + curl, pt.x))
+	var xf := Transform3D(rot, Vector3.ZERO)
+	_loft(d, _smooth(roll, 2), "alien2", xf, {"round": 10, "collide": false})
+	# The root divides to clasp the outer half of the bell. Grow both
+	# branches around its surface, keeping the inner face clear.
+	for side: float in [-1.0, 1.0]:
+		var clasp: Array = []
+		var edge: Array = []
+		var long := (side > 0.0) == raised
+		for p: Array in [[341, -0.19, 0.6, 1], [351, 0.08, 7, 9], [361, 0.23, 11, 12], [372, 0.48, 14, 15],
+				[378, 0.64, 13, 12], [386, 0.86, 12, 9], [395, 0.98, 10, 7],
+				[401, 1.06, 7, 4], [406, 1.15, 2, 1]]:
+			var z: float = p[0] - (0.0 if long else 4.8 * smoothstep(381.0, 406.0, p[0]))
+			var theta: float = side * p[1]
+			# Seat the inner tangent of each elliptical section on the
+			# expanding liner. A fixed centreline clips its widest rows.
+			var extent := 0.5 * Vector2(p[2] * cos(theta), p[3] * sin(theta)).length()
+			var radius := _bell_radius(z) + extent + 0.38
+			radius *= smoothstep(341.0, 373.0, z)
+			var x := 54.0 + cos(theta) * radius
+			var y := sin(theta) * radius
+			clasp.append(_sec(z, p[2], p[3], y, x))
+			edge.append(_sec(z, p[2] * 0.32, p[3] * 0.48, y + side * p[3] * 0.34, x + p[2] * 0.28))
+		_loft(d, _smooth(clasp, 2), "alien", xf, {"round": 8, "collide": false})
+		_loft(d, _smooth(edge, 2), "alien2", xf, {"round": 6, "collide": false})
+
+
+static func _bell_radius(z: float) -> float:
+	# Continue the first slope forward into the buried part of the root.
+	var i := 0 if z < BELL_PROFILE[1][0] else 1
+	var a: Array = BELL_PROFILE[i]
+	var b: Array = BELL_PROFILE[i + 1]
+	return lerpf(a[1], b[1], inverse_lerp(a[0], b[0], z))
+
+
+# The trailing light follows one surface of the waist, keeping a
+# continuous seat as the cross section changes from oval to circular.
+static func _drive_vein(d: Dictionary, collar: Array, angle: float, sweep: float) -> void:
+	var xf := Transform3D(Basis(Vector3.BACK, angle), Vector3.ZERO)
+	var inv := xf.basis.transposed()
+	var path: Array = []
+	for i in 25:
+		var t := i / 24.0
+		var k := maxf(0.045, sin(t * PI)) * (0.87 + 0.34 * t)
+		var bend := angle - sweep * (1.0 - smoothstep(0.0, 1.0, t))
+		var pt := inv * round_point(collar, 298.0 + 80.0 * t, bend, 7.2 * k - 1.1)
+		path.append(_sec(pt.z, k, k, pt.y, pt.x))
+	_lit_ridge(d, path, xf, 11.0)
+
+
+# Looking aft, each fluted septum winds out from the hub, narrows to pass
+# between adjacent bells and then opens into a wider lip. Local Z runs
+# radially outward and X points aft. The ribs stay on the detached crown.
+static func _septum(d: Dictionary, angle: float, raised: bool) -> void:
+	var xf := Transform3D(axes(Vector3.BACK, Vector3(cos(angle), sin(angle), 0)), Vector3.BACK * 378.0)
+	var arch: Array = []
+	var lip: Array = []
+	var thread: Array = []
+	var twist := 1.0 if raised else 0.76
+	# Radius, half depth, beam, tangential sweep and height behind the hub.
+	for row: Array in [[3, 6, 3, -1, 8], [13, 11, 15, -5, 17], [23, 10, 17, -4, 19],
+			[34, 11, 12, -1, 14], [46, 12, 9, 0, 10], [57, 14, 10, 1, 13],
+			[68, 17, 17, 2, 22], [75, 14, 22, 4, 23], [81, 7, 14, 5, 10], [84, 1, 3, 4, 1]]:
+		var r: float = row[0]
+		var depth: float = row[1]
+		var beam: float = row[2]
+		var y: float = row[3] * twist
+		var x: float = row[4] * twist
+		arch.append(_sec(r, depth * 2.0, beam, y, x - depth))
+		lip.append(_sec(r, depth * 0.42, beam * 0.34, y, x - depth * 0.094))
+		var size := 0.47 * pow(maxf(0.018, sin(PI * (r - 3.0) / 81.0)), 0.7)
+		thread.append(_sec(r, size, size, y, x + depth * 0.116))
+	_loft(d, _smooth(arch, 3), "alien2", xf, {"round": 10, "collide": false})
+	_loft(d, _smooth(lip, 3), "cover_alien", xf, {"round": 8, "collide": false})
+	_loft(d, _smooth(thread, 3), "glow", xf, {"round": 4, "collide": false})
 
 
 static func build() -> Dictionary:
@@ -750,12 +829,14 @@ static func build() -> Dictionary:
 	# the bell skirt. Keep the entire fold on the detachable drive crown.
 	var collar := _span(body, 292, 331)
 	collar.append_array(_span(crown, 341, 378))
+	_bell(d, Vector3.ZERO, [[373, 26], [381, 26], [388, 19], [391, 12], [393, 4]], "cover_alien2", Basis.IDENTITY, 24)
 	for k in 6:
 		var a := PI * 0.5 + k * PI / 3.0
 		var rad := Vector3(cos(a), sin(a), 0.0)
 		var np := rad * 54.0
-		_bell(d, np, [[360.0, 17.0], [376.0, 20.0], [382.0, 19.0]], "alien", Basis.IDENTITY, 20)
-		_bell(d, np, [[378.0, 16.0], [394.0, 21.0], [410.0, 25.0]], "engine", Basis.IDENTITY, 24)
+		# Keep the solid root in front of the liner and its dished throat.
+		_bell(d, np, [[360.0, 17.0], [374.0, 21.0], [377.9, 20.0]], "alien", Basis.IDENTITY, 20)
+		_bell(d, np, BELL_PROFILE, "engine", Basis.IDENTITY, 24)
 		# Human Epstein drives seated in the grown nozzle rims.
 		_ring(d, np, [[377.5, 20.3], [380.0, 20.2], [381.0, 19.1], [383.0, 19.0]], "metal", Basis.IDENTITY, 24)
 		_ring(d, np, [[379.7, 20.3], [380.15, 20.18]], "glow", Basis.IDENTITY, 20)
@@ -763,12 +844,11 @@ static func build() -> Dictionary:
 		var b := a + PI / 6.0
 		var sweep := 0.21 + 0.14 * sin(2.0 * a)
 		_drive_root(d, collar, a, sweep, k % 2 == 0)
-		_rib(d, collar, 300, 378, b - sweep, b, 14, 2.1, "alien")
-		_rib(d, collar, 301, 375, b - sweep, b, 1.42, 7.8, "glow")
+		_septum(d, b, k % 2 == 0)
+		_drive_vein(d, collar, b, sweep)
 		_rib(d, collar, 296, 364, a - sweep * 1.8, a - 0.13, 7.3, 1.2, "alien2")
-		for z in [389.0, 400.0, 407.0]:
-			var radius: float = 22 + (z - 394) * 0.26
-			_ring(d, np, [[z - 1.5, radius], [z + 1.5, radius + 0.6]], "metal", Basis.IDENTITY, 24)
+		_ring(d, np, [[386, 19.1], [391, 21.6], [398, 23.2], [403, 23.9]], "alien2", Basis.IDENTITY, 24)
+		_ring(d, np, [[405, 24.0], [406, 24.7], [407, 24.5]], "metal", Basis.IDENTITY, 24)
 	for k in [0, 2, 4]:
 		var a: float = PI * 0.5 + float(k) * PI / 3.0
 		var rad := Vector3(cos(a), sin(a), 0.0)

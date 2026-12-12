@@ -108,6 +108,31 @@ func _check_folds() -> bool:
 			if slope > 0:
 				edges += 1
 	_check(edges == 24, "Both sides of every box corner should reflect light")
+	# One metal surface can carry both rolled edges and radial cap UVs.
+	# Check the cached and freshly cut paths with the same three parts.
+	var fittings := {}
+	builder._emit_box(fittings, "metal", Transform3D.IDENTITY, Vector3(1, 2, 3), true)
+	for sides in [6, 10]:
+		builder._emit_loft(fittings, {"mat": "metal", "round": sides, "chamfer": 0.0,
+			"xf": Transform3D.IDENTITY,
+			"sections": [[1.5, 0.06, 0.06, 0, 0], [1.55, 0.06, 0.06, 0, 0]]})
+	var stock := [PackedVector3Array(fittings.metal[0]), PackedVector3Array(fittings.metal[1])]
+	var fresh := {}
+	builder._merge_chunk(fresh, "MCRN", "metal", stock)
+	stock.append(builder._edge_profile(stock[0], stock[1], true))
+	var cached := {}
+	builder._merge_chunk(cached, "MCRN", "metal", stock)
+	var metal: PackedVector2Array = cached.metal[3]
+	_check(metal == fresh.metal[3] and metal.size() == stock[0].size(), "Metal UVs changed on separation")
+	for i in profile.size():
+		_check(metal[i] == profile[i] + Vector2(0, 2), "Metal corner confused with cap coordinates")
+	var caps := Vector2i.ZERO
+	for i in range(profile.size(), metal.size(), 3):
+		if metal[i] == Vector2(2, 0):
+			caps.x += 1
+		elif metal[i] == Vector2(-2, 0):
+			caps.y += 1
+	_check(caps == Vector2i(12, 20), "Lost a fastener cap or washer")
 	return not _failed
 
 

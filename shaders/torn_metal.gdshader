@@ -179,8 +179,9 @@ void fragment() {
 		float chip = deposit(obj_pos * vec3(26.0, 26.0, 13.0) + 0.31 * grit).x * close;
 		// Most metal shears cold. Concentrate heat at a few pinched
 		// folds, interrupting even those with patches of oxide.
-		float stress = profile.r + 0.41 * plume + 0.18 * grit;
-		float mass = smoothstep(0.47, 1.02, stress);
+		float stress = profile.r + 0.38 * plume + 0.24 * grit;
+		float split = smoothstep(-0.29, 0.40, grit + 0.69 * plume - 0.52 * scale);
+		float mass = smoothstep(0.45, 1.03, stress) * (0.56 + 0.44 * split);
 		float soot = clamp(0.11 + 0.52 * profile.g + 0.46 * core + grit * 0.19
 			+ (1.0 - mass) * 0.21 + scale * 0.23, 0.0, 1.0);
 		vec3 steel = mix(vec3(0.29, 0.28, 0.26), vec3(0.086, 0.103, 0.14), depth);

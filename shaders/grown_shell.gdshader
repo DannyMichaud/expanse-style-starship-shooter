@@ -96,10 +96,19 @@ void fragment() {
 	// Vertex alpha keeps both finishes on the same batch after a tear.
 	float root = enamel * (1.0 - COLOR.a);
 	float bed_light = (1.0 - enamel) * (1.0 - COLOR.a);
-	// Most of the light emerges at the crest of each rolled bed.
-	float transmission = smoothstep(0.65, 1.0, abs(surface_normal.x));
-	vec3 scatter = vec3(0.002, 0.018, 0.043) * (bed_light * transmission)
-			* (0.49 + 0.65 * film + 0.32 * gem - 0.41 * fissure) * (1.0 - 0.64 * rim);
+	// Blue light diffuses through the rolled lip on either side of the
+	// narrow emitter. The pressure hull rolls outward, then turns aft
+	// between the six bells. Measure the taper in that local orientation.
+	float aperture = abs(surface_normal.x);
+	if (bed_light > 0.0 && point.z > 290.0 && dot(point.xy, point.xy) < 96.0 * 96.0) {
+		vec2 radial = point.xy * inversesqrt(max(0.001, dot(point.xy, point.xy)));
+		float axial = abs(dot(surface_normal.xy, radial));
+		aperture = point.z > 378.0 ? length(vec2(axial, surface_normal.z)) : axial;
+	}
+	float transmission = smoothstep(0.68, 1.0, aperture);
+	float leak = 0.33 + 0.61 * film + 0.27 * gem - 0.26 * fissure;
+	vec3 scatter = mix(vec3(0.003, 0.030, 0.081), vec3(0.021, 0.156, 0.347), transmission * transmission)
+			* (bed_light * transmission) * leak * (1.0 - 0.47 * rim);
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.43;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;

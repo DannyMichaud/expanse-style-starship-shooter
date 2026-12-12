@@ -51,6 +51,13 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.has("stencil"):
 			strokes.append(part)
 			continue
+		# The long straight galleries below share a single pressure wall.
+		# Keep the authored strips for fixture clearance and the tapered bow.
+		if part.mat == "windows" and not part.collide:
+			if def.id == "pulsar" and part.xf.basis.z.is_equal_approx(Vector3.BACK):
+				continue
+			if def.id == "donnager" and lay.part_section[pi] == lay.ids.spine:
+				continue
 		var sf: Dictionary = sec_surf[lay.part_section[pi]]
 		var hardware: Dictionary = fittings[lay.part_section[pi]]
 		# Major fittings get first pick of each facet. Smaller covers must
@@ -95,6 +102,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		if part.greeble > 0:
 			_emit_greebles(hardware, part, rng, def.length, ShipDefs.LIVERIES[def.livery].greebles, cells, fabricated)
 	_paint_letters(sec_surf, strokes, def.length)
+	if def.id == "donnager":
+		_emit_spine_decks(fittings[lay.ids.spine], fittings[lay.ids.hub])
+	elif def.id == "pulsar":
+		_emit_prow_decks(fittings[lay.ids.prow])
 	# Keep the finish flag with the section through fracturing. Final
 	# batching folds the covers back into the same coloured hull surface.
 	for si in fittings.size():
@@ -115,8 +126,8 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			pk[key] = [PackedVector3Array(sf[key][0]), PackedVector3Array(sf[key][1])]
 			# Compute once per class. Reusing a section in a new mask must
 			# never run edge matching on the frame that a joint gives way.
-			if _merge_bucket(def.livery, key)[0] == "_hull_panel":
-				pk[key].append(_edge_profile(pk[key][0], pk[key][1]))
+			if _merge_bucket(def.livery, key)[0] in ["_hull_panel", "metal"]:
+				pk[key].append(_edge_profile(pk[key][0], pk[key][1], key == "metal"))
 		packed.append(pk)
 	var boxes: Array[AABB] = lay.boxes
 	var radius := 0.0
@@ -433,13 +444,17 @@ static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary
 ## The armor is an unindexed triangle list. Match opposite half-edges by
 ## position and measure the change of slope across each convex fold. An
 ## interior diagonal, an open cut or a smooth tube needs no bevel.
-static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array) -> PackedVector2Array:
+static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array, hardware := false) -> PackedVector2Array:
 	var vertices: Dictionary[Vector3, int] = {}
 	var waiting: Dictionary[int, int] = {}
 	var folds := PackedInt32Array()
 	folds.resize(points.size() / 3)
 	for i in range(0, points.size(), 3):
 		if normals[i] != normals[i + 1] or normals[i] != normals[i + 2]:
+			continue
+		# Tiny fasteners have their own radial profile. Avoid entering
+		# their fans into the adjacency table for the surrounding rails.
+		if hardware and points[i].distance_squared_to(points[i + 1]) < 0.01 and points[i].distance_squared_to(points[i + 2]) < 0.01:
 			continue
 		var a: int = vertices.get_or_add(points[i], vertices.size())
 		var b: int = vertices.get_or_add(points[i + 1], vertices.size())
@@ -469,10 +484,16 @@ static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Arra
 		var ab := points[i + 1] - points[i]
 		var ac := points[i + 2] - points[i]
 		var area := ab.cross(ac).length()
+		# UV.y in [-1,1] on metal is reserved for radial fastener
+		# coordinates. Offset the fold code on all three vertices.
+		if hardware:
+			folds[t] += 2
 		# A vertex's altitude interpolates to zero at its opposite edge.
 		uv[i] = Vector2(area / maxf((ac - ab).length(), 0.00001), folds[t])
 		uv[i + 1] = Vector2(area / maxf(ac.length(), 0.00001), folds[t])
 		uv[i + 2] = Vector2(area / maxf(ab.length(), 0.00001), folds[t])
+	if hardware:
+		_finish.stamp_fasteners(uv, points, normals)
 	return uv
 
 
@@ -491,11 +512,7 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
 		if bkey == "windows":
 			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
-		elif bkey == "metal":
-			var heads := _finish.fastener_uv(dst[0], dst[1])
-			if not heads.is_empty():
-				arrays[Mesh.ARRAY_TEX_UV] = heads
-		elif bkey == "_hull_panel":
+		elif bkey in ["_hull_panel", "metal"]:
 			arrays[Mesh.ARRAY_TEX_UV] = dst[3]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
@@ -512,24 +529,24 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 	var norms: PackedVector3Array = src[1]
 	if not merged.has(bkey):
 		merged[bkey] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray() if use_vc else null]
-		if bkey == "_hull_panel":
+		if bkey in ["_hull_panel", "metal"]:
 			merged[bkey].append(PackedVector2Array())
 	var dst: Array = merged[bkey]
 	var dv: PackedVector3Array = dst[0]   # (typed locals share the array; `as` would copy it)
 	var dn: PackedVector3Array = dst[1]
 	dv.append_array(verts)
 	dn.append_array(norms)
-	if not use_vc:
-		return
-	var vc: PackedColorArray = dst[2]
-	if bkey == "_hull_panel":
+	if bkey in ["_hull_panel", "metal"]:
 		# Original surfaces already have a profile. Match new topology on
 		# the cut sections only, as part of the existing fracture job.
 		var uv: PackedVector2Array = dst[3]
 		if src.size() > 2 and src[2] is PackedVector2Array:
 			uv.append_array(src[2])
 		else:
-			uv.append_array(_edge_profile(verts, norms))
+			uv.append_array(_edge_profile(verts, norms, bkey == "metal"))
+	if not use_vc:
+		return
+	var vc: PackedColorArray = dst[2]
 	if src.size() > 2 and src[2] is PackedColorArray and src[2].size() == verts.size():
 		vc.append_array(src[2])
 	else:
@@ -1377,6 +1394,133 @@ static func _emit_raceway(surfaces: Dictionary, run: Dictionary) -> void:
 			[-length * 0.5, 0.72 * w, 0.5 * h, 0.0, 0.0], [length * 0.5, 0.72 * w, 0.5 * h, 0.0, 0.0]]}, true)
 
 
+## Crew galleries share the same 1.8 m frame spacing as the glass shader.
+## The glazing sits at the back of a flared opening between sloping cheeks.
+## A mullion every three panes breaks up the long strips at grazing angles.
+static func _emit_gallery(sf: Dictionary, xf: Transform3D, panes: int) -> void:
+	var span := 1.8 * panes
+	var skin := _surf(sf, "hull3")
+	var dark := _surf(sf, "dark")
+	var base := _panel_loop(2.45, span + 1.6, -0.29)
+	var bevel := _panel_loop(2.28, span + 1.44, 0.46)
+	var crown := _panel_loop(1.99, span + 1.09, 0.62)
+	var rim := _panel_loop(1.34, span + 0.63, 0.62)
+	var back := _panel_loop(0.99, span + 0.25, 0.14)
+	_panel_band(dark, xf, base, bevel)
+	_panel_band(skin, xf, bevel, crown)
+	_panel_band(_surf(sf, "hull2"), xf, crown, rim)
+	_panel_band(_surf(sf, "metal"), xf, rim, back)
+	for i in range(1, 7):
+		_tri(dark, xf, back[0], back[i], back[i + 1], Vector3.UP)
+	var glass := _surf(sf, "windows")
+	var a := Vector3(-0.44, 0.16, -span * 0.5)
+	var x := Vector3.RIGHT * 0.88
+	var z := Vector3.BACK * span
+	_tri(glass, xf, a, a + z, a + x, Vector3.UP)
+	_tri(glass, xf, a + x, a + z, a + z + x, Vector3.UP)
+	for i in range(3, panes - 1, 3):
+		var at := xf.translated_local(Vector3(0, 0.414, i * 1.8 - span * 0.5))
+		_emit_box(sf, "hull", at, Vector3(1.54, 0.54, 0.23), true)
+
+
+## A service trench with paired supply lines, folded lips and cross straps.
+## The pipes sit below the rim and are exposed between the removable lids.
+static func _emit_service_trench(sf: Dictionary, xf: Transform3D, span: float) -> void:
+	var dark := _surf(sf, "dark")
+	var outer := _panel_loop(3.28, span, -0.25)
+	var edge := _panel_loop(2.91, span - 0.3, 0.87)
+	var rim := _panel_loop(2.35, span - 0.94, 0.87)
+	var bed := _panel_loop(2.0, span - 1.32, 0.08)
+	_panel_band(_surf(sf, "hull2"), xf, outer, edge)
+	_panel_band(_surf(sf, "hull3"), xf, edge, rim)
+	_panel_band(dark, xf, rim, bed)
+	for i in range(1, 7):
+		_tri(dark, xf, bed[0], bed[i], bed[i + 1], Vector3.UP)
+	for side: float in [-1, 1]:
+		var pipe := xf.translated_local(Vector3(side * 0.43, 0.39, 0))
+		var diameter := 0.57 if side < 0 else 0.36
+		var end := span * 0.5 - 0.5
+		_emit_loft(sf, {"xf": pipe, "round": 8, "chamfer": 0.0, "open": true,
+			"mat": "metal" if side < 0 else "engine", "sections": [
+				[-end, diameter, diameter, 0, 0], [end, diameter, diameter, 0, 0]]})
+	for t: float in [-0.38, -0.13, 0.11, 0.39]:
+		var at := xf.translated_local(Vector3(0, 0.79, t * span))
+		_emit_box(sf, "metal", at, Vector3(2.62, 0.25, 0.26), true)
+	for t: float in [-0.26, 0.26]:
+		var lid := xf.translated_local(Vector3(0, 0.91, t * span))
+		var length := (0.155 if t < 0 else 0.077) * span
+		_emit_box(sf, "hull", lid, Vector3(2.78, 0.22, length), true)
+		if t < 0:
+			_lid_detail(sf, lid.translated_local(Vector3.UP * 0.11), 2.78, length)
+		else:
+			var latch := lid.translated_local(Vector3(0.91, 0.11, -length * 0.32))
+			_emit_box(sf, "stripe", latch, Vector3(0.5, 0.07, 0.19), true)
+
+
+## Two short runs of grab rail along the sides of the standard lock. The
+## uprights pass through the backing plate, clear of the four docking shoes.
+static func _emit_transfer_station(sf: Dictionary, xf: Transform3D) -> void:
+	_emit_coupling(sf, xf)
+	for edge: float in [-1, 1]:
+		var at := xf.translated_local(Vector3(edge * 2.61, 0, -0.55))
+		for z: float in [-3.45, -1.15, 1.15, 3.45]:
+			var foot := at.translated_local(Vector3(0, 0.81, z))
+			_emit_box(sf, "hull3", foot, Vector3(0.16, 0.94, 0.21), true)
+		_emit_box(sf, "metal", at.translated_local(Vector3.UP * 1.28), Vector3(0.12, 0.13, 7.1), true)
+		_emit_box(sf, "stripe", at.translated_local(Vector3(0, 1.28, -2.3)), Vector3(0.15, 0.16, 0.76), true)
+
+
+## In the straight portion of the Pulsar prow the deck sits between the
+## upper and lower armour belts. Leave the two stencils clear of the lock.
+static func _emit_prow_decks(sf: Dictionary) -> void:
+	for signum: float in [-1, 1]:
+		var n := Vector3.RIGHT * signum
+		var side := Transform3D(Basis(n.cross(Vector3.BACK), n, Vector3.BACK), n * 12.0)
+		for z: float in [-33.3, -2.7, 9.9]:
+			_emit_gallery(sf, side.translated(Vector3(0, 5.03, z)), 5)
+		_emit_gallery(sf, side.translated(Vector3(0, 5.03, -17.1)), 7)
+		_emit_transfer_station(sf, side.translated(Vector3(0, 0.12, -14.6) + n * 0.25))
+		_emit_service_trench(sf, side.translated(Vector3(0, 1.45, 3.8) + n * 0.25), 21.8)
+		var coaming := side.translated(Vector3.UP * 10.5 + n * 4.2)
+		_emit_raceway(sf, {"xf": coaming.translated(Vector3.FORWARD * 33), "w": 2.7, "h": 0.93,
+			"span": 14.9, "mat": "hull3", "clips": "stripe"})
+		_emit_service_bay(sf, coaming.translated(Vector3.FORWARD * 14.3), 3.22, 6.25, 0.57, 0)
+
+
+## Donnager's working deck lies behind the truss on the spine. The upper
+## row stands proud of the bonded skin and the gap between the rows carries
+## a standard personnel lock. The flared hub is a separate breakaway piece.
+static func _emit_spine_decks(spine: Dictionary, hub: Dictionary) -> void:
+	for signum: float in [-1, 1]:
+		var n := Vector3.RIGHT * signum
+		var side := Transform3D(Basis(n.cross(Vector3.BACK), n, Vector3.BACK), n * 41.5)
+		for z: float in [-110.7, -94.5, -78.3, -62.1]:
+			_emit_gallery(spine, side.translated(Vector3(0, 2, z)), 7)
+		var station := side.translated(Vector3.FORWARD * 38.8)
+		_emit_transfer_station(spine, station)
+		for edge: float in [-1, 1]:
+			var support := station.translated(Vector3.UP * edge * 4.38)
+			_emit_armor_plates(spine, support, "hull3", 1.65, 13.8, 0.43)
+		for z: float in [-117, -97.2, -63, -45]:
+			_emit_gallery(spine, side.translated(Vector3(0, 27, z) - n * 0.4), 8)
+		# The hub rises 21 metres across the 100 m flare. Follow both that
+		# pitch and the outward sweep of the two rails bordering the stencil.
+		var normal := (n - Vector3.BACK * 0.21).normalized()
+		for edge: float in [-1, 1]:
+			var up := Vector3.UP * edge
+			var along := (Vector3.BACK + n * 0.21 + up * 0.058).normalized()
+			var slope := Basis(normal.cross(along), normal, along)
+			for z: float in [5, 39]:
+				var p := n * (43.0 + (z + 18.0) * 0.21) + up * (12.35 + z * 0.058) + Vector3.BACK * z
+				_emit_service_trench(hub, Transform3D(slope, p), 24.0 if z < 10 else 38.0)
+			# Access covers ride the shields between their copper cross ties.
+			var shoulder := (Vector3.BACK * 36 + n * 8 + up * 7).normalized()
+			var face := (n * 36 - Vector3.BACK * 8).normalized()
+			var crest := n * 62 + up * 30.6 + Vector3.BACK * 25 + shoulder * 14.6
+			var mount := Transform3D(Basis(face.cross(shoulder), face, shoulder), crest)
+			_emit_service_bay(hub, mount, 3.55, 19.7, 0.71, 1 if edge > 0 else 0)
+
+
 ## Eight edges around a panel on the local XZ mounting plane. A clipped
 ## leading corner and a narrower trailing end catch the sun as the hull rolls.
 static func _panel_loop(w: float, l: float, height: float, dz := 0.0) -> PackedVector3Array:
@@ -1719,7 +1863,7 @@ static func material(livery: String, key: String) -> Material:
 	if _mat_cache.has(ck):
 		return _mat_cache[ck]
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
-	if key in ["_hull_panel", "_paint", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
+	if key in ["_hull_panel", "_paint", "_fairing", "hull", "hull2", "hull3", "accent", "_interior", "metal", "engine"]:
 		var vc := key in ["_hull_panel", "_interior", "_paint"]
 		var base := Color.WHITE
 		var metal: float = info.get("metallic", 0.3)
@@ -1731,6 +1875,13 @@ static func material(livery: String, key: String) -> Material:
 				metal = 0.74
 				rough = 0.57
 				span = 8.0
+			"_fairing":
+				# Smaller pressed panels around moving hardware, finished
+				# to match the surrounding hull rather than bare aluminum.
+				base = info.hull.lerp(Color(0.36, 0.38, 0.42), 0.44)
+				metal = 0.52
+				rough = 0.61
+				span = 3.3
 			"_paint":
 				metal = 0.025
 				rough = 0.72
@@ -1972,8 +2123,12 @@ static func turret_meshes(kind: String, livery: String) -> Array:
 			arrays.resize(Mesh.ARRAY_MAX)
 			arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(s[key][0])
 			arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(s[key][1])
-			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 			var finish: String = "_alien" if livery == "LACONIA" and kind != "pdc" else key
+			if finish == "metal":
+				finish = "_fairing"
+			if finish in ["hull", "hull2", "_fairing"]:
+				arrays[Mesh.ARRAY_TEX_UV] = _edge_profile(arrays[Mesh.ARRAY_VERTEX], arrays[Mesh.ARRAY_NORMAL])
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 			mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, finish))
 		out.append(mesh)
 	_turret_cache[ck] = out
