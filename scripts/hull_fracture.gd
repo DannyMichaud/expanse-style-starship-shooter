@@ -97,7 +97,7 @@ var _buckled := {}    # section -> {point: folded position}, shared by adjacent 
 # Additional stiffeners share the opaque interior draw. Per-mask limits
 # apply even when several joints have failed on the same piece.
 var _ribs_left := 54
-var _plates_left := 15
+var _plates_left := 12
 var _looms_left := 7
 var _frames_left := 144
 var _posts_left := 52
@@ -191,7 +191,7 @@ static func _fold_plate(sheet: Array, a: Vector3, b: Vector3, c: Vector3,
 		return
 	var depth := minf(sqrt(span),9.0)
 	var p := a.lerp(b,0.12+0.73*_hp(b+c,seed)).lerp(c,0.08+0.63*_hp(a+c,seed))
-	p += n * depth * (0.063 + 0.32 * _hp(p, seed))
+	p += n * depth * (0.046 + 0.17 * _hp(p, seed))
 	var root := Color(0.13, 0.91, 0.95)
 	var ridge := Color(0.21 + 0.52 * _hp(p, seed + 1), 0.46, 0.06)
 	_tri_put(sheet,a,b,p,(p-a).cross(b-a).normalized(),root,root,ridge)
@@ -855,15 +855,17 @@ func _fold(si: int, p: Vector3, s: float) -> Vector3:
 	var y := q.dot(cut.v) / float(cut.hv)
 	var radial: Vector3 = cut.u * x + cut.v * y
 	var nz: FastNoiseLite = cut.noise
-	var fold := nz.get_noise_2d(x * 1.9 + 8.2, y * 1.9 - 4.3)
-	var buckle := nz.get_noise_2d(x * 4.7, y * 4.7)
+	# The lip rolls in broad runs. Keep short creases shallower than the
+	# local gauge so thin plates and their trim do not fan out into teeth.
+	var fold := nz.get_noise_2d(x * 1.38 + 8.2, y * 1.38 - 4.3)
+	var buckle := nz.get_noise_2d(x * 3.8, y * 3.8)
 	# The seam pulls the rows of armour behind it into a shallow trough.
 	# The outer lip still turns up independently of the trough.
 	var w := smoothstep(-minf(float(cut.t) * 6.0, float(_fine[si])), 0.0, s)
 	var dent := smoothstep(-minf(float(cut.t) * 13.0, float(_fine[si])), 0.0, s)
-	var delta: Vector3 = radial * (0.46 + fold * 2.9 + buckle * 0.83) + cut.n * (0.94 * fold - 1.03 * buckle)
-	var moved := p + delta * (float(cut.t) * 2.14 * w)
-	moved -= radial * (float(cut.t) * (1.28 + 1.6 * buckle) * dent * (1.0 - w))
+	var delta: Vector3 = radial * (0.29 + fold * 1.95 + buckle * 0.33) + cut.n * (0.94 * fold - 0.55 * buckle)
+	var moved := p + delta * (float(cut.t) * 1.96 * w)
+	moved -= radial * (float(cut.t) * (1.13 + 0.83 * buckle) * dent * (1.0 - w))
 	cache[p] = moved
 	return moved
 
@@ -902,7 +904,7 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 			var old := (c - a).cross(b - a).normalized()
 			var bent: Vector3 = ((k[2] as Vector3) - k[0]).cross((k[1] as Vector3) - k[0]).normalized()
 			if old.dot(bent) > 0.1:
-				tilt = bent - old
+				tilt = (bent - old) * (0.51 + 0.39 * (1.0 - old.dot(bent)))
 			else:
 				# A doubled-over triangle now faces the other way.
 				crease = bent
@@ -975,7 +977,8 @@ func _skin_tri(si: int, out: Array, base: Color, shell: bool, t: Array) -> void:
 		_rim(tear, a0, a1, d0, d1, od, c0, c1, 0.22, 0.82)
 		_rim(tear, d0, d1, b0, b1, (od + fn).normalized(), c0, c1, 0.82, 1.0)
 		var mid := (q0 + q1) * 0.5
-		if _hp(mid, 11) < 0.128 and q0.distance_to(q1) > emax * 0.4:
+		# Leave stretches of crushed lip between strips that rolled over.
+		if _hp(mid, 11) < 0.083 and q0.distance_to(q1) > emax * 0.43:
 			_peel(out, inner, tear, sg, mid, base, emax * 1.23, h0, h1)
 
 
@@ -1088,8 +1091,8 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 	var width := left.distance_to(right)
 	if width < 0.001:
 		return
-	var length := minf(width * 1.89, scale * (0.36 + 0.94 * _hp(mid, 13)))
-	var angle := 0.15 + 1.56 * _hp(mid, 17)
+	var length := minf(width * 1.49, scale * (0.29 + 0.83 * _hp(mid, 13)))
+	var angle := 0.21 + 1.82 * _hp(mid, 17)
 	var twist := (_hp(mid, 19) - 0.5) * 1.36
 	var pick := _hp(mid, 30)
 	var gauge := minf(scale * (0.101 + 0.082 * pick), width * 0.29)
@@ -1110,11 +1113,11 @@ func _peel(out: Array, inner: Array, tear: Array, sg: Array, mid: Vector3,
 		var roll := station * twist
 		folded = folded.rotated(tangent, roll)
 		var reach := length * (station - t)
-		var skew := 0.28 * twist + (_hp(mid, 37 + i) - 0.5) * 0.47
+		var skew := 0.17 * twist + (_hp(mid, 37 + i) - 0.5) * 0.29
 		var rake := (right - left).rotated(tangent, (station - t) * twist)
 		var centre := (left + right) * 0.5 + tangent * reach
-		var tip_l := centre - rake * (0.54 - 0.21 * _hp(mid, 50 + i)) + tangent * (skew * reach)
-		var tip_r := centre + rake * (0.52 - 0.19 * _hp(mid, 57 + i)) - tangent * (skew * reach)
+		var tip_l := centre - rake * (0.52 - 0.114 * _hp(mid, 50 + i)) + tangent * (skew * reach)
+		var tip_r := centre + rake * (0.52 - 0.108 * _hp(mid, 57 + i)) - tangent * (skew * reach)
 		var under_l := tip_l - folded * gauge
 		var under_r := tip_r - folded * gauge
 		var burnt := base.lerp(charred, 0.26 + 0.52 * station)
@@ -1179,9 +1182,9 @@ static func _torn_tip(out: Array, inner: Array, tear: Array, a: Vector3, b: Vect
 	var across := a.direction_to(b)
 	var scale := minf(gauge * 4.2, a.distance_to(b) * 0.72)
 	var dz := normal * gauge
-	var claw := a.lerp(b, 0.19 + pick * 0.32) + (forward + normal * (0.32 + pick * 0.51)) * scale
-	var nick := a.lerp(b, 0.63 + pick * 0.22) + forward * scale * 0.13
-	var tip := b + (forward * 0.61 - normal * 0.24) * scale
+	var claw := a.lerp(b, 0.035 + pick * 0.18) + (forward + normal * (0.20 + pick * 0.27)) * scale
+	var nick := a.lerp(b, 0.42 + pick * 0.39) + forward * scale * (0.38 + 0.73 * pick)
+	var tip := b + (forward * (0.36 + 0.48 * pick) - normal * 0.14) * scale
 	var mid := (a + b) * 0.5
 	var points := [a, claw, nick, tip, b]
 	var heated := Color(heat.r * 1.2, 0.25, 0.17)
@@ -1410,7 +1413,8 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 	var ao: float = _ao[si]
 	var glow := key == GLOW
 	var inside := _chunk(INTERIOR) if inner else []
-	var bend := edge > 0.0 and not segs.is_empty() and (_cuts[si][0] as Dictionary).has("noise")
+	var panel := edge > 0.0 and key == INTERIOR and (_cuts[si][0] as Dictionary).has("noise")
+	var bend := panel and not segs.is_empty()
 	for k: Array in kept:
 		if bend and bool(k[12]):
 			for v in 3:
@@ -1427,7 +1431,13 @@ func _emit(si: int, tris: Array, key: String, edge := 0.0, inner := true, emax :
 						k[3 + v] = (k[3 + v] as Vector3).lerp(n, 0.58).normalized()
 		for v in 3:
 			var col: Color = k[6 + v]
-			_put(ch, k[v], k[3 + v], col if glow else _shade(col, k[9 + v], ao))
+			if not glow:
+				col = _shade(col, k[9 + v], ao)
+			# A zero alpha tags torn decks and partitions for their pressed
+			# finish. Keep these opaque faces in the shadow-casting hull.
+			if panel:
+				col.a = 0.0
+			_put(ch, k[v], k[3 + v], col)
 		if inner and not glow and (bool(k[12]) or maxf(float(k[9]), maxf(float(k[10]), float(k[11]))) > -emax * 1.5):
 			for v: int in [0, 2, 1]:
 				_put(inside, k[v], -(k[3 + v] as Vector3), _shade((k[6 + v] as Color) * 0.3, k[9 + v], ao))
@@ -2219,7 +2229,8 @@ func _liner(g: Dictionary, center: Vector3, half: float) -> void:
 		var p: Vector3 = plate[i]
 		plate[i] = p - n * (_field(g.cut, p, true) + float(g.cut.depth))
 	var ch := _chunk(INTERIOR)
-	_quad_raw(ch, plate[0], plate[1], plate[2], plate[3], n, SOOT, C_INNER * 0.53)
+	# The exposed tank-bay wall carries the same pressed sheet finish.
+	_quad_raw(ch, plate[0], plate[1], plate[2], plate[3], n, Color(SOOT, 0.0), Color(C_INNER * 0.53, 0.0))
 	if _hp(center, 185) < 0.31:
 		_channel(ch, plate[0], plate[1], n, half * 0.12, half * 0.15, C_STEEL * 0.53)
 		_channel(ch, plate[1], plate[3], n, half * 0.067, half * 0.10, C_FRAME * 0.54)

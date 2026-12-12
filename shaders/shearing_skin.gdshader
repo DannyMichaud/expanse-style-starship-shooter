@@ -37,12 +37,17 @@ void fragment() {
 	vec2 plate = abs(face.z) > 0.62 ? q.xy : vec2(q.x + q.y,q.z);
 	float warp = texture(grain, plate * 0.42).r - 0.5;
 	float dust = texture(grain, plate * 1.31).r - 0.5;
-	float split = 0.43*z/depth + 0.22 + warp*0.32 + dust*0.063 + uv.y*0.18;
-	float seam = split - age*1.08;
-	if (seam < 0.0 || age >= 1.0) {
+	// Measure the remaining strip from the actual edge of the finished
+	// cut. Each column has one release time across its full depth, so
+	// noise on the surface cannot leave islands hanging in the opening.
+	float shear = texture(grain, uv * 0.26 + 0.38).r - 0.5;
+	float release = clamp(0.84 + uv.y * 0.12 + 0.19 * shear, 0.58, 0.99);
+	float front = smoothstep(0.0, release, age);
+	float seam = (z - front * limit) / depth;
+	if (seam < 0.0 || age >= release) {
 		discard;
 	}
-	float lip = 1.0 - smoothstep(0.0,0.068,seam);
+	float lip = 1.0 - smoothstep(0.0,0.024,seam);
 	vec3 stock = min(vec3(0.18), COLOR.rgb * COLOR.rgb);
 	float casing = smoothstep(0.65,0.98,abs(face.z));
 	float scorch = max(0.64+0.33*lip,0.97*casing);
@@ -50,5 +55,9 @@ void fragment() {
 	ROUGHNESS = 0.69 + dust*0.18;
 	METALLIC = 0.61;
 	SPECULAR = 0.32 - 0.25*casing;
-	EMISSION = vec3(0.91,0.16,0.026)*lip*lip*smoothstep(0.08,0.42,warp+dust*0.65);
+	// Only the pinched edge flashes. Cool it before it meets the exposed
+	// laminate, where the permanent mesh takes over the residual glow.
+	float oxide = texture(grain, plate * 4.7).r - 0.5;
+	float hot = smoothstep(0.15,0.51,warp + 0.49*dust + 0.48*oxide);
+	EMISSION = vec3(0.68,0.065,0.009)*lip*lip*hot*(1.0-smoothstep(0.42,0.94,front));
 }

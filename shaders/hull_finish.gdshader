@@ -177,6 +177,9 @@ void fragment() {
 	// Recover a linear luminance estimate on the compatibility renderer.
 	vec3 pigment = OUTPUT_IS_SRGB ? paint*paint : paint;
 	float pale = smoothstep(0.095, 0.42, dot(pigment, vec3(0.26, 0.67, 0.07)));
+	// Pale naval lacquer shows the joints between sheets very clearly.
+	// Keep lettering and bare machinery independent of this finish.
+	float lacquer = marking ? 0.0 : pale * (1.0 - alloy) * (1.0 - enamel) * (1.0 - ceramic);
 	// Safety orange uses a high-build matte binder. Reserve the strong
 	// mirror return for exposed metal and the polished lip of a joint.
 	float safety = enamel * smoothstep(0.15, 0.45, pigment.r - max(pigment.g, pigment.b));
@@ -232,6 +235,7 @@ void fragment() {
 	// Paint lots vary on a much broader scale than tool marks.
 	// A longer, skewed sample avoids a regular grid on the larger hulls.
 	float dust = texture(grain, mat2(vec2(0.013,0.006),vec2(-0.006,0.013))*stock_uv).r;
+	dust = mix(dust, 0.5, lacquer * 0.63);
 	// Along a straight rail, parallel projections repeat the same row
 	// of the mill texture every few metres. Skew the wear directions
 	// independently, leaving the armor seams and labels registered.
@@ -298,7 +302,7 @@ void fragment() {
 		bump *= 1.0 - united;
 		// Hold a fine line below the rolled edge of each overlap.
 		float step_off = 1.0 - smoothstep(0.2, 0.61, stock.b);
-		float tone = (stock.b - 0.752) * (1.19 + 0.38 * dust) - 0.25 * step_off;
+		float tone = (stock.b - 0.752) * (1.19 + 0.38 * dust + 0.89 * lacquer) - 0.25 * step_off;
 		panel.r *= 1.0 + bay_weight * max(tone, -0.94) * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
 		handling += 0.76 * length(bay_slope);
 	}
@@ -448,6 +452,11 @@ void fragment() {
 	// A fresh sheet keeps a tighter, less oxidized binder. The sheen
 	// remains visible even once the individual tool marks disappear.
 	brightness *= 1.0 + 0.39 * bay_gloss - 0.115 * weathered;
+	// A clean replacement retains a warmer, glossier binder. Older
+	// stock cools towards the primer, especially at the lap.
+	float renew = smoothstep(-0.12, 0.34, bay_gloss);
+	temper *= mix(vec3(1.0), mix(vec3(0.62, 0.72, 0.83), vec3(1.13, 1.06, 0.98), renew), lacquer);
+	brightness *= 1.0 - lacquer * (0.09 + 0.21 * contact + 0.21 * (1.0 - shelter));
 	temper *= (OUTPUT_IS_SRGB ? sqrt(brightness) : brightness)
 		* mix(vec3(1.0), vec3(1.0, 0.93, 0.83), residue * patina);
 	// Desaturate the faded binder first, then scrub down to exposed
@@ -470,6 +479,7 @@ void fragment() {
 	float coated = smoothstep(0.04, 0.45, panel_depth) * (1.0 - bare) * (1.0 - alloy);
 	float satin = mix(0.22 + finish.x * 0.52, 0.50 + 0.129 * safety, enamel);
 	satin = mix(satin, 0.81, ceramic);
+	satin -= lacquer * (0.040 + 0.11 * renew);
 	satin = mix(satin, 0.46 - 0.20 * polish_line + (0.38 - 0.23 * fitting) * brace - 0.22 * flange, alloy);
 	float rough = 0.13 * deposit + satin * (0.50 + panel.g * 0.80)
 		+ (0.94 * sheen + 0.17 * (0.5 - polish)) * patina;
@@ -514,6 +524,32 @@ void fragment() {
 		ROUGHNESS = 0.42 + 0.19 * well - 0.13 * rim + 0.11 * (pits - 0.5);
 		AO *= 1.0 - well * 0.84;
 		normal += local * (0.65 * rim - 6.0 * well * (1.0 - well)) * detail;
+	}
+	// Fractured partitions and thrust decks carry a zero-alpha stock tag.
+	// Work in metres on the original hull so the pressed returns, gaskets
+	// and anchor recesses remain fixed when either half rolls away.
+	if (vertex_paint && panel_depth > 0.10 && panel_depth < 0.14 && COLOR.a < 0.002) {
+		vec2 grid = side / vec2(1.31, 0.78);
+		grid.x += 0.5 * mod(floor(grid.y), 2.0);
+		vec2 field = fract(grid) - 0.5;
+		vec2 rim = (0.5 - abs(field)) * vec2(1.31, 0.78);
+		float d = min(rim.x, rim.y);
+		float aa = max(0.001, pixel * (6.0 / 1024.0));
+		float resolve = 1.0 - smoothstep(0.038, 0.23, aa);
+		float joint = (1.0 - smoothstep(0.003, 0.016 + aa, d)) * min(1.0, 0.029 / aa);
+		float flange_edge = (1.0 - smoothstep(0.001, 0.012 + aa, abs(d - 0.046))) * min(1.0, 0.026 / aa);
+		float bolt = length(rim - vec2(0.083, 0.078));
+		float seat = (1.0 - smoothstep(0.012, 0.038 + aa, bolt)) * min(1.0, 0.052 / aa);
+		float recess = (1.0 - smoothstep(0.08, 0.14 + aa, d)) * resolve;
+		vec2 axis = rim.x < rim.y ? vec2(sign(field.x), 0.0) : vec2(0.0, sign(field.y));
+		normal += axis * (0.39 * joint - 0.32 * flange_edge * sign(d - 0.046));
+		float soot = smoothstep(0.28, 0.72, dust + 0.53 * mill_line);
+		float socket = (1.0 - 0.88 * seat) * (1.0 - 0.77 * joint);
+		ALBEDO *= mix(vec3(1.06, 1.12, 1.16), vec3(0.41, 0.37, 0.35), soot)
+			* (1.0 - 0.34 * recess + 0.44 * flange_edge) * socket;
+		AO *= socket * (1.0 - 0.41 * recess);
+		METALLIC = 0.32 + 0.34 * flange_edge;
+		ROUGHNESS = clamp(ROUGHNESS + 0.14 * soot - 0.23 * flange_edge, 0.35, 0.91);
 	}
 	NORMAL_MAP = vec3(0.5 + 0.5 * normal, 1.0);
 }
