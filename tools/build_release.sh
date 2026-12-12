@@ -38,14 +38,23 @@ for t in "${targets[@]}"; do
 				# Select the optional static template just for this invocation.
 				# The stock Web target still uses the installed Godot template.
 				local_data=
+				stage=
 				own_cache=false
 				cleanup_web_export() {
 					if [[ -n "$local_data" ]]; then rm -rf -- "$local_data"; fi
 					if [[ $own_cache == true ]]; then rm -rf -- "$ROOT/web_cache"; fi
+					if [[ -n "$stage" ]]; then
+						if [[ -d "$stage/previous" && ! -e dist/web ]]; then
+							mv -- "$stage/previous" dist/web || return 1
+						fi
+						rm -rf -- "$stage"
+					fi
 				}
 				trap cleanup_web_export EXIT
 				if [[ $t == web-native ]]; then
-					command -v patch >/dev/null || { echo "Missing patch" >&2; exit 2; }
+					for tool in patch python3; do
+						command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
+					done
 					template="$ROOT/dist/templates/web_nothreads_release.zip"
 					if [[ ! -f "$template" ]]; then
 						echo "Run ./tools/build_web_template.sh /path/to/godot-4.7.2-stable first." >&2
@@ -71,15 +80,29 @@ for t in "${targets[@]}"; do
 				for asset in hulls crew sfx; do
 					godot --headless --path "$ROOT" -s "tools/bake_web_$asset.gd"
 				done
-				rm -rf dist/web
-				mkdir -p dist/web
+				# Keep the previous playable export until validation succeeds.
+				stage=$(mktemp -d "$ROOT/dist/.web-export-XXXXXXXX")
+				mkdir "$stage/play"
 				echo "[web] Exporting WebGL2 browser build..."
-				godot --headless --path "$ROOT" --export-release "Web" "$ROOT/dist/web/index.html"
+				godot --headless --path "$ROOT" --export-release "Web" "$stage/play/index.html"
 				if [[ $t == web-native ]]; then
+					# Self-contained editors can ignore XDG_DATA_HOME and use a
+					# different template that still accepts the JavaScript patches.
+					python3 - "$template" "$stage/play/index.wasm" <<-'PY'
+					from pathlib import Path
+					import sys
+					from zipfile import ZipFile
+
+					with ZipFile(sys.argv[1]) as template:
+					    if template.read("godot.wasm") != Path(sys.argv[2]).read_bytes():
+					        sys.exit("Web engine mismatch. Check the editor's self-contained template overrides.")
+					PY
 					# Match the pinned Godot shell and audio processor exactly. Fail
 					# the export if a new template needs a different integration.
-					patch --batch --forward -F0 -d "$ROOT/dist/web" -p1 < "$ROOT/native/web/playback.patch"
+					patch --batch --forward -F0 -d "$stage/play" -p1 < "$ROOT/native/web/playback.patch"
 				fi
+				if [[ -d dist/web ]]; then mv -- dist/web "$stage/previous"; fi
+				mv -- "$stage/play" dist/web
 				echo "[web] Exported dist/web/ ($(du -sh dist/web | cut -f1))"
 			)
 			;;

@@ -9,7 +9,7 @@
  	const statusOverlay = document.getElementById('status');
  	const statusProgress = document.getElementById('status-progress');
  	const statusNotice = document.getElementById('status-notice');
-@@ -162,9 +162,17 @@
+@@ -162,9 +162,27 @@
  		initializing = false;
  	}
  
@@ -26,6 +26,16 @@
 +		}
 +		await new Promise(resolve => setTimeout(resolve, delay));
 +		missing = Engine.getMissingFeatures(needs);
++	}
++	// Test the try/catch_all encoding emitted by -fwasm-exceptions.
++	// The JS exception API alone does not guarantee this encoding works.
++	if (!missing.length && (typeof WebAssembly === 'undefined' ||
++			!WebAssembly.validate(Uint8Array.of(
++				0, 97, 115, 109, 1, 0, 0, 0, // header
++				1, 4, 1, 96, 0, 0, 3, 2, 1, 0, // one void function
++				10, 8, 1, 6, 0, 6, 64, 25, 11, 11, // try, catch_all, end
++			)))) {
++		missing.push('WebAssembly exception handling. Update your browser to play.');
 +	}
  
  	if (missing.length !== 0) {

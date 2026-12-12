@@ -10,7 +10,7 @@ const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
 const shell = html.split('<script>').pop().split('</script>')[0];
 const gl = 'WebGL2 - unavailable';
 
-async function start(failures, delays, success) {
+async function start(failures, delays, success, wasm = WebAssembly) {
 	let downloads = 0;
 	const waits = [], errors = [];
 	const node = { style: {}, remove() {}, appendChild() {} };
@@ -25,7 +25,7 @@ async function start(failures, delays, success) {
 		}
 	}
 	await vm.runInNewContext(shell, {
-		Engine,
+		Engine, WebAssembly: wasm,
 		document: { getElementById: () => node, createElement() {}, createTextNode() {} },
 		console: { error(msg) { errors.push(msg); } },
 		setTimeout(callback, delay) { waits.push(delay); callback(); },
@@ -36,7 +36,7 @@ async function start(failures, delays, success) {
 	if (!success) assert.match(errors[0], /missing/);
 }
 
-function mix(channels, quantum, silent, stall, rate) {
+function mix(channels, quantum, silent, stall, rate, interrupt = false) {
 	const pending = [];
 	let processor, sent = 0, heard = 0, gaps = 0;
 	const samples = 4096 * channels, block = quantum * channels;
@@ -65,6 +65,9 @@ function mix(channels, quantum, silent, stall, rate) {
 	const period = Math.floor(rate * 0.4 / quantum);
 	const stalled = Math.ceil(rate * stall / 1000 / quantum);
 	const total = Math.ceil(rate * 62 / quantum);
+	// Interrupt the falling queue after several refills have been skipped.
+	const repeat = Math.floor(rate * 16 / quantum);
+	let reduced = false;
 	for (let tick = 0; tick < total; tick++) {
 		const before = processor.output.data_left();
 		for (const channel of output) channel.fill(0);
@@ -77,13 +80,17 @@ function mix(channels, quantum, silent, stall, rate) {
 			}
 		}
 		// Twenty busy frames, followed by a quiet period for latency recovery.
-		if (tick >= period * 20 || tick % period >= stalled) {
+		const blocked = (tick < period * 20 && tick % period < stalled)
+			|| (interrupt && tick >= repeat && tick < repeat + stalled);
+		if (!blocked) {
 			while (pending.length) processor.parse_message('chunk', signal(pending.shift()));
 		}
 		const lead = processor.output.data_left() + pending.reduce((a, b) => a + b, 0);
 		assert(lead >= samples && lead <= samples * 2.5);
 		peak = Math.max(peak, lead);
+		if (interrupt && tick === repeat - 1) reduced = lead < peak && lead > samples;
 	}
+	if (interrupt) assert(reduced, 'Expected another stall during recovery');
 	if (silent || !stall) assert.equal(peak, samples);
 	if (!stall) assert.equal(gaps, 0);
 	if (!silent && stall) {
@@ -104,6 +111,8 @@ function mix(channels, quantum, silent, stall, rate) {
 	await start([[gl], [gl], [gl]], [250, 1000], false);
 	await start([[gl, 'Fetch']], [], false);
 	await start([['Secure Context']], [], false);
+	await start([], [], false, { validate() { return false; } });
+	await start([[gl]], [250], false, { validate() { return false; } });
 	let runs = 0;
 	for (const rate of [44100, 48000]) {
 		for (const channels of [1, 2, 6]) {
@@ -115,5 +124,9 @@ function mix(channels, quantum, silent, stall, rate) {
 			}
 		}
 	}
-	console.log('PASS 6 browser startup cases and ' + runs + ' ordered audio streams');
+	for (const rate of [44100, 48000]) {
+		mix(2, 128, false, 180, rate, true);
+		runs++;
+	}
+	console.log('PASS 8 browser startup cases and ' + runs + ' ordered audio streams');
 })().catch(err => { console.error(err); process.exitCode = 1; });
