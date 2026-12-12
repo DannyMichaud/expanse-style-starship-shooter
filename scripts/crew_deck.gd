@@ -62,6 +62,7 @@ func _init(trim: Color) -> void:
 			_bay(room, air, glass, floor_panels, i)
 		for side: float in [-1.0,1.0]:
 			_end_wall(room, side)
+			_service_frame(room, side)
 		_room = room.build()
 		_plating = floor_panels.build()
 		_glazing = glass.build()
@@ -337,6 +338,73 @@ static func _end_wall(m: Parts, side: float) -> void:
 				m.box(cover+rot.z*0.044,Vector3(0.248,0.026,0.006),EDGE,Parts.STEEL,0,rot)
 		if j % 2:
 			m.box(at+rot*Vector3(0,1.21,0.181),Vector3(0.98,0.045,0.019),COOL,Parts.LIGHT,0,rot)
+
+
+## Frame the cross aisle between the hatch and the end stores. These
+## uprights lie outside the whole walkable run, including the shoulder
+## room needed to help a second sailor. The raised trunk clears the lamps.
+static func _service_frame(m: Parts, side: float) -> void:
+	var rot := Basis(Vector3.UP,-side*PI*0.5)
+	var foot := Vector3(side*4*BAY_WIDTH,0,FIRST_PANEL+PITCH)
+	var inward := rot.z
+	var amber := Color("c98c45")
+	m.box(foot+Vector3.UP*0.071,Vector3(1.48,0.134,0.752),INK,Parts.RUBBER,0.036,rot)
+	var crown := foot+Vector3.UP*2.54
+	m.box(crown,Vector3(1.47,0.24,0.68),FACE,Parts.PAINT,0.041,rot)
+	m.box(crown+inward*0.348,Vector3(1.04,0.128,0.018),INK,Parts.GRILLE,0,rot)
+	for end: float in [-1.0,1.0]:
+		var column := foot+rot.x*0.624*end
+		m.box(column+Vector3.UP*1.46,Vector3(0.157,2.71,0.46),FACE,Parts.PAINT,0.028,rot)
+		m.box(column+Vector3.UP*1.46+inward*0.24,Vector3(0.108,2.56,0.029),INK,Parts.RUBBER,0.012,rot)
+		m.box(column+Vector3.UP*0.143,Vector3(0.205,0.246,0.8),EDGE,Parts.STEEL,0.024,rot)
+		var cap := column+Vector3.UP*2.197+inward*0.264
+		m.box(cap,Vector3(0.043,0.267,0.015),COOL,Parts.LIGHT,0.006,rot)
+		var handle := column+Vector3.UP*1.28+inward*0.378
+		m.pipe(handle-Vector3.UP*0.576,handle+Vector3.UP*0.576,0.032,amber,Parts.PAINT,10)
+		for height: float in [-0.56,0.56]:
+			var anchor := handle+Vector3.UP*height
+			m.pipe(anchor-inward*0.161,anchor,0.044,INK,Parts.RUBBER,8,true)
+			m.box(anchor-inward*0.114,Vector3(0.143,0.11,0.057),EDGE,Parts.STEEL,0.009,rot)
+		# Two parallel overhead rails carry the line back to the rack.
+		var root := column+Vector3.UP*2.645
+		m.box(root+inward*1.98,Vector3(0.106,0.227,4.1),FACE,Parts.PAINT,0.032,rot)
+		m.box(root+inward*1.98-Vector3.UP*0.116,Vector3(0.165,0.032,4.1),EDGE,Parts.STEEL,0.009,rot)
+		for j in 3:
+			var tab := root+inward*(0.63+1.6*j)
+			m.box(tab+Vector3.UP*0.065,Vector3(0.188,0.226,0.139),INK,Parts.RUBBER,0.015,rot)
+	for k in 3:
+		var y := 0.344 + k*0.401
+		var drawer := foot+Vector3.UP*y
+		m.box(drawer,Vector3(1.104,0.391,0.653),INK,Parts.RUBBER,0.025,rot)
+		var front := drawer+inward*0.338
+		m.box(front,Vector3(1.023,0.323,0.036),FACE if k!=1 else amber,Parts.PAINT,0.031,rot)
+		m.box(front+inward*0.021,Vector3(0.544,0.173,0.014),INK,Parts.GRILLE,0.015,rot)
+		_legend(m,front+rot*Vector3(-0.394,0,0.022),"0%d"%(k+1),0.074,SKIN,rot)
+		m.box(front+rot*Vector3(0.392,0,0.035),Vector3(0.12,0.119,0.051),EDGE,Parts.STEEL,0.013,rot)
+	# Service side holds a live pressure readout. The other side has
+	# the spare supply loop behind a retaining yoke.
+	var hub := foot+Vector3.UP*1.848
+	m.box(hub-inward*0.189,Vector3(1.112,1.091,0.112),INK,Parts.GRILLE,0.012,rot)
+	if side > 0:
+		var tilt := rot*Basis(Vector3.RIGHT,-0.091)
+		m.box(hub,Vector3(0.991,0.748,0.386),FACE,Parts.PAINT,0.045,tilt)
+		m.box(hub+tilt.z*0.193,Vector3(0.949,0.561,0.037),INK,Parts.RUBBER,0.015,tilt)
+		m.box(hub+tilt.z*0.215,Vector3(0.877,0.483,0.012),SEAL,PRESSURE,0,tilt)
+		_legend(m,hub+tilt*Vector3(0,0.32,0.195),"RETURN",0.052,SKIN,tilt)
+		var loop := PackedVector3Array()
+		for i in 21:
+			var t := i/20.0
+			loop.append(hub+rot*Vector3(0.28-0.664*t,-0.332-0.171*sin(PI*t),0.168+0.288*sin(PI*t)))
+		_hose(m,loop,0.029,Vector3.UP,Color(INK,Parts.RUBBER))
+	else:
+		for j in 4:
+			var loop := PackedVector3Array()
+			for k in 25:
+				var a := TAU*k/24.0
+				loop.append(hub+rot*Vector3(0.39*cos(a),0.416*sin(a),j*0.083-0.074))
+			_hose(m,loop,0.043,inward,Color(Color("996640") if j==2 else FACE,Parts.RUBBER))
+		m.box(hub+inward*0.215,Vector3(0.118,1.151,0.064),INK,WEBBING,0,rot)
+		m.box(hub+inward*0.244,Vector3(0.143,0.116,0.066),EDGE,Parts.STEEL,0.012,rot)
 
 
 ## A cargo sled locked into both tracks at the terminal stop. Each

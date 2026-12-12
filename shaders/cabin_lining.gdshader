@@ -154,8 +154,13 @@ void fragment() {
 			float r = length(max(foot,vec2(0.0)));
 			shade *= 0.14+0.53*smoothstep(0.0,0.094,r)+0.33*smoothstep(0.02,0.38,r);
 		}
-		// The two pallets sit at the aisle ends on the first pair of
-		// rails. Occlude the deck under the cross-member and feet.
+		// Occlude the feet and the space between the service uprights,
+		// then the two pallets on the rails beyond.
+		if (abs(part.x) > 5.1) {
+			vec2 base = abs(vec2(abs(part.x)-6.4,part.z+1.317))-vec2(0.366,0.739);
+			float dist = length(max(base,vec2(0.0)));
+			shade *= 0.1+0.54*smoothstep(0.0,0.135,dist)+0.36*smoothstep(0.02,0.69,dist);
+		}
 		if (abs(part.x) > 8.8) {
 			vec2 offset = abs(vec2(abs(part.x)-9.668,part.z+1.317))-vec2(0.308,0.674);
 			shade *= 0.11+0.89*smoothstep(0.0,0.29,length(max(offset,vec2(0.0))));

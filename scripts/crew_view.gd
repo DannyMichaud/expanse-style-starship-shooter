@@ -47,6 +47,8 @@ var _zoom_goal := 0.0
 var _angle := 0.28
 var _work_orbit := Vector2.ZERO
 var _work_aim := Vector3.ZERO
+var _rest_time := 0.0
+var _pair_offset := 0.0
 var _work_weight := 1.0
 var _turn_weight := 1.0
 var _walk_lead := 0.0
@@ -614,20 +616,26 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 				orbit = Vector2(0.66 - 0.35*read, 0.06 + 0.12*read)
 				offset = -0.29
 			"seal":
-				orbit = Vector2(-0.45 + 0.37*read, 0.68 + 0.34*read)
-				offset = 0.19
+				# Look along the first track, then across the seam as
+				# the roller comes back toward the operator.
+				orbit = Vector2(-0.17 - 0.39*read, 0.57 + 0.42*read)
+				offset = 0.045
 			"patch_suit":
-				orbit = Vector2(-0.49 - 0.22*read, 0.38 - 0.29*read)
-				offset = 0.22
-				push = 0.08 + 0.06*read
+				orbit = Vector2(-0.38 - 0.33*read, 0.55 - 0.42*read)
+				offset = 0.41
+				push = 0.135 + 0.055*read
 			"triage":
-				orbit = Vector2((0.58 - 0.27*read) * side, 0.27 - 0.20*read)
+				orbit = Vector2((0.62 - 0.19*read) * side, 0.31 - 0.34*read)
 			"transfer":
 				orbit = Vector2((-0.28 - 0.34*read) * side, 0.16 + 0.25*read)
 			"repair":
 				orbit = Vector2(0.14 + 0.32*read, 0.14 + 0.16*read)
 				offset = -0.25
 				push = 0.046*read
+		# Keep both visors and the reader in the tighter two-shot, with
+		# room for the patient's shoulders to shift under the examiner.
+		var pair := smoothstep(0.1, 0.74, person.partner_offset.length())
+		push -= 0.135 * pair
 		push *= smoothstep(0.21, 0.95, person._work)
 		# A technician approaching along the passage may still be facing
 		# down the aisle. Favour that shoulder without crossing the wall.
@@ -656,13 +664,18 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		var low := 0.33 - 0.19 * minf(person._knee_load, person._work)
 		target.y = clampf(target.y - 0.052, low, 0.48)
 		# Keep headroom when pushing in on the sleeve or the gauge.
-		target.y += 0.38 * push
+		target.y += 0.38 * maxf(push, 0.0) - 0.031 * pair
 		aim = person.basis * (target - Vector3.UP * 0.685)
 		aim += person.partner_offset * 0.46
 		aim.y += offset * lerpf(0.54, 1.0, smoothstep(0.84, 1.18, _span))
 		aim *= smoothstep(0.04, 0.9, person._work)
 	# A new crew selection is a cut. Do not slew there from another bay.
 	var reset := not active or _listener != _focus
+	_rest_time = _rest_time + dt if not reset and person._work < 0.05 else 0.0
+	var across := 0.0
+	if active and neighbor != null and neighbor.visible:
+		across = clampf((neighbor.position.y - person.position.y) * 0.48, -0.46, 0.46)
+	_pair_offset = across if reset else lerpf(_pair_offset, across, 1.0 - exp(-4.2 * dt))
 	var travel := 0.0
 	if active and _focus.task in ["transit", "brace"]:
 		var right := Vector3.FORWARD.cross(_deck_direction(false, 0.0)).normalized()
@@ -681,10 +694,16 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 		follow = smoothstep(0.02, 0.82, person._work)
 		# Leave room on the working side as the hands lower. A nearby
 		# casualty stays in the shot while the operator changes tools.
-		var lead := _work_orbit.x * 0.47 if not reset else 0.0
+		var lead := _work_aim.y if not reset else 0.0
 		if neighbor != null and neighbor.visible:
-			lead += clampf((neighbor.position.y - person.position.y) * 0.34, -0.33, 0.33)
-		aim.y += clampf(lead, -0.42, 0.42) * (1.0 - follow)
+			lead = lerpf(lead, _pair_offset, 1.0 if reset else 0.17)
+		var release := smoothstep(0.52, 2.15, _rest_time)
+		aim.y = lerpf(lead * (1.0 - release), aim.y, follow)
+		# Keep the last shoulder during a brief pause between jobs.
+		# Follow the new reach immediately, without swinging through
+		# a frontal pose on the way back to the same side.
+		if not reset:
+			orbit = _work_orbit.lerp(orbit, maxf(release,follow))
 	var turn_speed := lerpf(0.55, 2.75, follow)
 	# Settle onto the fitting, then let the arms move through the frame.
 	var aim_speed := lerpf(2.25, 6.4, follow) - 4.9 * smoothstep(0.0, 0.46, person._testing_time) * follow
@@ -839,6 +858,9 @@ func _process(dt: float) -> void:
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	if close:
 		focus += _work_aim * (portrait * _work_weight)
+		# At full length a close casualty used to be framed only by
+		# accident. Keep the work between them in the wide shot too.
+		focus.y += _pair_offset * (1.0 - portrait) * _work_weight
 		if crossing:
 			var shift := _release_offset(body, body._rotation * person.basis.y, portrait)
 			focus += body._rotation.transposed() * shift
