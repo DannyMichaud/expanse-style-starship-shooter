@@ -25,6 +25,22 @@ FLIP_NO_NATIVE=1 godot --headless -s tools/check_fleet_scan.gd
 
 The editor and `./run.sh` use the local build in `.godot/broadphase/` automatically. Rebuild it after changes to the extension or Godot. Set `FLIP_NO_NATIVE=1` for the script path. To build the accelerated game with export templates installed, run `./tools/build_release.sh linux-native`. Keep the `broadphase/` folder beside the executable in `dist/linux-native/`. The standalone `linux`, `windows` and `web` exports retain the script path.
 
+### Building the browser game
+
+The stock export uses the installed Godot Web template. Run `./tools/build_release.sh web` with the matching export templates installed. For the Slopporium build, use the single-threaded WebAssembly template below. It links the same fleet and torn-surface routines as the Linux build into the engine. A static HTTPS host can serve it without cross-origin isolation headers.
+
+Use the Godot 4.7.2 stable Linux editor and a matching clean Godot source tree. The template build also needs SCons, Emscripten, Python 3, tar and GNU patch. These commands were tested with SCons 4.10 and Emscripten 4.0.12. Run the last check with Node.js.
+
+```sh
+JOBS=4 ./tools/build_web_template.sh /path/to/godot-4.7.2-stable
+./tools/build_release.sh web-native
+node tools/check_web_playback.cjs
+```
+
+The first command builds in a temporary directory and saves the template in `dist/templates/`. Repeat it after changing the native module, engine patches or toolchain. The export selects the template only for this invocation, bakes hulls, suits, rooms and sound effects, then patches the pinned HTML loader and audio worklet. Both export targets write to `dist/web/`. Start with a clean checkout. An existing `web_cache/` is refreshed and retained for inspection.
+
+Use `./serve-web.sh` for a local check. Launch a sortie, move, enter F6, switch people with the arrow keys, zoom and return. Verify sound after the first click and try the large battle. The Node check covers startup failures, sample order, buffer growth and recovery. A browser with WebGL 2 and hardware acceleration is needed to check rendering and frame timing. See `sync-site.sh` for the separate website sync and changelog steps.
+
 ## What's simulated
 
 - **Newtonian flight.** There is no drag or speed limit. Ships rotate with a limited angular rate and brake by flipping and burning. The Epstein drive plume scales with throttle.

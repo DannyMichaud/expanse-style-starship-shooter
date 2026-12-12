@@ -1,0 +1,7 @@
+Import("env")
+Import("env_modules")
+
+fleet = env_modules.Clone()
+fleet.add_source_files(env.modules_sources, "register_types.cpp")
+fleet.Append(CXXFLAGS=["-fexceptions", "-fwasm-exceptions", "-ffp-contract=off"])
+fleet.add_source_files(env.modules_sources, "broadphase.cpp")

@@ -1,0 +1,85 @@
+--- a/index.html
++++ b/index.html
+@@ -115,7 +115,7 @@
+ const GODOT_THREADS_ENABLED = false;
+ const engine = new Engine(GODOT_CONFIG);
+ 
+-(function () {
++(async function () {
+ 	const statusOverlay = document.getElementById('status');
+ 	const statusProgress = document.getElementById('status-progress');
+ 	const statusNotice = document.getElementById('status-notice');
+@@ -162,9 +162,17 @@
+ 		initializing = false;
+ 	}
+ 
+-	const missing = Engine.getMissingFeatures({
+-		threads: GODOT_THREADS_ENABLED,
+-	});
++	const needs = { threads: GODOT_THREADS_ENABLED };
++	let missing = Engine.getMissingFeatures(needs);
++	// Some browsers are still starting the GPU process when the frame
++	// opens. Retry only a transient WebGL failure, before downloading assets.
++	for (const delay of [250, 1000]) {
++		if (missing.length !== 1 || !missing[0].startsWith('WebGL2')) {
++			break;
++		}
++		await new Promise(resolve => setTimeout(resolve, delay));
++		missing = Engine.getMissingFeatures(needs);
++	}
+ 
+ 	if (missing.length !== 0) {
+ 		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+--- a/index.audio.worklet.js
++++ b/index.audio.worklet.js
+@@ -136,7 +136,16 @@
+ 			this.lock = null;
+ 			this.notifier = null;
+ 		} else if (p_cmd === 'start_nothreads') {
+-			this.output = new RingBuffer(p_data[0], p_data[0].length, false);
++			// Keep the usual delay at startup. Only spend the reserve
++			// if a slow frame nearly drains audible output. The total
++			// queued and requested audio can never exceed 2.5 buffers.
++			const initial = p_data[0];
++			this.capacity = initial.length + (initial.length >> 1);
++			this.reserve = this.capacity;
++			this.relief = 0;
++			this.lowWater = initial.length >> 2;
++			this.output = new RingBuffer(new Float32Array(initial.length + this.reserve), 0, false);
++			this.output.write(initial);
+ 		} else if (p_cmd === 'chunk') {
+ 			this.output.write(p_data);
+ 		}
+@@ -181,7 +190,31 @@
+ 				this.output.read(this.output_buffer);
+ 				GodotProcessor.write_output(output, this.output_buffer);
+ 				if (!this.threads) {
+-					this.port.postMessage({ 'cmd': 'read', 'data': chunk });
++					// The reserved budget includes replies in flight. Ask for one extra
++					// block under pressure, only if this output is audible.
++					const left = this.output.data_left();
++					let request = chunk;
++					if (left <= this.lowWater && this.reserve >= chunk && chunk <= 2 * this.lowWater) {
++						for (let i = 0; i < chunk; i++) {
++							if (Math.abs(this.output_buffer[i]) > 0.0001) {
++								this.reserve -= chunk;
++								request += chunk;
++								break;
++							}
++						}
++					}
++					// After four healthy seconds, skip one refill every half
++					// second. No queued samples are repeated or thrown away.
++					if (left <= 2 * this.lowWater || this.reserve + chunk > this.capacity) {
++						this.relief = 0;
++					} else if ((this.relief += output[0].length) >= sampleRate * 4) {
++						this.relief -= sampleRate / 2;
++						this.reserve += chunk;
++						request -= chunk;
++					}
++					if (request) {
++						this.port.postMessage({ 'cmd': 'read', 'data': request });
++					}
+ 				}
+ 			} else {
+ 				// this.port.postMessage('Output buffer has not enough frames! Skipping output frame.'); // Uncomment this line to debug output buffer.

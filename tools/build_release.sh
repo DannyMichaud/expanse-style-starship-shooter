@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build release exports (Linux, Windows, Web).
-# Usage: ./tools/build_release.sh [linux] [linux-native] [windows] [web]   (linux + windows by default)
+# Usage: ./tools/build_release.sh [linux] [linux-native] [windows] [web] [web-native]   (linux + windows by default)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -10,6 +10,10 @@ if [[ ${#targets[@]} -eq 0 ]]; then
 	targets=(linux windows)
 fi
 
+# Existing exports can include images and engine archives. Keep them
+# out of subsequent Godot imports and resource scans.
+mkdir -p "$ROOT/dist"
+touch "$ROOT/dist/.gdignore"
 echo "[import] Rebuilding Godot resource/class cache..."
 godot --headless --import --path "$ROOT"
 
@@ -29,13 +33,40 @@ for t in "${targets[@]}"; do
 			echo "[windows] Exporting Windows x86_64 self-contained binary..."
 			godot --headless --path "$ROOT" --export-release "Windows Desktop" "$ROOT/dist/windows/FlipAndBurn.exe"
 			;;
-		web)
+		web|web-native)
 			(
+				# Select the optional static template just for this invocation.
+				# The stock Web target still uses the installed Godot template.
+				local_data=
+				own_cache=false
+				cleanup_web_export() {
+					if [[ -n "$local_data" ]]; then rm -rf -- "$local_data"; fi
+					if [[ $own_cache == true ]]; then rm -rf -- "$ROOT/web_cache"; fi
+				}
+				trap cleanup_web_export EXIT
+				if [[ $t == web-native ]]; then
+					command -v patch >/dev/null || { echo "Missing patch" >&2; exit 2; }
+					template="$ROOT/dist/templates/web_nothreads_release.zip"
+					if [[ ! -f "$template" ]]; then
+						echo "Run ./tools/build_web_template.sh /path/to/godot-4.7.2-stable first." >&2
+						exit 2
+					fi
+					if [[ $(uname -s) != Linux || $(godot --version) != 4.7.2.stable* ]]; then
+						echo "The custom Web exporter needs the Godot 4.7.2 stable editor on Linux." >&2
+						exit 2
+					fi
+					local_data=$(mktemp -d)
+					templates="$local_data/godot/export_templates/4.7.2.stable"
+					mkdir -p "$templates"
+					echo 4.7.2.stable >"$templates/version.txt"
+					ln -s "$template" "$templates/web_nothreads_release.zip"
+					export XDG_DATA_HOME="$local_data"
+				fi
 				# Bake shared data outside the browser's single frame loop.
 				# Leave an existing manual bake available for inspection.
 				if [[ ! -d web_cache ]]; then
 					mkdir web_cache
-					trap 'rm -rf -- "$ROOT/web_cache"' EXIT
+					own_cache=true
 				fi
 				for asset in hulls crew sfx; do
 					godot --headless --path "$ROOT" -s "tools/bake_web_$asset.gd"
@@ -44,11 +75,16 @@ for t in "${targets[@]}"; do
 				mkdir -p dist/web
 				echo "[web] Exporting WebGL2 browser build..."
 				godot --headless --path "$ROOT" --export-release "Web" "$ROOT/dist/web/index.html"
+				if [[ $t == web-native ]]; then
+					# Match the pinned Godot shell and audio processor exactly. Fail
+					# the export if a new template needs a different integration.
+					patch --batch --forward -F0 -d "$ROOT/dist/web" -p1 < "$ROOT/native/web/playback.patch"
+				fi
 				echo "[web] Exported dist/web/ ($(du -sh dist/web | cut -f1))"
 			)
 			;;
 		*)
-			echo "build_release.sh: unknown target '$t' (linux, windows, web)" >&2
+			echo "build_release.sh: unknown target '$t' (linux, linux-native, windows, web, web-native)" >&2
 			exit 2
 			;;
 	esac

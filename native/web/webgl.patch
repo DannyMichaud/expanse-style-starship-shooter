@@ -1,0 +1,162 @@
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -709,9 +709,13 @@
+ 	p_version->variants.reserve(variant_count);
+ 	for (int i = 0; i < variant_count; i++) {
+ 		p_version->variants.push_back(AHashMap<uint64_t, Version::Specialization>());
++		// WebGL has no program binary cache. _version_bind_shader compiles
++		// and stores each specialization when that pass actually draws it.
++#ifndef WEB_ENABLED
+ 		Version::Specialization spec;
+ 		_compile_specialization(spec, i, p_version, specialization_default_mask);
+ 		p_version->variants[i].insert(specialization_default_mask, spec);
++#endif
+ 	}
+ 	if (use_cache) {
+ 		_save_to_cache(p_version);
+--- a/drivers/gles3/storage/render_scene_buffers_gles3.cpp
++++ b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
+@@ -464,8 +464,17 @@
+ 	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+ 
+ 	// Setup our back buffer
+ 
++#ifdef WEB_ENABLED
++	// WebGL may flush pending draws for a completeness query. Only this
++	// function adds attachments, and failure or reconfiguration clears all
++	// three names. Check before allocation so the first bind always validates.
++	const bool check_status = backbuffer3d.fbo == 0 || (p_need_color && backbuffer3d.color == 0) || (p_need_depth && backbuffer3d.depth == 0);
++#else
++	constexpr bool check_status = true;
++#endif
++
+ 	if (backbuffer3d.fbo == 0) {
+ 		glGenFramebuffers(1, &backbuffer3d.fbo);
+ 	}
+ 
+@@ -531,12 +540,14 @@
+ 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, texture_target, backbuffer3d.depth, 0);
+ 		}
+ 	}
+ 
+-	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+-	if (status != GL_FRAMEBUFFER_COMPLETE) {
+-		_clear_back_buffers();
+-		WARN_PRINT("Could not create 3D back buffers, status: " + texture_storage->get_framebuffer_error(status));
++	if (check_status) {
++		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++		if (status != GL_FRAMEBUFFER_COMPLETE) {
++			_clear_back_buffers();
++			WARN_PRINT("Could not create 3D back buffers, status: " + texture_storage->get_framebuffer_error(status));
++		}
+ 	}
+ 
+ 	glBindTexture(texture_target, 0);
+ 	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+--- a/platform/web/display_server_web.cpp
++++ b/platform/web/display_server_web.cpp
+@@ -46,8 +46,10 @@
+ #include "core/object/callable_mp.h"
+ #endif
+ 
+ #ifdef GLES3_ENABLED
++#include "godot_webgl2.h"
++
+ #include "drivers/gles3/rasterizer_gles3.h"
+ #endif
+ 
+ #include <emscripten.h>
+@@ -1509,8 +1511,15 @@
+ 
+ void DisplayServerWeb::swap_buffers() {
+ #ifdef GLES3_ENABLED
+ 	if (webgl_ctx) {
++#if !defined(THREADS_ENABLED) && !defined(PROXY_TO_PTHREAD_ENABLED)
++		// Both the boot image and the final GLES3 viewport blit finish on
++		// the system framebuffer. This contract only applies at presentation.
++		if (godot_webgl2_blit_canvas(webgl_ctx)) {
++			return;
++		}
++#endif
+ 		emscripten_webgl_commit_frame();
+ 	}
+ #endif
+ }
+--- a/platform/web/godot_webgl2.h
++++ b/platform/web/godot_webgl2.h
+@@ -30,8 +30,9 @@
+ 
+ #pragma once
+ 
+ #include <GLES3/gl3.h>
++#include <emscripten/html5_webgl.h>
+ #include <webgl/webgl2.h>
+ 
+ #define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_NUM_VIEWS_OVR 0x9630
+ #define GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_BASE_VIEW_INDEX_OVR 0x9632
+@@ -41,8 +42,9 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+ 
++int godot_webgl2_blit_canvas(EMSCRIPTEN_WEBGL_CONTEXT_HANDLE p_context);
+ void godot_webgl2_glFramebufferTextureMultiviewOVR(GLenum target, GLenum attachment, GLuint texture, GLint level, GLint baseViewIndex, GLsizei numViews);
+ void godot_webgl2_glFramebufferTextureMultisampleMultiviewOVR(GLenum target, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint baseViewIndex, GLsizei numViews);
+ void godot_webgl2_glGetBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, GLvoid *data);
+ 
+--- a/platform/web/js/libs/library_godot_webgl2.js
++++ b/platform/web/js/libs/library_godot_webgl2.js
+@@ -30,8 +30,33 @@
+ 
+ const GodotWebGL2 = {
+ 	$GodotWebGL2__deps: ['$GL', '$GodotRuntime'],
+ 	$GodotWebGL2: {},
++
++	// Emscripten normally reads the scissor and framebuffer state back before
++	// committing its offscreen buffer. At the end of a Godot screen pass both
++	// bindings are the system framebuffer and scissoring is disabled.
++	godot_webgl2_blit_canvas__sig: 'ip',
++	godot_webgl2_blit_canvas: function (p_context) {
++		const context = GL.getContext(p_context);
++		if (!context || context !== GL.currentContext || !context.defaultFbo || context.defaultFboForbidBlitFramebuffer) {
++			return 0;
++		}
++		const gl = context.GLctx;
++		if (!gl || !gl.blitFramebuffer || gl.isContextLost()) {
++			return 0;
++		}
++		// Keep explicit swap control, including frames Godot does not present.
++		// Resolve the live framebuffer and canvas size again after every resize.
++		const width = gl.canvas.width;
++		const height = gl.canvas.height;
++		gl.disable(gl.SCISSOR_TEST);
++		gl.bindFramebuffer(gl.READ_FRAMEBUFFER, context.defaultFbo);
++		gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
++		gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
++		gl.bindFramebuffer(gl.FRAMEBUFFER, context.defaultFbo);
++		return 1;
++	},
+ 
+ 	// This is implemented as "glGetBufferSubData" in new emscripten versions.
+ 	// Since we have to support older (pre 2.0.17) emscripten versions, we add this wrapper function instead.
+ 	godot_webgl2_glGetBufferSubData__proxy: 'sync',
+--- a/drivers/gles3/rasterizer_scene_gles3.cpp
++++ b/drivers/gles3/rasterizer_scene_gles3.cpp
+@@ -4488,6 +4488,17 @@
+ 	} else if (sky_owner.owns(p_rid)) {
+ 		Sky *sky = sky_owner.get_or_null(p_rid);
+ 		ERR_FAIL_NULL_V(sky, false);
++		// A scene can leave before the first draw. Drop any queued
++		// update before releasing the sky and its radiance textures.
++		if (sky->dirty) {
++			Sky **link = &dirty_sky_list;
++			while (*link && *link != sky) {
++				link = &(*link)->dirty_list;
++			}
++			if (*link) {
++				*link = sky->dirty_list;
++			}
++		}
+ 		_free_sky_data(sky);
+ 		sky_owner.free(p_rid);
+ 	} else if (GLES3::LightStorage::get_singleton()->owns_light_instance(p_rid)) {
