@@ -54,6 +54,11 @@ void fragment() {
 	float fleck = smoothstep(0.63, 0.84, pores + 0.42 * (crystal - 0.5));
 	float root = enamel * (1.0 - COLOR.a);
 	float bed_light = (1.0 - enamel) * (1.0 - COLOR.a);
+	// Broad fronts of deposition continue across adjacent folds. The
+	// irregular transition to thin shell exposes darker, older laminate.
+	float deposit = sin(0.073 * strata + 0.052 * flow.z + 2.6 * bed + drift.y + 1.37 * face.z);
+	float chalk = smoothstep(-0.39, 1.03, deposit + (crystal - 0.52) * 0.51);
+	float rind = smoothstep(0.34, 0.75, 0.75 * crystal + bed * 0.25);
 
 	// Keep the physical scale of the seam as the camera pulls back.
 	// Filter its albedo separately from the height field so derivatives
@@ -88,10 +93,12 @@ void fragment() {
 	// mineral skin but reflected by the outer layer of nacre.
 	float glaze = enamel * COLOR.a;
 	float polish = 0.06 + 0.35 * glaze + 0.34 * weather + 0.15 * flake;
-	vec3 carbon = mix(vec3(0.0014, 0.004, 0.007), vec3(0.018, 0.032, 0.054), glaze);
-	vec3 nacre = mix(vec3(0.006, 0.084, 0.105), vec3(0.077, 0.066, 0.118),
+	vec3 slate = mix(vec3(0.011, 0.023, 0.043), vec3(0.037, 0.052, 0.066), chalk);
+	vec3 carbon = mix(vec3(0.0014, 0.004, 0.007), slate, glaze);
+	vec3 nacre = mix(vec3(0.006, 0.097, 0.104), vec3(0.089, 0.072, 0.119),
 			clamp(rim + 0.22 * inclusion * flake, 0.0, 1.0));
-	vec3 mineral = mix(carbon, nacre, 0.032 + glaze * (0.15 * weather + 0.36 * rim));
+	vec3 mineral = mix(carbon, nacre, 0.032 + glaze * (0.21 * weather + 0.31 * rim));
+	mineral += vec3(0.020, 0.012, 0.006) * glaze * chalk * rind;
 	// The exposed edges reveal a warmer substrate in thin broken lines.
 	float wear = (1.0 - weather) * glaze * smoothstep(0.41, 0.67, crystal);
 	mineral += vec3(0.041, 0.023, 0.008) * wear * (0.04 + 0.48 * thread + 1.4 * lip)
@@ -111,15 +118,23 @@ void fragment() {
 	vec3 scatter = vec3(0.022, 0.24, 0.49) * (0.12 + lumen);
 	scatter += vec3(0.65, 1.1, 1.35) * lumen * lumen * 0.44;
 	scatter *= bed_light;
+	// A small fraction of the vein light escapes through the outer
+	// enamel along the roll of each scale. Opaque roots and occluded
+	// valleys stay dark even on the unlit side of the ship.
+	float access = sky_access(point, surface_normal);
+	float escape = glaze * access * access * (0.042 + 0.16 * rim) * (0.52 + 0.48 * rind);
+	scatter += mineral * vec3(0.52, 0.84, 1.04) * escape;
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
-	METALLIC = 0.19 + 0.47 * polish + 0.11 * fleck;
+	// Exposed calcified layers are diffuse, so Earthlight can still
+	// pick out the edges of the folds on the side away from the Sun.
+	METALLIC = (0.19 + 0.47 * polish + 0.11 * fleck) * (1.0 - 0.46 * glaze * chalk);
 	SPECULAR = 0.34;
 	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
 			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation
-			- 0.39 * bed_light, 0.26, 0.94);
+			- 0.39 * bed_light + glaze * (0.14 * chalk - 0.078 * rind), 0.26, 0.94);
 	CLEARCOAT = (0.018 + 0.43 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
-	AO = sky_access(point, surface_normal);
+	AO = access;
 	AO_LIGHT_AFFECT = 0.62;
 }

@@ -31,14 +31,15 @@ static func _rib(d: Dictionary, hull: Array, z0: float, z1: float, a0: float, a1
 # the skin edge-on as the hull curves away from it. Account for its
 # projected thickness at each station, burying both ends in the shell.
 static func _scute(d: Dictionary, surface: Array, start: float, length: float,
-		inlet: float, outlet: float, width: float, depth: float, split: bool) -> void:
+		inlet: float, outlet: float, width: float, depth: float, split: bool,
+		parent := Transform3D.IDENTITY) -> void:
 	var phase := start * 0.047 + inlet * 2.3 + outlet * 1.7
 	var bias := sin(phase)
 	var mid := lerpf(inlet, outlet, 0.51 + 0.07 * bias)
 	var size := hull_extent(surface, start + 0.5 * length)
 	var rot := Basis(Vector3.BACK, atan2(sin(mid) * size[0], cos(mid) * size[1]))
 	var inv := rot.transposed()
-	var xf := Transform3D(rot, Vector3.ZERO)
+	var xf := parent * Transform3D(rot, Vector3.ZERO)
 	var layers := [[], [], [], []]
 	var count := 11 if length > 90.0 else 9
 	for i in count:
@@ -398,6 +399,66 @@ static func _cheek(d: Dictionary, jaw: Array, body: Array, side: float, dir: flo
 		_loft(d, layers[i], "alien" if i == 2 else "alien2", Transform3D.IDENTITY, {"round": 10, "collide": false})
 
 
+# A deep fold on each cheek opens out under the brow. The longer jaw
+# has a high, swept hood. Its counterpart is narrower and opens aft.
+# Keep the fan on its own jaw so that it moves with the outer scales.
+static func _gill(d: Dictionary, jaw: Array, side: float, dir: float) -> void:
+	var upper := dir > 0.0
+	var start := (-352.0 if upper else -304.0) + 3.2 * side
+	var span := 167.0 if upper else 133.0
+	var bed: Array = []
+	var hood: Array = []
+	var lip: Array = []
+	var sill: Array = []
+	for i in 27:
+		var t := i / 26.0
+		var z := start + span * t
+		var e := hull_extent(jaw, z)
+		var swell := maxf(0.015, sin(PI * t))
+		var k := pow(swell, 0.72) * (1.22 - 0.59 * t if upper else 0.49 + 0.74 * t)
+		var climb := sin(t * 5.6 + 0.25 * side + (0.0 if upper else 1.3))
+		var x: float = e[0] * 0.5 + 9.0 * k - 2.1
+		var y: float = e[2] + dir * (2.4 + 5.2 * climb)
+		var gap := k * (6.1 + 1.6 * sin(9.4 * t - side))
+		var rise := k * (10.0 + 2.9 * climb)
+		bed.append(_sec(z, 15 * k, 3.4 * gap, y, side * (x - 7.5 * k)))
+		hood.append(_sec(z, 13 * k, rise, y + dir * (gap + 0.39 * rise), side * (x - 3.4 * k)))
+		lip.append(_sec(z, 5 * k, 0.36 * rise, y + dir * (gap + rise * 0.1), side * (x + 1.5 * k)))
+		sill.append(_sec(z, 9.6 * k, 7.1 * k, y - dir * (gap + 2.7 * k), side * (x - 3.3 * k)))
+	var xf := Transform3D.IDENTITY
+	_loft(d, bed, "cover_alien2", xf, {"round": 8, "collide": false})
+	_loft(d, hood, "alien", xf, {"round": 10, "collide": false})
+	_loft(d, lip, "alien2", xf, {"round": 7, "collide": false})
+	_loft(d, sill, "alien2" if upper else "alien", xf, {"round": 8, "collide": false})
+
+	# The blades flare from a crowded root. Each bears a small, pale
+	# inclusion tucked inside the shadow of the neighbouring blade.
+	var count := 14 if upper else 9
+	for j in count:
+		var u := float(j) / (count - 1)
+		var curl := sin(4.8 * u + side)
+		var z0 := start + span * (0.14 + 0.45 * u + 0.13 * u * u)
+		var sweep := 11.0 + 12.0 * u + 5.0 * curl
+		var blade: Array = []
+		var pearl: Array = []
+		for i in 8:
+			var t := i / 7.0
+			var z := z0 + sweep * t
+			var e := hull_extent(bed, z)
+			var k := maxf(0.04, sin(PI * t))
+			var arc := (0.84 - 1.61 * t - 0.34 * k * curl + 0.12 * k * sin(1.73 * j)) * dir
+			var w: float = e[0] * k * (0.22 + 0.09 * cos(1.17 * j))
+			var x: float = e[3] + side * (0.5 * e[0] * cos(arc) - 0.8 + 0.78 * k)
+			var y: float = e[2] + 0.5 * e[1] * sin(arc)
+			blade.append(_sec(z, w, w * 1.25, y, x))
+			if i > 1 and i < 6:
+				var size := w * (0.34 if i == 3 or i == 4 else 0.03)
+				pearl.append(_sec(z, size, size, y + 0.23 * dir * w, x + side * w * 0.46))
+		_loft(d, blade, "alien2" if j % 4 == 0 else "alien", xf, {"round": 6, "collide": false, "open": true})
+		if j % 5 != 1:
+			_loft(d, pearl, "cover_alien", xf, {"round": 4, "collide": false, "open": true})
+
+
 # The bed and filament both have a vertex at the crown of their
 # cross section (+X in this frame). Bury half the filament in the bed
 # so no daylight is visible beneath the light along a grazing ray.
@@ -545,6 +606,13 @@ static func _vertebral_arch(d: Dictionary, axis: Vector3, root: Vector3, scale: 
 	_arch_tip(d, lead, xf, scale, chord)
 	for side: float in [-1.0, 1.0]:
 		_arch_vein(d, lead, xf, side, scale)
+		# A shallow fork sweeps from the leading edge down towards
+		# the vein. Its short inner lobe curls in towards the root.
+		var roll := 0.18 * sin(3.4 * scale + side)
+		_scute(d, lead, 7 * scale, 116 * scale, side * (2.95 + roll), side * 2.04,
+				23.0 * chord, 5.8, true, xf)
+		_scute(d, lead, 36 * scale, 60 * scale, side * 2.69, side * (1.89 - roll),
+				11.0 * chord, 4.2, false, xf)
 		_rib(d, lead, 3.0, 133 * scale, side * 2.3, side * 2.65, 9, 1.2, "alien2", xf)
 		_rib(d, trailing, 8.0, 116 * scale, side * 1.75, side * 1.02, 13, 2, "alien2", xf)
 		# The thick root contains a smaller fan of tapered tendon ridges.
@@ -787,7 +855,7 @@ static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: fl
 		for i in bays:
 			var left := a.lerp(b, float(i) / bays)
 			var right := a.lerp(b, float(i + 1) / bays)
-			var recess := normal * 0.30
+			var recess := normal * 0.37
 			if long_deck and i % 5 == 3:
 				# A swept structural web between banks of pressure panes.
 				var mid := left.lerp(right, 0.5)
@@ -799,7 +867,16 @@ static func _gallery(d: Dictionary, deck: Array, z0: float, z1: float, level: fl
 					arch.append(_sec(v.x, 3.4 + root, 1.25 + root, -normal.x * v.y, 0.83))
 				_loft(d, _smooth(arch, 5), "hull2", xf, {"chamfer": 0.52, "collide": false})
 			elif long_deck or (i + int(z0)) % 5 != 1:
-				_strip(d, left.lerp(right, 0.12) + recess, left.lerp(right, 0.90) + recess, normal, 0.23, 0.89, "windows")
+				_strip(d, left.lerp(right, 0.12) + recess, left.lerp(right, 0.90) + recess, normal, 0.23, 1.34, "windows")
+				# Keep the service lamps under the overhang and clear of
+				# the glazing. Short runs are separated by unlit frames.
+				if i % 4 == 1 or i % 7 == 2:
+					var rail := normal * 0.69 + Vector3.UP * 0.88
+					var l := left.lerp(right, 0.22) + rail
+					var r := left.lerp(right, 0.75) + rail
+					_strip(d, l, r, normal, 0.59, 0.39, "metal")
+					var lamp := normal * 0.30 + Vector3.DOWN * 0.05
+					_strip(d, l.lerp(r, 0.12) + lamp, l.lerp(r, 0.88) + lamp, normal, 0.08, 0.21, "light_white")
 			var frame := 0.68 if i % 4 == 0 else 0.34
 			_strip(d, left + lip, left + sill, normal, 0.85, frame, "hull2")
 
@@ -1030,11 +1107,14 @@ static func build() -> Dictionary:
 				var curve := sin(u * PI)
 				var fan := sin(u * 8.7 + phase)
 				var z := -146.0 + u * 336.0 + sy * 4.0 + 13.0 * fan
-				var len := 95.0 + 47.0 * curve + 19.0 * cos(i * 1.71 + phase)
+				# A short scale settles into the dark bed between two
+				# sweeping plates, leaving a step in their trailing edge.
+				var lobe := sin(2.17 * i + 0.85 * phase)
+				var len := 88.0 + 41.0 * curve + 29.0 * lobe
 				var rake := 1.46 - 0.24 * u + 0.14 * fan
-				var end := 0.28 + 0.2 * u + 0.104 * sin(i * 1.17 - phase)
+				var end := 0.35 + 0.17 * u + 0.10 * sin(i * 1.17 - phase) - 0.13 * lobe
 				_scute(d, body, z, minf(len, 300.0 - z), f + side * rake, f + side * end,
-					31.0 + 20.0 * curve + 8.0 * fan, 7.5 + 4.2 * curve + 1.8 * fan, i % 3 != 0)
+					29.0 + 14.0 * curve + 14.0 * lobe, 7.5 + 4.2 * curve + 2.8 * lobe, lobe > -0.25)
 	# Carry the running light down into the dorsal crest between the folds.
 	var beacon := round_point(body, 60.0, PI * 0.5, 13.0)
 	_loft(d, [_sec(-7.0, 8, 17), _sec(-2.3, 6, 8), _sec(-0.5, 4, 5)], "alien2",
@@ -1070,9 +1150,12 @@ static func build() -> Dictionary:
 			var f := 0.0 if sx > 0 else PI
 			var side := dir * sx
 			_cheek(d, jaw, body, sx, dir)
+			_gill(d, jaw, sx, dir)
 			_filaments(d, jaw, tip + 25, -150, f - side * 0.46, side)
 			var phase := sx * 1.51 + dir * 0.93
 			for i in 9:
+				if i == 4 or (dir > 0.0 and i == 3):
+					continue
 				var u := i / 8.0
 				var fan := sin(phase + u * 7.4)
 				var z := -400.0 + u * (171.0 + u * 23.0) + 4.2 * fan
