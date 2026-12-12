@@ -251,7 +251,8 @@ func _ready() -> void:
 		autotest.setup(self)
 	elif not Game.tutorial and not Net.is_dedicated_server():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	if not Game.autotest and not Net.is_dedicated_server():
+	# The fleet benchmark uses the same shader warmup as interactive play.
+	if not Net.is_dedicated_server() and (not Game.autotest or "--bench-fleet" in OS.get_cmdline_user_args()):
 		_warmup_vp = Warmup.create_battle_shader_burst(self)
 		_reveal_frames = 2
 	var n := ships.size() / 2

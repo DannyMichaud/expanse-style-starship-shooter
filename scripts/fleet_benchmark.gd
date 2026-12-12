@@ -33,8 +33,8 @@ func frame(battle: Node, interval_us: int) -> void:
 			battle.ships.size(), size.x, size.y, vp.scaling_3d_scale,
 			Engine.physics_ticks_per_second, WARMUP])
 		var accelerated: bool = "_native_scan" in battle.projectiles and battle.projectiles._native_scan
-		print("FLEET renderer=%s msaa_3d=%d screen_space_aa=%d native_scan=%s" % [
-			RenderingServer.get_current_rendering_method(), vp.msaa_3d, vp.screen_space_aa, accelerated])
+		print("FLEET renderer=%s msaa_3d=%d screen_space_aa=%d native_scan=%s audio=%s" % [
+			RenderingServer.get_current_rendering_method(), vp.msaa_3d, vp.screen_space_aa, accelerated, AudioServer.get_driver_name()])
 	if _frames <= WARMUP:
 		_start = battle.time
 		return

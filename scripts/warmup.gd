@@ -369,7 +369,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			root.add_child(_mm_node(ShipBuilder.unit_quad(), dg, true))
 		12:
 			# Additive ImmediateMesh (rail trails/arcs), additive SphereMesh (explosions),
-			# CPUParticles3D billboard (hull vents), debris MultiMesh, and 2D vignette shader.
+			# Vent MultiMesh, debris MultiMesh, and 2D vignette shader.
 			var im := ImmediateMesh.new()
 			im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 			im.surface_set_color(Color.WHITE)
@@ -397,22 +397,9 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			cloud.set_shader_parameter(&"turbulence", Effects.NOISE.noise_map())
 			mi_ex.material_override = cloud
 			root.add_child(mi_ex)
-			var vm := StandardMaterial3D.new()
-			vm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			vm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			vm.albedo_texture = ShipBuilder.glow_texture()
-			vm.vertex_color_use_as_albedo = true
-			vm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-			vm.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-			var vq := QuadMesh.new()
-			vq.size = Vector2(0.4, 0.4)
-			vq.material = vm
-			var cp := CPUParticles3D.new()
-			cp.mesh = vq
-			cp.amount = 1
-			cp.lifetime = 0.5
-			cp.emitting = true
-			root.add_child(cp)
+			# The live vents are instanced quads. Creating a CPU particle
+			# emitter here also consumed random values in seeded replays.
+			root.add_child(_mm_node(Effects.vent_quad()))
 			var dm := BoxMesh.new()
 			dm.size = Vector3(0.3, 0.3, 0.3)
 			dm.material = ShipBuilder.material("MCRN", "hull")

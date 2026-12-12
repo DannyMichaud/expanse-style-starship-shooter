@@ -161,6 +161,17 @@ class Vent:
 	var elapsed := 0.0
 
 
+static func vent_quad() -> QuadMesh:
+	var vent_mesh := QuadMesh.new()
+	vent_mesh.size = Vector2.ONE
+	var vm := ShaderMaterial.new()
+	vm.shader = preload("res://shaders/hull_vent.gdshader")
+	vm.render_priority = 1 # Mist in front of the transparent scar still tests against solid hull depth.
+	vm.set_shader_parameter(&"vapor", preload("res://scripts/hull_finish.gd").noise_map())
+	vent_mesh.material = vm
+	return vent_mesh
+
+
 func _ready() -> void:
 	_vfx_rng.seed = 0x5F3759DF
 	_sphere = SphereMesh.new()
@@ -180,14 +191,7 @@ func _ready() -> void:
 	mi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
 	add_child(mi)
 	_mist_rng.seed = 0xEC1453
-	var vent_mesh := QuadMesh.new()
-	vent_mesh.size = Vector2.ONE
-	var vm := ShaderMaterial.new()
-	vm.shader = preload("res://shaders/hull_vent.gdshader")
-	vm.render_priority = 1 # Mist in front of the transparent scar still tests against solid hull depth.
-	vm.set_shader_parameter(&"vapor", preload("res://scripts/hull_finish.gd").noise_map())
-	vent_mesh.material = vm
-	_vapor = GpuPool.new(self, vent_mesh, MAX_VENTS * VAPOR_COUNT)
+	_vapor = GpuPool.new(self, vent_quad(), MAX_VENTS * VAPOR_COUNT)
 	_vapor.clear_cycle()
 	_scar_mesh = _scar_disc()
 	if DisplayServer.get_name() != "headless":
