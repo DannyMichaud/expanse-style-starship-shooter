@@ -248,6 +248,7 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 			_equipment.mesh = _life_support
 		_locker_order()
 		_lining.set_shader_parameter(&"plant",plant)
+		_lining.set_shader_parameter(&"bridge",ops and not plant)
 		_finish.set_shader_parameter(&"plant",plant)
 		_finish.set_shader_parameter(&"bridge",ops and not plant)
 		# Shield the glass on the watch station from direct glare.
@@ -331,6 +332,8 @@ static func _end_wall(m: Parts, side: float) -> void:
 				var pin := at+rot*Vector3(0,(i-0.5)*1.052,0.17)
 				m.box(pin,Vector3(0.894,0.078,0.035),FACE,Parts.PAINT,0,rot)
 				m.box(pin+rot.z*0.016,Vector3(0.236,0.049,0.008),WARM,Parts.TRIM,0,rot)
+			if j == 3 and side > 0:
+				_reel(m,at+rot.z*0.186,rot)
 		else:
 			for i in 3:
 				var cover := at+rot*Vector3(0,(i-1)*0.67,0.143)
@@ -339,6 +342,41 @@ static func _end_wall(m: Parts, side: float) -> void:
 				m.box(cover+rot.z*0.044,Vector3(0.248,0.026,0.006),EDGE,Parts.STEEL,0,rot)
 		if j % 2:
 			m.box(at+rot*Vector3(0,1.21,0.181),Vector3(0.98,0.045,0.019),COOL,Parts.LIGHT,0,rot)
+
+
+## Retractable service line on the end bulkhead. The hose pays out
+## behind an open handwheel and locks into its clip below the drum.
+static func _reel(m: Parts, hub: Vector3, rot: Basis) -> void:
+	var axle := rot.z
+	var oxide := Color("b34f2c")
+	m.pipe(hub-axle*0.037,hub+axle*0.083,0.421,INK,Parts.RUBBER,32,true)
+	m.pipe(hub+axle*0.082,hub+axle*0.11,0.43,oxide,Parts.PAINT,32,true)
+	m.pipe(hub+axle*0.11,hub+axle*0.277,0.319,INK,Parts.RUBBER,32,true)
+	var line := PackedVector3Array()
+	var wheel := PackedVector3Array()
+	var face := hub+axle*0.312
+	for i in 97:
+		var a := i*TAU/32.0
+		var radial := rot.x*cos(a)-rot.y*sin(a)
+		line.append(hub+radial*0.344+axle*(0.141+0.00136*i))
+		if i <= 32:
+			wheel.append(face+radial*0.406)
+	for p: Vector3 in [Vector3(0.346,-0.338,0.272),Vector3(0.311,-0.49,0.256),
+			Vector3(0.253,-0.615,0.222),Vector3(0.149,-0.692,0.179),Vector3(-0.146,-0.692,0.179)]:
+		line.append(hub+rot*p)
+	_hose(m,line,0.027,axle,Color(Color("393636"),Parts.RUBBER))
+	_hose(m,wheel,0.029,axle,Color(oxide,Parts.PAINT))
+	for i in 3:
+		var spoke := rot*Basis(Vector3.BACK,i*TAU/3.0+0.62)
+		m.box(face+spoke.y*0.235,Vector3(0.072,0.361,0.031),oxide,Parts.PAINT,0.01,spoke)
+		m.box(face+spoke*Vector3(0,0.337,0.017),Vector3(0.063,0.049,0.005),SKIN,Parts.PAINT,0,spoke)
+	m.pipe(face-axle*0.048,face+axle*0.039,0.136,oxide,Parts.PAINT,20,true)
+	m.pipe(face+axle*0.038,face+axle*0.054,0.098,EDGE,Parts.STEEL,18,true)
+	m.pipe(face+axle*0.054,face+axle*0.075,0.054,INK,Parts.STEEL,6,true)
+	var plug := line[-1]
+	m.box(plug+rot*Vector3(-0.103,0,-0.125),Vector3(0.198,0.186,0.159),FACE,Parts.PAINT,0.018,rot)
+	m.pipe(plug,plug-rot.x*0.21,0.058,EDGE,Parts.STEEL,12,true)
+	m.box(plug-rot.x*0.095,Vector3(0.043,0.151,0.148),oxide,Parts.PAINT,0.009,rot)
 
 
 ## Frame the cross aisle between the hatch and the end stores. These

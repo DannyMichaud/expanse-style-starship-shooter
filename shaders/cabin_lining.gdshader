@@ -8,6 +8,7 @@ uniform sampler2D grain : filter_linear_mipmap, repeat_enable;
 // material supplies the moving origin and the crash couch footprint.
 uniform bool walkway = false;
 uniform bool plant = false;
+uniform bool bridge = false;
 uniform float pressure = 1.0;
 uniform vec2 deck_origin = vec2(0.0);
 uniform vec3 sled = vec3(0.0);
@@ -26,6 +27,24 @@ void vertex() {
 float line(float d, float width) {
 	float pixel = max(fwidth(d) * 0.61, 0.00001);
 	return (1.0 - smoothstep(max(0.0, width - pixel), width + pixel, abs(d))) * min(1.0,width / pixel);
+}
+
+// Split stencil on the two halves of a pressure-door mat. Keep the
+// numerals in deck coordinates so a camera rebase cannot rename a door.
+float hatch_id(vec2 p, bool first) {
+	vec2 zero = abs(p+vec2(0.169,0.0))-vec2(0.047,0.116);
+	float d = abs(length(max(zero,vec2(0.0)))-0.052);
+	d = max(d,0.043-abs(p.y));
+	vec2 q = p-vec2(0.169,0.0);
+	if (first) {
+		d = min(d,max(abs(q.x),abs(q.y)-0.153));
+		d = min(d,max(abs(q.y+0.161+q.x*0.6),abs(q.x+0.042)-0.042));
+	} else {
+		d = min(d,max(abs(abs(q.y)-0.168),abs(q.x)-0.095));
+		d = min(d,max(abs(q.y),abs(q.x)-0.095));
+		d = min(d,max(abs(abs(q.y)-0.084)-0.072,abs(q.x+sign(q.y)*0.095)));
+	}
+	return line(max(0.0,d),0.031);
 }
 
 void fragment() {
@@ -154,6 +173,23 @@ void fragment() {
 			vec3 ink = plant ? vec3(0.49,0.219,0.058) : vec3(0.081,0.319,0.392);
 			ink = mix(ink,vec3(0.56,0.52,0.42),arrow);
 			paint = mix(paint,ink*age,guide*(0.062+0.502*(1.0-bare))*(0.84-0.28*polish));
+			// Aisle number faces the approach to its pressure door.
+			// Outside the doorway only the orange/blue route carries on.
+			float dry = clamp(0.93-0.54*bare-0.31*polish-0.16*relief,0.13,0.91);
+			if (slot == 2.0 && mod(pad.y,4.0)==0.0) {
+				vec2 at = (sheet-pad)*vec2(1.6,1.32);
+				float id_mark = hatch_id(at,(mod(floor(p.x/9.6),2.0)>0.5)!=bridge);
+				paint = mix(paint,vec3(0.49,0.47,0.41)*age,dry*id_mark);
+			}
+			// Broken corners bound two pallet footprints on the
+			// cross-aisle. The high-friction inserts wear independently.
+			if ((slot == 1.0 || slot == 5.0) && mod(pad.y,2.0)==0.0) {
+				vec2 corner = joint-vec2(0.194,0.226);
+				float mark = line(min(corner.x,corner.y),0.026);
+				mark *= 1.0-smoothstep(0.141,0.155,max(corner.x,corner.y));
+				vec3 enamel = slot == 1.0 ? ink : vec3(0.37,0.375,0.347);
+				paint = mix(paint,enamel*age,mark*dry);
+			}
 		} else {
 			float stripe = step(0.5,fract((UV.x+UV.y*0.05)*11.0));
 			paint = id < 0.7 ? paint*(0.09+0.91*stripe) : (plant ? vec3(0.46,0.21,0.05) : vec3(0.08,0.34,0.48));
