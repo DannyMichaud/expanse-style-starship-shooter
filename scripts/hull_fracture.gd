@@ -135,10 +135,13 @@ static func torn_joints(lay: Dictionary, mask: int) -> PackedInt32Array:
 ## failed joint. Follow real triangles rather than the joint box, which
 ## can cover empty space between spars. No worker state or physics data
 ## is modified. Skip small fittings and longitudinal mounting points.
-static func first_folds(def: Dictionary, surfaces: Array, lay: Dictionary, mask: int) -> Array:
+static func first_folds(def: Dictionary, surfaces: Array, lay: Dictionary, mask: int, previous := -1) -> Array:
 	var sheet := [PackedVector3Array(), PackedVector3Array(), PackedColorArray()]
 	for ji in torn_joints(lay, mask):
 		var jd: Dictionary = lay.joints[ji]
+		var pair := (1 << int(jd.a)) | (1 << int(jd.b))
+		if (pair & previous) != pair:
+			continue
 		var side: int = jd.a if mask & (1 << jd.a) != 0 else jd.b
 		var cut := breach_frame(def, lay, jd, side)
 		if not cut.transverse:

@@ -1664,7 +1664,10 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 		hull_bounds = hull_bounds.merge(b)
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
-	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached)
+	var previous := structure.attached
+	for group in groups:
+		previous |= group
+	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, previous)
 	if not alive:
 		darken_hull(hull_mesh)
 	_drawn_aabb = hull_mesh.mesh.get_aabb().grow(0.5)

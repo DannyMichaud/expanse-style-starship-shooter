@@ -255,12 +255,12 @@ static func triangle_mesh(def: Dictionary) -> TriangleMesh:
 ## The drawn hull of the sections in bitmask `mask` (cached per mask). Where
 ## the mask leaves a joint torn, the hull is torn open there (HullFracture):
 ## that is built in the background, and until it is done the mesh shows the
-## plain sections. It is rebuilt in place when it is, so whoever holds the
-## mesh needn't ask again.
-static func section_mesh(def: Dictionary, mask: int) -> ArrayMesh:
+## surviving sections with their previous cuts. The worker replaces the
+## provisional geometry in place, including the matching torn edges.
+static func section_mesh(def: Dictionary, mask: int, previous := 0) -> ArrayMesh:
 	var g := get_geometry(def)
 	_start_fracture(def, g, mask)
-	return _mask_mesh(g, def.livery, mask)
+	return _mask_mesh(g, def, mask, previous)
 
 
 ## A sudden failure can expose the end plates before the detailed cut
@@ -475,20 +475,38 @@ static func _merge_bucket(livery: String, key: String) -> Array:
 			return [key, Color.WHITE]
 
 
-static func _mask_mesh(g: Dictionary, livery: String, mask: int) -> ArrayMesh:
+static func _mask_mesh(g: Dictionary, def: Dictionary, mask: int, previous: int) -> ArrayMesh:
 	if g.masks.has(mask):
 		return g.masks[mask]
 	var mesh := ArrayMesh.new()
-	_fill_mask_mesh(mesh, g, livery, mask)
+	var frac: Variant = g.frac.get(mask)
+	if frac is bool and frac:
+		frac = _surviving_cut(g, mask, previous)
+		if not frac.is_empty():
+			# Start only the new folds. Replaying the old folds would lay
+			# fresh end plates across an already open compartment.
+			var sheet := HullFracture.first_folds(def, g.sec_surf, g.struct, mask, previous)
+			for i in sheet.size():
+				sheet[i].append_array(frac.tear[i])
+			if not g.tears.has(mask):
+				g.tears[mask] = ArrayMesh.new()
+			_fill_tear_mesh(g.tears[mask], {"tear": sheet})
+	_set_surfaces(mesh, def.livery, _merged(g.sec_surf, def.livery, mask, frac if frac is Dictionary else {}))
 	g.masks[mask] = mesh
 	return mesh
 
 
-## (Re)builds `mesh` as the sections in `mask`, torn open where the mask
-## tears them if that has been built.
-static func _fill_mask_mesh(mesh: ArrayMesh, g: Dictionary, livery: String, mask: int) -> void:
-	var frac: Variant = g.frac.get(mask)
-	_set_surfaces(mesh, livery, _merged(g.sec_surf, livery, mask, frac if frac is Dictionary else {}))
+## Interiors and curled edges are batched across all torn sections. Carry
+## them over only when every old cut is on a section that is still aboard.
+static func _surviving_cut(g: Dictionary, mask: int, previous: int) -> Dictionary:
+	var old: Variant = g.frac.get(previous)
+	if not old is Dictionary or (mask & previous) != mask:
+		return {}
+	for ji in HullFracture.torn_joints(g.struct, previous):
+		var joint: Dictionary = g.struct.joints[ji]
+		if mask & ((1 << joint.a) | (1 << joint.b)) == 0:
+			return {}
+	return old
 
 
 ## The surfaces of the sections in `mask` (per section `sec_surf`), torn

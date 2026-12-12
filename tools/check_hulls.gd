@@ -218,6 +218,30 @@ func _check_folds() -> bool:
 	return not _failed
 
 
+# Reproduce the second failure on Okonkwo. Freeze the new cut in the
+# pending state so the check does not depend on worker or GPU timing.
+func _check_second_break(spec: Dictionary, geo: Dictionary) -> void:
+	var builder := load("res://scripts/ship_builder.gd")
+	var fracture := load("res://scripts/hull_fracture.gd")
+	var previous := 0b11110  # prow gone
+	var remaining := 0b10110  # port sponson gone too
+	var cut = fracture.new(spec, geo.sec_surf, geo.struct, previous)
+	cut.run(0)
+	var g := {"struct": geo.struct, "sec_surf": geo.sec_surf, "masks": {}, "tears": {},
+		"frac": {previous: cut.result, remaining: true}}
+	var before: ArrayMesh = builder._mask_mesh(g, spec, previous, 0)
+	var pending: ArrayMesh = builder._mask_mesh(g, spec, remaining, previous)
+	_check(is_equal_approx(before.get_aabb().position.z, pending.get_aabb().position.z),
+		"A second failure restored the severed prow")
+	_check(pending.get_aabb().position.x > before.get_aabb().position.x,
+		"The lost sponson survived in the interim mesh")
+	_check(g.tears.has(remaining) and g.tears[remaining].get_surface_count() == 1
+		and g.tears[remaining].surface_get_array_len(0) >= cut.result.tear[0].size(),
+		"Old torn edges disappeared during the second failure")
+	_check(builder._surviving_cut(g, 0b00100, previous).is_empty(),
+		"An isolated drive retained the main body's exposed interior")
+
+
 func _check_classes() -> bool:
 	var defs := load("res://scripts/ship_defs.gd")
 	var builder := load("res://scripts/ship_builder.gd")
@@ -226,6 +250,8 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
+		if id == "munroe":
+			_check_second_break(spec, geo)
 		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
 			return false
 		if id in ["morrigan", "munroe", "leonidas", "nathan_hale", "crucible", "anvil", "borealis"]:
