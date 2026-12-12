@@ -306,15 +306,15 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 					at = at.lerp(target-shift,presenting)
 					collar = collar.slerp(bearing,presenting)
 					pressure_on_suit = 0.79*stroke(t,1.55,1.77,1.85,1.99)*smoothstep(0.95,1.0,presenting)
-					# Stand back as the clamp comes level with the patient.
-					# Leave room for the bent elbow behind the near handle.
+					# Turn to the patient, bringing the far shoulder forward.
 					attitude.x -= 0.151*presenting
-					attitude.y += 0.034*presenting
+					attitude.y += 0.21*presenting
 					attitude.z -= 0.13*presenting
-					shoulder_l.y -= 0.032*presenting
+					shoulder_l.y += 0.04*presenting
 					shoulder_r.y -= 0.021*presenting
 				transform = Transform3D(collar,at+shift)
-				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.58+0.46*presenting)
+				# Roll the palm around the handle as the forearm swings out.
+				left = _grip(transform.rotated_local(Vector3.BACK,-PI*0.5),Vector3.LEFT*0.157,-1.0,-0.58-0.34*presenting)
 				_latch()
 	if opposite:
 		# Mirror the instrument and exchange hands. The second reflection

@@ -766,9 +766,12 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			var direction := reach.normalized()
 			var pole := guide.slide(direction).normalized()
 			if working and _job == "transfer" and side != _duty.probe_side:
-				# As the clamp turns across the body, tuck the elbow
-				# behind the palm to keep the wrist out of hyperextension.
+				# Follow the handle while lifting. When the clamp crosses the
+				# chest, lead with the elbow so the sleeve clears the harness.
 				pole = (pole + grasp.y.slide(direction) * 1.4).normalized()
+				var outside := torso * Vector3(1.2*side, -0.58, 0.88)
+				var lead := smoothstep(0.06, 0.88, _duty.presenting)
+				pole = pole.lerp(outside.slide(direction).normalized(), lead).normalized()
 			if touch > 0.0 and touch < 1.0:
 				var free := (elbow - shoulder).slide(direction).normalized()
 				pole = free.lerp(pole, touch).normalized()
