@@ -17,10 +17,18 @@ uniform vec3 finish; // roughness, metal, tile span in metres
 uniform float panel_depth = 1.0;
 varying vec3 point;
 varying vec3 face_normal;
+varying vec3 edge_distance;
+varying flat vec3 bend;
 
 void vertex() {
 	point = VERTEX;
 	face_normal = NORMAL;
+	// One altitude per corner and three slopes packed by ShipBuilder.
+	// Other materials use this shader without the rolled armor profile.
+	int packed_bend = int(UV.y + 0.5);
+	bend = vec3(float(packed_bend & 15), float((packed_bend >> 4) & 15), float((packed_bend >> 8) & 15)) / 15.0;
+	edge_distance = vec3(0.0);
+	edge_distance[VERTEX_ID % 3] = UV.x;
 	// Construct tangents for the selected projection, including its
 	// handedness. Opposite walls must agree on which edge catches light.
 	vec3 a = abs(NORMAL);
@@ -134,9 +142,29 @@ void fragment() {
 	// Vary in hull space so the highlights move only with the light.
 	float shoulder = (1.0 - smoothstep(0.84, 0.997, max(n.z, max(n.x, n.y))))
 		* smoothstep(0.35, 0.67, panel_depth) * (0.47 + 0.53 * wear);
+	// On a convex fold, rotate the reflection toward the adjoining face.
+	// Compute the slope in the plane of the triangle, keeping its direction
+	// stable as the camera rolls. Fade facets smaller than a pixel.
+	float roll = 0.0;
+	if (any(greaterThan(bend, vec3(0.0)))) {
+		vec3 du = dFdx(edge_distance);
+		vec3 dv = dFdy(edge_distance);
+		vec3 sx = dFdx(VERTEX);
+		vec3 sy = dFdy(VERTEX);
+		vec3 tx = cross(sy, NORMAL);
+		vec3 ty = cross(NORMAL, sx);
+		float area = dot(sx, tx);
+		vec3 width = (0.035 + 0.122 * plating) * (0.42 + 0.58 * bend);
+		vec3 pixel_span = abs(du) + abs(dv);
+		vec3 slope = bend * (1.0 - smoothstep(vec3(0.0), width + 0.54 * pixel_span, edge_distance));
+		slope *= min(vec3(1.0), width / max(pixel_span, vec3(0.00001)));
+		vec3 gradient = (dot(du, slope) * tx + dot(dv, slope) * ty) * sign(area) / max(abs(area), 1e-10);
+		NORMAL = normalize(NORMAL - gradient);
+		roll = min(1.0, dot(slope, vec3(1.0)));
+	}
 	float bare = clamp(chips * (0.30 + 0.52 * detail) * smoothstep(0.26, 0.53, dust)
 			+ (panel.b + edge * wear * 0.25 + scratch * 0.41) * detail
-			+ lip * 0.21 + shoulder * 0.082, 0.0, 1.0);
+			+ lip * 0.21 + shoulder * 0.082 + roll * (0.15 + 0.14 * wear), 0.0, 1.0);
 	vec3 steel = OUTPUT_IS_SRGB ? vec3(0.59, 0.62, 0.65) : vec3(0.30, 0.34, 0.38);
 	float age = 0.52 * dust + 0.39 * polish + 0.09 * pits;
 	// Residue collects on the lips of deep seams. Keep the broader
@@ -167,7 +195,7 @@ void fragment() {
 	float facing = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float unresolved = (1.0 - facing) * (1.0 - facing) * (1.0 - 0.67 * detail);
 	ROUGHNESS = clamp(rough - 0.12 * bare + 0.12 * stain + 0.039 * (1.0 - detail)
-		+ 0.12 * unresolved - 0.21 * lip - 0.14 * shoulder, 0.26 + 0.15 * coated, 0.94);
+		+ 0.12 * unresolved - 0.21 * lip - 0.14 * shoulder - 0.12 * roll, 0.26 + 0.15 * coated, 0.94);
 	SPECULAR = mix(0.5, 0.36, coated) + 0.11 * shoulder;
 	METALLIC = mix(finish.y * (1.0 - 0.78 * coated), 0.83, bare);
 	AO = smoothstep(0.04, 0.54, panel.r) * (1.0 - 0.27 * edge);

@@ -109,6 +109,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		var pk := {}
 		for key in sf:
 			pk[key] = [PackedVector3Array(sf[key][0]), PackedVector3Array(sf[key][1])]
+			# Compute once per class. Reusing a section in a new mask must
+			# never run edge matching on the frame that a joint gives way.
+			if _merge_bucket(def.livery, key)[0] == "_hull_panel":
+				pk[key].append(_edge_profile(pk[key][0], pk[key][1]))
 		packed.append(pk)
 	var boxes: Array[AABB] = lay.boxes
 	var radius := 0.0
@@ -380,7 +384,8 @@ static func _fill_mask_mesh(mesh: ArrayMesh, g: Dictionary, livery: String, mask
 
 ## The surfaces of the sections in `mask` (per section `sec_surf`), torn
 ## open as HullFracture result `frac` has them if given: bucket key ->
-## [verts, normals, colours or null]. Plain arrays only (runs on workers).
+## [verts, normals, colours or null, optional edge profiles]. Plain arrays
+## only (runs on workers).
 static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary) -> Dictionary:
 	var skin: Dictionary = frac.get("skin", {})
 	var merged := {}
@@ -394,6 +399,52 @@ static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary
 	for key: String in extra:
 		_merge_chunk(merged, livery, key, extra[key])
 	return merged
+
+
+## The armor is an unindexed triangle list. Match opposite half-edges by
+## position and measure the change of slope across each convex fold. An
+## interior diagonal, an open cut or a smooth tube needs no bevel.
+static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array) -> PackedVector2Array:
+	var vertices: Dictionary[Vector3, int] = {}
+	var waiting: Dictionary[int, int] = {}
+	var folds := PackedInt32Array()
+	folds.resize(points.size() / 3)
+	for i in range(0, points.size(), 3):
+		if normals[i] != normals[i + 1] or normals[i] != normals[i + 2]:
+			continue
+		var a: int = vertices.get_or_add(points[i], vertices.size())
+		var b: int = vertices.get_or_add(points[i + 1], vertices.size())
+		var c: int = vertices.get_or_add(points[i + 2], vertices.size())
+		for k in 3:
+			var j: int = waiting.get((c << 32) | b, -1)
+			if j < 0:
+				waiting[(b << 32) | c] = i + k
+			else:
+				waiting.erase((c << 32) | b)
+				var cosine := normals[i].dot(normals[j])
+				if cosine < 0.986 and cosine > -0.84 and (points[j] - points[i + k]).dot(normals[i]) < -0.0001:
+					# tan(half dihedral angle), quantized to four bits.
+					var slope := mini(15, roundi(15.0 * sqrt((1.0 - cosine) / (1.0 + cosine))))
+					folds[i / 3] |= slope << (k * 4)
+					folds[j / 3] |= slope << ((j % 3) * 4)
+			var next := a
+			a = b
+			b = c
+			c = next
+	var uv := PackedVector2Array()
+	uv.resize(points.size())
+	for t in folds.size():
+		if folds[t] == 0:
+			continue
+		var i := t * 3
+		var ab := points[i + 1] - points[i]
+		var ac := points[i + 2] - points[i]
+		var area := ab.cross(ac).length()
+		# A vertex's altitude interpolates to zero at its opposite edge.
+		uv[i] = Vector2(area / maxf((ac - ab).length(), 0.00001), folds[t])
+		uv[i + 1] = Vector2(area / maxf(ac.length(), 0.00001), folds[t])
+		uv[i + 2] = Vector2(area / maxf(ab.length(), 0.00001), folds[t])
+	return uv
 
 
 static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -> void:
@@ -411,11 +462,13 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
 		if bkey == "windows":
 			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
+		elif bkey == "_hull_panel":
+			arrays[Mesh.ARRAY_TEX_UV] = dst[3]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material(livery, bkey))
 
 
-## Adds surface arrays `src` ([verts, normals] or [verts, normals, colours])
+## Adds surface arrays `src` ([verts, normals, optional colours or profile])
 ## of material `key` to its bucket in `merged`; vertex-coloured buckets take
 ## the colours given, else the bucket's own.
 static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: Array) -> void:
@@ -426,6 +479,8 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 	var norms: PackedVector3Array = src[1]
 	if not merged.has(bkey):
 		merged[bkey] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray() if use_vc else null]
+		if bkey == "_hull_panel":
+			merged[bkey].append(PackedVector2Array())
 	var dst: Array = merged[bkey]
 	var dv: PackedVector3Array = dst[0]   # (typed locals share the array; `as` would copy it)
 	var dn: PackedVector3Array = dst[1]
@@ -434,7 +489,15 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 	if not use_vc:
 		return
 	var vc: PackedColorArray = dst[2]
-	if src.size() > 2 and (src[2] as PackedColorArray).size() == verts.size():
+	if bkey == "_hull_panel":
+		# Original surfaces already have a profile. Match new topology on
+		# the cut sections only, as part of the existing fracture job.
+		var uv: PackedVector2Array = dst[3]
+		if src.size() > 2 and src[2] is PackedVector2Array:
+			uv.append_array(src[2])
+		else:
+			uv.append_array(_edge_profile(verts, norms))
+	if src.size() > 2 and src[2] is PackedColorArray and src[2].size() == verts.size():
 		vc.append_array(src[2])
 	else:
 		var add := PackedColorArray()

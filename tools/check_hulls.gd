@@ -23,7 +23,7 @@ func _process(_delta: float) -> bool:
 		return false
 	_started = true
 	# Fail closed if a runtime error aborts either of the checks below.
-	if _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
+	if _check_folds() and _check_classes() and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
 			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
@@ -31,6 +31,32 @@ func _process(_delta: float) -> bool:
 	else:
 		quit(1)
 	return false
+
+
+func _check_folds() -> bool:
+	var builder := load("res://scripts/ship_builder.gd")
+	var surfaces := {}
+	builder._emit_box(surfaces, "hull", Transform3D.IDENTITY, Vector3(1.0, 2.0, 3.0), true)
+	var verts := PackedVector3Array(surfaces.hull[0])
+	var norms := PackedVector3Array(surfaces.hull[1])
+	var profile: PackedVector2Array = builder._edge_profile(verts, norms)
+	_check(profile.size() == verts.size(), "Missing armor corner data")
+	var edges := 0
+	for i in range(0, profile.size(), 3):
+		var mask := int(profile[i].y)
+		for k in 3:
+			var a := verts[i + (k + 1) % 3]
+			var b := verts[i + (k + 2) % 3]
+			var altitude := (verts[i + k] - a).cross(b - a).length() / a.distance_to(b)
+			var slope := (mask >> (k * 4)) & 15
+			var axis := (a - b).abs().normalized()
+			var corner := axis[axis.max_axis_index()] == 1.0
+			_check(slope == (15 if corner else 0), "Box edge missing or flat diagonal highlighted")
+			_check(profile[i + k].is_equal_approx(Vector2(altitude, mask)), "Incorrect armor edge distance")
+			if slope > 0:
+				edges += 1
+	_check(edges == 24, "Both sides of every box corner should reflect light")
+	return not _failed
 
 
 func _check_classes() -> bool:
