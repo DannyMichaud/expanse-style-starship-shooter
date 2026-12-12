@@ -481,9 +481,10 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var bend := 0.36
 		var spread := 0.088 if buckled else 0.12
 		if loose:
-			raise = lerpf(0.14 + 0.41 * work, 0.34 + cycle * 0.45, release)
-			bend = lerpf(0.36 + 0.51 * work, 0.77 + sin(time * 1.9 + side) * 0.38, release)
-			spread = lerpf(0.12, 0.95 + side * 0.5 + cycle * 0.16, release)
+			var gather := smoothstep(0.43, 1.94, t + side * 0.19)
+			raise = lerpf(0.14 + 0.41 * work, 0.34 + cycle * 0.34 + 0.29 * gather, release)
+			bend = lerpf(0.36 + 0.51 * work, 0.77 + sin(time * 1.9 + side) * 0.38 + 0.45 * gather, release)
+			spread = lerpf(0.12, 0.95 + side * 0.5 + cycle * 0.16 - (0.41 + side * 0.24) * gather, release)
 		elif limp:
 			raise = -0.16
 			bend = 0.22
@@ -605,13 +606,24 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		var hip := Vector3(side * 0.102, -0.050, 0)
 		var lift := 0.53 if buckled else 0.08
 		var knee_bend := lift + 0.13
+		var splay := 0.065
 		if moving and not walking:
 			lift = 0.44 + cycle * 0.35
 			knee_bend = lift + 0.33
 		elif loose:
-			lift = lerpf(lift, 0.22 + cycle * 0.34, release)
-			knee_bend = lerpf(knee_bend, 0.51 + cycle * 0.27, release)
-		var thigh := Basis(Vector3.BACK, side * lerpf(0.065, 0.3, release)) * Basis(Vector3.RIGHT, -lift)
+			# One boot clears the deck first. Draw up the leading knee,
+			# then let the trailing leg catch up as the suit settles.
+			# Use flight age on both sides of the cabin camera handoff.
+			var lead := 1.0 if side * cos(_offset * 1.2) > 0.0 else 0.0
+			var elapsed := maxf(0.0, t - 0.23 * (1.0 - lead))
+			var tuck := smoothstep(0.06, 0.77, elapsed)
+			var fold := smoothstep(0.0, 0.57, elapsed)
+			var relax := smoothstep(0.85, 2.64, elapsed)
+			var lag := sin(elapsed * (1.46 + 0.24 * side) + _offset + side)
+			lift += tuck * (0.26 + 0.92 * lead - 0.27 * relax * lead + 0.13 * lag)
+			knee_bend += fold * (0.46 + 1.05 * lead - 0.27 * relax + 0.17 * lag)
+			splay += release * (0.14 + 0.07 * (1.0 - lead) - 0.08 * tuck + 0.04 * lag)
+		var thigh := Basis(Vector3.BACK, side * splay) * Basis(Vector3.RIGHT, -lift)
 		var shin := thigh * Basis(Vector3.RIGHT, knee_bend)
 		var knee := hip - thigh.y * 0.41
 		var foot := knee - shin.y * 0.401
