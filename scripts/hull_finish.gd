@@ -120,6 +120,33 @@ static func _tile_run(img: Image, rng: RandomNumberGenerator, bay: Rect2i, coati
 	_rolled_edge(img, seam, -0.43, coating.b * 0.41)
 
 
+# The edge of a broad sheet sits flush with the support. Pressure forming
+# leaves a shallow crown across its middle. Pack the slopes into the same
+# atlas as the stock, with a narrow contact line below the raised seam.
+static func _draw_sheet(img: Image, bay: Rect2i, skin: Color, replacement: bool) -> void:
+	var face := bay.grow(-1)
+	var bow := 0.016 if replacement else 0.029
+	for i in 16:
+		var x := face.position.x + i * face.size.x / 16
+		var end := face.position.x + (i+1) * face.size.x / 16
+		var across := (i-7.5)/7.5
+		var roll := skin
+		roll.r += across * bow
+		roll.b *= 1.0 - 0.096 * pow(absf(across), 4.0)
+		roll.a *= 1.0 - 0.18 * absf(across)
+		img.fill_rect(Rect2i(x,face.position.y,end-x,face.size.y),roll)
+	# Oxide collects in the lap. The overlap shields a clean strip,
+	# while the oxide thins with distance from the bend.
+	if not replacement:
+		for band in 6:
+			var fade := 1.0 - float(band) / 6.0
+			var edge := Color(skin.r, skin.g + 0.040 * fade,
+				skin.b * (1.0 - 0.42 * fade * fade), skin.a * (1.0 - 0.58 * fade))
+			img.fill_rect(Rect2i(face.position.x+3,face.position.y+1+2*band,face.size.x-4,2), edge)
+	_rolled_edge(img, face, 0.36 if replacement else 0.23, skin.b * 0.73)
+	_rolled_edge(img, face.grow(-1), 0.096, skin.b * 1.15)
+
+
 static func _strake_map() -> ImageTexture:
 	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 	var rng := RandomNumberGenerator.new()
@@ -144,19 +171,12 @@ static func _strake_map() -> ImageTexture:
 			var replacement := rng.randf() < 0.19
 			var gloss := rng.randf_range(0.72, 0.95) if replacement else rng.randf_range(0.16, 0.63)
 			var value := rng.randf_range(0.65, 0.89)
-			var camber := rng.randf_range(-0.036, 0.036)
-			var skin := Color(0.5 + camber, 0.5, value, gloss)
-			img.fill_rect(bay.grow(-1), skin)
-			# Powdery oxide works aft from the cross seam. Leave a clean
-			# strip where the neighbouring overlap shields the coating.
-			if not replacement:
-				for band in 6:
-					var fade := 1.0 - float(band) / 6.0
-					var edge := Color(0.5 + camber, 0.5 + 0.024 * fade,
-						value * (1.0 - 0.28 * fade * fade), gloss * (1.0 - 0.52 * fade))
-					img.fill_rect(Rect2i(x + 4, y + 2 + 3 * band, w - 6, 3), edge)
-			_rolled_edge(img, bay.grow(-1), 0.36 if replacement else 0.23, value * 0.83)
-			_rolled_edge(img, bay.grow(-2), 0.085, value * 1.1)
+			var camber := rng.randf_range(-0.026, 0.026)
+			# Use the bay dimensions for the fore/aft cant. The independent
+			# slope keeps parallel specular highlights from marching in rows.
+			var tilt := 0.024 * sin(w * 1.43 + h * 1.92)
+			var skin := Color(0.5 + camber, 0.5 + tilt, value, gloss)
+			_draw_sheet(img, bay, skin, replacement)
 			# Recessed tie-downs at the two short ends of a removable
 			# panel. A few seal strips extend along the longitudinal lap.
 			if rng.randf() < 0.55:
@@ -228,9 +248,9 @@ func _split(r: Rect2i) -> void:
 		_split(b)
 		return
 	var z := _rng.randf_range(0.52, 0.68)
-	var paint := Color(_rng.randf_range(0.77, 0.99), _rng.randf_range(0.38, 0.8), 0.0)
+	var paint := Color(_rng.randf_range(0.72, 0.99), _rng.randf_range(0.32, 0.84), 0.0)
 	_stamp(r, Color(0.14, 0.94, 0), 0.18)
-	_stamp(r.grow(-1), Color(0.48, 0.54, 0.035), z - 0.12)
+	_stamp(r.grow(-1), Color(0.39, 0.57, 0.018), z - 0.16)
 	# A slightly proud pressed shoulder catches light beyond the recess.
 	_stamp(r.grow(-2), Color(paint.r, 0.34, 0.09), z + 0.095)
 	_height.fill_rect(r.grow(-3), Color(z, z, z))
@@ -238,7 +258,7 @@ func _split(r: Rect2i) -> void:
 	# enamel over 12–22 cm. Leave the height map flat across that zone.
 	var width := 8 + (w + h) % 7
 	for i in width + 1:
-		_map.fill_rect(r.grow(-3 - i), Color(paint, 0.89 * pow(1.0 - float(i) / width, 1.7)))
+		_map.fill_rect(r.grow(-3 - i), Color(paint, 0.87 * pow(1.0 - float(i) / width, 2.0)))
 	var x := r.position.x
 	var y := r.position.y
 	# Pressed corner gussets and narrow fastener strips are part of the

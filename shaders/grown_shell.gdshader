@@ -68,11 +68,17 @@ void fragment() {
 	// Dark mineral between the scales, lacquered enamel over their
 	// crests. A weak interference tint appears mainly at grazing angles.
 	float rim = smoothstep(0.06, 0.91, edge);
-	float polish = 0.08 + 0.36 * enamel + 0.39 * weather + 0.12 * flake;
-	vec3 carbon = mix(vec3(0.004, 0.009, 0.014), vec3(0.014, 0.024, 0.038), enamel);
-	vec3 nacre = mix(vec3(0.019, 0.057, 0.078), vec3(0.080, 0.076, 0.123), rim);
-	vec3 mineral = mix(carbon, nacre, 0.12 + 0.26 * rim + 0.06 * flake);
-	mineral += vec3(0.017, 0.018, 0.017) * fleck;
+	// Porous graphite on the sheltered face gives way to cooler, denser
+	// mineral along each exposed edge. Light is scattered within the
+	// mineral skin but reflected by the outer layer of nacre.
+	float glaze = enamel * COLOR.a;
+	float polish = 0.055 + 0.46 * glaze + 0.28 * weather + 0.09 * flake;
+	vec3 carbon = mix(vec3(0.002, 0.005, 0.008), vec3(0.017, 0.029, 0.045), glaze);
+	vec3 nacre = mix(vec3(0.011, 0.062, 0.079), vec3(0.094, 0.090, 0.124), rim);
+	vec3 mineral = mix(carbon, nacre, 0.07 + 0.04 * flake + 0.28 * rim * glaze);
+	// Rare inclusions catch a warmer reflection on the worn scales.
+	float wear = (1.0 - weather) * glaze * smoothstep(0.48, 0.74, crystal);
+	mineral += vec3(0.022, 0.013, 0.004) * wear + vec3(0.017, 0.018, 0.017) * fleck;
 	mineral *= (0.85 + 0.17 * crystal + 0.15 * pores - 0.22 * pit - 0.31 * crack);
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;
 
@@ -82,11 +88,11 @@ void fragment() {
 	vec3 scatter = vec3(0.021, 0.157, 0.265) * bed_light * leak * leak * (1.0 - rim * 0.74);
 	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
-	METALLIC = 0.29 + 0.41 * polish + 0.12 * fleck;
+	METALLIC = 0.19 + 0.47 * polish + 0.11 * fleck;
 	SPECULAR = 0.34;
-	ROUGHNESS = clamp(0.65 - 0.37 * polish + 0.071 * (pores - 0.5) + 0.12 * pit
+	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
 			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved, 0.26, 0.94);
-	CLEARCOAT = (0.05 + 0.47 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
+	CLEARCOAT = (0.018 + 0.43 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = sky_access(point, surface_normal);
 	AO_LIGHT_AFFECT = 0.62;

@@ -150,13 +150,13 @@ float cover(vec3 n, float level) {
 // Earth limits the path to roughly sqrt(pi * radius / (2 * scale_height)).
 // Use the same source and extinction on both sides of the silhouette.
 const float HORIZON_PATH = 35.0;
-vec3 through_air(vec3 behind, float path, float sun_height, float phase) {
+vec3 through_air(vec3 behind, float path, float sun_height, float phase, float air_light) {
 	vec3 transmittance = exp(-path * vec3(0.046, 0.093, 0.188));
 	float daylight = smoothstep(-0.115, 0.29, sun_height);
 	float sunset = smoothstep(-0.16, -0.015, sun_height) * (1.0 - smoothstep(0.0, 0.19, sun_height));
 	float grazing = smoothstep(1.0, HORIZON_PATH, path);
 	vec3 source = mix(vec3(0.25, 0.47, 0.83), vec3(0.68, 0.88, 1.16), grazing);
-	source *= daylight * (0.21 + 0.77 * max(sun_height, 0.0)) * (0.96 + 0.13 * phase * phase);
+	source *= air_light * daylight * (0.21 + 0.77 * max(sun_height, 0.0)) * (0.96 + 0.13 * phase * phase);
 	source += vec3(0.75, 0.205, 0.047) * sunset * (0.085 + 0.24 * grazing);
 	// A thin, much dimmer night layer remains visible past sunset.
 	float night = (1.0 - daylight) * sqrt(grazing);
@@ -177,6 +177,13 @@ float cell_height(vec3 n) {
 	return (0.64 * billow + 0.36 * small - 0.50) + 0.19 * (0.29 - ridge);
 }
 
+// The deep Atlantic in the source is almost uniformly RGB(2,5,20).
+// Compression desaturates the narrow band of water beside bright land.
+float water_mask(vec3 rgb) {
+	float land = max(rgb.r, rgb.g);
+	return max(1.0 - smoothstep(0.036, 0.11, land), smoothstep(0.018, 0.084, rgb.b - land));
+}
+
 vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	vec2 uv = atlas_uv(n);
 	float nl = dot(n, sd);
@@ -185,9 +192,18 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	// Sample the maps as raw data so the canvas bake and linear sky
 	// shader see the same values even on compatibility renderers.
 	vec3 rgb = textureLod(surface_map, uv, 0.0).rgb;
-	vec3 albedo = pow(rgb, vec3(2.2));
-	float ocean = smoothstep(0.025, 0.095, rgb.b - max(rgb.r, rgb.g));
-	albedo = mix(albedo * 0.78, vec3(0.003, 0.021, 0.054) + albedo * vec3(0.4, 0.44, 0.25), ocean);
+	float ocean = water_mask(rgb);
+	// Follow the atlas resolution, correcting for converging meridians.
+	vec2 step_uv = vec2(1.52 / max(sin(PI * uv.y), 0.33), 1.52) / vec2(textureSize(surface_map, 0));
+	vec3 east = textureLod(surface_map, uv + vec2(step_uv.x, 0.0), 0.0).rgb;
+	vec3 west = textureLod(surface_map, uv - vec2(step_uv.x, 0.0), 0.0).rgb;
+	vec3 north = textureLod(surface_map, uv - vec2(0.0, step_uv.y), 0.0).rgb;
+	vec3 south = textureLod(surface_map, uv + vec2(0.0, step_uv.y), 0.0).rgb;
+	float bank = 1.0 - 0.25 * (water_mask(east) + water_mask(west) + water_mask(north) + water_mask(south));
+	vec3 local = 0.25 * (east + west + north + south);
+	vec3 terrain = rgb + 0.62 * (rgb - local) * smoothstep(0.72, 1.0, bank);
+	terrain = mix(terrain, local, 0.49 * (1.0 - smoothstep(0.46, 0.82, bank)));
+	vec3 albedo = pow(clamp(terrain, vec3(0.0), vec3(1.0)), vec3(2.2)) * 1.07;
 	// Sample the near and far parts of a column at separate ray
 	// intersections. Towering banks occlude the lower deck and project
 	// longer shadows, particularly at sunrise and near the limb.
@@ -215,41 +231,77 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 	// integrated energy as the lobe narrows in calm water.
 	float swell = fbm(n * 38.0 + 1.9 * vnoise(n * 9.0), 3);
 	float rough = clamp(1.95 * swell - 0.23, 0.0, 1.0);
-	float exponent = mix(210.0, 61.0, rough);
-	float shoal = smoothstep(0.29, 0.86, swell + 0.13 * vnoise(n * 313.0));
-	albedo += ocean * shoal * vec3(0.001, 0.017, 0.023);
+	float exponent = mix(178.0, 49.0, rough);
+	// Surface roughness breaks up the return from the sky. Confine the
+	// stronger green backscatter to shallow water inferred from the shoreline.
+	float streak = vnoise(n * vec3(113.0, 492.0, 87.0) + 13.5 * swell);
+	float sea_state = smoothstep(0.29, 0.67, swell + 0.24 * (streak - 0.5));
+	vec3 water = mix(vec3(0.001, 0.004, 0.018), vec3(0.003, 0.049, 0.088), sea_state);
+	float shelf = smoothstep(0.03, 0.80, bank) * (0.22 + 0.96 * streak) * (0.46 + 0.72 * rough);
+	water += shelf * vec3(0.014, 0.087, 0.065);
+	albedo = mix(albedo, water, ocean);
 	vec3 color = albedo * (direct * sunlit + skylight);
 	float glint = max(dot(reflect(-sd, n), view), 0.0);
 	float fresnel = 0.023 + 0.94 * pow(1.0 - nv, 5.0);
-	color += sun * (pow(glint, exponent) * (exponent + 2.0) * 0.136 + pow(glint, 14.0) * 0.42) * fresnel * ocean * day * sunlit;
+	color += sun * (pow(glint, exponent) * (exponent + 2.0) * 0.096 + pow(glint, 14.0) * 0.42) * fresnel * ocean * day * sunlit;
+	// Water also reflects the weather in the opposite direction. Filter
+	// across more of the cloud bank where the waves broaden the return.
+	if (ocean * day > 0.001) {
+		vec3 reflected = cloud_point(n, reflect(-view, n), 0.0012);
+		float sky_cover = cover(reflected, level + 2.8 + 2.6 * rough);
+		color += ocean * min(0.26, fresnel) * day * (0.11 + 0.88 * nl)
+				* mix(vec3(0.028, 0.085, 0.19), white, sky_cover * sky_cover);
+	}
+	float skyglow = 0.0;
 	float nocturnal = 1.0 - smoothstep(-0.14, 0.038, nl);
 	if (nocturnal > 0.0) {
 		vec3 night = textureLod(night_map, uv, 0.0).rgb;
-		float lights = max(0.0, night.r - night.b * 0.48 - 0.049);
-		color += nocturnal * (vec3(1.0, 0.54, 0.19) * lights * lights * 1.76 + albedo * 0.013);
+		float city = max(0.0, night.r - night.b * 0.48 - 0.049);
+		// The underside of the bank sees a wider pool of ground lights
+		// than the line of sight to the surface, especially near the limb.
+		vec2 below = atlas_uv(lower);
+		vec2 radius = 0.8 / vec2(textureSize(night_map, 0));
+		vec3 halo = 0.25 * (textureLod(night_map, below + radius, 0.0).rgb
+				+ textureLod(night_map, below - radius, 0.0).rgb
+				+ textureLod(night_map, below + vec2(radius.x, -radius.y), 0.0).rgb
+				+ textureLod(night_map, below - vec2(radius.x, -radius.y), 0.0).rgb);
+		skyglow = max(0.0, halo.r - 0.48 * halo.b - 0.049);
+		color += nocturnal * (vec3(1.0, 0.54, 0.19) * city * city * 1.76 + albedo * 0.013);
 	}
 	float crest_height = cell_height(upper);
 	float windward = cell_height(cloud_point(lower, sd, 0.00031));
-	float fine_shadow = (micro - windward) * detail;
+	float wind_density = cover(normalize(lower + sd * 0.00084), level);
+	float fine_shadow = (micro - windward + 1.65 * (low - wind_density)) * detail;
 	micro *= mix(0.36, 1.0, detail);
 	float thick = 1.0 / (nv * 0.72 + 0.28);
-	float base = clamp(low + micro * 2.66 * low * (1.0 - low), 0.0, 1.0);
-	float top = smoothstep(0.48, 0.99, high + (0.08 + 0.19 * detail) * crest_height);
+	float base = clamp(low + micro * 3.23 * low * (1.0 - low), 0.0, 1.0);
+	float top = smoothstep(0.43, 0.93, high + (0.08 + 0.29 * detail) * crest_height);
 	float veil = 1.0 - exp(-base * base * 2.35 * thick);
 	float canopy = 1.0 - exp(-top * 2.65 * thick);
-	vec3 high_sun = sun * max(dot(upper, sd) + 0.025, 0.0);
 	vec3 diffuse = skylight + vec3(0.0018, 0.0032, 0.0064);
-	// Trace light across both layers. Only clouds above the point
-	// receiving the light can shade it, even at the terminator.
+	// Trace sunlight down to the low bank and compare optical depths
+	// along the tangent. At low sun even a shallow bank has a bright
+	// up-sun face while its opposite slope sees mainly blue sky.
 	float over = cover(cloud_point(lower, sd, HIGH - LOW), level + 0.42);
 	float rim = cover(normalize(upper + sd * 0.0012), level);
-	float relief = clamp(3.2 * (high - rim), -0.38, 0.45);
-	float shade = 1.0 - 0.56 * smoothstep(0.42, 0.92, over);
-	vec3 deck = high_sun * (max(0.08, 0.58 + 0.52 * low + 0.47 * micro + 0.74 * fine_shadow)) * shade + diffuse;
-	vec3 crest = high_sun * (0.78 + 0.52 * high + 0.84 * crest_height + relief) + diffuse;
+	float incidence = max(dot(upper, sd) + 0.025, 0.0);
+	float slope = detail * smoothstep(-0.01, 0.12, nl) * (1.0 - max(nl, 0.0));
+	float lee = cover(normalize(upper - sd * 0.0012), level);
+	float relief = clamp(1.66 * (lee - rim) + 0.50 * crest_height, -0.41, 0.58);
+	float shade = 1.0 - 0.69 * smoothstep(0.39, 0.91, over);
+	float low_light = max(0.0, incidence * (0.54 + 0.55 * low + 0.57 * micro)
+			+ slope * clamp(fine_shadow * 1.24, -0.44, 0.46));
+	float high_light = max(0.0, incidence * (0.90 + 0.55 * high + 0.86 * crest_height) + slope * relief);
+	vec3 deck = sun * low_light * shade + diffuse;
+	vec3 crest = sun * high_light + diffuse;
 	color = mix(mix(color, deck, veil), crest, canopy);
+	// The lower air column lies in the same shadow as the ground.
+	// About 29% lies below 2.8 km and 72% below the 10.5 km deck.
+	float dark = 0.29 * (1.0 - sunlit) + 0.43 * smoothstep(0.35, 0.88, anvil);
+	float air_light = 1.0 - detail * dark * (1.0 - veil) * (1.0 - canopy);
+	color += vec3(1.0, 0.48, 0.16) * (nocturnal * skyglow * (0.026 + 0.41 * veil) * (1.0 - 0.9 * canopy));
 	float path = inversesqrt(nv * nv + 1.0 / (HORIZON_PATH * HORIZON_PATH));
-	return through_air(color, path, nl, dot(view, sd));
+	return through_air(color, path, nl, dot(view, sd), air_light);
 }
 
 // Earth sphere: centre at distance 1 along earth_dir, radius sin(earth_ang_radius).
@@ -313,7 +365,7 @@ vec3 limb_halo(vec3 col, vec3 d) {
 	// A shallow upper-atmosphere tail softens the falloff beyond
 	// the optically dense layer, sharing its horizon boundary.
 	float path = HORIZON_PATH * (0.973 * exp(-above * 777.0) + 0.027 * exp(-above * 250.0));
-	return through_air(col, path, dot(limb_p, sd), dot(d, sd));
+	return through_air(col, path, dot(limb_p, sd), dot(d, sd), 1.0);
 }
 
 vec3 sky_color(vec3 d) {
