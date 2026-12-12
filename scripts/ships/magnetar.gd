@@ -54,8 +54,8 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 		var normal := inv * Vector3(radial.x * e[1], radial.y * e[0], 0.0).normalized()
 		# Narrow the leading edge and roll the trailing shoulder into
 		# the underlying skin before its tangent diverges too far.
-		var broad := width * pow(spread, 1.15 + 0.17 * bias) * (0.57 + 0.28 * lobe + 0.09 * bias)
-		var thick := depth * spread * (0.58 + 0.37 * t + 0.28 * lobe + 0.11 * bias)
+		var broad := width * pow(spread, 1.15 + 0.17 * bias) * (0.61 + 0.33 * lobe + 0.13 * bias)
+		var thick := depth * spread * (0.66 + 0.37 * t + 0.34 * lobe + 0.17 * bias)
 		var extent := Vector2(thick * normal.x, broad * normal.y).length() * 0.5
 		var lift := thick * (0.53 + 0.26 * spread) - 1.1
 		var centre := at + normal * (lift - extent)
@@ -78,15 +78,63 @@ static func _scute(d: Dictionary, surface: Array, start: float, length: float,
 			var u := ridge + (shift if j == 0 else -shift)
 			var y := centre.y + 0.5 * broad * u
 			var x := centre.x + 0.5 * thick * sqrt(1.0 - u * u)
-			var k := (0.23 if j == 0 else 0.15) * spread
-			layers[2 + j].append(_sec(z, thick * k, broad * k * 0.84, y, x - thick * k * 0.18))
-	var materials := ["cover_alien2", "alien" if bias < -0.19 else "alien2", "alien2",
+			var k := (0.32 if j == 0 else 0.18) * spread
+			layers[2 + j].append(_sec(z, thick * k, broad * k * 0.68, y, x - thick * k * 0.07))
+	var materials := ["cover_alien2", "alien" if bias < 0.14 else "alien2", "alien2",
 			"cover_alien2" if bias > 0.18 else "alien2"]
 	var sides := [4, 8 if width < 24.0 else 10, 4 if width < 29.0 else 5, 4]
 	# Narrow folds have no overhang. The pressure skin itself
 	# backs them, so they need no separate underlayer.
 	for i in range(1 if width < 24.0 else 0, 4 if split else 3):
 		_loft(d, layers[i], materials[i], xf, {"round": sides[i], "collide": false, "open": true})
+	if width > 19.0 and bias < 0.42:
+		_lamellae(d, layers[1], xf, signf(outlet - inlet), phase, 4 if width > 29 else 3)
+
+
+# Small overlapping leaves grow up one shoulder of a scale. Sweep around
+# the parent ellipse from the buried edge towards its crest. Both tips
+# tuck into the same slab, even where the scale bends over the flank.
+static func _lamellae(d: Dictionary, scale: Array, xf: Transform3D, side: float,
+		phase: float, count: int) -> void:
+	var start: float = scale.front()[0]
+	var span: float = scale.back()[0] - start
+	for i in count:
+		var sweep := sin(phase + 1.67 * i)
+		var u := float(i) / (count - 1)
+		var z0 := 0.12 + 0.36 * u + 0.048 * cos(phase + i)
+		var length := 0.32 + sweep * 0.048 + 0.05 * u
+		var leaf: Array = []
+		for j in 7:
+			var t := j / 6.0
+			var z := start + span * (z0 + length * t)
+			var e := hull_extent(scale, z)
+			var spread := maxf(0.025, sin(t * PI))
+			var angle := side * (1.25 - t * (1.01 + sweep * 0.21) - spread * (0.17 + 0.16 * u))
+			var w: float = minf(6.0, e[1] * (0.25 + 0.07 * sweep)) * spread
+			var h: float = e[0] * spread * (0.39 + 0.07 * sweep)
+			var x: float = e[3] + e[0] * 0.5 * cos(angle) - 0.49 + 0.19 * h
+			var y: float = e[2] + e[1] * 0.5 * sin(angle)
+			leaf.append(_sec(z, h, w, y, x))
+		_loft(d, leaf, "alien" if sweep < -0.43 else "alien2", xf,
+				{"round": 5, "collide": false, "open": true})
+
+
+# Two fans fold back from the inner lip. Wider spacing on the short
+# jaw leaves more dark mineral exposed between the leaves.
+static func _inner_lip(d: Dictionary, jaw: Array, dir: float) -> void:
+	var xf := Transform3D(axes(Vector3.DOWN * dir, Vector3.BACK), Vector3.ZERO)
+	var rim: Array = []
+	for i in 22:
+		var t := i / 21.0
+		var z := lerpf(-395.0, -122.0, t)
+		var e := hull_extent(jaw, z)
+		var spread := pow(maxf(0.01, sin(PI * t)), 0.62)
+		var height := 10.7 * spread
+		var x: float = e[1] * 0.5 - dir * e[2] - 1.9
+		rim.append(_sec(z, height, e[0] * 0.67 * spread, 0.0, x))
+	_loft(d, rim, "alien", xf, {"round": 14, "collide": false})
+	for side: float in [-1.0, 1.0]:
+		_lamellae(d, rim, xf, side, 1.52 * dir + side * 0.71, 10 if dir > 0.0 else 7)
 
 
 # The long side crease carries the converging scale tips. Follow the
@@ -109,9 +157,9 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		# Seat the filament on the crest of the root at every station.
 		# The lips can flex, but must leave the full width of the vein clear.
 		var edge := base.x + side * (11.1 * swell - 1.7)
-		var half_gap := (1.1 + gap * 1.6) * swell
+		var half_gap := (1.2 + gap * 2.1) * swell
 		paths[0].append(_sec(z, 9.6 * swell, 9.6 * swell, base.y, edge - side * 4.8 * swell))
-		paths[1].append(_sec(z, 0.68 * swell, (0.38 + gap * 0.71) * swell, base.y, edge))
+		paths[1].append(_sec(z, 0.68 * swell, (0.41 + gap * 1.18) * swell, base.y, edge))
 		paths[2].append(_sec(z, 13 * swell, 26 * swell, base.y, edge - side * 10.2 * swell))
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
@@ -549,30 +597,31 @@ static func _mantle(d: Dictionary, hull: Array, z: float, dir: float) -> void:
 # follows whichever surface is exposed as the two merge.
 static func _flutes(d: Dictionary, crest: Array, base: Array, z: float, side: float, dir: float, sweep: float) -> void:
 	var local := Transform3D(axes(Vector3.RIGHT * side, Vector3.UP * dir), Vector3.BACK * z)
-	var count := 6 if z > 0.0 else 5
+	var count := 8 if z > 0.0 else 5
 	for j in count:
 		var t := float(j) / (count - 1)
-		var axial := z + (-25.0 + 44.0 * t + 1.2 * sin(7.0 * t + sweep)) * sweep
+		var axial := z + (-28.0 + 51.0 * t + 1.6 * sin(8.0 * t + sweep)) * sweep
 		var shape := hull_extent(crest, axial)
 		var flute: Array = []
 		var edge: Array = []
-		var rake := 9.0 + 11.0 * t
+		var rake := (6.0 if z > 0.0 else 12.0) + 11.0 * t
 		var curve := sin(PI * t + 0.24 * dir * side)
+		var curl := cos(1.42 * j + 0.071 * z)
 		for k in 8:
 			var u := k / 7.0
 			var amp := maxf(0.035, sin(u * PI))
 			var height: float = dir * shape[2] + shape[1] * lerpf(-0.57 - 0.30 * curve, 0.30, u)
-			var at_z := axial + rake * (0.51 - u) - 2.4 * amp
+			var at_z := axial + rake * (0.51 - u) - (3.5 + 1.4 * curl) * amp
 			var x := 0.0
 			for surface: Array in [base, crest]:
 				var e := hull_extent(surface, at_z)
 				var h: float = 2.0 * (height - e[2] * dir) / e[1]
 				x = maxf(x, e[3] * side + 0.5 * e[0] * sqrt(maxf(0.0, 1.0 - h * h)))
 			var y := (z - at_z) * side * dir
-			var width := amp * (5.4 + 1.5 * t + 1.4 * curve)
-			var outer := x + 2.2 * amp - 1.4
+			var width := amp * (6.7 + 1.5 * t + 1.4 * curve + 1.6 * curl)
+			var outer := x + (3.8 + 0.91 * curl) * amp - 1.4
 			flute.append(_sec(height, width * 0.72, width, y, outer - width * 0.36))
-			edge.append(_sec(height, width * 0.37, width * 0.24,
+			edge.append(_sec(height, width * 0.40, width * 0.27,
 					y + side * dir * width * 0.34, outer - width * 0.08))
 		_loft(d, flute, "cover_alien2", local, {"round": 5, "collide": false, "open": true})
 		_loft(d, edge, "alien2", local, {"round": 5, "collide": false, "open": true})
@@ -952,7 +1001,7 @@ static func build() -> Dictionary:
 		_loft(d, jaw, "alien2", Transform3D.IDENTITY, {"round": 28})
 		_prow(d, jaw, dir)
 		var stations := [-340.0, -240.0, -150.0]
-		_shell(d, jaw, -395.0, -122.0, -PI * 0.5 * dir, 0.72, 5.5, "alien")
+		_inner_lip(d, jaw, dir)
 		# The cheek grows down into the shoulder, overlapping the central
 		# hull. Its tail stays with the jaw when this joint opens.
 		var hinge := _smooth([_sec(-208, 28, 8, dir * 93), _sec(-158, 104, 22, dir * 72),
