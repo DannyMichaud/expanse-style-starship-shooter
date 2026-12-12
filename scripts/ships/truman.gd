@@ -24,7 +24,20 @@ static func build() -> Dictionary:
 	_loft(d, tower, "hull", Transform3D.IDENTITY, {"chamfer": ch, "greeble": 26, "section": "tower"})
 	_loft(d, collar, "hull3", Transform3D.IDENTITY, {"round": 24, "section": "tower"})
 	_loft(d, mach, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "greeble": 25, "section": "aft"})
+	d.parts[-1].expansion_joint = Transform3D(Basis.IDENTITY, Vector3.BACK * 16.7)
 	_loft(d, block, "hull", Transform3D.IDENTITY, {"chamfer": 0.3, "greeble": 30, "section": "aft"})
+	# Two vertical companionways just aft of the painted belt, fore
+	# and below the small flank mounts. Their deck runs along ship Y.
+	d.parts[-1].inspection_walks = []
+	for side: float in [-1, 1]:
+		var n := Vector3.RIGHT * side
+		var face := Basis(n.cross(Vector3.UP), n, Vector3.UP)
+		var at := Transform3D(face, Vector3(44 * side, -6, 38))
+		_skin(d.parts[-1], [_sec(-24, 5, 1), _sec(-19, 12, 2.2),
+			_sec(18, 11, 1.6), _sec(24, 6, 1)], "cover_hull2")
+		var seat: Dictionary = d.parts[-1].skins[-1]
+		seat.xf = at
+		d.parts[-1].inspection_walks.append({"xf": at.translated_local(Vector3.UP * 0.93), "span": 34, "glazed": false})
 	_loft(d, core, "hull2", Transform3D.IDENTITY, {"chamfer": 0.4, "section": "aft"})
 	# Hammerhead: UN-blue missile block, twin dorsal launchers and the two
 	# outboard missile slabs braced to the tower on lattice trusses
@@ -40,6 +53,8 @@ static func build() -> Dictionary:
 		var slab := [_sec(-176, 16, 60, 0, 50 * side), _sec(-171, 20, 70, 0, 50 * side), _sec(-150, 20, 70, 0, 50 * side),
 			_sec(-145, 14, 58, 0, 50 * side)]
 		_loft(d, slab, "hull", Transform3D.IDENTITY, {"chamfer": 0.35, "greeble": 8})
+		d.parts[-1].inspection_walks = [{"xf": Transform3D(Basis(Vector3.LEFT, Vector3.BACK, Vector3.UP),
+			Vector3(50 * side, -3, -145)), "span": 39, "glazed": false}]
 		_plate(d, slab, -168.0, -152.0, f, -0.8, 0.8, 0.6, "accent", 0.35)
 		# Repeat the inboard name on the exposed face of the outboard slab.
 		# The lettering belongs to this cover and leaves with it.
@@ -78,6 +93,11 @@ static func build() -> Dictionary:
 				FACE_NORMALS[corner], 8.7, 3.1, "hull3", "hull")
 			_raceway(d.parts[-1], hull_point(tower, -91, corner, 0, ch), hull_point(tower, -54, corner, 0, ch),
 				FACE_NORMALS[corner], 8.7, 2.55, "hull", "hull3")
+		var face: String = "top_" + f
+		var diag: Vector3 = FACE_NORMALS[face]
+		var station := hull_point(tower, -30, face, 0, ch)
+		d.parts[-1].inspection_walks = [{"xf": Transform3D(Basis(diag.cross(Vector3.BACK), diag, Vector3.BACK),
+			station), "span": 23.4, "glazed": false}]
 		_dock(d, -1.0 if f == "left" else 1.0)
 	_tower(d)
 	_in_section(d, "")
@@ -99,7 +119,7 @@ static func build() -> Dictionary:
 		var pod := [_sec(56, 28, 16, 36), _sec(70, 36, 36, 40), _sec(148, 38, 40, 44), _sec(154, 34, 34, 42)]
 		_loft(d, pod, "hull", Transform3D(rb, Vector3.ZERO), {"chamfer": 0.3, "greeble": 5})
 		var radial := Vector3(cos(a), sin(a), 0)
-		_cradle(d, rb)
+		_cradle(d, rb, k)
 		var np := radial * 37.0
 		_bell(d, np, [[148, 15], [153, 15.5], [154.6, 12]], "hull2", Basis.IDENTITY, 18)
 		_bell(d, np, [[155, 11], [162, 12.5], [172, 14], [184, 15.5], [188, 16]], "engine", Basis.IDENTITY, 20)
@@ -232,9 +252,9 @@ static func _tower(d: Dictionary) -> void:
 		_casting(d, rb * Vector3(0, 41.2, 1.5), Vector3(6, 1.3, 7.5), "hull", rb)
 
 
-## Six identical drive cradles. Flared shells and radial ribs follow the
-## taper of each pod and support the outer service deck from below.
-static func _cradle(d: Dictionary, rb: Basis) -> void:
+## The inspection walks alternate between the two shoulders. Flared
+## shells and radial ribs follow the taper of the supporting pod.
+static func _cradle(d: Dictionary, rb: Basis, pod: int) -> void:
 	var xf := Transform3D(rb, Vector3.ZERO)
 	var shell := {"collide": false, "chamfer": 0.45}
 	# Broad shoe at the leading edge of the outboard fairing.
@@ -254,6 +274,17 @@ static func _cradle(d: Dictionary, rb: Basis) -> void:
 		_strip(d, seat, seat + Vector3(0, 0, 53) + rb.y * 2, rb.y, 2, 6, "dark")
 		_loft(d, [_sec(88, 4, 3, 61, side * 12), _sec(96, 6, 5, 64, side * 12),
 			_sec(138, 6, 5, 65, side * 12), _sec(149, 5, 4, 61, side * 12)], "hull3", xf, shell)
+		if side == (-1 if pod % 2 else 1):
+			var walk := xf.translated_local(Vector3(side * 11.82, 67.12, 122.8))
+			walk = walk.rotated_local(Vector3.RIGHT, -atan(1.0 / 42.0))
+			if side < 0:
+				walk = walk.rotated_local(Vector3.UP, PI)
+			d.parts[-1].inspection_walks = [{"xf": walk, "span": 22.8, "glazed": false}]
+		else:
+			_skin(d.parts[-1], [_sec(108, 4.1, 1.8, 66.2, 12 * side), _sec(112, 4.8, 4.45, 66.62, 12 * side),
+				_sec(127, 4.8, 4.56, 67.04, 12 * side), _sec(134, 3.1, 1.48, 67.26, 12 * side)], "cover_hull2")
+			_skin(d.parts[-1], [_sec(114, 1.26, 0.41, 68.9, 12 * side),
+				_sec(128, 1.26, 0.61, 69.28, 12 * side)], "stripe")
 		for z: float in [96, 107, 137]:
 			_casting(d, xf * Vector3(12 * side, 64, z), Vector3(7, 8, 2), "stripe" if z == 107 else "metal", rb)
 		_strip(d, xf * Vector3(21 * side, 44, 85), xf * Vector3(22 * side, 45, 142), rb.x * side, 2, 8, "hull2")

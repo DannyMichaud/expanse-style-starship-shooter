@@ -95,10 +95,37 @@ static func _rolled_edge(img: Image, r: Rect2i, slope: float, value: float) -> v
 	img.fill_rect(Rect2i(x, r.end.y - 1, r.size.x, 1), Color(0.5, 0.5 + slope, value, 0.76))
 
 
+# The long panels on a capital ship carry shorter runs of replaceable
+# ceramic tiles. Mark the bed, lip and slope separately so the hardware
+# still breaks up reflections as individual fasteners disappear into mips.
+static func _tile_run(img: Image, rng: RandomNumberGenerator, bay: Rect2i, coating: Color) -> void:
+	var pitch := rng.randi_range(21, mini(36, (bay.size.y - 14) / 2))
+	var left := rng.randf() < 0.5
+	var width := rng.randi_range(19, 31)
+	var x := bay.position.x + 4 if left else bay.end.x - 4 - width
+	var count := rng.randi_range(2, (bay.size.y - 14) / pitch)
+	var top := rng.randi_range(bay.position.y + 5, bay.end.y - 5 - count * pitch)
+	var underlay := Color(0.5, 0.5, 0.17, 0.21)
+	var bed := Rect2i(x, top, width, pitch * count)
+	img.fill_rect(bed, underlay)
+	var weathering := rng.randf_range(0.53, 0.92)
+	for i in count:
+		var r := Rect2i(x + 2, top + pitch * i + 1, width - 4, pitch - 2)
+		var value := coating.b * weathering * rng.randf_range(0.76, 1.19)
+		img.fill_rect(r, Color(coating.r, rng.randf_range(0.475, 0.525), value, coating.a * 0.53))
+		_rolled_edge(img, r, 0.28, value * 1.15)
+		for px in [r.position.x + 2, r.end.x - 4]:
+			img.fill_rect(Rect2i(px, r.position.y + 3, 2, 3), underlay)
+	var seam := Rect2i(bed.end.x if left else bed.position.x - 3, top, 3, bed.size.y)
+	_rolled_edge(img, seam, -0.43, coating.b * 0.41)
+
+
 static func _strake_map() -> ImageTexture:
 	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 85274
+	var repair := RandomNumberGenerator.new()
+	repair.seed = 54001
 	var gasket := Color(0.5, 0.5, 0.09, 0.10)
 	img.fill(gasket)
 	var x := 0
@@ -117,8 +144,9 @@ static func _strake_map() -> ImageTexture:
 			var replacement := rng.randf() < 0.19
 			var gloss := rng.randf_range(0.72, 0.95) if replacement else rng.randf_range(0.16, 0.63)
 			var value := rng.randf_range(0.65, 0.89)
-			var camber := rng.randf_range(-0.025, 0.025)
-			img.fill_rect(bay.grow(-1), Color(0.5 + camber, 0.5, value, gloss))
+			var camber := rng.randf_range(-0.036, 0.036)
+			var skin := Color(0.5 + camber, 0.5, value, gloss)
+			img.fill_rect(bay.grow(-1), skin)
 			# Powdery oxide works aft from the cross seam. Leave a clean
 			# strip where the neighbouring overlap shields the coating.
 			if not replacement:
@@ -144,6 +172,8 @@ static func _strake_map() -> ImageTexture:
 				_rolled_edge(img, lip, 0.27, value)
 				for py in range(y + 19, y + h - 19, 8):
 					img.fill_rect(Rect2i(x + 5, py, 2, 2), gasket)
+			if repair.randf() < 0.37:
+				_tile_run(img, repair, bay, skin)
 			y += h
 		x += w
 	img.generate_mipmaps()

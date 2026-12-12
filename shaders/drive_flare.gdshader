@@ -7,11 +7,13 @@ global uniform float battle_now;
 uniform sampler2D glow : source_color, filter_linear, repeat_disable;
 uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
 instance uniform vec3 tint = vec3(1.0);
+instance uniform float source_phase = 0.0;
 
 varying flat float transmission;
 varying flat float streak;
 varying flat float aperture;
 varying flat float pulse;
+varying flat vec2 projected_axis;
 
 void vertex() {
 	vec2 sz = vec2(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz));
@@ -20,6 +22,10 @@ void vertex() {
 	float distance_to_eye = max(0.01, length(center));
 	vec3 to_eye = -center / distance_to_eye;
 	float cosine = dot(aft, to_eye);
+	// Correct the projected exhaust direction for perspective. A bell
+	// off the optical axis can aim straight at the viewer.
+	vec3 tangent = aft - cosine * to_eye;
+	projected_axis = vec2(tangent.x, -tangent.y);
 	streak = step(2.0 * sz.y, sz.x);
 	// The glow tint carries throttle, from idle blue 2.8 to 6.2 at
 	// full brightness. Leave the liner visible during a low burn.
@@ -37,8 +43,8 @@ void vertex() {
 	center *= 1.0 - shift;
 	sz *= 1.0 - shift;
 	// Modulate the glints independently for a cluster of drives.
-	pulse = 1.0 + 0.065 * sin(battle_now * 14.9 + to_eye.x * 26.0)
-			+ 0.043 * sin(battle_now * 23.1 + to_eye.y * 41.0);
+	pulse = 1.0 + 0.097 * sin(battle_now * 14.9 + source_phase * 4.2)
+			+ 0.064 * sin(battle_now * 23.1 + source_phase * 13.4 + to_eye.y * 41.0);
 	if (transmission <= 0.0) {
 		sz = vec2(0.0);
 	}
@@ -62,32 +68,45 @@ void fragment() {
 		// Looking up the column, its light fills the throat and makes
 		// the hot core broader than when seen from the side.
 		float r2 = dot(p, p);
-		float core = exp(-r2 * 192.0);
+		float core = exp(-r2 * 334.0);
 		float scatter = texture(glow, UV).a;
-		float halo = scatter * (0.35 + 0.45 * scatter);
+		float halo = scatter * (0.17 + 0.29 * scatter);
 		light = vec3(0.44, 0.72, 1.0) * halo
 				+ vec3(1.14, 0.97, 0.79) * core * (0.39 + 0.60 * aperture);
 		if (aperture > 0.0) {
 			// Carry the turbulent edge of the plume across the end view.
 			// Shear the two layers independently to avoid fixed sunbursts.
 			float detail = 1.0 - smoothstep(0.009, 0.040, fwidth(p.x));
-			vec2 path = p * inversesqrt(0.24 + 0.62 * r2);
-			float drift = texture(flow, path * 0.27 + battle_now * vec2(0.16, -0.10)).r - 0.5;
-			float wisp = texture(flow, path * 0.83 + 0.11 * drift - battle_now * vec2(0.19, 0.12)).r - 0.5;
+			// Rays diverge about the column. Stretch the turbulence in
+			// that direction and let it expand across the cooler lining.
+			vec2 path = p * inversesqrt(0.004 + r2);
+			float age = log(1.0 + 43.0 * r2);
+			vec2 stream = vec2(source_phase, age * 0.072 - battle_now * 0.41);
+			float drift = texture(flow, path * 0.28 + stream).r - 0.5;
+			float wisp = texture(flow, path * 0.61 + 0.07 * drift + stream * 1.39).r - 0.5;
+			float eddy = clamp(1.0 + detail * (1.25 * drift + 0.94 * wisp), 0.16, 1.84);
 			// A compact aperture and a long low-energy scattering tail.
 			// The broad component falls continuously across the liner
 			// even when the source itself is smaller than a pixel.
-			float flare = 1.0 / (1.0 + 37.0 * r2);
-			float column = 0.82 * exp(-r2 * (72.0 + detail * (25.0 * drift + 15.0 * wisp)))
-					+ 0.85 * flare * flare * (1.0 + detail * (0.75 * drift + 0.26 * wisp))
-					* (1.0 - smoothstep(0.53, 0.99, r2));
+			float flare = 1.0 / (1.0 + 69.0 * r2);
+			// Integrate a few radii of flowing gas along the projected
+			// axis. The outer plume takes over as we see it side-on.
+			float column = 0.0;
+			for (int i = 0; i < 4; ++i) {
+				float d = float(i) * 0.40;
+				vec2 q = p - d * projected_axis;
+				column += exp(-dot(q,q) * (112.0 - 32.0 * d)) * (1.0 - 0.63 * d);
+			}
+			column = (0.49 * column + 0.63 * flare * flare) * eddy;
+			column += 0.054 * eddy * eddy * exp(-r2 * 8.6);
+			column *= 1.0 - smoothstep(0.50, 0.96, r2);
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
 					dot(p, vec2(0.67, -0.74)));
 			vec3 rays = exp(-cross_distance * cross_distance * 970.0);
 			float glints = dot(rays, vec3(0.12, 0.065, 0.045)) * detail * exp(-r2 * 6.1)
 					* (1.0 - smoothstep(0.69, 0.98, r2));
-			light += aperture * (vec3(1.57, 1.73, 2.32) * column + vec3(0.31, 0.61, 1.0) * glints);
+			light += aperture * (vec3(1.08, 1.63, 2.48) * column + vec3(0.41, 0.72, 1.0) * glints);
 		}
 	}
 	// Compatibility blends in sRGB without a subsequent HDR shoulder.

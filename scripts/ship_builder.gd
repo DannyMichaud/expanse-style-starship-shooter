@@ -27,6 +27,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	if _geom_cache.has(def.id):
 		return _geom_cache[def.id]
 	var lay := _layout(def)
+	var drive_cores: Dictionary[Vector3, Vector3] = {}
 	var armor_faces: Array[PackedVector3Array] = []
 	var sec_surf: Array = []   # per section: material -> [vertices, normals]
 	for i in lay.sections.size():
@@ -83,6 +84,11 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			_emit_service_deck(hardware, part.service_deck)
 		if part.has("pod_deck"):
 			_emit_pod_deck(hardware, part.pod_deck)
+		if part.has("inspection_walks"):
+			for walk: Dictionary in part.inspection_walks:
+				_emit_inspection_walk(hardware, walk.xf, walk.span, walk.glazed)
+		if part.has("expansion_joint"):
+			_emit_expansion_joint(hardware, part.expansion_joint)
 		if part.has("fleet_mark"):
 			_cover_mark(hardware, part.fleet_mark, part.xf.basis.y, "UNN", 4.85)
 		if part.has("saddle"):
@@ -105,6 +111,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			_emit_sills(sf, part)
 		if part.mat == "engine" and part.hollow and part.round > 0:
 			_emit_liner(sf, part)
+			# Drive positions are the exit rims. The light and column
+			# begin at the first ring, deep inside the actual liner.
+			var rim: Vector3 = part.xf * (Vector3.BACK * part.sections[-1][0])
+			drive_cores[rim] = part.xf * (Vector3.BACK * part.sections[0][0])
 		elif part.chamfer > 0 and ((part.collide and part.mat in ["hull", "hull2", "hull3"]) or part.mat == "accent"):
 			_emit_fittings(hardware, part, def.length, cells, fabricated)
 			if fabricated and part.collide and part.round == 0:
@@ -149,7 +159,7 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
-		"armor_faces": armor_faces, "armor_meshes": {}, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
+		"drive_cores": drive_cores, "armor_faces": armor_faces, "armor_meshes": {}, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
 	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
 	_apply_visibility(g.mesh, def.id)
 	_geom_cache[def.id] = g
@@ -974,6 +984,9 @@ static func _fixture_clearance(def: Dictionary) -> Array[AABB]:
 				boxes.append_array(_loft_boxes(skin))
 		if part.has("coupling"):
 			boxes.append(part.coupling * AABB(Vector3(-3.3, -0.35, -5.9), Vector3(6.6, 2.2, 11.8)))
+		if part.has("inspection_walks"):
+			for walk: Dictionary in part.inspection_walks:
+				boxes.append(walk.xf * AABB(Vector3(-3.9, -0.55, -walk.span * 0.5 - 3.0), Vector3(9.6, 5.6, walk.span + 4)))
 		if part.has("raceways"):
 			for run: Dictionary in part.raceways:
 				# Reserve just the exposed flanges. The buried foot would also
@@ -1629,12 +1642,13 @@ static func _emit_spine_decks(spine: Dictionary, hub: Dictionary) -> void:
 			for z: float in [5, 39]:
 				var p := n * (43.0 + (z + 18.0) * 0.21) + up * (12.35 + z * 0.058) + Vector3.BACK * z
 				_emit_service_trench(hub, Transform3D(slope, p), 24.0 if z < 10 else 38.0)
-			# Access covers ride the shields between their copper cross ties.
-			var shoulder := (Vector3.BACK * 36 + n * 8 + up * 7).normalized()
-			var face := (n * 36 - Vector3.BACK * 8).normalized()
-			var crest := n * 62 + up * 30.6 + Vector3.BACK * 25 + shoulder * 14.6
+			# Move the service lids to the steeper leading slope, clear
+			# of the copper trim and the open walk on the longer aft face.
+			var shoulder := (Vector3.BACK * 21 + n * 7.5 + up * 3).normalized()
+			var face := (n * 21 - Vector3.BACK * 7.5).normalized()
+			var crest := n * 58.25 + up * 23.7 + Vector3.BACK * 14.5
 			var mount := Transform3D(Basis(face.cross(shoulder), face, shoulder), crest)
-			_emit_service_bay(hub, mount, 3.55, 19.7, 0.71, 1 if edge > 0 else 0)
+			_emit_service_bay(hub, mount, 3.55, 16.3, 0.71, 1 if edge > 0 else 0)
 
 
 ## A thin folded cover with a clipped corner for the neighbouring fastener.
@@ -1858,6 +1872,75 @@ static func _emit_pod_deck(sf: Dictionary, xf: Transform3D) -> void:
 		_sheet(sf, at.translated_local(Vector3(0, 0.14, joint)), "metal", 4.6, 3.06, 0.62)
 		if side > 0:
 			_lid_detail(sf, at.translated_local(Vector3(0, 0.76, joint)), 4.6, 3.06)
+
+
+## An exposed walkway between the lip of a projecting hood and a narrow
+## sill. The open span stays clear under the cantilever. Crew decks have
+## a glazed wall, machinery decks carry the two exposed supply lines.
+static func _emit_inspection_walk(sf: Dictionary, xf: Transform3D, span: float, glazed: bool) -> void:
+	var h := span * 0.5
+	_emit_box(sf, "dark", xf.translated_local(Vector3.DOWN * 0.19), Vector3(6.8, 1.12, span - 2), true)
+	var wall := xf.translated_local(Vector3(0.13, 0.36, -1.92))
+	if glazed:
+		_emit_gallery(sf, wall, floori((span - 9.2) / 1.8))
+	else:
+		_emit_service_trench(sf, wall, span - 8.0)
+	var cabinet := xf.translated_local(Vector3(0, 0.34, h - 3.38))
+	_sheet(sf, cabinet, "hull3", 3.56, 4.15, 1.37)
+	_lid_detail(sf, cabinet.translated_local(Vector3.UP * 1.37), 3.56, 4.15)
+	# The flared upper rail turns down over the wall. Its tapered
+	# leading end projects beyond the sill to break the rectangular edge.
+	_emit_loft(sf, {"xf": xf, "mat": "hull", "round": 0, "chamfer": 0.38, "sections": [
+		[-h - 2.9, 1.5, 1.9, 0.14, 2.67], [-h + 2.33, 2.95, 4.5, 1.38, 3.12],
+		[h - 6, 3.81, 5.88, 1.97, 3.72], [h + 0.87, 1.58, 2.52, 0.59, 2.54]]}, true)
+	_emit_loft(sf, {"xf": xf, "mat": "hull3", "round": 0, "chamfer": 0.52, "sections": [
+		[-h + 0.3, 1.86, 1.7, 0.24, -2.6], [-h + 4, 1.36, 3.84, 1.32, -2.8],
+		[h - 4, 1.31, 3.84, 1.32, -2.8], [h, 2.13, 2.57, 0.62, -2.35]]}, true)
+	var overhang := xf.translated_local(Vector3(1.94, 3.56, -1.73))
+	overhang = overhang.rotated_local(Vector3.RIGHT, -atan(1.28 / (span - 8.33)))
+	_sheet(sf, overhang, "hull2", 1.43, span - 8.68, 0.21)
+	_emit_box(sf, "metal", overhang.translated_local(Vector3(-0.48, 0.22, 0)),
+		Vector3(0.14, 0.123, span - 9.3), true)
+	# The rail is one metre off the deck. Its uprights are embedded
+	# in the outer lip. Short metal knees descend behind it to the wall.
+	var length := span - 9
+	var steps := ceili(length / 3.24)
+	for i in steps + 1:
+		var z := length * (float(i) / steps - 0.5)
+		_emit_box(sf, "metal", xf.translated_local(Vector3(-1.67, 2.91, z)), Vector3(1.16, 0.117, 0.112), true)
+		if i % 3 == 0:
+			var knee := xf.translated_local(Vector3(-2.97, 1.48, z)).rotated_local(Vector3.BACK, -0.49)
+			_emit_box(sf, "hull2", knee, Vector3(0.53, 4.05, 0.41), true)
+	_emit_box(sf, "stripe", xf.translated_local(Vector3(-1.13, 2.91, 0)), Vector3(0.134, 0.141, length + 0.1), true)
+	for z: float in [-h + 1.19, h - 1.12]:
+		_emit_box(sf, "hull2", xf.translated_local(Vector3(0, 0.84, z)), Vector3(6.19, 2.8, 1.11), true)
+
+
+## Rolled covers on either side of the deep expansion slot behind the
+## Truman's collar. The steel ribs enter both seats independently.
+static func _emit_expansion_joint(sf: Dictionary, xf: Transform3D) -> void:
+	var metal := _surf(sf, "metal")
+	var liner := _surf(sf, "dark")
+	var plate := _surf(sf, "hull3")
+	_turn_profile(xf, 1.0, 48, PackedVector2Array([
+		Vector2(34, 9), Vector2(38.3, 6.8), Vector2(39.2, 5.9), Vector2(39.2, 4.87),
+		Vector2(36.23, 4.46), Vector2(36.23, 2.56), Vector2(37.28, 2.18),
+		Vector2(37.28, 1.49), Vector2(35.7, 1.11), Vector2(35.7, -4.3),
+		Vector2(37.81, -4.77), Vector2(37.81, -5.62), Vector2(34, -7.5)]),
+		[plate, metal, plate, metal, liner, metal, plate, metal, liner, metal, plate, metal])
+	for i in 24:
+		var seat := xf.rotated_local(Vector3.BACK, TAU * i / 24.0)
+		var edge := seat.translated_local(Vector3(0, 37.68, 0))
+		if i % 3 == 0:
+			_sheet(sf, edge, "hull2", 4.83, 12.31, 2.11)
+			_sheet(sf, edge.translated_local(Vector3(0, 2.1, -1.6)), "hull", 3.25, 5.16, 0.44)
+		else:
+			_emit_box(sf, "metal", edge, Vector3(1.25, 4.22, 10.45), true)
+			_emit_box(sf, "stripe", edge.translated_local(Vector3(0, 2.1, 1.76)), Vector3(1.31, 0.21, 1.01), true)
+		for x: float in [3.45, 4.51]:
+			var pipe := seat.translated_local(Vector3(x, 36.08, -1.61))
+			_emit_loft(sf, {"xf": pipe, "round": 6, "chamfer": 0.0, "mat": "metal", "open": true,
+				"sections": [[-3.59, 0.58, 0.58, 0, 0], [3.56, 0.58, 0.58, 0, 0]]})
 
 
 ## Eight edges around a panel on the local XZ mounting plane. A clipped

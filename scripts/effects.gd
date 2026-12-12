@@ -118,6 +118,7 @@ class Vent:
 	var pressure := 1.0
 	var ice_cd := 0.0
 	var mist_cd := 0.0
+	var elapsed := 0.0
 
 
 func _ready() -> void:
@@ -193,6 +194,7 @@ func _ready() -> void:
 	_streaks = GpuPool.new(self, streak_quad, n_streaks, true)
 	var foil := BoxMesh.new()
 	foil.subdivide_depth = 1
+	foil.subdivide_width = 1
 	var foil_mat := ShaderMaterial.new()
 	foil_mat.shader = preload("res://shaders/metal_spray.gdshader")
 	foil.material = foil_mat
@@ -425,12 +427,13 @@ func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced:
 	var local := p + n * diameter * 0.28
 	var pos := ship.global_transform * local
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
-	var light := Color(1.0, 0.52, 0.23) if pierced else Color(1.0, 0.77, 0.51)
+	var light := Color(1.0, 0.67, 0.39) if pierced else Color(1.0, 0.77, 0.51)
 	_add_light(pos, light, diameter * 3.4, diameter * diameter * 3.2, 0.28, 2.65, ship, local)
-	_spawn_flash(pos, drift, diameter * 2.5, diameter * 2.5, light, 0.145, 4.8, 2.8)
+	_spawn_flash(pos, drift, diameter * 1.87, diameter * 1.58, Color(1.0, 0.86, 0.67), 0.103, 4.9, 2.9)
 	_spray(ship, p, n, diameter, 32 if pierced else 12, 64.0 if pierced else 38.0)
 	if pierced and _items.size() < MAX_ACTIVE and _nearby(pos):
-		_cloud(pos, diameter * 1.64, Color(1.0, 0.48, 0.15), 0.41, drift + ship.global_basis * n * 17.0)
+		var axis := ship.global_basis * n
+		_cloud(pos, diameter * 1.98, Color(1.0, 0.63, 0.24), 0.30, drift + axis * 16.0, axis)
 
 
 func _nearby(pos: Vector3) -> bool:
@@ -458,7 +461,7 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	var speck := clampf(ship.length * 0.012, 1.5, 6.0)
 	if not penetrated:
 		for k in 4:
-			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(1.0, 2.5), ship.velocity, Vector3.BACK), xf * entry),
+			_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(0.12, 0.36), ship.velocity, Vector3.BACK), xf * entry),
 				Color(battle.time, 0.3, 0.0, 0.0))
 		return
 	var ex := _exit_scar(ship, hit, diameter * 1.4, 1.0)
@@ -466,9 +469,13 @@ func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
 	if not ex.is_empty():
 		_impact_flash(ship, exit, ex[1], diameter * 1.19, true)
 	for k in 14:
-		var p := entry.lerp(exit, randf()) + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)) * speck
-		_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * speck * randf_range(0.8, 2.0), ship.velocity, Vector3.BACK), xf * p),
-			Color(battle.time, randf_range(0.15, 0.4), 0.0, 0.0))
+		var origin := entry.lerp(exit, randf())
+		var scatter := Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1))
+		var p := origin + scatter * speck * 0.23
+		var drift := ship.velocity + ship.ang_vel.cross(xf.basis * p) + xf.basis * scatter * 11.0
+		var width := speck * randf_range(0.086, 0.29)
+		_glitter.cycle(Transform3D(Basis(Vector3.RIGHT * width, drift, Vector3.BACK), xf * p),
+			Color(battle.time, randf_range(0.083, 0.21), 0.0, 0.0))
 	# Molten glowing slag droplets: back-spatter from entry and high-velocity jet from exit.
 	var w_entry := xf * entry
 	var w_exit := xf * exit
@@ -973,31 +980,46 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	var pitch := lerpf(1.25, 0.69, smoothstep(2.0, 75.0, sqrt(j.area)))
 	battle.play_sound("joint_tear", wp, contact, pitch)
 	_add_light(wp, Color(1.0, 0.49, 0.16), size * 1.85, size * size * 0.77, 0.53, 2.1, null, Vector3.ZERO, drift)
-	for k in (9 if near else 4):
-		var theta := (k + _vfx_rng.randf_range(-0.27, 0.27)) * TAU / (9.0 if near else 4.0)
-		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
+	# Stress concentrates on one flank. A few short, directional
+	# discharges light the gap while the colder fragments keep moving.
+	var phase := _vfx_rng.randf_range(0.0, TAU)
+	var count := 9 if near else 4
+	for k in count:
+		var theta := phase + (k + _vfx_rng.randf_range(-0.33, 0.33)) * TAU / count
+		var radial: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
+		var out := (radial + (tf.n as Vector3) * _vfx_rng.randf_range(-0.95, 0.95)).normalized()
 		var edge: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * 0.89
 		var burst := ship.global_transform * edge
-		var jet := drift + ship.global_basis * out * _vfx_rng.randf_range(14.0, 38.0)
+		var axis := ship.global_basis * out
+		var local_drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * edge)
+		var hot := _vfx_rng.randf() * 0.54 + 0.46 * maxf(0.0, cos(theta - phase))
+		var span := size * (0.14 + hot * 0.51)
 		if near and k % 3 == 0:
-			_add_light(burst, Color(1.0,0.44,0.17), size * 0.95, size * size * 0.51, 0.46, 1.8, null, Vector3.ZERO, jet)
-		_spray(ship, edge, out, minf(size * 0.35, 12.0), 13 if near else 5, 53.0)
-		# Limit intense light to isolated knots of shearing material.
-		# Evenly exposed billboards would make a ring of identical orbs.
-		var hot := _vfx_rng.randf()
-		var span := size * (0.23 + hot * 0.36)
-		_spawn_flash(burst, jet, span, span, Color(1.0, 0.54 + 0.23 * hot, 0.27),
-			0.09 + hot * 0.12, 1.3 + hot * 1.55, 2.3)
-		if k % 2 == 0 and _items.size() < MAX_ACTIVE:
-			_cloud(burst, size * _vfx_rng.randf_range(0.37, 0.72), Color(1.0, 0.68, 0.33), _vfx_rng.randf_range(0.62, 1.31), jet)
+			_add_light(burst, Color(1.0,0.58,0.29), size * 0.95, size * size * 0.51, 0.32, 2.3, null, Vector3.ZERO, local_drift)
+		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0)
+		_spawn_flash(burst, local_drift, span, span * 0.85, Color(1.0, 0.68 + 0.21 * hot, 0.49),
+			0.065 + hot * 0.11, 1.3 + hot * 2.9, 2.6)
+		if near and hot > 0.27:
+			# Loose dust entrained by the shearing plate continues on
+			# the same path after the short thermal flash disappears.
+			for layer in 3:
+				var seed := _mist_rng.randf()
+				var spray := (axis + ship.global_basis * radial * (seed - 0.5)) * size * (0.83 + 0.71 * layer)
+				var scale := size * (0.24 + 0.22 * seed)
+				var xf := Transform3D(Basis(local_drift + spray, spray, Vector3.BACK * scale), burst)
+				_vapor.cycle(xf, Color(battle.time, VAPOR_LIFE, hot * 0.69, seed))
+			_vapor_left = VAPOR_LIFE
+		if (k == 0 or hot > 0.74) and _items.size() < MAX_ACTIVE:
+			var jet := local_drift + axis * (size * (0.67 + 0.45 * hot))
+			_cloud(burst, span * 1.64, Color(1.0, 0.58, 0.23), 0.24 + 0.21 * hot, jet, axis)
 	# Release strips from the perimeter of the torn joint. Even a large
 	# piece starts with the local motion of the hull at its old location.
-	var phase := _vfx_rng.randf_range(0.0, TAU)
 	for i in 16:
 		var theta := phase + i * (TAU / 16.0) + _vfx_rng.randf_range(-0.12, 0.12)
 		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var local: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * _vfx_rng.randf_range(0.81, 0.98)
-		_shed(ship, local, out, 1, clampf(size * 0.08, 0.8, 5.0))
+		var jet: Vector3 = out + tf.n * _vfx_rng.randf_range(-1.35, 1.35)
+		_shed(ship, local, jet, 1, clampf(size * 0.072, 0.59, 5.0))
 	if near:
 		_strip_laminate(ship, tf, phase)
 		var other := HullFracture.breach_frame(ship.def, layout, joint, j.b)
@@ -1024,7 +1046,7 @@ func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
 		var edge: Vector3 = tf.c + (u * cos(angle) * float(tf.hu) + v * sin(angle) * float(tf.hv)) * 0.93
 		var radial := ship.global_basis * (u * cos(angle) + v * sin(angle))
 		var side := radial.cross(normal)
-		var jet := radial + normal * _vfx_rng.randf_range(-0.64, 0.64)
+		var jet := radial + normal * _vfx_rng.randf_range(-1.17, 1.17) + side * _vfx_rng.randf_range(-0.48, 0.48)
 		var impulse := speed * _vfx_rng.randf_range(0.56, 1.24)
 		for k in _vfx_rng.randi_range(7, 15):
 			var origin := ship.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
@@ -1032,7 +1054,7 @@ func _strip_laminate(ship: Ship, tf: Dictionary, phase: float) -> void:
 			var scale := _vfx_rng.randf()
 			var width := size * (0.17 + scale * scale)
 			var extent := Vector3(width, width * 0.12, width * _vfx_rng.randf_range(1.38, 3.32))
-			var dir := (jet + _random_direction() * 0.51).normalized()
+			var dir := (jet + _random_direction() * 0.82).normalized()
 			var velocity := drift + dir * impulse * (1.54 - 0.74 * scale) * _vfx_rng.randf_range(0.63, 1.61)
 			var spin := _random_direction() * _vfx_rng.randf_range(2.7, 8.2) / sqrt(0.21 + width)
 			var motion := Transform3D(Basis(velocity, extent, spin), ship.global_position + origin)
@@ -1066,7 +1088,7 @@ func _shed_fittings(ship: Ship, tf: Dictionary, phase: float, tank_bay: bool) ->
 		var drift := ship.velocity + ship.ang_vel.cross(arm)
 		var outward := ship.global_basis * ray
 		var lateral := outward.cross(axial)
-		var dir := (outward + axial * _vfx_rng.randf_range(-0.62, 0.62) + lateral * _vfx_rng.randf_range(-0.72, 0.72)).normalized()
+		var dir := (outward + axial * _vfx_rng.randf_range(-1.18, 1.18) + lateral * _vfx_rng.randf_range(-0.84, 0.84)).normalized()
 		var scale := size * _vfx_rng.randf_range(0.59, 1.35)
 		var extent := Vector3(_vfx_rng.randf_range(0.8, 1.12), 1.0, _vfx_rng.randf_range(0.81, 1.29)) * scale
 		var kick := (1.7 + 3.2 * sqrt(span)) * _vfx_rng.randf_range(0.51, 1.36) * sqrt(size / scale)
@@ -1188,11 +1210,12 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 	_cloud(pos, size, color, duration, drift)
 
 
-func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3) -> MeshInstance3D:
+func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3, axis := Vector3.ZERO) -> MeshInstance3D:
 	var ball := MeshInstance3D.new()
 	ball.mesh = _sphere
 	var m := ShaderMaterial.new()
 	m.shader = EJECTA_SHADER
+	m.set_shader_parameter(&"jet_axis", axis)
 	m.set_shader_parameter(&"color", color)
 	m.set_shader_parameter(&"turbulence", NOISE.noise_map())
 	m.set_shader_parameter(&"seed", _vfx_rng.randf())
@@ -1451,6 +1474,7 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 	for i in range(_vents.size() - 1, -1, -1):
 		var v := _vents[i]
 		v.remaining -= dt
+		v.elapsed += dt
 		if not is_instance_valid(v.source) or v.remaining <= 0.0:
 			_vents.remove_at(i)
 			continue
@@ -1491,8 +1515,11 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			var offset := Vector3(_mist_rng.randfn(), _mist_rng.randfn(), _mist_rng.randfn())
 			# Keep adjacent releases overlapping near the opening. The
 			# shader expands the mist as the packets fan out downstream.
-			var lateral := offset.slide(normal).limit_length(2.2) * 0.057
-			var jet := (normal + lateral) * (v.size * lerpf(9.5, 7.25, seed))
+			# The first released gas travels fastest. A narrower stream
+			# persists at lower pressure and feeds the expanding front.
+			var surge := exp(-v.elapsed * 4.1)
+			var lateral := offset.slide(normal).limit_length(2.2) * (0.047 + 0.041 * surge)
+			var jet := (normal + lateral) * (v.size * lerpf(9.5, 7.25, seed) * (0.76 + 0.24 * flow + 0.51 * surge))
 			var size := v.size * _mist_rng.randf_range(0.73, 1.15)
 			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
 			_vapor.cycle(xf, Color(battle.time - late, VAPOR_LIFE, flow, seed))

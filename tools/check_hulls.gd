@@ -181,10 +181,16 @@ func _check_classes() -> bool:
 ## throat plate so the check can catch an accidentally capped opening.
 func _check_liners(spec: Dictionary, builder: Script) -> bool:
 	var count := 0
+	var cores: Dictionary = builder.get_geometry(spec).drive_cores
+	for drive: Dictionary in spec.drives:
+		_check(cores.has(drive.pos), spec.id + " has no luminous source at drive throat")
 	for part: Dictionary in spec.parts:
 		if part.get("mat") != "engine" or not part.get("hollow", false):
 			continue
 		count += 1
+		var rim: Vector3 = part.xf * (Vector3.BACK * part.sections[-1][0])
+		var local: Vector3 = part.xf.affine_inverse() * cores[rim]
+		_check(local.is_equal_approx(Vector3.BACK * part.sections[0][0]), spec.id + " misplaced drive source")
 		var surfaces := {}
 		builder._emit_liner(surfaces, part)
 		var to_local: Transform3D = part.xf.affine_inverse()
@@ -234,12 +240,18 @@ func _check_framing(id: String, box: AABB) -> bool:
 func _check_drive_lights(battle: Node) -> bool:
 	var ship = _fresh_ship(battle, "light_cruiser")
 	_check(ship._plumes.size() == 4, "Expected four illuminated bells")
+	var cores: Dictionary = load("res://scripts/ship_builder.gd").get_geometry(ship.def).drive_cores
 	for throttle: float in [1.0, 0.25, 0.0]:
 		ship._throttle_vis = throttle
 		ship._update_visuals(0.0)
 		for enabled: bool in [true, false, true]:
 			ship.set_lod(true, enabled)
 			for plume in ship._plumes:
+				if throttle > 0.0:
+					var start: Vector3 = plume[0].transform * Vector3(0, 0.5, 0)
+					_check(start.is_equal_approx(cores[plume[3]]), "Exhaust starts outside the liner throat")
+					_check(start.is_equal_approx(plume[1].position) and start.is_equal_approx(plume[5].position),
+						"Plume and aperture moved apart under throttle")
 				var lamp: OmniLight3D = plume[7]
 				var radius: float = plume[2]
 				var offset: Vector3 = lamp.position - plume[3]

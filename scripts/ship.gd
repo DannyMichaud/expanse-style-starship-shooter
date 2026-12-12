@@ -303,7 +303,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	_tube_sec = geo.struct.tube_section
 	_rake_until.resize(6)
 	_rake_until.fill(-10.0)
-	_build_drive_visuals()
+	_build_drive_visuals(geo.drive_cores)
 
 
 ## Stations are laid out along the keel in the class data; push crew off the
@@ -318,7 +318,7 @@ func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
 	return p
 
 
-func _build_drive_visuals() -> void:
+func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 	_plume_seed = float(hash(ship_name) & 1023) * 0.017
 	var sb: Script = ShipBuilder
 	# WebGL2 (gl_compatibility) has known instance-uniform zeroing bugs on dynamic
@@ -364,9 +364,8 @@ func _build_drive_visuals() -> void:
 			var gm := MeshInstance3D.new()
 			gm.mesh = inst_quad
 			gm.material_override = inst_flare_mat
-			# The luminous column begins here even when the burn is short.
-			gm.position = d.pos - Vector3.BACK * (r * 0.66)
 			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
+			gm.set_instance_shader_parameter(&"source_phase", _plume_seed + d.pos.x * 0.091 + d.pos.y * 0.137)
 			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
 			gm.set_instance_shader_parameter(&"tint", Vector3(glin.r, glin.g, glin.b))
@@ -375,19 +374,18 @@ func _build_drive_visuals() -> void:
 			var gs := Sprite3D.new()
 			gs.texture = ShipBuilder.glow_texture()
 			gs.material_override = ShipBuilder.glow_sprite_material(Color(0.82, 0.92, 1.0), 2.2)
-			gs.position = d.pos + Vector3(0, 0, -r * 0.35)
 			gs.pixel_size = r * 2.6 / 128.0
 			gs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			glow = gs
+		glow.position = cores[d.pos]
 		add_child(glow)
 		# Long-range horizontal anamorphic blue flare streak at high throttle.
 		var flare_mat: StandardMaterial3D = null
 		var flare := MeshInstance3D.new()
 		flare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		flare.position = d.pos + Vector3(0, 0, r * 0.25)
+		flare.position = glow.position
 		flare.visible = false
 		if _instanced_plumes:
-			flare.position = glow.position
 			flare.mesh = inst_quad
 			flare.material_override = inst_flare_mat
 			flare.set_instance_shader_parameter(&"tint", Vector3.ZERO)
@@ -1897,10 +1895,10 @@ func _update_visuals(dt: float) -> void:
 			var plume: MeshInstance3D = p[0]
 			var glow_m: MeshInstance3D = p[1]
 			var r: float = p[2]
-			var dp: Vector3 = p[3]
+			var dp := glow_m.position
 			var flare: MeshInstance3D = p[5]
 			var plen := r * (7.0 + 26.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 - r * 0.66))
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), dp + Vector3.BACK * (plen * 0.5))
 			# Stable, distinct flow on each bell, including after a section tears off.
 			p_vec.w = _plume_seed + dp.x * 0.091 + dp.y * 0.137
 			plume.set_instance_shader_parameter(&"params", p_vec)
@@ -1917,11 +1915,10 @@ func _update_visuals(dt: float) -> void:
 			var plume: MeshInstance3D = p[0]
 			var glow: Sprite3D = p[1]
 			var r: float = p[2]
-			var dp: Vector3 = p[3]
 			var flare: MeshInstance3D = p[5]
 			var flare_mat: StandardMaterial3D = p[6]
 			var plen := r * (7.0 + 26.0 * t)
-			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), Vector3(dp.x, dp.y, dp.z + plen * 0.5 - r * 0.66))
+			plume.transform = Transform3D(Basis(Vector3.RIGHT, Vector3(0.0, 0.0, -plen), Vector3.UP), glow.position + Vector3.BACK * (plen * 0.5))
 			glow.modulate = glow_col
 			if flare_vis_changed:
 				flare.visible = show_flare

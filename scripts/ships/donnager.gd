@@ -94,7 +94,9 @@ static func build() -> Dictionary:
 			var fc := ("bottom_" if sy < 0 else "top_") + ("left" if sx < 0 else "right")
 			_plate(d, pod, 96.0, 218.0, fc, -1.0, 1.0, 1.2, "stripe", 0.3)
 			_plate(d, pod, 100.0, 214.0, fx, -0.8, 0.8, 1.0, "hull2", 0.3)
+			_pod_inspection(d.parts[-1], sx * sy, true)
 			_plate(d, pod, 100.0, 214.0, fy, -0.8, 0.8, 1.0, "hull2", 0.3)
+			_pod_inspection(d.parts[-1], -sx * sy, false)
 			_band(d, pod, 150.0, 154.0, "stripe", 1.2, 0.3)
 			var np := Vector3(sx * 56.0, sy * 56.0, 0)
 			_bell(d, np, [[220, 20], [224.5, 21], [225.6, 15]], "hull2", Basis.IDENTITY, 20)
@@ -208,13 +210,20 @@ static func _shoulders(d: Dictionary, basis: Basis, deck: float) -> void:
 		_loft(d, [_sec(-15, 8, 4, deck + 41, side * 22), _sec(4, 18, 9, deck + 48, side * 24),
 			_sec(25, 20, 12, deck + 54, side * 27), _sec(61, 21, 12, deck + 62, side * 34),
 			_sec(76, 18, 5, deck + 62, side * 38)], "hull2", xf, {"chamfer": 0.57, "collide": false})
-		var p0 := xf * Vector3(side * 23, deck + 52.5, 4)
-		var p1 := xf * Vector3(side * 26, deck + 60, 25)
-		var p2 := xf * Vector3(side * 33, deck + 68, 61)
+		# The crest widens aft. Roll the trim onto the outside edge
+		# and leave a deep reveal for the inspection walk between shoes.
+		var p0 := xf * Vector3(side * 26, deck + 52.5, 4)
+		var p1 := xf * Vector3(side * 30.8, deck + 60, 25)
+		var p2 := xf * Vector3(side * 37.8, deck + 68, 61)
+		var centre := p1.lerp(p2, 0.42) - basis.x * (side * 5.35)
+		var across := basis.x * signf(-side)
+		var walk := Transform3D(axes(across, (p2 - p1) * signf(-side)), centre)
+		d.parts[-1].inspection_walks = [{"xf": walk, "span": 21.4, "glazed": deck > 0 and side < 0}]
 		_strip(d, p0, p1, n, 1.1, 3.4, "stripe")
 		_strip(d, p1, p2, n, 1.1, 3.4, "stripe")
 		for shoe: Vector3 in [p0, p1, p1.lerp(p2, 0.81)]:
-			_casting(d, shoe, Vector3(9, 3.1, 2), "metal", basis)
+			_casting(d, shoe, Vector3(5.38, 2.43, 1.61), "hull3", basis)
+			_skin(d.parts[-1], [_sec(-0.26, 4.97, 0.59, 1.15), _sec(0.26, 4.97, 0.59, 1.15)], "metal")
 		_strip(d, xf * Vector3(side * 9, deck + 43.2, -9), xf * Vector3(side * 13.7, deck + 60, 69), n, 1.3, 1.2, "metal")
 	# An interrupted armored sill closes the aft edge of the letter panel.
 	_loft(d, [_sec(62, 27, 2, deck + 59), _sec(67, 37, 7, deck + 63),
@@ -247,6 +256,46 @@ static func _engineering(d: Dictionary, basis: Basis, deck: float) -> void:
 	for z: float in [149, 214]:
 		_casting(d, xf * Vector3(0, deck + 81, z), Vector3(49, 5, 6), "hull", basis)
 		_casting(d, xf * Vector3(0, deck + 84, z), Vector3(36, 1.8, 3.6), "stripe", basis)
+
+
+## The nacelle plates already carry the outward pitch of the pod. Seat
+## the tapered leading shield on that face and run the service walk down
+## its exposed edge. The two sides have different working clearances.
+static func _pod_inspection(plate: Dictionary, side: float, flank: bool) -> void:
+	var points: Array[Vector3] = []
+	var shield := []
+	for z: float in [101, 108, 129, 139]:
+		var e := hull_extent(plate.sections, z)
+		var top: float = e[2] + e[1] * 0.5
+		var x: float = e[3] + side * (3.94 if flank else -1.6)
+		var width := 16.6 if z == 108 or z == 129 else 10.0
+		var rise := 4.4 if z == 108 or z == 129 else 1.4
+		shield.append(_sec(z, width, rise, top + rise * 0.5 - 0.48, x))
+		points.append(plate.xf * Vector3(x, top + 3.92, z))
+	_skin(plate, shield, "hull", 0.55)
+	var along := points[2] - points[1]
+	var walk := Transform3D(axes(plate.xf.basis.x, along), points[1].lerp(points[2], 0.51))
+	plate.inspection_walks = [{"xf": walk, "span": 20.5, "glazed": flank}]
+	# The recessed line alongside the shield continues up the bare
+	# plate until the first aft vane attachment.
+	var bed := []
+	for z: float in [106, 140, 182]:
+		var e := hull_extent(plate.sections, z)
+		var top: float = e[2] + e[1] * 0.5
+		var x: float = e[3] - side * (9.68 if flank else 13.69)
+		bed.append(_sec(z, 4.8, 1.67, top + 0.52, x))
+	_skin(plate, bed, "cover_hull2")
+	var cuts := [107, 118, 140, 151, 169, 181] if flank else [107, 129, 140, 158, 181]
+	for i in cuts.size() - 1:
+		var cover := []
+		var a: float = cuts[i] + 0.26
+		var b: float = cuts[i + 1] - 0.26
+		var rise := 1.67 if i % 3 == 1 else 0.92
+		for z: float in [a, a + 0.86, b - 0.59, b]:
+			var e := hull_extent(bed, z)
+			var step := 0.65 if z == a or z == b else 0.0
+			cover.append(_sec(z, 3.75 - step, rise - step * 0.64, e[2] + 0.66 + (rise - step * 0.64) * 0.5, e[3]))
+		_skin(plate, cover, "cover_hull3" if i % 3 == 1 else "cover_hull")
 
 
 ## Heat shields, recessed couplings and attachment shoes at the roots

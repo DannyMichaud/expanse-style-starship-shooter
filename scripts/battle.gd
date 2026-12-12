@@ -285,6 +285,9 @@ func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	if RenderingServer.get_current_rendering_method() == "forward_plus" and RenderingServer.get_rendering_device() != null:
+		# Resolve the high-contrast edges of gratings and sunlit fittings
+		# after shading, without dragging history across spectator cuts.
+		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
 		we.compositor = Compositor.new()
 		we.compositor.compositor_effects = [preload("res://scripts/orbital_lens.gd").new()]
 	add_child(we)

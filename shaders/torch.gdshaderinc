@@ -62,10 +62,10 @@ void vertex() {
 	spread = 0.33 + 0.74 * nozzle.z + 0.31 * throttle - 0.24 * pressure;
 	// The sources have different aperture sizes and beam collimation.
 	// Larger drives hold a hotter central column for longer.
-	profile = vec2(0.61 + 0.47 * nozzle.x - 0.12 * scale, 0.57 + 0.89 * nozzle.z);
+	profile = vec2(0.47 + 0.72 * nozzle.x - 0.08 * scale, 0.33 + 1.23 * nozzle.z);
 	// Keep the length independent of the pressure wave so that even
 	// the slowest streams continue downstream during a pressure dip.
-	float reach = min(1.0, 0.64 + 0.17 * throttle + 0.61 * (nozzle.y - 0.5) - 0.18 * damage);
+	float reach = min(1.0, 0.57 + 0.18 * throttle + 0.73 * (nozzle.y - 0.5) - 0.18 * damage);
 	length_in_radii = reach * length(MODELVIEW_MATRIX[1].xyz) / radius;
 
 	// Project the cross sections onto a plane through the axis. Sampling
@@ -166,11 +166,17 @@ void fragment() {
 	float core_x = x - dot(centre, cross_dir);
 	float variance = half_width * half_width + 0.11 * footprint * footprint;
 	float hot = exp(-core_x * core_x / variance) * half_width * inversesqrt(variance);
-	// A train of bright knots travels with the fast column. The
-	// broad spacing opens downstream as the gas expands.
-	float knots = cos(log(1.0 + 0.072 * age) * (22.0 + 2.7 * profile.y) - flow_time * 11.0);
-	float decay = exp(-(3.15 + 1.44 * profile.x - 1.55 * pressure) * a);
-	decay *= 1.0 + 0.25 * knots * smoothstep(0.2, 0.78, pulse);
+	// Thin, intermittent strands peel off the hot column. Give each a
+	// different convection speed. Fold its subpixel width into intensity.
+	float breakup = smoothstep(0.016, 0.49, a);
+	float filament_width = 0.032 + 0.066 * mixing;
+	float variance2 = filament_width * filament_width + 0.11 * footprint * footprint;
+	vec2 strand = vec2(core_x) - (0.08 + 0.32 * mixing) * spread *
+			(vec2(0.86, -0.65) + sway * 0.62);
+	vec2 curls = exp(-strand * strand / variance2) * filament_width * inversesqrt(variance2);
+	float split = dot(curls, max(vec2(0.0), sway * 1.32 + vec2(0.19, 0.13)));
+	float decay = exp(-(3.30 + 1.60 * profile.x - 1.57 * pressure) * a);
+	hot = mix(hot, hot * (0.45 + 0.53 * pulse) + split, breakup);
 	float frost = smoothstep(0.013, 0.22, a - 0.04 * pulse);
 	vec3 filament = mix(vec3(0.72, 0.93, 1.0), vec3(0.074, 0.36, 1.0), frost)
 			* hot * decay * (2.1 + 5.7 * pulse) * (0.13 + 0.95 * throttle) * tip_kill;
@@ -178,7 +184,7 @@ void fragment() {
 	// Sample staggered projections of the same parcel on the near and
 	// far sides. The cooler envelope drifts more slowly. Its shear layer
 	// develops curls that vary across the depth as well as along the jet.
-	float radius = 0.36 + 0.19 * pinch + (0.16 + 0.86 * spread) * a;
+	float radius = 0.27 + 0.21 * pinch + (0.13 + 0.78 * spread) * a;
 	radius *= 1.0 + mixing * (0.21 * (feed - 0.5) + 0.12 * pressure);
 	float fog = 0.0;
 	float light = 0.0;
@@ -208,7 +214,7 @@ void fragment() {
 	vec3 throat_glow = mix(edge_color, core_color, 0.10 + 0.17 * pinch) * light
 			* exp(-age * 0.34) * (0.17 + 0.58 * throttle) * tip_kill;
 	vec3 sheath = mix(vec3(0.072, 0.28, 1.0), vec3(0.55, 0.84, 1.0), 0.18 * pulse)
-			* fog * (0.28 + 0.90 * throttle) * (0.35 + 0.86 * pulse) * profile.y;
+			* fog * (0.24 + 0.78 * throttle) * (0.31 + 0.88 * pulse) * profile.y;
 #else
 	float th = a * 23.0;
 	float throat = exp(-th * th);

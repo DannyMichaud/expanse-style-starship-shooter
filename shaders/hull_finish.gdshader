@@ -163,14 +163,19 @@ void fragment() {
 	// stenciled legends. Keep this layer stationary as fine seams fade.
 	// The broad returns on capital ships wrap the plating stock over
 	// their edges. Leave machined fittings and small craft alone.
-	float return_stock = float(shell) * (1.0 - alloy) * smoothstep(12.0, 30.0, length(point.xy));
-	float bay_weight = max(plating, 0.48 * return_stock) * smoothstep(8.0, 24.0, abs(depth))
-		* (1.0 - smoothstep(44.0, 90.0, pixel));
+	// Use the radius from the spine, not the visibility map's bounds.
+	// A section keeps its plating after it loses that map on separation.
+	float outrigger = smoothstep(7.5, 17.0, length(point.xy));
+	float return_stock = float(shell) * (1.0 - alloy) * outrigger;
+	float bay_weight = max(plating, 0.52 * return_stock) * max(outrigger, smoothstep(9.0, 29.0, abs(depth)))
+		* (1.0 - smoothstep(68.0, 164.0, pixel));
 	float bay_gloss = 0.0;
 	vec2 bay_slope = vec2(0.0);
 	if (bay_weight > 0.0) {
-		vec2 span = vec2(64.0, 96.0);
+		vec2 span = vec2(62.0, 88.0);
 		vec2 bay = side / span + (depth < 0.0 ? vec2(0.26, 0.57) : vec2(0.74, 0.11));
+		// Stagger the next roll of sheet stock along the ship.
+		bay.y += 0.392 * floor(bay.x);
 		mat2 to_bay = transpose(orient) * finish.z;
 		vec4 stock = textureGrad(strakes, bay, (to_bay * dx) / span, (to_bay * dy) / span);
 		bay_gloss = bay_weight * (stock.a - 0.47);
@@ -182,7 +187,7 @@ void fragment() {
 		bump *= 1.0 - united;
 		// Hold a fine line below the rolled edge of each overlap.
 		float step_off = 1.0 - smoothstep(0.2, 0.61, stock.b);
-		float tone = (stock.b - 0.73) * (1.11 + 0.42 * dust) - 0.18 * step_off;
+		float tone = (stock.b - 0.752) * (1.27 + 0.66 * dust) - 0.19 * step_off;
 		panel.r *= 1.0 + bay_weight * max(tone, -0.94) * (OUTPUT_IS_SRGB ? 0.55 : 1.0);
 		handling += 0.76 * length(bay_slope);
 	}
@@ -238,6 +243,10 @@ void fragment() {
 	// Most flaking reveals the dark adhesion layer. Only deeper strikes
 	// and polished folds catch the sun as exposed metal.
 	float scoured = chipping * contact * (0.43 + 0.57 * rub_zone) * detail;
+	// Worn edges expose undercoat in linked patches as well as at
+	// individual pits. Sample in metres to keep the wear in place.
+	float worn = smoothstep(0.58, 0.73, 0.46 * polish + 0.31 * rub + 0.23 * pits);
+	scoured = max(scoured, worn * (0.14 + 0.86 * contact) * relief_scale);
 	vec3 primer = OUTPUT_IS_SRGB ? vec3(0.25, 0.26, 0.28) : vec3(0.051, 0.055, 0.064);
 	paint = mix(paint, primer, scoured);
 	float bare = clamp(flakes * (0.21 + contact) + (panel.b + edge * wear * 0.15
@@ -248,7 +257,7 @@ void fragment() {
 	float shelter = sky_access(point, face_normal);
 	// Older, matte sheets carry a cooler grey primer. Weathering is
 	// heaviest under projecting ledges and along the forward overlap.
-	float weathered = clamp(0.46 * bay_weight - bay_gloss, 0.0, 1.0);
+	float weathered = clamp(0.51 * bay_weight - 1.25 * bay_gloss, 0.0, 1.0);
 	paint *= mix(vec3(1.0), vec3(0.44, 0.55, 0.63), weathered * (0.84 + 0.31 * dust));
 	// Residue collects on the lips of deep seams. Keep the broader
 	// irregular discolouration after the lip is too fine to resolve.
@@ -270,7 +279,7 @@ void fragment() {
 	chalking += clamp(0.66 * (wash.g - 0.244), -0.055, 0.055) + 0.14 * (age - 0.5);
 	// Broad plating sees long, intermittent streaks of residue running
 	// aft from raised lips. The fine scuffs disappear first at distance.
-	float trace = texture(grain, stock_uv * vec2(0.62, 0.035)).r;
+	float trace = texture(grain, stock_uv * vec2(0.51, 0.105)).r;
 	float deposit = (smoothstep(0.42, 0.74, trace) - 0.32)
 		* smoothstep(0.36, 0.72, 0.64 * dust + 0.36 * polish);
 	chalking -= deposit * (0.26 + 0.21 * contact + 0.46 * weathered);
@@ -290,7 +299,17 @@ void fragment() {
 			+ detail * (0.69 * chipping + 0.77 * scratch + flakes), 0.0, 1.0);
 		paint = mix(paint, primer, lost);
 	}
+	// Keep pale coatings below the shoulder of the camera curve.
+	// Backscatter from the chalky primer tints worn stock slightly
+	// warmer than the blue light reflected by the bare alloy.
+	float pale = smoothstep(0.21, 0.75, dot(paint, vec3(0.26, 0.67, 0.07)));
 	vec3 temper = mix(vec3(1.0), vec3(0.87, 0.98, 1.11), ceramic * 0.65);
+	temper *= (1.0 - 0.37 * pale) * mix(vec3(1.0), vec3(1.0, 0.93, 0.83), residue * patina);
+	// Desaturate the faded binder first, then scrub down to exposed
+	// primer. Strong safety pigments show this most on small craft.
+	float bleach = (0.05 + 0.24 * worn + 0.21 * contact) * (0.42 + 0.58 * relief_scale);
+	paint = mix(paint, vec3(dot(paint, vec3(0.26, 0.67, 0.07))), bleach * patina);
+	paint *= 0.94 - 0.39 * (1.0 - shelter) - 0.13 * contact;
 	ALBEDO = mix(paint * temper * panel.r * value, steel, bare);
 	// The top coat is dielectric. Exposed substrate and nozzle metal
 	// retain a narrower specular lobe. Small variations in sheet camber
@@ -314,7 +333,7 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.78;
 	vec2 camber = 0.098 * vec2(panel.g - 0.6, panel.r - 0.85) + 0.064 * (vec2(polish, dust) - 0.5);
 	vec2 normal = bump * (0.54 + 0.48 * detail + 0.56 * lip) + (0.71 * patina + 0.92 * bare) * tooth + camber;
-	normal += 0.83 * bay_slope;
+	normal += 1.12 * bay_slope;
 	normal.x += 0.12 * alloy * mill_line;
 	normal += vec2(mill_line, pits - 0.5) * detail * (1.0 - alloy) * (0.045 + 0.16 * scoured);
 	// The real hexagonal fittings have a recessed drive and a polished

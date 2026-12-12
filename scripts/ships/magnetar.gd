@@ -105,7 +105,7 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 		var edge := base.x + side * (11.1 * swell - 1.7)
 		var half_gap := (1.1 + gap * 1.6) * swell
 		paths[0].append(_sec(z, 9.6 * swell, 9.6 * swell, base.y, edge - side * 4.8 * swell))
-		paths[1].append(_sec(z, 0.54 * swell, (0.31 + gap * 0.25) * swell, base.y, edge))
+		paths[1].append(_sec(z, 0.68 * swell, (0.38 + gap * 0.71) * swell, base.y, edge))
 		paths[2].append(_sec(z, 13 * swell, 26 * swell, base.y, edge - side * 10.2 * swell))
 		for j in 2:
 			var offset := 1.0 if j == 0 else -1.0
@@ -117,8 +117,36 @@ static func _lateral_fold(d: Dictionary, spon: Array, side: float) -> void:
 			paths[3 + j].append(_sec(z, radius * 2.0, height * 2.0,
 					base.y + offset * (height + half_gap), edge + side * (lift - radius)))
 	for i in 5:
-		var mat: String = ["cover_alien", "glow", "cover_alien2", "alien2", "alien2"][i]
+		var mat: String = ["cover_alien2", "cover_alien", "cover_alien2", "alien2", "alien2"][i]
 		_loft(d, paths[i], mat, Transform3D.IDENTITY, {"round": 4 if i == 1 else 8, "collide": false, "open": true})
+	_comb(d, paths[1], Transform3D.IDENTITY, side, 13)
+
+
+# Short enamel fins alternate along the sides of a recess.
+# Sample the same curved centreline as the vein and bury their
+# roots between its lips. Leave the centre of the fold exposed.
+static func _comb(d: Dictionary, path: Array, xf: Transform3D, side: float, count: int) -> void:
+	var z0: float = path.front()[0]
+	var span: float = path.back()[0] - z0
+	for i in count:
+		var t := (i + 0.5) / count
+		var phase := 1.54 * i + 0.8 * side + 0.031 * z0
+		var sign_y := 1.0 if i % 2 == 0 else -1.0
+		var bow := sin(phase)
+		var start := z0 + span * (0.044 + 0.79 * t) + 2.2 * bow
+		var depth := minf(z0 + span - start, span * (1.47 + 0.35 * cos(phase)) / count)
+		var size := 0.48 + 0.44 * sin(PI * t) + 0.16 * bow
+		var rib: Array = []
+		# The root runs down the fold and narrows to a hooked tip.
+		for key: Array in [[0, 8.2, -3.3, 0.2], [0.20, 6.8, -2.5, 3.8],
+				[0.39, 5.0, -1.4, 4.0], [0.62, 3.2, -0.91, 2.6],
+				[0.87, 1.7, -0.76, 1.4], [1, 1.3, -1.2, 0.08]]:
+			var z: float = start + depth * key[0]
+			var e := hull_extent(path, z)
+			var width: float = key[3] * size
+			var reach: float = key[1] + key[3] * 0.16 * bow
+			rib.append(_sec(z, width * 1.10, width * 1.35, e[2] + sign_y * reach, e[3] + side * key[2]))
+		_loft(d, rib, "alien" if i % 3 == 0 else "alien2", xf, {"round": 5, "collide": false, "open": true})
 
 
 # At each exposed deck insert the living shell recedes into a dark
@@ -134,6 +162,10 @@ static func _inlay(d: Dictionary, hull: Array, z: float, angle: float, lift: flo
 	var inv := xf.affine_inverse()
 	var skirt: Array = []
 	var lips := [[], []]
+	# The same metal inserts sit in different stages of shell growth.
+	# One roll climbs over the rim while its opposite pulls away.
+	var phase := z * 0.023 + 0.84 * angle
+	var sweep := 0.81 * sin(phase) + 0.32 * cos(angle * 2.0)
 	# Distance along the hull, half width, thickness, lift.
 	for p: Array in [[-18, 0.4, 0.6, -1], [-10, 3.3, 3, 1.1], [-6, 5.6, 6, 2.2],
 			[-2, 6.8, 7, 2.5], [3, 6.6, 7, 2.6], [9, 4.6, 6, 2.2],
@@ -143,28 +175,35 @@ static func _inlay(d: Dictionary, hull: Array, z: float, angle: float, lift: flo
 		var radius: float = p[1] * 0.91
 		var height: float = p[2]
 		var x: float = lerpf(-1.6, pt.x, blend) + p[3]
-		var y: float = pt.y * blend + blend * sin(z * 0.065 + angle) * smoothstep(0.0, 15.0, p[0]) * 4.3
+		var y: float = pt.y * blend + sweep * smoothstep(-7.0, 18.0, p[0]) * 4.0
 		skirt.append(_sec(pt.z, height, radius * 2.3, y, x - 0.5 * height))
 		for i in 2:
 			var side := -1.0 if i == 0 else 1.0
-			lips[i].append(_sec(pt.z, 0.46 * height, 0.46 * radius,
-					y + side * radius * 0.76, x - height * (0.15 + side * 0.05)))
-	_loft(d, skirt, "cover_alien2", xf, {"round": 8, "collide": false})
-	for lip: Array in lips:
-		_loft(d, _smooth(lip, 2), "alien2", xf, {"round": 6, "collide": false})
+			var shoulder := 0.6 + side * 0.42 * sweep
+			var tuck := sin(phase + 0.076 * pt.z) * 0.09
+			var roll := height * (0.23 + 0.41 * shoulder)
+			lips[i].append(_sec(pt.z, roll, radius * (0.29 + 0.41 * shoulder),
+					y + side * radius * (0.83 - 0.23 * shoulder + tuck), x + roll * (0.28 * shoulder - 0.36)))
+	_loft(d, skirt, "cover_alien2", xf, {"round": 6, "collide": false})
+	for i in 2:
+		_loft(d, _smooth(lips[i], 2), "alien2" if i == 0 else "alien", xf, {"round": 6, "collide": false})
 	# A chamfered graphite seal and a narrow worn metal rebate meet
 	# the smaller round metalwork inside the much larger grown fold.
 	_loft(d, [_sec(-2.1, 11.0, 9.2), _sec(1.12, 9.8, 8.2), _sec(1.38, 9.2, 7.6)],
 			"hull2", frame, {"chamfer": 0.53, "collide": false})
-	_bell(d, at, [[1.32, 3.48], [1.57, 3.28]], "dark", frame.basis, 16)
-	_ring(d, at, [[1.54, 2.86], [1.74, 2.52], [1.60, 2.35]], "hull3", frame.basis, 16)
-	# Exposed lands alternate with narrow shadow gaps around the seal.
-	for i in 8:
-		var angle_at := (i + 0.5) * PI * 0.25
-		var rot := frame.basis * Basis(Vector3.BACK, angle_at)
-		var length := 1.44 if i % 2 == 0 else 0.81
-		_box(d, at + rot * Vector3(3.21, 0, 1.59), Vector3(0.42, length, 0.25),
-				"accent" if i % 2 == 0 else "metal", false, rot)
+	_bell(d, at, [[1.32, 2.78], [1.57, 2.47]], "dark", frame.basis, 12)
+	_loft(d, [_sec(1.34, 6.6, 5.8, 0.32 * sweep), _sec(1.58, 5.8, 5.2, 0.12 * sweep),
+			_sec(1.65, 5.1, 4.9)], "hull2" if sweep < -0.18 else "hull3", frame, {"round": 12, "open": true, "collide": false})
+	# Broken arcs of the recessed seal emerge between the rollers.
+	# Thicker lands sit on the open side and vanish under the shell.
+	var arc := PI * (0.73 + 0.18 * cos(phase))
+	var start := -arc * 0.5 + (PI if sweep > 0.0 else 0.0) + 0.83 * sin(angle + phase)
+	for i in 5:
+		var turn := start + arc * ((i + 0.5) / 5.0)
+		var rot := frame.basis * Basis(Vector3.BACK, turn)
+		var thickness := 0.51 + 0.24 * cos(phase + i * 1.3)
+		_box(d, at + rot * Vector3(3.28, 0, 1.51), Vector3(thickness, 0.53 * arc, 0.29),
+				"accent" if i == 2 else "hull3", false, rot)
 
 
 # The cheek plates continue up onto the brow. Each fork starts at
@@ -244,8 +283,8 @@ static func _lit_ridge(d: Dictionary, path: Array, xf: Transform3D, depth: float
 		var size: float = row[1]
 		bed.append(_sec(row[0], size * depth, size * 8.5, row[3], row[4] - size * depth * 0.5))
 		core.append(_sec(row[0], row[1] * 0.62, row[2] * 0.62, row[3], row[4]))
-	_loft(d, bed, "cover_alien", xf, {"round": 6, "collide": false})
-	_loft(d, core, "glow", xf, {"round": 4, "collide": false})
+	_loft(d, bed, "cover_alien2", xf, {"round": 6, "collide": false})
+	_loft(d, core, "cover_alien", xf, {"round": 4, "collide": false})
 
 
 static func _filaments(d: Dictionary, hull: Array, z0: float, z1: float, angle: float, side: float) -> void:
@@ -294,9 +333,8 @@ static func _filaments(d: Dictionary, hull: Array, z0: float, z1: float, angle: 
 		_rib(d, hull, stem[start][0], stem[start + count][0], angle - 0.11 * side, angle - 0.53 * side, 4.2, 0.8, "alien2")
 
 
-# Run the luminous vein along the actual stations of the bent arch.
-# The old two independently sampled sweeps separated at the bend. Here
-# the vein sits halfway into the crown of a darker, much broader tendon.
+# Follow the stations of the bent arch. The vein sits halfway into
+# the crown of a darker, much broader tendon.
 static func _arch_vein(d: Dictionary, lead: Array, xf: Transform3D, side: float, scale: float) -> void:
 	var roll := Basis(Vector3.BACK, side * PI * 0.5)
 	var inv := roll.transposed()
@@ -327,7 +365,8 @@ static func _arch_vein(d: Dictionary, lead: Array, xf: Transform3D, side: float,
 			var y := at.y + sign_y * (span * 0.5 + 1.9 * k)
 			var x := crest - (4.8 - 1.65 * flare) * k
 			layers[2 + j].append(_sec(z, 7.2 * k, span, y, x))
-	var materials := ["cover_alien", "glow", "alien2", "alien"]
+	_comb(d, layers[1], mount, 1.0, 7)
+	var materials := ["cover_alien2", "cover_alien", "alien2", "alien"]
 	for i in 4:
 		_loft(d, layers[i], materials[i], mount, {"round": 4 if i == 1 else 8, "collide": false, "open": true})
 
@@ -692,8 +731,8 @@ static func _septum(d: Dictionary, angle: float, raised: bool) -> void:
 		var size := 0.47 * pow(maxf(0.018, sin(PI * (r - 3.0) / 81.0)), 0.7)
 		thread.append(_sec(r, size, size, y, x + depth * 0.116))
 	_loft(d, _smooth(arch, 3), "alien2", xf, {"round": 10, "collide": false})
-	_loft(d, _smooth(lip, 3), "cover_alien", xf, {"round": 8, "collide": false})
-	_loft(d, _smooth(thread, 3), "glow", xf, {"round": 4, "collide": false})
+	_loft(d, _smooth(lip, 3), "cover_alien2", xf, {"round": 8, "collide": false})
+	_loft(d, _smooth(thread, 3), "cover_alien", xf, {"round": 4, "collide": false})
 
 
 static func build() -> Dictionary:
