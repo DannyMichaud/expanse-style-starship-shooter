@@ -327,6 +327,12 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	_light_opening(body, pose)
 	preload("res://scripts/cabin_breach.gd").coast(body, pose)
 	var focus := pose.origin + pose.basis.y * (0.685 * portrait)
+	focus += _release_offset(body, pose.basis.y, portrait)
+	# Once the lens has moved to the side, leave space ahead of the
+	# drifter. A short pan catches up as the initial burst subsides.
+	var clear := maxf(body.seconds_clear(), 0.0)
+	var lead := smoothstep(0.12, 0.83, clear) * (1.0 - 0.48 * smoothstep(0.88, 2.34, clear))
+	focus += normal.slide(dir.normalized()) * (lead * minf(0.31 * _span, 1.07))
 	# Carry the last shoulder angle and lens across a near-side breach.
 	# For other exit faces this would put the camera inside solid armor.
 	var fov := 48.0
@@ -344,6 +350,26 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
 	if _bridge_active:
 		_departure(body, pose, dist)
+
+
+## The lens initially stays with the compartment as the wearer accelerates.
+## Evaluate the same response in both views, in the launch frame, so losing
+## the deck camera doesn't reset the move or introduce ship-speed jitter.
+func _release_offset(body: CrewDrift, spine: Vector3, portrait: float) -> Vector3:
+	var travel := body._exit - body._start
+	var progress := clampf(body.age / body._duration, 0.0, 1.0)
+	var clear := body.seconds_clear()
+	var close := 1.0 - smoothstep(3.6, 4.0, _span)
+	var delay := minf(0.135 * _span, 0.32)
+	var lag := minf(delay, travel.length() * progress * progress * 0.24)
+	lag *= 1.0 - smoothstep(0.028, 0.43, clear)
+	var offset := -travel.normalized() * lag
+	var rate := body._spin.length()
+	if rate > 0.0001 and portrait > 0.0:
+		var angle := minf(0.125, rate * minf(body.age, 0.076))
+		var tracked := spine.rotated(body._spin / rate, -angle)
+		offset += (tracked - spine) * (0.685 * portrait)
+	return offset * close
 
 
 # Match the empty bay to the departing camera for the last fraction of
@@ -526,7 +552,7 @@ func _process(dt: float) -> void:
 			continue
 		if crossing and c == _focus:
 			rig.transform = body.deck_pose()
-			rig.pose(body.age, "adrift" if c.capable() else "down", false)
+			rig.pose(body.age, "adrift" if c.capable() else "down", false, false, body.basis.transposed() * body._spin)
 			continue
 		rig.aboard(c.pos, c.waypoint(), c.task if c.capable() else "down", c.buckled,
 			_subject.g_load, _battle.time, dt, not close)
@@ -558,6 +584,8 @@ func _process(dt: float) -> void:
 		var effort_focus := smoothstep(0.0, 1.0, person._work)
 		if crossing:
 			effort_focus *= 1.0 - smoothstep(0.0, 0.24, body.age)
+			var shift := _release_offset(body, body._rotation * person.basis.y, portrait)
+			focus += body._rotation.transposed() * shift
 		focus -= person.basis.y * (0.29 * portrait * effort_focus)
 		if person._job == "repair":
 			# Centre the portrait between helmet and manifold. Shifting

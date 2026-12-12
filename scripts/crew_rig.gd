@@ -370,7 +370,9 @@ func _tool_pose(pull: float, seat: float, belt: Basis) -> Transform3D:
 	return _held_tool
 
 
-func pose(t: float, task: String, buckled: bool, walking := false) -> void:
+## During free flight t is age since ejection, spin is angular velocity in
+## the suit frame. Sample directly so seeking or swapping rigs preserves pose.
+func pose(t: float, task: String, buckled: bool, walking := false, spin := Vector3.ZERO) -> void:
 	_count = 0
 	var limp := task in ["down", "kia"]
 	var loose := task == "adrift"
@@ -474,6 +476,40 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	var stride_swing := -cos(_phase - 0.25)
 	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.154 + 0.021 * variation) * stride_swing, gait)
 	yaw += 0.165 * pull - 0.058 * seat
+	var recover := smoothstep(0.41,1.23,t) if loose else 0.0
+	var turn := Vector3.ZERO
+	var sight := Vector3.ZERO
+	var sweep := Vector2.ZERO
+	var guard := 0.0
+	var balance := 0.0
+	var trail := 0.0
+	var steady := 0.0
+	if recover > 0.0:
+		# Track a fixed direction in the launch frame as the suit rolls
+		# past it. The extremities follow the shoulders and hips late.
+		turn = spin.limit_length(2.4) * 0.5
+		var rate := spin.length()
+		if rate > 0.001:
+			sight = Basis(spin/rate, -t*rate) * Vector3.FORWARD * smoothstep(0.0,1.0,rate)
+		var effort := t * (0.96 + 0.06*sin(_offset))
+		var slow := effort*0.83 + _offset
+		balance = 0.52*sin(slow) + 0.31*sin(1.84*slow) + 0.34*sight.x
+		trail = 0.52*sin(slow-0.28) + 0.31*sin(1.84*slow-0.49) + 0.34*(sight.x+0.48*turn.cross(sight).x)
+		# Reach back, fold to protect the face, then try to get the
+		# spin under control with a slower sweep of the opposite arm.
+		sweep.x = Work.stroke(effort,0.41,1.12,1.34,2.27)
+		sweep.y = Work.stroke(effort,2.53,3.64,4.17,5.49)
+		# Blend near a head-on tumble so roundoff in the rotating frame
+		# cannot switch the leading arm between adjacent frames.
+		var right_first := smoothstep(-0.16,0.16,turn.z + 0.46*turn.y + 0.12*cos(_offset))
+		sweep = sweep.lerp(Vector2(sweep.y,sweep.x),right_first)
+		guard = Work.stroke(effort,1.33,2.22,2.46,3.39) + 0.54*Work.stroke(effort,4.25,5.37,5.94,7.68)
+		steady = smoothstep(4.74,6.26,effort) * (0.6 + 0.4*turn.length())
+		var twist := sweep.x - sweep.y
+		lean += recover * (0.094 + 0.172*guard - 0.086*sight.y - 0.074*turn.x)
+		roll += recover * (0.124*twist - 0.089*turn.z + 0.093*balance)
+		yaw += recover * (0.24*twist - 0.16*turn.y + 0.12*balance)
+		pelvis = Basis(Vector3.BACK,-0.67*roll) * Basis(Vector3.UP,-0.58*yaw)
 	if working:
 		roll += engagement * _duty.attitude.z
 		yaw += engagement * _duty.attitude.y
@@ -524,6 +560,9 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 	pitch += (0.031*cos(2.0*_phase-1.37) + 0.036*variation + 0.141*_approach) * gait
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull - 0.31 * inspect, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull + 0.16 * inspect, hold)
+	if recover > 0.0:
+		gaze = lerpf(gaze,0.42*sight.x + 0.18*(sweep.y-sweep.x) - 0.24*turn.y,recover)
+		pitch = lerpf(pitch,0.035 + 0.21*guard - 0.23*sight.y - 0.094*turn.x,recover)
 	if working:
 		gaze = lerpf(gaze, _duty.look.x - yaw * 0.63, engagement)
 		pitch = lerpf(pitch, _duty.look.y, engagement)
@@ -586,8 +625,18 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 		_link(port, elbow_joint, 0.021, SEAL)
 		_link(elbow_joint, chest + torso * Vector3(side * 0.135, 0.163, -0.18), 0.021, SEAL)
 		# Upper arm, elbow bearing, gauntlet and glove.
+		var reach_back := sweep.x if side < 0.0 else sweep.y
+		var counter := sweep.y if side < 0.0 else sweep.x
+		# Once clear, open the arms out from the spin axis. Follow the
+		# passing reference with one arm while the other stays extended.
+		var extend := 0.0
+		if steady > 0.0:
+			var track := 0.58*cos(t*1.42+_offset) + 0.35*sight.x - 0.44*sight.y
+			extend = steady * smoothstep(-0.58,0.66,side*track)
 		var socket := Vector2(-0.014 * compression + side * 0.016 * follow, -side * 0.023 * stride_swing * gait)
 		socket += Vector2(side * (0.023 * brace - 0.015 * seat), 0.021 * lift_tool + side * (0.017 * seat - 0.024 * pull))
+		if recover > 0.0:
+			socket += Vector2(0.028*reach_back - 0.018*counter,0.044*reach_back + 0.024*guard) * recover
 		if working:
 			socket += (_duty.shoulder_l if side < 0.0 else _duty.shoulder_r) * engagement
 		# A rising or protracting clavicle also brings the arm inward.
@@ -601,6 +650,13 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			raise = lerpf(0.14 + 0.41 * work, 0.34 + cycle * 0.34 + 0.29 * gather, release)
 			bend = lerpf(0.36 + 0.51 * work, 0.77 + sin(time * 1.9 + side) * 0.38 + 0.45 * gather, release)
 			spread = lerpf(0.12, 0.95 + side * 0.5 + cycle * 0.16 - (0.41 + side * 0.24) * gather, release)
+			var arc := side * (0.31*balance - 0.15*turn.y) + 0.17*sight.y
+			raise = lerpf(raise,0.55 + arc + 0.84*reach_back - 0.31*counter + 0.17*guard,recover)
+			bend = lerpf(bend,clampf(1.14 - 0.71*reach_back + 0.62*guard + 0.33*side*trail,0.26,2.03),recover)
+			spread = lerpf(spread,0.64 + 0.49*reach_back - 0.19*guard + side*(0.22*sight.x-0.11*turn.z),recover)
+			raise = lerpf(raise,0.13+0.28*sight.y,extend)
+			spread = lerpf(spread,1.49-0.18*turn.z*side,extend)
+			bend = lerpf(bend,0.44 + 0.15*side*trail,extend)
 		elif limp:
 			raise = -0.16
 			bend = 0.22
@@ -616,6 +672,8 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			raise = 0.55 + cycle * 0.023
 			bend = 0.87 + 0.027 * sin(time * 3.1 + side)
 		var upper := torso * Basis(Vector3.BACK, side * spread) * Basis(Vector3.RIGHT, -raise)
+		if recover > 0.0:
+			upper *= Basis(Vector3.UP,-side*recover*(0.31 + 0.12*guard - 0.22*reach_back + 0.16*side*balance))
 		var fore := upper * Basis(Vector3.RIGHT, -bend) * Basis(Vector3.UP, -side * 0.23)
 		var elbow := shoulder - upper.y * 0.302
 		var wrist := elbow - fore.y * 0.262
@@ -696,7 +754,12 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			# a relaxed resting curl. The two hands unload out of phase.
 			var free_time := t - 0.023 * side
 			grip += 0.13 - 0.26 * (smoothstep(0.01,0.16,free_time)-smoothstep(0.29,0.98,free_time))
+		if recover > 0.0:
+			grip = lerpf(grip,0.43 + 0.32*guard - 0.32*reach_back - 0.19*extend + 0.13*side*trail,recover)
 		var hand := fore * Basis(Vector3.UP, -side * (0.46 + 0.1 * cycle)) * Basis(Vector3.RIGHT, -0.14 * grip)
+		if recover > 0.0:
+			hand *= Basis(Vector3.RIGHT,recover*(0.23*reach_back + 0.16*side*trail - 0.11*turn.x))
+			hand *= Basis(Vector3.BACK,recover*(0.17*trail - 0.12*turn.z))
 		if seated:
 			hand = grasp
 		elif touch > 0.0:
@@ -740,18 +803,27 @@ func pose(t: float, task: String, buckled: bool, walking := false) -> void:
 			var elapsed := maxf(0.0, t - 0.23 * (1.0 - lead))
 			var tuck := smoothstep(0.06, 0.77, elapsed)
 			var fold := smoothstep(0.0, 0.57, elapsed)
-			var relax := smoothstep(0.85, 2.64, elapsed)
 			var lag := sin(elapsed * (1.46 + 0.24 * side) + _offset + side)
-			lift += tuck * (0.26 + 0.92 * lead - 0.27 * relax * lead + 0.13 * lag)
-			knee_bend += fold * (0.46 + 1.05 * lead - 0.27 * relax + 0.17 * lag)
+			lift += tuck * (0.26 + 0.92 * lead + 0.13 * lag)
+			knee_bend += fold * (0.46 + 1.05 * lead + 0.17 * lag)
 			splay += release * (0.14 + 0.07 * (1.0 - lead) - 0.08 * tuck + 0.04 * lag)
+			# Extend one leg against the reach, leaving the other knee
+			# tucked. Let the shin and boot catch up after the hip reverses.
+			lift = lerpf(lift,0.58 + 0.36*guard + 0.49*counter - 0.36*reach_back + side*(0.37*balance+0.12*sight.z),recover)
+			knee_bend = lerpf(knee_bend,maxf(0.23,0.85 + 0.39*guard + 0.54*counter - 0.41*reach_back + 0.36*side*trail),recover)
+			splay = lerpf(splay,0.23 + 0.16*reach_back + 0.11*side*sight.y + 0.19*extend - 0.068*guard,recover)
 		var thigh := Basis(Vector3.BACK, side * splay) * Basis(Vector3.RIGHT, -lift)
+		if recover > 0.0:
+			thigh = pelvis * thigh * Basis(Vector3.UP,side*recover*(0.1 + 0.12*trail))
 		var shin := thigh * Basis(Vector3.RIGHT, knee_bend)
 		var knee := hip - thigh.y * 0.41
 		var foot := knee - shin.y * 0.401
 		# During stance the boot travels backwards at deck speed. Place
 		# the knee at the intersection of the two fixed-length links.
 		var boot := shin
+		if recover > 0.0:
+			boot *= Basis(Vector3.RIGHT,recover*(0.11 + 0.19*side*trail - 0.12*turn.x - 0.18*guard))
+			boot *= Basis(Vector3.UP,recover*(0.13*side - 0.14*turn.y + 0.13*balance))
 		if grounded:
 			var phase := fposmod(_phase / TAU + (0.5 if side > 0.0 else 0.0), 1.0)
 			var previous := _step_length(step - 1) if phase >= 0.5 and gait > 0.0 else 0.0

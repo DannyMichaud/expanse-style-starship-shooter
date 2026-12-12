@@ -46,7 +46,7 @@ func step(dt: float, camera_pos: Vector3) -> void:
 	member.update_medical(dt, true)
 	if _rig != null and (_tracked or _rig._close or position.distance_squared_to(camera_pos) < 1600.0 * 1600.0):
 		_rig.set_closeup(_tracked, member)
-		_rig.pose(age, "adrift" if member.capable() else "down", false)
+		_rig.pose(age, "adrift" if member.capable() else "down", false, false, basis.transposed() * _spin)
 
 
 ## Camera and simulation share the same crossing time. Use the launch

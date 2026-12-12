@@ -28,6 +28,7 @@ static var _seeds := PackedVector3Array()
 static var _turn := PackedVector3Array()
 static var _spray: MultiMesh
 static var _flake: Mesh
+static var _wall_mesh: ArrayMesh
 
 
 class Ejecta extends Node3D:
@@ -134,6 +135,8 @@ func start(source: Vector3, mouth: Vector3, launch: bool, now: float, strength: 
 	if _foreground and _lining.mesh == null:
 		_lining.mesh = _torn_wall()
 		_rig_wires()
+		# The wires keep the cabin finish. Only the panel has a layered section.
+		_lining.material_override = null
 
 
 func update_flow(now: float, pressure: float, leaks: int, member: Vector3, deck: Transform3D, view: Transform3D) -> void:
@@ -240,6 +243,8 @@ static func coast(body: CrewDrift, pose: Transform3D) -> void:
 ## Each control marks a corner in the cut. The height of each pulled sheet
 ## is continuous up to the next split. The folds straighten near the rails.
 static func _torn_wall() -> ArrayMesh:
+	if _wall_mesh != null:
+		return _wall_mesh
 	var m := Parts.new()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 2714
@@ -256,54 +261,69 @@ static func _torn_wall() -> ArrayMesh:
 		Vector3(-0.334,-1.172,0.04),Vector3(0.021,-1.157,0.025),Vector3(0.265,-1.077,0.128),
 		Vector3(0.533,-1.014,0.177),Vector3(0.602,-0.981,0.055),Vector3(0.742,-0.729,0.019)
 	])
-	# From intact paint to the scuffed fold, bright shear, rolled underside,
-	# charred core, gasket and the separate cabin liner.
+	# The relief runs continuously from the jamb into the pulled face.
+	# The bonded sheets behind it break along independent contours.
 	var layers: Array[Color] = [
-		Color(Color("293039"),Parts.PAINT), Color(Color("393735"),Parts.PAINT),
-		Color(Color("2b2826"),Parts.PAINT), Color(Color("423e37"),Parts.RUBBER),
-		Color(Color("847a69"),Parts.PAINT), Color(Color("101010"),Parts.STEEL),
-		Color(Color("030305"),Parts.STEEL), Color(Color("241f18"),Parts.STEEL), Color(Color("625447"),Parts.RUBBER),
-		Color(Color("090608"),Parts.STEEL), Color(Color("272527"),Parts.STEEL),
-		Color(Color("867c69"),Parts.PAINT)
+		Color(Color("333b44"),0.34), Color(Color("454b50"),0.34),
+		Color(Color("454b50"),0.34), Color(Color("454b50"),0.34),
+		Color(Color("454b50"),0.34), Color(Color("454b50"),0.34),
+		Color(Color("b4a695"),0.46), Color(Color("554b43"),0.46),
+		Color(Color("14141b"),0.55), Color(Color("867a61"),0.77),
+		Color(Color("3f3b32"),0.55), Color(Color("292726"),0.65),
+		Color(Color("847761"),0.77), Color(Color("251c18"),0.55),
+		Color(Color("120f13"),0.55), Color(Color("635547"),0.46),
+		Color(Color("232328"),0.55), Color(Color("918a78"),0.46)
 	]
-	var prev := PackedVector3Array()
-	var first := PackedVector3Array()
+	var strips: Array[PackedVector3Array] = []
+	var loose := PackedFloat32Array()
+	var distance := PackedFloat32Array()
+	var length := 0.0
 	for i in cut.size():
 		var a := cut[i-1]
 		var b := cut[i]
-		var count := ceili(a.distance_to(b)/0.082)
+		var count := ceili(a.distance_to(b) / 0.049)
 		for j in count:
-			var t := (j + rng.randf_range(0.0,0.5)) / count if j > 0 else 0.0
+			var t := (j + rng.randf_range(-0.25,0.25)) / count if j > 0 else 0.0
 			var p := a.lerp(b,t)
 			var axis := Vector3(p.x,p.y,0)
 			var out := axis.normalized()
-			var root := axis/maxf(absf(axis.x)/1.105,absf(axis.y)/1.385)
-			var edge := p + out * rng.randf_range(-0.013,0.019)
-			if j > 0 and rng.randf() < 0.15:
-				edge += out * rng.randf_range(0.026,0.066)
-			edge.z += rng.randf_range(-0.007,0.007)
-			var fold := root.lerp(p,0.41)
-			fold.z *= 0.33
-			var turn := root.lerp(p,0.78)
-			turn.z *= 0.82
-			# Keep the far lining independent from local nicks in the outer plate.
-			var inner := axis + out * rng.randf_range(-0.043,0.001)
-			var core := axis + out * rng.randf_range(0.074,0.114)
-			var gasket := axis + out*rng.randf_range(-0.035,0.047) - Vector3.BACK*0.13
-			var strip := PackedVector3Array([
-				root*3.5, root, fold, turn, edge, edge - Vector3.BACK*0.007,
-				core + Vector3.BACK*p.z*0.44, core - Vector3.BACK*0.059,
-				gasket, gasket - Vector3.BACK*0.008,
-				axis - Vector3.BACK*0.16, inner - Vector3.BACK*0.184, inner - Vector3.BACK*0.19
-			])
-			if prev.is_empty():
-				first = strip
-			else:
-				_join(m,prev,strip,layers)
-				if i in [2,5,7,16,17,20,23,27,31]:
-					_peel(m,prev,strip,0.063 if i in [5,16,23] else 0.035)
-			prev = strip
-	_join(m,prev,first,layers)
+			var root := axis / maxf(absf(axis.x)/1.105,absf(axis.y)/1.385)
+			var u := length + a.distance_to(b) * t
+			var roll := sin(15.0*u + 1.4*sin(u*11.0)) * 0.017
+			var tooth := rng.randf_range(-0.009,0.013)
+			if j > 0 and rng.randf() < 0.13:
+				tooth += rng.randf_range(0.022,0.056)
+			var edge := p + out * tooth + Vector3.BACK * (tooth*0.68 + roll)
+			var tip := edge - Vector3.BACK * rng.randf_range(0.006,0.011)
+			var rim := tip + out * (0.012 + 0.63*tooth) - Vector3.BACK*0.008
+			var base := axis + out * (0.026 + roll*0.41) + Vector3.BACK*p.z*0.49
+			var core := axis + out * rng.randf_range(0.065,0.094)
+			var gasket := axis + out * (rng.randf_range(-0.022,0.022)+roll*0.78) - Vector3.BACK*0.13
+			var inner := axis + out * (rng.randf_range(-0.035,-0.005)+roll*0.75)
+			var strip := PackedVector3Array([root*3.5,root])
+			for f: float in [0.28,0.54,0.77,0.92]:
+				# Draw in the shoulder behind a deep nick, so the last
+				# row of paint never doubles back through the shear.
+				var q := root.lerp(p + out*maxf(0.0,tooth), f)
+				q.z *= f * (1.0 + sin(f*PI)*0.26)
+				q.z += roll * f + sin(31.0*u + f*2.9) * f * 0.006
+				strip.append(q)
+			strip.append_array(PackedVector3Array([
+				edge, tip, rim, base, base - Vector3.BACK*0.009,
+				core + Vector3.BACK*p.z*0.16, core - Vector3.BACK*0.061,
+				gasket + out*0.007 + Vector3.BACK*0.011,
+				gasket, gasket - Vector3.BACK*0.009, axis - Vector3.BACK*0.16,
+				inner - Vector3.BACK*0.183, inner - Vector3.BACK*0.19
+			]))
+			strips.append(strip)
+			distance.append(u)
+			loose.append(0.066 if i in [5,16,23] else 0.038 if i in [2,7,17,20,27,31] else 0.0)
+		length += a.distance_to(b)
+	distance.append(length)
+	for i in strips.size():
+		_join(m,strips,i,layers,distance[i],distance[i+1])
+		if loose[i] > 0.0:
+			_peel(m,strips[i],strips[(i+1) % strips.size()],loose[i])
 	# Broken ends of the spaced shear webs remain inside the exposed core.
 	for rib in [Vector3(0.91,0.49,0),Vector3(0.93,0.156,0),Vector3(-0.899,0.478,0),Vector3(-0.91,-0.27,0)]:
 		var axis := Vector3.LEFT*signf(rib.x)
@@ -324,27 +344,62 @@ static func _torn_wall() -> ArrayMesh:
 			m.pipe(foot-Vector3.BACK*0.004,foot+Vector3.BACK*0.003,0.018,Color("18171a"))
 			m.pipe(foot,foot+Vector3.BACK*0.009,0.012,Color("8e877e"),Parts.STEEL,6)
 			m.box(foot + Vector3.UP*0.166,Vector3(0.103,0.043,0.013),Color("252a30"),Parts.PAINT)
-	return m.build()
+	var skin := ShaderMaterial.new()
+	skin.shader = preload("res://shaders/cabin_lining.gdshader")
+	skin.set_shader_parameter(&"coating", preload("res://assets/finishes/blue_metal_plate_diff_1k.jpg"))
+	skin.set_shader_parameter(&"grain", preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
+	_wall_mesh = m.build()
+	_wall_mesh.surface_set_material(0, skin)
+	return _wall_mesh
 
 
-# A few tears leave the bonded backing attached to the folded metal.
-# Each flap follows the same bend as its parent, with a frayed free edge.
+# A bent leaf of the insulating blanket hangs from the back of the skin.
+# It carries a second crumpled fold and an exposed foil edge.
 static func _peel(m: Parts, a: PackedVector3Array, b: PackedVector3Array, width: float) -> void:
 	var axis := -a[1].normalized()
-	var start := a[5]
-	var end := b[5]
-	var p := start + axis*(width + (start.z-a[3].z)*0.32) - Vector3.BACK*0.036
-	var q := end - b[1].normalized()*(width + (end.z-b[3].z)*0.32) - Vector3.BACK*0.036
-	var foil := Color(Color("40372d"),Parts.RUBBER)
-	m.quad(start,end,q,p,foil,Vector3.BACK)
-	m.quad(start,end,q,p,foil,Vector3.FORWARD)
-	m.quad(p,q,q-Vector3.BACK*0.003,p-Vector3.BACK*0.003,Color(Color("776858"),Parts.PAINT),axis)
+	var start := a[8]
+	var end := b[8]
+	var foil := Color(Color("968060"),0.77)
+	var backing := Color(Color("272321"),0.55)
+	for k in 2:
+		var dir := axis * (0.73 if k == 0 else 0.32) + Vector3.FORWARD*(0.32 if k == 0 else 0.64)
+		var p := start + dir * width * (0.82 + 0.35*sin(a[6].x*128.0))
+		var q := end + dir * width * (0.82 + 0.35*sin(b[6].y*115.0))
+		m.quad(start,end,q,p,foil,Vector3.BACK)
+		m.quad(start,end,q,p,backing,Vector3.FORWARD)
+		start = p
+		end = q
+	var dz := Vector3.BACK*0.003
+	m.quad(start,end,end-dz,start-dz,Color(Color("aba18c"),0.46),axis)
 
 
-static func _join(m: Parts, a: PackedVector3Array, b: PackedVector3Array, layers: Array[Color]) -> void:
+# Share the shading normal along the roll, keeping a sharp crease
+# between dissimilar layers. Both texture coordinates are in metres.
+static func _join(m: Parts, strips: Array[PackedVector3Array], i: int,
+		layers: Array[Color], u: float, v: float) -> void:
+	var a := strips[i]
+	var b := strips[(i+1) % strips.size()]
+	var before := strips[i-1]
+	var after := strips[(i+2) % strips.size()]
 	var inward := -a[1].normalized()
-	for i in layers.size():
-		m.quad(a[i],b[i],b[i+1],a[i+1],layers[i],Vector3.BACK if i < 4 else inward)
+	for k in layers.size():
+		var tint := layers[k]
+		if k >= 6:
+			m.quad(a[k],b[k],b[k+1],a[k+1],tint,inward)
+			continue
+		var j := k+1
+		var left := (b[k]-before[k]).cross(a[j]-a[k]).normalized()
+		var right := (after[k]-a[k]).cross(b[j]-b[k]).normalized()
+		if left.z < 0.0:
+			left = -left
+		if right.z < 0.0:
+			right = -right
+		var index := m._v.size()
+		m._point(a[k],left,Vector2(u,a[k].distance_to(a[6])),tint)
+		m._point(b[k],right,Vector2(v,b[k].distance_to(b[6])),tint)
+		m._point(b[j],right,Vector2(v,b[j].distance_to(b[6])),tint)
+		m._point(a[j],left,Vector2(u,a[j].distance_to(a[6])),tint)
+		m._face(index,index+1,index+2,index+3)
 
 
 # One skinned mesh, created only when a departing suit crosses this wall.
