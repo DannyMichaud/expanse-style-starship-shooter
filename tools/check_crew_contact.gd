@@ -45,6 +45,9 @@ func _run() -> void:
 			push_error("Deck fixture moved with the operator or snapped into place during " + job)
 			failed = true
 	for hz: int in [30, 60, 120]:
+		if not _turns(hz):
+			push_error("Lost footing during a direction change at %d Hz" % hz)
+			failed = true
 		if not _walk(hz, 0.55, true):
 			push_error("Lost footing while thrust changed at %d Hz" % hz)
 			failed = true
@@ -286,6 +289,67 @@ func _ratchet(hz: int, g: float) -> bool:
 		and rightmost - leftmost > 0.12 and recovery > deg_to_rad(8.0))
 
 
+func _turns(hz: int) -> bool:
+	var rig := CrewRig.new("engineer", 4, "MCRN")
+	root.add_child(rig)
+	rig.set_closeup(true)
+	var planted := [Vector3.INF, Vector3.INF, Vector3.INF, Vector3.INF]
+	var drift := 0.0
+	var floor_error := 0.0
+	var contacts := 0
+	var peak_rate := 0.0
+	var lead := 0.0
+	var outside := 0.0
+	var reach := 0.0
+	var separation := INF
+	var at := Vector3.ZERO
+	var dt := 1.0 / hz
+	for frame in 6*hz:
+		var t := dt*frame
+		# Take two corners in opposite directions and then reverse
+		# in the aisle. Change speed and load on entry and exit.
+		var direction := Vector3.RIGHT
+		if t >= 4.0:
+			direction = Vector3.LEFT
+		elif t >= 1.0 and t < 2.5:
+			direction = Vector3.UP
+		var previous := rig.basis.z
+		at += direction * (0.96 + 0.24*sin(t*3.7)) * dt
+		rig.aboard(at,at+direction*2.0,"transit",false,1.3+0.72*sin(t*2.0),t,dt,false)
+		var p := rig._palette
+		var lowest := INF
+		if frame > 0:
+			peak_rate = maxf(peak_rate,previous.angle_to(rig.basis.z)/dt)
+		if t > 1.0 and t < 1.3:
+			lead = maxf(lead,-rig._helmet.basis.z.x)
+			outside = maxf(outside,-rig._controls.basis.y.x)
+		separation = minf(separation,_joint(p,12).distance_to(_joint(p,27)))
+		for side in 2:
+			var i := 12 + side*15
+			var ankle := _joint(p,i)
+			reach = maxf(reach, ankle.distance_to(_joint(p,i-6)))
+			var up := Vector3(p[i+1].x,p[i+1].y,p[i+1].z)
+			var ahead := Vector3(p[i+2].x,p[i+2].y,p[i+2].z)
+			for end in 2:
+				var lug := ankle - 0.123*up + ahead*(-0.085 if end == 0 else 0.193)
+				lowest = minf(lowest, lug.y - 0.065*absf(p[i].y))
+				var slot := side*2+end
+				if lug.y > -0.939999:
+					planted[slot] = Vector3.INF
+				elif planted[slot].is_finite():
+					drift = maxf(drift, planted[slot].distance_to(rig.transform*lug))
+				else:
+					planted[slot] = rig.transform*lug
+					contacts += 1
+		floor_error = maxf(floor_error,absf(lowest + 0.94))
+	var settled := rig.basis.z.dot(Vector3.LEFT) > 0.999
+	rig.free()
+	print("Turn %d Hz, %d contacts, drift %.3f mm, floor error %.3f mm, rate %.2f, lead %.2f, bank %.2f, reach %.3f, separation %.3f" %
+		[hz, contacts, drift*1000.0, floor_error*1000.0, peak_rate, lead, outside, reach, separation])
+	return settled and drift < 0.001 and floor_error < 0.0001 and peak_rate < 5.3 and contacts >= 20 \
+		and lead > 0.45 and outside > 0.10 and reach < 0.814 and separation > 0.14
+
+
 func _walk(hz: int, g: float, variable := false) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	root.add_child(rig)
@@ -315,6 +379,13 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 	var shortest := INF
 	var longest := 0.0
 	var last_contact := INF
+	var last_heel := INF
+	var quickest := INF
+	var slowest := 0.0
+	var brake_height := 0.0
+	var descent := 0.0
+	var chest_at_sink := 0.0
+	var follow_through := 0.0
 	var narrowest := INF
 	var widest := 0.0
 	var stop_width := INF
@@ -332,6 +403,18 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 		rig.aboard(at, site if t < 5.0 else site * 2.0, task, false, thrust, t, 1.0 / hz, false)
 		var p := rig._palette
 		var lowest := INF
+		# Measure the belt drop and the shoulder follow-through separately.
+		# The pack should still be travelling when the legs arrest the hips.
+		if t >= 4.0 and t < 4.46:
+			var belt := 0.5*(_joint(p,6)+_joint(p,21))
+			if frame == 4*hz:
+				brake_height = belt.y
+			var chest := (rig.transform * rig._controls.position).x
+			if brake_height-belt.y > descent:
+				descent = brake_height-belt.y
+				chest_at_sink = chest
+				follow_through = 0.0
+			follow_through = maxf(follow_through,chest-chest_at_sink)
 		if t >= 4.15 and t < 4.5:
 			stop_width = minf(stop_width, _joint(p,24).x - _joint(p,9).x)
 		if t > 0.6 and t < 3.6:
@@ -408,7 +491,10 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 						if is_finite(last_contact):
 							shortest = minf(shortest,strike-last_contact)
 							longest = maxf(longest,strike-last_contact)
+							quickest = minf(quickest,t-last_heel)
+							slowest = maxf(slowest,t-last_heel)
 						last_contact = strike
+						last_heel = t
 			previous_toe[side] = -forward.y*0.278
 		floor_error = maxf(floor_error, absf(lowest + 0.94))
 	rig.free()
@@ -427,7 +513,10 @@ func _walk(hz: int, g: float, variable := false) -> bool:
 	print("  Chest turn %.1f deg" % rad_to_deg(yaw_max-yaw_min))
 	print("  Heel offset %.1f–%.1f mm, braking knee separation %.1f mm" %
 		[narrowest * 1000.0, widest * 1000.0, stop_width * 1000.0])
+	print("  Heel interval %.0f–%.0f ms, belt drop %.1f mm, chest follow-through %.1f mm" %
+		[quickest*1000,slowest*1000,descent*1000,follow_through*1000])
 	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
+		and slowest-quickest > 0.14 and descent > 0.025 and follow_through > 0.01 \
 		and stop_width > 0.26 and (not variable or widest - narrowest > 0.02) \
 		and sway > 0.03 and sway < 0.13 and bank < 0.05 and change > 0.16 and roll > 3.0 \
 		and longest - shortest > 0.14 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \

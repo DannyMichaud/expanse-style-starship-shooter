@@ -76,6 +76,11 @@ var _phase := 0.0
 var _gait := 0.0
 var _momentum := 0.0
 var _surge := 0.0
+var _steer := 0.0
+var _corner := 0.0
+var _pivot_step := 0.0
+var _catch := 0.0
+var _braking_side := 0.0
 var _bar_load := 0.0
 var _bar_lag := 0.0
 var _care_shift := 0.0
@@ -87,7 +92,9 @@ var _remaining := INF
 var _stopping := false
 var _stop_time := 0.0
 var _support_side := 0.0
-var _support_point := Vector3.ZERO
+var _footfalls: Array[Transform3D] = [Transform3D.IDENTITY, Transform3D.IDENTITY]
+var _strikes := Vector2i(-1,-1)
+var _on_deck := false
 var _right_first := false
 var _braced := 0.0
 var _plant := Vector2.ZERO
@@ -286,9 +293,11 @@ func _reach_partner(other: CrewRig, first: bool, dt: float) -> float:
 # Choose a distance once per heel strike. Both legs can reconstruct the
 # last two steps, including the interval where both boots are planted.
 func _step_length(step: int, load: float) -> float:
-	var reach := 0.104*sin(step*1.94 + _offset) + 0.072*sin(step*0.83)
-	var bias := cos(_offset) * (0.037 if step%2 == 0 else -0.037)
-	return maxf(0.436, STRIDE * 0.5 * (1.0 + reach + bias) - 0.055*load)
+	# A longer pair of steps gives way to a shorter checking step.
+	# Keep some persistent left/right bias across changes in cadence.
+	var reach := 0.149*sin(step*1.94 + _offset) + 0.093*sin(step*0.83)
+	var bias := cos(_offset) * (0.043 if step%2 == 0 else -0.043)
+	return clampf(STRIDE * 0.5 * (1.0 + reach + bias) - 0.055*load, 0.412, 0.694)
 
 
 func _heel_pitch(strike: int, strain: float) -> float:
@@ -299,6 +308,7 @@ func _advance_walk(travel: float) -> void:
 	var step := floori(_phase / PI)
 	if _gait == 0.0:
 		_step_load = Vector3.ONE * _effort
+		_pivot_step = 0.0
 	var length := _step_length(step, _step_load.y)
 	if _gait == 0.0:
 		# Start over a stationary foot, accounting for a staggered
@@ -310,6 +320,7 @@ func _advance_walk(travel: float) -> void:
 	while distance >= length:
 		distance -= length
 		step += 1
+		_pivot_step = absf(_corner)
 		# Under load take shorter, wider steps. A change in thrust can
 		# affect the next footfall but must never move a planted sole.
 		_step_load = Vector3(_step_load.y, _step_load.z, _effort)
@@ -320,6 +331,7 @@ func _advance_walk(travel: float) -> void:
 # Heel and toe match the tread endpoints used for the contact shadow.
 # Keep them in deck space until the ankle is solved against the moving hip.
 func _footprint(side: float, gait: float, strain: float, variation: float, plant: float) -> Transform3D:
+	var leg := 0 if side < 0.0 else 1
 	var boot := Basis(Vector3.UP, side * 0.108)
 	var at := Vector3(side * STANDING_WIDTH, -0.817 + 0.035 * sin(PI * plant), 0.13 * side * plant)
 	var support := _stopping and _support_side == side
@@ -327,7 +339,8 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		# Keep the loaded sole in deck space through the braking step.
 		# Wait for the opposite heel before setting this boot down in
 		# its working stance or taking a short closing step at rest.
-		var anchor := transform.affine_inverse() * _support_point
+		var fixed := transform.affine_inverse() * _footfalls[leg]
+		var anchor := fixed.origin
 		var finish := smoothstep(0.22,0.46,_stop_time)
 		if Vector2(anchor.x,anchor.z).length() > 0.49:
 			# The crew member changed decks during the stop.
@@ -338,6 +351,7 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 			at.y += 0.042*sin(PI*finish)
 		at.x = lerpf(anchor.x,at.x,finish)
 		at.z = lerpf(anchor.z,at.z,finish)
+		boot = fixed.basis.slerp(boot,finish)
 		if finish >= 1.0:
 			_support_side = 0.0
 	if gait <= 0.0:
@@ -362,6 +376,9 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 	var push := 0.61 + 0.057*sin(strike*1.27+_offset) - 0.047*weight
 	var pitch := push * smoothstep(0.36, stance, phase)
 	var fulcrum := 0.193
+	var swing := 0.0
+	var flex := Basis.IDENTITY
+	var clearance := 0.0
 	if phase < stance:
 		# Roll from heel to sole. Push off on the leading tread.
 		if phase < 0.128:
@@ -374,7 +391,8 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		var u := smoothstep(launch, 1.0, phase)
 		# A shorter step can swing through earlier, leaving the boot
 		# time to seek the deck while the far heel starts to rise.
-		u += (0.28+0.08*side+0.23*sin(1.17*step+_offset))*u*(1.0-u)
+		u += (0.24+0.11*side+0.40*sin(1.17*step+_offset))*u*(1.0-u)
+		swing = u
 		weight = lerpf(weight, _step_load.z, u)
 		# Interpolate between fixed footprints. Shorten the last
 		# step before it reaches the work site.
@@ -385,12 +403,15 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 		narrow = lerpf(narrow, smoothstep(0.0, 0.21, _remaining - landing), u)
 		var arc := 4.0 * u * (1.0 - u)
 		at.y += (0.035 + 0.005 * variation + 0.004 * side - 0.005*strain) * arc * (1.58 - u) * gait
+		# Keep the heel clear until the heading is locked at contact.
+		var flight := clampf((phase-launch)/maxf(0.001,1.0-launch),0.0,1.0)
+		at.y += (0.009 + 0.022*absf(_corner)) * sin(PI*flight) * gait
 		# Clear the opposite ankle on the inside edge of the tread.
 		# The ankle straightens before the heel takes the next load.
 		var pass_by := arc * gait * (1.0 - u)
-		at.x += side * (0.037 - 0.009 * variation) * pass_by
-		boot *= Basis(Vector3.UP, side*pass_by*(0.13+0.032*variation))
-		boot *= Basis(Vector3.BACK, side*pass_by*(0.215-0.06*strain))
+		clearance = side * (0.037 - 0.009 * variation + 0.059*absf(_corner)) * pass_by
+		flex = Basis(Vector3.UP, side*pass_by*(0.13+0.032*variation))
+		flex *= Basis(Vector3.BACK, side*pass_by*(0.215-0.06*strain))
 		# The ankle trails the flexing knee before the toes rise.
 		# Transfer the pivot while the entire sole clears the deck.
 		pitch *= 0.0 if start else 1.0 - smoothstep(stance, 0.842, phase)
@@ -403,9 +424,40 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 	if not support:
 		at.x -= side * (0.047 - 0.031 * weight) * narrow * settle
 		at.z += depth * settle
+		# Store both heel strikes before the boot rolls off the toe.
+		# A change of heading can steer the swinging foot, never the
+		# planted tread. The cutaway projects away one axis of travel.
+		if _on_deck and not _stopping and (phase < stance or _strikes[leg] == strike):
+			var pivoting := absf(_corner)
+			var inverse := transform.affine_inverse()
+			var landing := at
+			if phase < stance:
+				landing.z = depth
+			else:
+				landing.z = minf(LEAD+length-advance,_remaining)
+				landing.x = side * (STANDING_WIDTH - (0.047-0.031*_step_load.z)
+					* smoothstep(0.0,0.21,_remaining-landing.z))
+			if pivoting > 0.001:
+				# Shorten the step and land wide of the planted boot,
+				# which can now be across the new line of travel.
+				var other := inverse * _footfalls[1-leg].origin
+				landing.x = side * maxf(side*landing.x + 0.046*pivoting, minf(0.396,side*other.x+0.248))
+				if side*other.x > 0.0:
+					landing.z -= 0.09*smoothstep(0.0,0.22,side*other.x)*pivoting
+				landing.z *= 1.0 - 0.51*pivoting
+			if phase < stance and _strikes[leg] != strike:
+				_footfalls[leg] = transform * Transform3D(boot,landing)
+				_strikes[leg] = strike
+			var fixed := inverse * _footfalls[leg]
+			at.x = lerpf(fixed.origin.x, landing.x, swing)
+			at.z = lerpf(fixed.origin.z, landing.z, swing)
+			boot = fixed.basis.slerp(boot,swing)
+		at.x += clearance
+		boot *= flex
 	if not _stopping and phase < 0.5:
 		_support_side = side
-		_support_point = transform * at
+		if not _on_deck:
+			_footfalls[leg] = transform * Transform3D(boot, at)
 	var pivot := Vector3(0, -0.123, fulcrum)
 	var rock := Basis(Vector3.RIGHT, pitch * gait)
 	return Transform3D(boot * rock, at + boot * (pivot - rock * pivot))
@@ -423,6 +475,11 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	var along_deck := Vector2(delta.x, delta.y).length_squared() > 0.0004
 	var walk := moving and g > 0.35 and (along_deck or absf(delta.z) < 0.02)
 	var first := not _last_pos.is_finite()
+	var last_heading := _heading
+	var departing := walk and _gait == 0.0
+	_on_deck = not section_view
+	if departing or section_view:
+		_strikes = Vector2i(-2,-2)
 	if first:
 		_heading = 0.0
 		_bar_load = 0.0
@@ -442,6 +499,14 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 			_heading = lerp_angle(_heading, -atan2(delta.y,delta.x), 1.0-smoothstep(0.16,0.65,_work))
 		else:
 			_heading = -atan2(delta.y, delta.x)
+	if walk and not first:
+		# The eyes pick the route before the shoulders and belt come
+		# around. A reversal takes several short steps under the pack.
+		var error := angle_difference(last_heading,_heading)
+		_steer = lerpf(_steer, clampf(error,-1.0,1.0), 1.0-exp(-15.0*dt))
+		_heading = rotate_toward(last_heading,_heading,dt*(5.2-0.8*_effort))
+	else:
+		_steer = 0.0
 	if not buckled and (walk or not moving):
 		# Keep facing the work site when the last waypoint drops out.
 		target = target.rotated(Vector3.FORWARD, _heading)
@@ -449,17 +514,30 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		# Project the occupied aisle onto the open face of the longitudinal
 		# cut. The other coordinates are the simulation's deck positions.
 		p.x = 0.43
+	var previous := transform
 	var blend := 1.0 if first else 1.0 - exp(-23.0 * dt)
 	basis = basis.slerp(target, blend).orthonormalized()
+	var steering := previous.basis.z.signed_angle_to(basis.z,previous.basis.y) if walk and not first else 0.0
+	_corner = lerpf(_corner,clampf(steering/maxf(dt*4.0,0.001),-1.0,1.0),1.0-exp(-12.0*dt)) if walk else 0.0
 	var before := position
-	position = position.lerp(p, blend)
+	# Let the pelvis check its motion during a pivot. Follow the new
+	# line as the outside boot takes the load.
+	position = position.lerp(p, blend*(1.0-0.75*absf(_corner)))
 	# Use actual rendered displacement for the stance leg. In the cutaway
 	# the aisle is projected and motion along its hidden axis still counts.
 	var travel := 0.0
 	if not first:
 		travel = _last_pos.distance_to(local_pos) if section_view else position.distance_to(before)
-		if walk and (_gait > 0.0 or travel > dt * 0.04):
-			_advance_walk(minf(travel, 1.0))
+		if walk and (_gait > 0.0 or travel > dt * 0.04 or absf(steering) > dt*0.1):
+			var step_distance := travel * (1.0+0.52*maxf(0.0,_pivot_step-absf(_corner)))
+			_advance_walk(minf(step_distance + 0.44*absf(steering), 1.0))
+			if departing and _on_deck:
+				# Start with the actual stance at the old heading.
+				for leg in 2:
+					var side := 2.0*leg - 1.0
+					var foot := Vector3(side*STANDING_WIDTH,-0.817,_launch[leg])
+					_footfalls[leg] = previous * Transform3D(Basis(Vector3.UP,side*0.108),foot)
+					_strikes[leg] = _first_step - (0 if leg == _first_step%2 else 1)
 			_remaining = delta.length() if section_view else position.distance_to(goal)
 		elif moving and not walk:
 			_phase += minf(travel, 1.0) * 1.3
@@ -467,7 +545,7 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 			_remaining = maxf(0.0, _remaining - travel)
 	_last_pos = local_pos
 	var planted := not buckled and task not in ["down", "kia"] and (walk or not moving)
-	var active := walk and travel > dt * 0.04
+	var active := walk and (travel > dt * 0.04 or absf(steering) > dt*0.1)
 	# Finish the swing into the work stance. Keep the supporting
 	# boot down until its partner has taken the load.
 	if first or not planted:
@@ -475,6 +553,7 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		_support_side = 0.0
 	elif not active and not _stopping:
 		_right_first = _gait > 0.0 and fposmod(_phase, TAU) < PI
+		_braking_side = _support_side
 	_stopping = not active
 	_stop_time = _stop_time + dt if _stopping else 0.0
 	_gait = move_toward(_gait, 1.0 if active else 0.0, dt * (8.0 if active else 4.6)) if planted and not first else 0.0
@@ -484,6 +563,9 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	# The harness catches up a little later than the belt. On stopping,
 	# let the shoulders keep going while the pelvis checks its travel.
 	_surge = lerpf(_surge, pace - _momentum, 1.0-exp(-11.0*dt)) if planted and not first else 0.0
+	# The knees arrest the belt first. The chest follows through
+	# and takes longer to recover, even on a stop without a job.
+	_catch = lerpf(_catch, maxf(0.0,-_surge), 1.0-exp(-5.8*dt)) if planted and not first else 0.0
 	_momentum = lerpf(_momentum, pace, 1.0 - exp(-6.7 * dt)) if planted and not first else 0.0
 	if first or not planted:
 		_approach = 0.0
@@ -740,20 +822,30 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	# short recovery. Follow the same variation through the shoulders.
 	var push := maxf(0.0,_surge) * gait if grounded else 0.0
 	var check := maxf(0.0,-_surge) * (1.0-work) if grounded else 0.0
+	var overstep := _catch * (1.0-work) if grounded else 0.0
+	var brace_side := _braking_side * overstep
+	var corner := _corner * gait if grounded else 0.0
+	var look_ahead := _steer * gait if grounded else 0.0
+	# Absorb the load on one hip. As the trailing boot comes down,
+	# transfer to the opposite side before the back straightens.
+	var catch_weight := brace_side * (1.0 - 2.0*smoothstep(0.08,0.32,_stop_time))
 	lean += (0.05 + 0.019 * drive_step) * impact + (0.023 + 0.052 * _approach - 0.042 * variation + 0.019 * strain) * gait
-	lean += 0.19*push + 0.18*check
+	lean += 0.29*push + 0.16*check
+	lean += (0.09 + 0.49*smoothstep(0.11,0.29,_stop_time))*overstep
 	lean += 0.078 * momentum + 0.091 * brake
 	lean += 0.127 * arriving
 	lean += 0.27 * unwind
 	# The belt leads the stepping leg. The pack and shoulders counterturn.
-	var hip_roll := -0.069*shift - 0.039*follow
+	var hip_roll := -0.069*shift - 0.039*follow + 0.15*catch_weight
 	var belt_twist := (0.188 + 0.032*drive_step - 0.048*strain) * cos(_phase + 0.19) * gait
+	belt_twist += 0.18*brace_side - 0.13*corner
 	var pelvis := Basis(Vector3.BACK, hip_roll) * Basis(Vector3.UP, belt_twist)
 	_shift = Vector3(-(0.076 + 0.007 * variation + 0.004 * strain) * shift, -0.042 * strain - 0.028 * work, 0.0)
 	_shift.y += (0.009 + 0.031 * strain) * gait - (0.033 + 0.009 * drive_step) * compression - 0.047 * brake
 	_shift.z += (0.019 * sin(2.0*transfer) - 0.024 * _approach) * gait + 0.024 * brake
-	_shift.y -= 0.039*push + 0.074*check
-	_shift.z -= 0.046*check
+	_shift.x += 0.106*catch_weight + 0.028*corner
+	_shift.y -= 0.055*push + 0.083*check + 0.084*overstep + 0.060*absf(corner)
+	_shift.z += 0.041*push - 0.071*check - 0.039*overstep
 	_shift += Vector3(0.027 * brace - 0.017 * seat,-0.02 * brace - 0.029 * seat,0.021 * seat - 0.022 * brace)
 	if slumped:
 		# Sink back towards the folded boot under pressure. The rear
@@ -773,6 +865,20 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		_shift.x += 0.019 * (sin(PI * _plant.x) - sin(PI * _plant.y))
 		_shift += Vector3(0.046 * _care_shift, -0.063 * absf(_care_shift), 0.029 * absf(_care_shift))
 		_shift += Vector3(-0.051, -0.058, -0.026) * unwind
+	# A wide pivot can leave the trailing toe far behind the hip.
+	# Lower the pelvis as needed while the leg extends, before
+	# positioning the spine and the kit relative to the belt.
+	var boots: Array[Transform3D] = []
+	if grounded:
+		for leg in 2:
+			var side := 2.0*leg - 1.0
+			var boot := _footprint(side,gait,strain,variation,_plant[leg])
+			boots.append(boot)
+			if gait <= 0.0:
+				continue
+			var above := _shift + pelvis * Vector3(side*0.102,-0.050,0) - boot.origin
+			var rise := sqrt(maxf(0.0,0.808*0.808 - above.x*above.x - above.z*above.z))
+			_shift.y -= clampf(above.y-rise,0.0,0.122)
 	var working_turn := Vector2.ZERO
 	var kneeling := 0.0
 	var nod := 0.0
@@ -879,6 +985,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	# The pack trails the pelvis through each change of support.
 	var roll := 0.025 * follow - 0.048 * shift + (0.015 * work * swing) + 0.085 * brace - 0.058 * seat
 	roll += 0.103 * _load + 0.11 * unwind
+	roll -= 0.18*corner + 0.23*brace_side
 	if slumped:
 		# Yield into the near socket before rolling away from the glove.
 		roll += (-0.065+0.024*heave+0.051*sag+0.119*slip)*forward_foot
@@ -887,6 +994,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 	var yaw := lerpf(swing * (0.12 if moving and not walking else 0.035), (0.164 + 0.031 * variation) * stride_swing, gait)
 	yaw += 0.165 * pull - 0.058 * seat
 	yaw += 0.108 * _load - 0.27 * unwind
+	yaw += 0.31*look_ahead + 0.13*corner - 0.31*brace_side
 	if slumped:
 		yaw += 0.087*forward_foot - 0.22*_settling
 	var recover := smoothstep(0.41,1.23,t) if loose else 0.0
@@ -1000,8 +1108,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		var ahead := 0.085*sin(time*1.42) + 0.39*aisle_glance - 0.26*_approach
 		var down := 0.072 + 0.068*strain + 0.095*aisle_glance + 0.22*_approach
 		gaze = lerpf(gaze, ahead - 0.91*yaw, gait)
+		gaze += 0.74*look_ahead + 0.17*corner
 		pitch = lerpf(pitch, down - lean + 0.023*cos(2.0*_phase - 2.04), gait)
 	pitch += 0.158 * arriving
+	pitch -= 0.21*overstep
 	pitch += 0.54 * unwind
 	gaze = lerpf(gaze, -yaw - 0.072 + 0.19 * pull - 0.31 * inspect, hold)
 	pitch = lerpf(pitch, 0.29 - 0.085 * lift_tool + 0.038 * pull + 0.16 * inspect, hold)
@@ -1104,6 +1214,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			var track := 0.58*cos(t*1.42+_offset) + 0.35*sight.x - 0.44*sight.y
 			extend = steady * smoothstep(-0.58,0.66,side*track)
 		var socket := Vector2(-0.021 * compression + side * 0.034 * follow, -side * 0.038 * stride_swing * gait)
+		socket += Vector2(-0.055*overstep, side*(0.064*brace_side-0.039*corner))
 		socket += Vector2(0.034 * side, 0.031) * unwind
 		var on_knee := slumped and side == forward_foot
 		var on_pad := 1.0 if slumped and not on_knee else 0.0
@@ -1117,8 +1228,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				if on_knee:
 					socket += Vector2(0.003, 0.057)
 			else:
-				var plant := _plant.x if side < 0.0 else _plant.y
-				placement = _footprint(side, gait, strain, variation, plant)
+				var leg := 0 if side < 0.0 else 1
+				placement = boots[leg]
 				if kneeling > 0.0:
 					# Leave space for the raised knee under the slate.
 					# Roll the other boot over its toe as the hips drop.
@@ -1192,7 +1303,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			raise -= (0.32 + 0.19 * side) * unwind
 			bend += (0.59 - 0.26 * side) * unwind
 			spread += 0.31 * unwind
-			if gait > 0.0 or arriving > 0.0:
+			if gait > 0.0 or arriving > 0.0 or overstep > 0.0:
 				# Keep one hand near the harness while checking the aisle.
 				# Let the other elbow swing freely. Start bringing the
 				# working hand forward before braking for the fixture.
@@ -1211,6 +1322,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				bend += (0.28 + 0.47*close_hand) * arriving
 				spread += gait * (0.046 + 0.055 * (1.0 - drive * drive) + 0.034 * lag - 0.041 * drive)
 				spread += 0.25*check + 0.091*push
+				# Swing the outside elbow clear while pivoting. The
+				# free hand carries on after the shoulders check.
+				spread += maxf(0.0,-side*corner)*0.32 + 0.17*overstep
+				raise += (0.41-0.24*close_hand)*overstep - side*0.21*corner
+				bend += (0.32 + 0.24*close_hand)*overstep
 		elif moving:
 			raise = 1.3 - cycle * 1.13
 			bend = 0.63 - cycle * 0.37
