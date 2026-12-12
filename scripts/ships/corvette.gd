@@ -92,8 +92,18 @@ static func build() -> Dictionary:
 	for f in diag:
 		_plate(d, waist, 4.0, 11.6, f, -0.3, 0.3, 0.7, "metal", ch)
 		var tp := hull_point(waist, 7.4, f, 0.75, ch, 0.9)
-		_bell(d, tp, [[-3.2, 0.5], [-2.9, 0.62], [2.9, 0.62], [3.2, 0.5]], "accent", Basis.IDENTITY, 10)
+		# Rolled pressure jackets. The dished ends sit back from the
+		# protective hoops, with a flush socket inside each rim.
+		_bell(d, tp, [[-3.19, 0.22], [-3.14, 0.4], [-3.04, 0.54], [-2.92, 0.61],
+			[-2.81, 0.62], [2.81, 0.62], [2.92, 0.61], [3.04, 0.54],
+			[3.14, 0.4], [3.19, 0.22]], "accent", Basis.IDENTITY, 22)
+		d.parts[-1]["smooth_sweep"] = true
 		d.parts[-1]["saddle"] = FACE_NORMALS[f] * 0.9
+		for end: float in [-1.0, 1.0]:
+			var cap := Basis(Vector3.UP, PI if end < 0 else 0.0)
+			_bell(d, tp, [[2.76, 0.615], [2.79, 0.647], [2.87, 0.647], [2.92, 0.6]], "metal", cap, 22)
+			_bell(d, tp, [[3.154, 0.24], [3.203, 0.24], [3.226, 0.19]], "hull2", cap, 16)
+			_bell(d, tp, [[3.221, 0.12], [3.249, 0.11]], "metal", cap, 6)
 	# Engineering skirt: black block with an orange spine stripe
 	for f in ["top", "bottom", "left", "right"]:
 		_plate(d, skirt, 13.4, 18.8, f, -0.85, 0.85, 0.16, "hull2", ch)

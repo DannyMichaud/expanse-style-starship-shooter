@@ -68,6 +68,10 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 				_emit_raceway(hardware, run)
 		if part.has("saddle"):
 			_emit_saddles(hardware, part)
+			# This is a rolled jacket. Keep the armor grid and hatch
+			# stencils on the plate below it, clear of both end caps.
+			_emit_loft(hardware, part, true)
+			continue
 		if part.has("fin_pitch"):
 			_emit_fin(hardware, part)
 			continue
@@ -124,8 +128,33 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
 		"armor_faces": armor_faces, "armor_meshes": {}, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
 	g["mesh"] = _mask_mesh(g, def.livery, (1 << lay.sections.size()) - 1)
+	_apply_visibility(g.mesh, def.id)
 	_geom_cache[def.id] = g
 	return g
+
+
+## A single map is shared by every intact ship of this class. Section
+## meshes keep the standard materials so departed parts leave no shadow.
+static func _apply_visibility(mesh: ArrayMesh, id: String) -> void:
+	var path := "res://assets/visibility/" + id + ".res"
+	if not ResourceLoader.exists(path):
+		return
+	var texture := load(path) as Texture2D
+	var bounds := mesh.get_aabb()
+	var count := 0
+	for i in mesh.get_surface_count():
+		count += mesh.surface_get_array_len(i) / 3
+	if texture == null or texture.get_meta(&"triangles") != count or not bounds.is_equal_approx(texture.get_meta(&"box")):
+		return
+	for i in mesh.get_surface_count():
+		var mat := mesh.surface_get_material(i) as ShaderMaterial
+		if mat == null or mat.shader not in [_finish.SHADER, preload("res://shaders/grown_shell.gdshader")]:
+			continue
+		var fitted := mat.duplicate() as ShaderMaterial
+		fitted.set_shader_parameter(&"hull_visibility", texture)
+		fitted.set_shader_parameter(&"hull_min", bounds.position)
+		fitted.set_shader_parameter(&"hull_span_inv", Vector3.ONE / bounds.size)
+		mesh.surface_set_material(i, fitted)
 
 
 ## Exact load-bearing plating for contact tests. Keep antennae, lettering,
@@ -328,23 +357,23 @@ static func clear_render_cache() -> void:
 	_unit_quad = null
 
 
-## Maps color-only material keys onto a single merged vertex-colored bucket so
-## each ship hull uses ~6 surfaces instead of ~12 (exact same PBR shading, ~2x fewer
-## hull draw calls & render objects across 100 ships).
+## Keep the four armor finishes in one draw. Their alpha values step down
+## from one in eighths. Reflecting about 0.5 marks hardware above the plate.
+## Both the cutaway and freshly torn sections copy these colors verbatim.
 static func _merge_bucket(livery: String, key: String) -> Array:
 	var info: Dictionary = ShipDefs.LIVERIES[livery]
 	if key.begins_with("cover_"):
 		var painted := _merge_bucket(livery, key.trim_prefix("cover_"))
-		return [painted[0], Color(painted[1], 0.0)]
+		return [painted[0], Color(painted[1], 1.0 - painted[1].a)]
 	match key:
 		"hull":
 			return ["_hull_panel", info.hull]
 		"hull2":
-			return ["_hull_panel", info.hull2]
+			return ["_hull_panel", Color(info.hull2, 0.875)]
 		"hull3":
-			return ["_hull_panel", info.hull.lightened(info.trim)]
+			return ["_hull_panel", Color(info.hull.lightened(info.trim), 0.75)]
 		"accent":
-			return ["_hull_panel", info.accent]
+			return ["_hull_panel", Color(info.accent, 0.625)]
 		"text":
 			return ["_paint", info.text]
 		"stripe":
@@ -938,7 +967,9 @@ static func _fits(boxes: Array[AABB], xf: Transform3D, w: float, h: float, l: fl
 ## Both shoes enter the supporting facet. The tapered collar edges
 ## overlap the cylindrical shell, with the clamp bolts on top.
 static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
-	var r: float = part.sections[1][1] * 0.5
+	var r := 0.0
+	for section: Array in part.sections:
+		r = maxf(r, section[1] * 0.5)
 	var axis: Vector3 = part.xf.basis.z
 	var normal: Vector3 = part.saddle.normalized()
 	var drop: float = part.saddle.length()
@@ -949,7 +980,7 @@ static func _emit_saddles(surfaces: Dictionary, part: Dictionary) -> void:
 		_emit_box(surfaces, "hull2", shoe, Vector3(1.54 * r, drop, 0.72 * r))
 		_emit_box(surfaces, "metal", xf.translated_local(Vector3.DOWN * drop * 0.93),
 			Vector3(2.1 * r, drop * 0.27, r * 0.95))
-		_emit_loft(surfaces, {"xf": xf, "mat": "hull2", "chamfer": 0.0, "round": 12, "open": true,
+		_emit_loft(surfaces, {"xf": xf, "mat": "hull2", "chamfer": 0.0, "round": part.round, "open": true,
 			"sections": [[-0.33 * r, 1.81 * r, 1.81 * r, 0, 0], [-0.24 * r, 2.21 * r, 2.21 * r, 0, 0],
 				[0.24 * r, 2.21 * r, 2.21 * r, 0, 0], [0.33 * r, 1.81 * r, 1.81 * r, 0, 0]]})
 		_emit_box(surfaces, "metal", xf.translated_local(Vector3.UP * r * 1.08), Vector3(0.52, 0.19, 0.37) * r)

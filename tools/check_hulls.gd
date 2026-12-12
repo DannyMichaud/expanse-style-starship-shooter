@@ -60,6 +60,14 @@ func _check_director(battle) -> bool:
 
 func _check_folds() -> bool:
 	var builder := load("res://scripts/ship_builder.gd")
+	var finishes := {}
+	for key: String in ["hull", "hull2", "hull3", "accent"]:
+		var plate: Color = builder._merge_bucket("MCRN", key)[1]
+		var cover: Color = builder._merge_bucket("MCRN", "cover_" + key)[1]
+		_check(plate.a > 0.5 and cover.a < 0.5 and is_equal_approx(1.0 - plate.a, cover.a),
+			"Fitting lost its finish code")
+		finishes[roundi(8.0 * cover.a)] = true
+	_check(finishes.size() == 4, "Two materials share a coating")
 	var surfaces := {}
 	builder._emit_box(surfaces, "hull", Transform3D.IDENTITY, Vector3(1.0, 2.0, 3.0), true)
 	var verts := PackedVector3Array(surfaces.hull[0])
@@ -93,6 +101,17 @@ func _check_classes() -> bool:
 		var geo: Dictionary = builder.get_geometry(spec)
 		if not _check_framing(id, geo.mesh.get_aabb()):
 			return false
+		var shaded := false
+		for i in geo.mesh.get_surface_count():
+			var material := geo.mesh.surface_get_material(i) as ShaderMaterial
+			if material == null or material.shader != builder._finish.SHADER:
+				continue
+			var map := material.get_shader_parameter(&"hull_visibility") as Texture2D
+			if map == null or map.get_size() != Vector2(768, 1280) or map.resource_path.get_file() != id + ".res":
+				_check(false, id + " needs a fresh exterior visibility map")
+				return false
+			shaded = true
+		_check(shaded, id + " is missing its exterior material")
 		var n: int = geo.struct.sections.size()
 		_check(n > 1 and geo.struct.joints.size() >= n - 1, id + " has no complete joint tree")
 		for i in n:
