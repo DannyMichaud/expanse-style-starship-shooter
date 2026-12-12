@@ -2,6 +2,7 @@
 .godot/
 .nomedia
 dist/
+/web_cache/
 promo/
 
 # Godot-specific ignores

@@ -112,7 +112,12 @@ const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS +
 	"rail_pen_seam", "explosion_vent",
 ]
 
-static var _streams: Dictionary = {}
+# Keep these generators in their original order. They consume simulation
+# randomness and the large explosion even draws a variable number of times.
+const RNG_CUES := ["ui_click", "pdc_single", "pdc_hull_hit", "drive_loop", "rcs_burst", "rcs_loop",
+	"hull_groan", "vent_loop", "heartbeat_loop", "explosion_small", "explosion_large"]
+const WEB_BANK := "res://web_cache/sfx.res"
+static var _streams: Dictionary = _web_streams() if OS.has_feature("web") else {}
 static var _warm_idx := 0
 # The sustained metal mix uses its own seed and can be baked without
 # advancing simulation randomness. Keep procedural generation as a fallback.
@@ -1087,6 +1092,36 @@ func _setup_buses() -> void:
 
 static func has_kind(kind: String) -> bool:
 	return KIND_DB.has(kind) or LOOP_DB.has(kind)
+
+
+# Only generated, deterministic waves belong in the Web export bank.
+# The two existing recordings are already in the pack.
+static func web_bank_cue(kind: String) -> bool:
+	return kind != "pdc_loop" and kind != "flow_loop" and kind not in RNG_CUES
+
+
+# A missing or incomplete bank falls through to the usual generator for
+# each absent cue. Keep this entirely off the playback path.
+static func _web_streams(path := WEB_BANK) -> Dictionary:
+	var waves := {}
+	if not ResourceLoader.exists(path):
+		return waves
+	var bank := ResourceLoader.load(path)
+	if bank == null:
+		return waves
+	var clips: Variant = bank.get_meta(&"sounds", {})
+	if clips is Dictionary:
+		for kind: String in ALL_KINDS:
+			if not web_bank_cue(kind):
+				continue
+			var clip := clips.get(kind) as AudioStreamWAV
+			if clip == null or clip.format != AudioStreamWAV.FORMAT_16_BITS or clip.mix_rate != RATE:
+				continue
+			var stereo := kind in BURSTS or kind in PUNCHES or kind in DISCHARGES
+			var loop := AudioStreamWAV.LOOP_FORWARD if kind in LOOP_NAMES else AudioStreamWAV.LOOP_DISABLED
+			if clip.stereo == stereo and clip.loop_mode == loop and clip.get_length() > 0.0:
+				waves[kind] = clip
+	return waves
 
 
 static func _ensure_ui_streams() -> void:

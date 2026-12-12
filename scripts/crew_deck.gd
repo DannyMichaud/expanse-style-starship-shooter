@@ -27,6 +27,9 @@ const PITCH := 1.32
 const FIRST_PANEL := -3.43 + 0.793
 const DECK_ROWS := 9
 const NEAR_WALL := FIRST_PANEL + (DECK_ROWS - 0.5) * PITCH
+const WEB_DECK := "res://web_cache/deck.res"
+const WEB_BRIDGE := "res://web_cache/bridge.res"
+const WEB_PLANT := "res://web_cache/plant.res"
 static var _room: ArrayMesh
 static var _plating: ArrayMesh
 static var _glazing: ArrayMesh
@@ -55,6 +58,19 @@ var _previous := -INF
 
 
 func _init(trim: Color) -> void:
+	# The web export bakes the static meshes. Keep materials, lighting
+	# and station placement live, and load each section on first use.
+	if _room == null and OS.has_feature("web") and ResourceLoader.exists(WEB_DECK):
+		var deck := load(WEB_DECK)
+		if deck != null:
+			_room = deck.get_meta(&"room")
+			_plating = deck.get_meta(&"plating")
+			_glazing = deck.get_meta(&"glazing")
+			_life_support = deck.get_meta(&"life_support")
+			_shaft = deck.get_meta(&"shaft")
+			_stand = deck.get_meta(&"stand")
+			_stores.assign(deck.get_meta(&"stores"))
+			_bridge_stores.assign(deck.get_meta(&"bridge_stores"))
 	if _room == null:
 		var room := Parts.new()
 		var floor_panels := Parts.new()
@@ -1558,6 +1574,8 @@ static func _patch_panel(m: Parts, rack: Vector3) -> void:
 
 
 static func _ops() -> ArrayMesh:
+	if _operations == null and OS.has_feature("web") and ResourceLoader.exists(WEB_BRIDGE):
+		_operations = load(WEB_BRIDGE) as ArrayMesh
 	if _operations != null:
 		return _operations
 	var m := Parts.new()
@@ -1604,6 +1622,11 @@ static func _ops() -> ArrayMesh:
 
 
 static func _plant() -> ArrayMesh:
+	if _engineering == null and OS.has_feature("web") and ResourceLoader.exists(WEB_PLANT):
+		var plant := load(WEB_PLANT)
+		if plant != null:
+			_engineering = plant.get_meta(&"engineering")
+			_plant_stores.assign(plant.get_meta(&"stores"))
 	if _engineering != null:
 		return _engineering
 	var m := Parts.new()

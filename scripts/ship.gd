@@ -190,7 +190,7 @@ var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
 var _vis_drive_dmg := -1.0        # drive damage last shown on the plume shader
 var _vis_lit := true              # plumes, glows and drive light shown
 var _vis_flare := false           # anamorphic flares currently visible
-var _instanced_plumes := false    # true when ShipBuilder provides shared instanced drive shaders
+var _instanced_plumes := false    # shared drive shaders, with private uniforms on GLES
 var _plume_seed := 0.0
 var _prev_face := Vector3.ZERO
 var _ang_accel_local := Vector3.ZERO
@@ -330,9 +330,9 @@ func _spread_crew_pos(p: Vector3, i: int) -> Vector3:
 func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 	_plume_seed = float(hash(ship_name) & 1023) * 0.017
 	var sb: Script = ShipBuilder
-	# WebGL2 (gl_compatibility) has known instance-uniform zeroing bugs on dynamic
-	# meshes; use standard-uniform plume.gdshader + StandardMaterial3D flares on Web.
-	_instanced_plumes = not OS.has_feature("web") and sb.has_method(&"epstein_plume_material")
+	# On WebGL 2 the same shaders use ordinary uniforms. ShipBuilder gives
+	# each bell its own parameters while sharing the meshes and textures.
+	_instanced_plumes = sb.has_method(&"epstein_plume_material")
 	var inst_plume_mat: Material = null
 	var inst_flare_mat: Material = null
 	var inst_quad: Mesh = null

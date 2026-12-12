@@ -244,29 +244,17 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 				mi.material_override = ShipBuilder.material("MCRN", key)
 				root.add_child(mi)
 		1:
-			# Epstein drive plume + drive flare shaders (standard uniforms on Web, instanced on desktop).
+			# Match the ship drive path, including the WebGL 2 material uniforms.
 			var p := MeshInstance3D.new()
 			p.mesh = ShipBuilder.plume_mesh(1.0, false)
-			if OS.has_feature("web"):
-				var pm := ShaderMaterial.new()
-				pm.shader = preload("res://shaders/plume.gdshader")
-				p.material_override = pm
-				root.add_child(p)
-				var f := MeshInstance3D.new()
-				f.mesh = ShipBuilder.unit_quad()
-				var fm := ShipBuilder.glow_sprite_material(Color(0.38, 0.68, 1.0), 1.6)
-				fm.billboard_keep_scale = true
-				f.material_override = fm
-				root.add_child(f)
-			else:
-				p.material_override = ShipBuilder.epstein_plume_material()
-				ShipBuilder.set_effect_parameter(p, &"params", Vector4(0.6, 0.5, 0.0, 0.1))
-				root.add_child(p)
-				var f := MeshInstance3D.new()
-				f.mesh = ShipBuilder.unit_quad()
-				f.material_override = ShipBuilder.drive_flare_material()
-				ShipBuilder.set_effect_parameter(f, &"tint", Vector3(0.5, 0.7, 1.0))
-				root.add_child(f)
+			p.material_override = ShipBuilder.epstein_plume_material()
+			ShipBuilder.set_effect_parameter(p, &"params", Vector4(0.6, 0.5, 0.0, 0.1))
+			root.add_child(p)
+			var f := MeshInstance3D.new()
+			f.mesh = ShipBuilder.unit_quad()
+			f.material_override = ShipBuilder.drive_flare_material()
+			ShipBuilder.set_effect_parameter(f, &"tint", Vector3(0.5, 0.7, 1.0))
+			root.add_child(f)
 		2:
 			# Torpedo plume + wake head shaders.
 			var pm := CylinderMesh.new()

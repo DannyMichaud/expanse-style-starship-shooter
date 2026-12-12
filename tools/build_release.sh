@@ -30,11 +30,22 @@ for t in "${targets[@]}"; do
 			godot --headless --path "$ROOT" --export-release "Windows Desktop" "$ROOT/dist/windows/FlipAndBurn.exe"
 			;;
 		web)
-			rm -rf dist/web
-			mkdir -p dist/web
-			echo "[web] Exporting WebGL2 browser build..."
-			godot --headless --path "$ROOT" --export-release "Web" "$ROOT/dist/web/index.html"
-			echo "[web] Exported dist/web/ ($(du -sh dist/web | cut -f1))"
+			(
+				# Bake shared data outside the browser's single frame loop.
+				# Leave an existing manual bake available for inspection.
+				if [[ ! -d web_cache ]]; then
+					mkdir web_cache
+					trap 'rm -rf -- "$ROOT/web_cache"' EXIT
+				fi
+				for asset in hulls crew sfx; do
+					godot --headless --path "$ROOT" -s "tools/bake_web_$asset.gd"
+				done
+				rm -rf dist/web
+				mkdir -p dist/web
+				echo "[web] Exporting WebGL2 browser build..."
+				godot --headless --path "$ROOT" --export-release "Web" "$ROOT/dist/web/index.html"
+				echo "[web] Exported dist/web/ ($(du -sh dist/web | cut -f1))"
+			)
 			;;
 		*)
 			echo "build_release.sh: unknown target '$t' (linux, windows, web)" >&2

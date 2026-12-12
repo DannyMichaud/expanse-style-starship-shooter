@@ -28,6 +28,53 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 	if _geom_cache.has(def.id):
 		return _geom_cache[def.id]
 	var lay := _layout(def)
+	var raw := _read_web_hull(def.id) if OS.has_feature("web") else {}
+	if raw.is_empty():
+		raw = _build_sections(def, lay)
+	var g := _assemble(def, lay, raw)
+	_geom_cache[def.id] = g
+	return g
+
+
+## The Web exporter caches the same section arrays used for impacts and
+## tears. Keep the joint graph, damage state and renderer resources live.
+static func _read_web_hull(id: String) -> Dictionary:
+	var file := FileAccess.open("res://web_cache/%s.hull" % id, FileAccess.READ)
+	if file == null or file.get_length() <= 4:
+		return {}
+	var length := file.get_32()
+	if length == 0 or length > 64 * 1024 * 1024:
+		return {}
+	var payload := file.get_buffer(file.get_length() - 4)
+	var raw := payload.decompress(length, FileAccess.COMPRESSION_ZSTD)
+	if raw.size() != length:
+		return {}
+	var hull: Variant = bytes_to_var(raw)
+	return hull if hull is Dictionary and hull.get("id") == id else {}
+
+
+static func _assemble(def: Dictionary, lay: Dictionary, raw: Dictionary) -> Dictionary:
+	var boxes: Array[AABB] = lay.boxes
+	var radius := 0.0
+	var bounds := boxes[0]
+	for b in boxes:
+		bounds = bounds.merge(b)
+		for i in 8:
+			radius = maxf(radius, b.get_endpoint(i).length())
+	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
+		"drive_cores": raw.drive_cores, "armor_faces": raw.armor_faces, "armor_meshes": {},
+		"rcs_ports": raw.rcs_ports, "sec_surf": raw.sec_surf, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
+	var full: int = (1 << lay.sections.size()) - 1
+	var mesh := ArrayMesh.new()
+	var merged := _merged(raw.sec_surf, def.livery, full, {})
+	_set_surfaces(mesh, def.livery, merged, _fleet_indices(raw.details, merged), def.length / 72.0)
+	g.masks[full] = mesh
+	g["mesh"] = mesh
+	_apply_visibility(g.mesh, def.id)
+	return g
+
+
+static func _build_sections(def: Dictionary, lay: Dictionary) -> Dictionary:
 	var drive_cores: Dictionary[Vector3, Vector3] = {}
 	var armor_faces: Array[PackedVector3Array] = []
 	var sec_surf: Array = []   # material -> [vertices, normals, optional distant omissions]
@@ -183,24 +230,8 @@ static func get_geometry(def: Dictionary) -> Dictionary:
 			if _merge_bucket(def.livery, key)[0] in ["_hull_panel", "metal"]:
 				pk[key].append(_edge_profile(pk[key][0], pk[key][1], key == "metal", key == "hull2"))
 		packed.append(pk)
-	var boxes: Array[AABB] = lay.boxes
-	var radius := 0.0
-	var bounds := boxes[0]
-	for b in boxes:
-		bounds = bounds.merge(b)
-		for i in 8:
-			radius = maxf(radius, b.get_endpoint(i).length())
-	var g := {"hull_boxes": boxes, "hull_bounds": bounds, "radius": radius, "struct": lay,
-		"drive_cores": drive_cores, "armor_faces": armor_faces, "armor_meshes": {}, "rcs_ports": ports, "sec_surf": packed, "masks": {}, "tris": {}, "tears": {}, "frac": {}}
-	var full: int = (1 << lay.sections.size()) - 1
-	var mesh := ArrayMesh.new()
-	var merged := _merged(packed, def.livery, full, {})
-	_set_surfaces(mesh, def.livery, merged, _fleet_indices(sec_surf, def.livery), footprint)
-	g.masks[full] = mesh
-	g["mesh"] = mesh
-	_apply_visibility(g.mesh, def.id)
-	_geom_cache[def.id] = g
-	return g
+	return {"id": def.id, "drive_cores": drive_cores, "armor_faces": armor_faces, "rcs_ports": ports,
+		"sec_surf": packed, "details": _fleet_spans(sec_surf, def.livery)}
 
 
 ## A single map is shared by every intact ship of this class. Section
@@ -769,11 +800,11 @@ static func _mark_detail(surface: Array, first: int, end: int) -> void:
 		spans.append(Vector2i(first, end))
 
 
-## Build one shared index list per material in the same order as _merged.
+## Store only the ranges to omit, in the same order as _merged.
 ## The renderer picks it from projected size, so even a long lens at a
 ## great distance can show the full ship. Contact queries and the visibility
 ## baker always get the original triangles. Torn sections use full detail.
-static func _fleet_indices(sections: Array, livery: String) -> Dictionary:
+static func _fleet_spans(sections: Array, livery: String) -> Dictionary:
 	var spans := {}
 	var counts := {}
 	for section: Dictionary in sections:
@@ -785,9 +816,13 @@ static func _fleet_indices(sections: Array, livery: String) -> Dictionary:
 			if src.size() > 2:
 				for span: Vector2i in src[2]:
 					spans.get_or_add(bucket, []).append(span + Vector2i(first, first))
+	return spans
+
+
+static func _fleet_indices(spans: Dictionary, merged: Dictionary) -> Dictionary:
 	var result := {}
 	for bucket: String in spans:
-		var total: int = counts[bucket]
+		var total: int = merged[bucket][0].size()
 		var distant := PackedInt32Array()
 		var at := 0
 		for span: Vector2i in spans[bucket]:

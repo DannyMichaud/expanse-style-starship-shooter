@@ -19,6 +19,9 @@ const STRIPE := {"captain": Color(1.0, 0.72, 0.18), "engineer": Color(1.0, 0.29,
 const FINISH := preload("res://scripts/hull_finish.gd")
 const Garment := preload("res://scripts/suit_garment.gd")
 const Glove := preload("res://scripts/suit_glove.gd")
+const SuitPanel := preload("res://scripts/suit_panel.gd")
+const Helmet := preload("res://scripts/pressure_helmet.gd")
+const WEB_SUITS := "res://web_cache/suits.res"
 const Work := preload("res://scripts/suit_work.gd")
 const Tester := preload("res://scripts/repair_kit.gd")
 const BRANCHES := {"MCRN": "MCRN", "UNN": "UNN", "LACONIA": "LIN", "JOVIAN": "JFS", "CHORUS": "CHOR"}
@@ -146,11 +149,24 @@ static func _id_tapes() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+# The web export saves the same mesh dictionaries the procedural
+# builders fill. Load them only for the first high-detail closeup.
+static func _load_suits() -> void:
+	var suits := load(WEB_SUITS)
+	if suits != null:
+		Garment._pattern = suits.get_meta(&"pattern")
+		Glove._palms = suits.get_meta(&"palms")
+		SuitPanel._kits = suits.get_meta(&"panels")
+		Helmet._models = suits.get_meta(&"helmets")
+
+
 func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 	_breathing = enabled and member != null and not member.dead()
 	if enabled:
 		if _controls == null:
-			var panel := preload("res://scripts/suit_panel.gd").new()
+			if Garment._pattern == null and OS.has_feature("web") and ResourceLoader.exists(WEB_SUITS):
+				_load_suits()
+			var panel := SuitPanel.new()
 			_controls = MeshInstance3D.new()
 			_controls.mesh = panel.model(_base_role)
 			_controls.material_override = panel.finish(_trim, 5.4)
@@ -166,7 +182,7 @@ func set_closeup(enabled: bool, member: CrewMember = null) -> void:
 		_garment = Garment.new().fitted(_plate,_cloth,_trim,_stripe,_slot)
 		_palette.resize(30)
 		add_child(_garment)
-		var builder := preload("res://scripts/pressure_helmet.gd").new()
+		var builder := Helmet.new()
 		_helmet = MeshInstance3D.new()
 		_helmet.mesh = builder.model(_base_role)
 		_helmet.material_override = builder.shell_finish(_trim,_offset,_base_role,_plate,_stripe)
