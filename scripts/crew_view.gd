@@ -9,6 +9,7 @@ const CYAN := Color("61dfec")
 const ALERT := Color("ff9862")
 
 const SPILL_LAYER := 20
+const BRIDGE_TIME := 0.206
 const KEY_MOUNT := Vector3(1.04, -1.12, -1.57)
 const RIM_MOUNT := Vector3(-1.22, 0.81, -1.41)
 
@@ -20,7 +21,6 @@ var _mesh: MeshInstance3D
 var _eva: SubViewport
 var _flight_cam: Camera3D
 var _contact: MeshInstance3D
-var _jamb: MeshInstance3D
 var _bridge_active := false
 var _tracked_body: CrewDrift
 var _drifter: CrewDrift
@@ -162,7 +162,6 @@ func _close() -> void:
 	_untrack()
 	_viewport.queue_free()
 	_contact = null
-	_jamb = null
 	_cabin = null
 	_drifter = null
 	if _eva != null:
@@ -216,8 +215,6 @@ func _roster() -> Array:
 
 func _untrack() -> void:
 	_bridge_active = false
-	if _jamb != null:
-		_jamb.hide()
 	# Unpair the lights before changing layers. Removing both on the same
 	# frame while lit can leave the renderer pointing at freed geometry.
 	if _eva != null:
@@ -349,7 +346,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
 	if _bridge_active:
-		_departure(body, pose, dist)
+		_departure(body, pose)
 
 
 ## The lens initially stays with the compartment as the wearer accelerates.
@@ -372,50 +369,33 @@ func _release_offset(body: CrewDrift, spine: Vector3, portrait: float) -> Vector
 	return offset * close
 
 
-# Match the empty bay to the departing camera for the last fraction of
-# the crossing. Render it behind the real suit, never a second copy of the
-# person. The lens continues to move in the inertial frame of the opening.
-func _departure(body: CrewDrift, pose: Transform3D, distance: float) -> void:
+# Keep the two lenses and the live suit registered in both coordinate
+# systems for a few frames. Composite after depth testing so a nearby
+# hull plate cannot suddenly cover the opening, tool or loose wiring.
+func _departure(body: CrewDrift, pose: Transform3D) -> void:
 	var clear := body.seconds_clear()
 	var normal := body._start.direction_to(body._exit)
 	# Only the front cutaway has a torn wall. Stop projecting the bay
 	# if the lens has orbited behind it or zoomed back to section scale.
-	if clear >= 0.225 or _span >= 4.0 or normal.dot(body._rotation.x) <= 0.77 \
+	if clear >= BRIDGE_TIME or _span >= 4.0 or normal.dot(body._rotation.x) <= 0.77 \
 			or _flight_cam.basis.z.dot(normal) <= 0.42:
 		_bridge_active = false
-		if _jamb != null:
-			_jamb.hide()
 		return
-	if _jamb == null:
-		_jamb = MeshInstance3D.new()
-		_jamb.mesh = QuadMesh.new()
-		_jamb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var panel := ShaderMaterial.new()
-		panel.shader = preload("res://shaders/cabin_departure.gdshader")
-		panel.render_priority = -90
-		panel.set_shader_parameter(&"bay", _viewport.get_texture())
-		_jamb.material_override = panel
-		_flight_cam.add_child(_jamb)
-	_jamb.show()
 	_deck.show()
 	_key.hide()
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	var inverse := body._rotation.transposed()
-	var opening := pose.origin - (body.velocity - body._coast) * clear
-	var offset := (_flight_cam.position - opening) + (body._exit - body._start)
-	_cam.transform = Transform3D(inverse * _flight_cam.basis, body.member.pos + inverse * offset)
+	var travel := (body._exit - body._start) + (body.velocity - body._coast) * clear
+	var wearer := body.member.pos + inverse * travel
+	var lens := wearer + inverse * (_flight_cam.position - pose.origin)
+	_cam.transform = Transform3D(inverse * _flight_cam.basis, lens)
 	_cam.fov = _flight_cam.fov
 	_deck.atmosphere(_subject.crew_sys, _focus, body, _battle.time, _cam.transform)
-	var depth := distance + 1.15
-	var height := 2.0 * depth * tan(deg_to_rad(_flight_cam.fov) * 0.5)
-	_jamb.position.z = -depth
-	_jamb.scale = Vector3(height * _frame.size.aspect(), height, 1.0)
-	var material := _jamb.material_override as ShaderMaterial
-	var eye := _flight_cam.transform.affine_inverse()
-	material.set_shader_parameter(&"observer", _flight_cam.position)
-	material.set_shader_parameter(&"age", clear)
-	material.set_shader_parameter(&"mouth", eye * opening)
-	material.set_shader_parameter(&"rim", eye.basis * Basis.looking_at(-normal, -body._rotation.z))
+	var person: CrewRig = _suits[_focus]
+	person.show()
+	person.set_closeup(true, _focus)
+	person.transform = Transform3D(inverse * pose.basis, wearer)
+	person.pose(body.age, "adrift" if _focus.capable() else "down", false, false, body.basis.transposed() * body._spin)
 
 
 # The grate is 0.94 m below the pelvis. Project the actual animated soles
@@ -539,6 +519,9 @@ func _process(dt: float) -> void:
 	for c: CrewMember in _suits:
 		var rig: CrewRig = _suits[c]
 		rig.chest_lift = chest if c == _focus else NAN
+		if outside and c == _focus and _bridge_active and _tracked_body == body:
+			# _departure poses this rig with the interpolated exterior transform.
+			continue
 		rig.visible = (crossing and c == _focus) or (not outside and roster.has(c) and not _battle.effects.adrift.has(c))
 		if close and c != _focus:
 			# The near bay ends at the adjacent decks and the cut plane.
@@ -695,6 +678,9 @@ func _draw() -> void:
 	var color := ALERT if outside or pressure < 0.4 else CYAN
 	draw_rect(Rect2(Vector2.ZERO, size), INK)
 	draw_texture_rect((_eva if is_instance_valid(_drifter) and _eva != null else _viewport).get_texture(), _frame, false)
+	if _bridge_active and is_instance_valid(_drifter):
+		var opacity := 1.0 - smoothstep(0.0, BRIDGE_TIME, _drifter.seconds_clear())
+		draw_texture_rect(_viewport.get_texture(), _frame, false, Color(Color.WHITE, opacity))
 	draw_rect(_frame, Color(color, 0.48), false, 1.5)
 	draw_string(font, at - Vector2(0, 34), "CREW   /   %s     ·     %02d / %02d" % [_subject.ship_name.to_upper(), roster.find(_focus) + 1, roster.size()], HORIZONTAL_ALIGNMENT_LEFT, inner, 14, CYAN)
 	draw_string(font, at, "%s    /    %s" % [_focus.title().to_upper(), _focus.task_label], HORIZONTAL_ALIGNMENT_LEFT, inner * 0.6, 22, TEXT)

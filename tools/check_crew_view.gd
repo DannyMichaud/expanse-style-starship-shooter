@@ -66,6 +66,11 @@ func _process(_dt: float) -> bool:
 		return _fail("suit or helmet missing from spill layer")
 	lit_frames += 1
 	if lit_frames == 2:
+		var cabin: CrewRig = view._suits[body.member]
+		if not view._bridge_active or not cabin.visible or not cabin._close:
+			return _fail("lost the deck view during the close handoff")
+		if view._viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS or not is_equal_approx(view._cam.fov, view._flight_cam.fov):
+			return _fail("stale deck image or unmatched lenses during the handoff")
 		ejecta = body.get_node_or_null(^"CabinEjecta")
 		if ejecta == null or not ejecta.is_visible_in_tree():
 			return _fail("missing exterior debris at handoff")
