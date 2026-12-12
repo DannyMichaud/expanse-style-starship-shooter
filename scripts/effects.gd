@@ -98,11 +98,24 @@ const WRECK_PAD := 300.0                    # covers a torpedo's step and the pi
 const _NO_WRECK: Array[ShipFragment] = []
 var _wreck_cells := {}                      # Vector3i -> Array[ShipFragment], rebuilt each tick
 var _tear_fx: Array[TearFx] = []
+var _openings: Array[Opening] = []
 var _light_pool: Array[OmniLight3D] = []
 var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range, base_energy, age, dur, fade_pow]
 var _light_scored: Array = []      # reused scratch array for sorting active lights
 var _dead_keys: Array = []         # reused scratch array for dict erasures
 var _vfx_rng := RandomNumberGenerator.new()
+
+
+# A transient view of the shearing outer skin. The final mesh can
+# arrive on a worker several frames after the ship has broken apart.
+class Opening:
+	var source: Node3D
+	var mesh: MeshInstance3D
+	var geometry: Dictionary
+	var mask: int
+	var cut: Dictionary
+	var started := -1.0
+	var duration: float
 
 
 ## The opening follows its section until the last broken cables go dark.
@@ -129,6 +142,8 @@ class Vent:
 	var pressure := 1.0
 	var ice_cd := 0.0
 	var mist_cd := 0.0
+	var deflection := Vector3.ZERO
+	var stream_speed := 0.5
 	var elapsed := 0.0
 
 
@@ -248,6 +263,8 @@ func _ready() -> void:
 func _process(dt: float) -> void:
 	ShipBuilder.pump_fractures()
 	if battle != null:
+		if not _openings.is_empty():
+			_step_openings()
 		RenderLod.update(battle, dt)
 
 
@@ -296,6 +313,7 @@ func clear_all() -> void:
 	fragments_ver += 1
 	_wreck_cells.clear()
 	_tear_fx.clear()
+	_clear_openings()
 	_light_reqs.clear()
 	_light_scored.clear()
 	for l in _light_pool:
@@ -322,6 +340,7 @@ func _exit_tree() -> void:
 	_hot_scars.clear()
 	fragments.clear()
 	_tear_fx.clear()
+	_clear_openings()
 	_light_pool.clear()
 	_light_reqs.clear()
 	_light_scored.clear()
@@ -485,7 +504,11 @@ func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced:
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
 	var light := Color(1.0, 0.67, 0.39) if pierced else Color(1.0, 0.77, 0.51)
 	_add_light(pos, light, diameter * 3.4, diameter * diameter * 3.2, 0.28, 2.65, ship, local)
-	_spawn_flash(pos, drift, diameter * 1.87, diameter * 1.58, Color(1.0, 0.86, 0.67), 0.103, 4.9, 2.9)
+	# The hull cut is immediate while battle_now trails physics by up
+	# to a tick. Rewind the light with the hull for that first frame.
+	var lag := 1.0 / Engine.physics_ticks_per_second
+	_flashes.cycle(Transform3D(Basis(drift, Vector3(1.0, 0.86, 0.67), Vector3(1.43, 1.26, 0) * diameter),
+		pos - drift * lag), Color(battle.time - lag, 0.112, 4.6, 2.9))
 	_spray(ship, p, n, diameter, 32 if pierced else 12, 64.0 if pierced else 38.0)
 	if pierced and _items.size() < MAX_ACTIVE and _nearby(pos):
 		var axis := ship.global_basis * n
@@ -727,6 +750,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 		var mm := ShipBuilder.pooled_multimesh(_scar_mesh, clampi(int(ship.length * 0.4), SCARS_MIN, SCARS_MAX), true)
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
+		mmi.custom_aabb = ship.hull_bounds.grow(2.0 * size)
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.visibility_range_end = clampf(ship.length * 45.0, 5000.0, 12000.0)
 		ship.add_child(mmi)
@@ -952,7 +976,7 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 	var lay := ship.structure.layout
 	for j: ShipStructure.Joint in torn:
 		if (mask & (1 << j.a) != 0) != (mask & (1 << j.b) != 0):
-			_tear(f.body, ship, j, j.a if mask & (1 << j.a) != 0 else j.b)
+			_tear(f.body, ship, j, j.a if mask & (1 << j.a) != 0 else j.b, mask)
 	for n in riders:
 		# Turrets may have been LOD-hidden while on the ship; restore visibility
 		# on the fragment (TurretRig's visibility_range_end still culls at range).
@@ -1091,7 +1115,7 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		_shed_fittings(ship, tf, other, phase, tank_bay)
 	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
-		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b)
+		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b, st.attached)
 
 
 # A handful of plates delaminate in fans. Flakes from the same fold
@@ -1186,9 +1210,17 @@ func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float,
 ## Joint `j` of `ship` torn on section `side`'s side, now on `node` (the ship,
 ## or the piece torn off it, both in ship space): severed cabling sparks
 ## across the break for a while, and air vents out of it if it was crewed.
-func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
+func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int, mask: int) -> void:
 	var lay := ship.structure.layout
 	var tf := HullFracture.visual_cut(ship.def, lay, lay.joints[j.index], j.index, side)
+	if tf.transverse and _openings.size() < 6 and ShipBuilder.fracture_enabled() and _nearby(node.global_transform * tf.c):
+		var opening := Opening.new()
+		opening.source = node
+		opening.geometry = ShipBuilder.get_geometry(ship.def)
+		opening.mask = mask
+		opening.cut = tf
+		opening.duration = clampf(0.12 + float(tf.amp) * 0.0047, 0.14, 0.30)
+		_openings.append(opening)
 	var n: Vector3 = tf.n
 	var depth := minf(float(tf.hu), float(tf.hv)) * 0.15
 	var c := HullFracture.release_point(tf, tf.c - n * depth, true)
@@ -1213,6 +1245,71 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int) -> void:
 		fx.cut = tf
 		fx.shed_at = 0.19 + 0.37 * float(int(tf.seed) % 1009) / 1009.0
 		_tear_fx.append(fx)
+
+
+# Use the same axial depth as the completed cut. A small table is
+# enough to locate the moving edge. Fine folds stay on the real mesh.
+func _open_skin(opening: Opening) -> void:
+	var cut := opening.cut
+	var center: Vector3 = cut.c
+	var normal: Vector3 = cut.n
+	var extent := Vector2(cut.hu, cut.hv) * 1.25
+	var table := Image.create(24, 24, false, Image.FORMAT_RF)
+	for j in 24:
+		for i in 24:
+			var uv := (Vector2(i, j) + Vector2(0.5, 0.5)) / 12.0 - Vector2.ONE
+			var p := center + Vector3(uv.x * extent.x, uv.y * extent.y, 0)
+			var depth := normal.dot(p - HullFracture.release_point(cut, p))
+			table.set_pixel(i, j, Color(depth, 0, 0))
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/shearing_skin.gdshader")
+	mat.set_shader_parameter(&"profile", ImageTexture.create_from_image(table))
+	mat.set_shader_parameter(&"grain", NOISE.noise_map())
+	mat.set_shader_parameter(&"center", center)
+	mat.set_shader_parameter(&"extent", extent)
+	mat.set_shader_parameter(&"side", normal.z)
+	mat.set_shader_parameter(&"start", battle.time)
+	mat.set_shader_parameter(&"duration", opening.duration)
+	mat.set_shader_parameter(&"depth", float(cut.d0) + float(cut.amp))
+	var shell := MeshInstance3D.new()
+	shell.mesh = opening.geometry.mesh
+	shell.material_override = mat
+	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The worker can finish between physics ticks. Match the rendered
+	# parent on the very first frame, even at large approach speeds.
+	shell.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	shell.top_level = true
+	opening.source.add_child(shell)
+	shell.global_transform = opening.source.get_global_transform_interpolated()
+	opening.mesh = shell
+	opening.started = battle.time
+
+
+func _clear_openings() -> void:
+	for opening in _openings:
+		if is_instance_valid(opening.mesh):
+			opening.mesh.queue_free()
+	_openings.clear()
+
+
+func _step_openings() -> void:
+	for i in range(_openings.size() - 1, -1, -1):
+		var opening := _openings[i]
+		var source := opening.source
+		if is_instance_valid(source) and (not source is Ship or (source as Ship).structure.attached == opening.mask):
+			if opening.started < 0.0:
+				var ready: Variant = opening.geometry.frac.get(opening.mask)
+				if ready is bool:
+					continue
+				if ready is Dictionary and _nearby(source.global_transform * opening.cut.c):
+					_open_skin(opening)
+					continue
+			elif battle.time < opening.started + opening.duration + 0.05 and is_instance_valid(opening.mesh):
+				opening.mesh.global_transform = source.get_global_transform_interpolated()
+				continue
+		if is_instance_valid(opening.mesh):
+			opening.mesh.queue_free()
+		_openings.remove_at(i)
 
 
 ## Sparks and molten drips off severed cabling across fresh tears.
@@ -1629,9 +1726,14 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			# The first released gas travels fastest. A narrower stream
 			# persists at lower pressure and feeds the expanding front.
 			var surge := exp(-v.elapsed * 4.1)
-			var lateral := offset.slide(normal).limit_length(2.2) * (0.028 + 0.035 * surge)
-			var jet := (normal + lateral) * (v.size * lerpf(17.8, 13.3, seed) * (0.86 + 0.14 * flow + 0.38 * surge))
-			var size := v.size * _mist_rng.randf_range(0.73, 1.15)
+			# Neighbouring packets share the flow at the opening. Retain
+			# the deflection in the rotating source's frame until release.
+			v.deflection = v.deflection * 0.77 + offset * 0.64
+			v.stream_speed = lerpf(v.stream_speed, seed, 0.42)
+			var lateral := node.global_basis * v.deflection.slide(v.normal).limit_length(2.2)
+			var axis := normal + lateral * (0.024 + 0.034 * surge)
+			var jet := axis * (v.size * lerpf(18.2, 12.9, v.stream_speed) * (0.86 + 0.14 * flow + 0.38 * surge))
+			var size := v.size * _mist_rng.randf_range(0.84, 1.14)
 			var xf := Transform3D(Basis(drift + jet, jet, Vector3.BACK * size), point - drift * late)
 			_vapor.cycle(xf, Color(battle.time - late, VAPOR_LIFE, flow, seed))
 			_vapor_left = VAPOR_LIFE + dt

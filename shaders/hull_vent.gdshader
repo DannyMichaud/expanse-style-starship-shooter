@@ -34,7 +34,7 @@ void vertex() {
 		float reach = length(jet)*time;
 		// Free expansion in vacuum. Width grows with distance from
 		// the breach, even for packets released at different speeds.
-		float extent = scale*0.82 + reach*0.156;
+		float extent = scale*0.98 + reach*0.17;
 		float back = min(reach, extent);
 		float f = VERTEX.x + 0.5;
 		float base_width = scale*0.29 + reach*0.285;
@@ -87,12 +87,15 @@ void fragment() {
 	float yz = texture(vapor, flow.yz * 0.31 + seed.yx).r;
 	float zx = texture(vapor, flow.zx * 0.28 + seed).r;
 	float ice = dot(area, vec3(yz, zx, xy)) / max(0.01, area.x + area.y + area.z);
-	float folds = smoothstep(0.37, 0.74, ice);
+	// In the first few centimetres adjacent jets overlap and the spray
+	// is nearly continuous. Resolve the clumps as they separate.
+	float detail = smoothstep(0.015, 0.12, plume.x);
+	float folds = mix(0.31, smoothstep(0.37, 0.74, ice), 0.35 + 0.65*detail);
 	float core = exp(-12.0 * dot(rim,rim)) * (1.0 - smoothstep(0.0,0.24,plume.x));
 	ALBEDO = mix(vec3(0.72,0.88,1.0),vec3(0.54,0.72,0.89),plume.x);
 	EMISSION = ALBEDO * vec3(0.043,0.065,0.10);
-	float column = density * fade * volume * volume * plume.w
-		* (0.022 + 0.25 * folds + 0.12 * core) * (0.39 + ice * 1.11);
+	float column = density * fade * volume * volume * plume.w * smoothstep(0.0, 0.021, plume.x)
+		* (0.019 + 0.23 * folds + 0.12 * core) * (0.39 + ice * 1.11);
 	column *= min(path,1.6)*(0.57+0.43*plume.z)*(1.0-smoothstep(0.03,0.68,plume.x));
 	ALPHA = 1.0 - exp(-column);
 }
