@@ -27,14 +27,14 @@ static func resolve(battle: Node, dt: float) -> void:
 	for fr: ShipFragment in effects.fragments.duplicate():
 		if not fr.alive or fr.hull_boxes.is_empty():
 			continue
-		if not index.query_near(fr.position, fr.radius + pad, _cands):
+		var center := fr.position
+		var radius := fr.radius
+		if not index.query_near(center, radius + pad, _cands):
 			continue
 		for s in _cands:
 			var o: Ship = s
-			if not fr.alive:
-				break
-			var reach := o.radius + fr.radius
-			if o.sim_pos.distance_squared_to(fr.position) > reach * reach:
+			var reach := o.radius + radius
+			if o.sim_pos.distance_squared_to(center) > reach * reach:
 				continue
 			var c := _contact(o, fr)
 			if o == fr.parent:
@@ -45,7 +45,12 @@ static func resolve(battle: Node, dt: float) -> void:
 				continue
 			if not c.is_empty():
 				_respond(battle, o, fr, c)
-		_cands.clear()
+				if not fr.alive:
+					break
+				# Separation can move the piece before the next candidate.
+				center = fr.position
+				radius = fr.radius
+	_cands.clear()
 
 
 ## Deepest overlap between ship `o`'s hull boxes and piece `fr`'s, in ship
@@ -56,6 +61,8 @@ static func _contact(o: Ship, fr: ShipFragment) -> Dictionary:
 	var rb := ib * fr.basis
 	var fo := ib * (fr.position - o.sim_pos)
 	var u: Array[Vector3] = [rb.x, rb.y, rb.z]
+	# Every box pair in this contact has the same relative orientation.
+	var axes: Array[Vector3] = []
 	var best_depth := 0.0
 	var best_n := Vector3.ZERO
 	var best_fc := Vector3.ZERO
@@ -69,7 +76,7 @@ static func _contact(o: Ship, fr: ShipFragment) -> Dictionary:
 		for sb in o.hull_boxes:
 			if not sb.grow(reach).has_point(fc):
 				continue
-			var r := _sat(sb.get_center(), sb.size * 0.5, fc, u, fe)
+			var r := _sat(sb.get_center(), sb.size * 0.5, fc, u, fe, axes)
 			if r.w > best_depth:
 				best_depth = r.w
 				best_n = Vector3(r.x, r.y, r.z)
@@ -88,17 +95,18 @@ static func _contact(o: Ship, fr: ShipFragment) -> Dictionary:
 ## against an oriented one (centre `bc`, unit axes `u`, half-size `be`).
 ## Returns (normal from a to b, overlap) along the axis of least overlap, or
 ## w <= 0 if they are apart.
-static func _sat(ac: Vector3, ae: Vector3, bc: Vector3, u: Array[Vector3], be: Vector3) -> Vector4:
+static func _sat(ac: Vector3, ae: Vector3, bc: Vector3, u: Array[Vector3], be: Vector3, axes: Array[Vector3]) -> Vector4:
 	var d := bc - ac
 	var best := INF
 	var best_l := Vector3.ZERO
-	var axes: Array[Vector3] = [Vector3.RIGHT, Vector3.UP, Vector3.BACK, u[0], u[1], u[2]]
-	for i in 3:
-		var e := axes[i]
-		for k in 3:
-			var cr := e.cross(u[k])
-			if cr.length_squared() > 1e-8:
-				axes.append(cr.normalized())
+	if axes.is_empty():
+		axes.append_array([Vector3.RIGHT, Vector3.UP, Vector3.BACK, u[0], u[1], u[2]])
+		for i in 3:
+			var e := axes[i]
+			for k in 3:
+				var cr := e.cross(u[k])
+				if cr.length_squared() > 1e-8:
+					axes.append(cr.normalized())
 	for l in axes:
 		var ra := ae.x * absf(l.x) + ae.y * absf(l.y) + ae.z * absf(l.z)
 		var rb := be.x * absf(l.dot(u[0])) + be.y * absf(l.dot(u[1])) + be.z * absf(l.dot(u[2]))

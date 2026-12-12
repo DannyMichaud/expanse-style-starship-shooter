@@ -574,6 +574,16 @@ func _evade_incoming_rail(pos: Vector3, vel: Vector3, basis: Basis, fwd: Vector3
 	var bound := maxf(half_beam, ship.radius) * 1.35 + (32.0 + 30.0 + 1.0)
 	var surge_g := minf(def_max_g, maxf(g_limit, 7.0 if ship.juice else 3.2))
 	var max_a_avail := minf(surge_g * G, amax) + ship.rcs_accel
+	# Only prefilter when the snapshot still matches. Small lists cost
+	# less to traverse directly. A missing or stale helper falls through.
+	if packed and rn >= 12 and _index.filter_motions:
+		var nearby: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"filter_motions",
+			ids, rpos, rvel, dirs, rage, pos, vel, react_t, bound, max_a_avail)
+		if nearby is PackedInt32Array:
+			ids = nearby
+			rn = ids.size()
+			if rn == 0:
+				return
 	# Planned acceleration if we don't evade this tick.
 	var plan_g := ship.ctl_burn_g
 	var plan_burn := minf(plan_g * G, amax)

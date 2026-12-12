@@ -9,6 +9,7 @@
 namespace {
 
 using Type = GDExtensionVariantType;
+constexpr Type VECTOR = GDEXTENSION_VARIANT_TYPE_VECTOR3;
 constexpr Type I32 = GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY;
 constexpr Type F32 = GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY;
 constexpr Type F64 = GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT64_ARRAY;
@@ -61,6 +62,11 @@ struct Arguments {
 	void *next(Type type) {
 		if (remaining-- <= 0 || gd.type(*args) != type || !gd.data[type]) throw Invalid{};
 		return gd.data[type](const_cast<void *>(*args++));
+	}
+	Vec vector() {
+		Vec v;
+		std::memcpy(&v, next(VECTOR), sizeof(v));
+		return v;
 	}
 	double scalar() { return *static_cast<double *>(next(GDEXTENSION_VARIANT_TYPE_FLOAT)); }
 	int count() {
@@ -216,32 +222,137 @@ void scan(Arguments a, std::vector<Result> &out) {
 	}
 }
 
+int32_t *resize_result(void *result, int64_t count) {
+	if (!gd.resize || !gd.write || count <= 0 || count > INT32_MAX / 4) throw Invalid{};
+	void *packed = gd.data[I32](result);
+	const void *params[] = {&count};
+	int64_t status = 0;
+	gd.resize(packed, params, &status, 1);
+	int32_t *dest = status ? nullptr : gd.write(packed, 0);
+	if (!dest) throw Invalid{};
+	return dest;
+}
+
 void call(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
-	std::vector<Result> out;
-	try {
-		scan({args, n}, out);
-	} catch (...) {
-		gd.nil(result);
-		return;
-	}
 	gd.construct(I32, result, nullptr, 0, err);
-	if (err->error || out.empty()) return;
-	void *packed = gd.data[I32](result);
-	int64_t count = 3 * out.size(), status = 0;
-	const void *params[] = {&count};
-	gd.resize(packed, params, &status, 1);
-	int32_t *dest = status ? nullptr : gd.write(packed, 0);
-	if (!dest) {
+	if (err->error) return;
+	try {
+		std::vector<Result> out;
+		scan({args, n}, out);
+		if (out.empty()) return;
+		int32_t *dest = resize_result(result, 3 * out.size());
+		for (size_t i = 0; i < out.size(); ++i) {
+			dest[i] = out[i].index;
+			dest[i + out.size()] = out[i].flags;
+			dest[i + 2 * out.size()] = out[i].body;
+		}
+	} catch (...) {
 		gd.destroy(result);
 		gd.nil(result);
-		return;
 	}
-	for (size_t i = 0; i < out.size(); ++i) {
-		dest[i] = out[i].index;
-		dest[i + out.size()] = out[i].flags;
-		dest[i + 2 * out.size()] = out[i].body;
+}
+
+// Mirror _grid_add, merging both ascending lists so shared bodies enter
+// fleet 0 then fleet 1. Produce the same head and link indices in that order.
+void build_grid(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int bits = a.count();
+		const double inv = a.scalar(), step = a.scalar();
+		auto pos = a.vectors();
+		auto radius = a.doubles(), move = a.doubles();
+		auto first = a.ints(), second = a.ints();
+		if (a.remaining || bits > 9 || !gd.resize || !gd.write) throw Invalid{};
+		const int mask = (1 << bits) - 1, volume = 1 << (3 * bits);
+		auto cell = [&](double v) {
+			const double x = std::floor(v * inv);
+			if (!(x >= INT32_MIN && x < INT32_MAX - mask)) throw Invalid{};
+			return int(x);
+		};
+
+		// Count cells first to allocate the return array only once.
+		struct Range { int j, base, x, y, z, end_x, end_y, end_z; };
+		std::vector<Range> ranges;
+		ranges.reserve(size_t(first.n) + second.n);
+		int64_t count = 0;
+		for (int i = 0, k = 0; i < first.n || k < second.n;) {
+			const bool left = k == second.n || (i < first.n && first[i] <= second[k]);
+			const int j = left ? first[i++] : second[k++];
+			const Vec p = pos[j];
+			const double r = radius[j] + move[j] + step;
+			if (!(r >= 0 && inv > 0)) throw Invalid{};
+			const int x = cell(p.x - r), y = cell(p.y - r), z = cell(p.z - r);
+			const int hx = std::min(x + mask, cell(p.x + r));
+			const int hy = std::min(y + mask, cell(p.y + r));
+			const int hz = std::min(z + mask, cell(p.z + r));
+			count += (hx - x + 1) * (hy - y + 1) * (hz - z + 1);
+			ranges.push_back({j, left ? 0 : volume, x, y, z, hx, hy, hz});
+		}
+		int32_t *heads = resize_result(result, 2 * (volume + count));
+		int32_t *bodies = heads + 2 * volume, *links = bodies + count;
+		std::fill(heads, bodies, -1);
+		int at = 0;
+		for (const auto &b : ranges) {
+			for (int x = b.x; x <= b.end_x; ++x) {
+				const int row = b.base | ((x & mask) << (2 * bits));
+				for (int y = b.y; y <= b.end_y; ++y) {
+					const int column = row | ((y & mask) << bits);
+					for (int z = b.z; z <= b.end_z; ++z) {
+						int32_t &head = heads[column | (z & mask)];
+						bodies[at] = b.j;
+						links[at] = head;
+						head = at++;
+					}
+				}
+			}
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// Reject distant motion pairs using the same broad bounds as ShipAI.
+// The output is a stable subset of the input IDs. GDScript still evaluates
+// every survivor and owns all simulation decisions. All inputs are read-only.
+void filter_motions(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const auto ids = a.ints();
+		const auto points = a.vectors(), speeds = a.vectors(), directions = a.vectors();
+		const auto ages = a.floats();
+		const Vec position = a.vector(), velocity = a.vector();
+		const double min_age = a.scalar(), radius = a.scalar(), accel = a.scalar();
+		if (a.remaining || points.n != speeds.n || speeds.n != directions.n || ages.n != points.n) throw Invalid{};
+		std::vector<int32_t> kept;
+		for (int i = 0; i < ids.n; ++i) {
+			const int k = ids[i];
+			if (ages[k] < min_age) continue;
+			const Vec p = points[k], v = speeds[k], dv = velocity - v;
+			const double speed2 = dv.squared();
+			if (speed2 < 100.0) continue;
+			const double t = -(position - p).dot(dv) / speed2;
+			if (t < 0.08 || t > 6.0) continue;
+			const Vec d = (position + velocity * float(t)) - (p + v * float(t));
+			const Vec axis = directions[k];
+			const double reach = radius + accel * (0.5 * t * t);
+			if ((d - axis * d.dot(axis)).squared() > reach * reach) continue;
+			kept.push_back(k);
+		}
+		if (!kept.empty()) std::copy(kept.begin(), kept.end(), resize_result(result, kept.size()));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
 	}
 }
 
@@ -253,10 +364,9 @@ template<class F> F load(const char *name) { return reinterpret_cast<F>(api(name
 void initialize(void *library, GDExtensionInitializationLevel level) {
 	if (level != GDEXTENSION_INITIALIZATION_SCENE) return;
 	auto name = load<GDExtensionInterfaceStringNameNewWithLatin1Chars>("string_name_new_with_latin1_chars");
-	void *parent, *method, *size, *resize;
+	void *parent, *size, *resize;
 	name(&gd.class_name, "FleetBroadphase", false);
 	name(&parent, "RefCounted", false);
-	name(&method, "scan", false);
 	name(&size, "size", false);
 	name(&resize, "resize", false);
 	gd.free_name = load<GDExtensionInterfaceVariantGetPtrDestructor>("variant_get_ptr_destructor")(GDEXTENSION_VARIANT_TYPE_STRING_NAME);
@@ -272,7 +382,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	gd.unregister = load<decltype(gd.unregister)>("classdb_unregister_extension_class");
 	auto getter = load<GDExtensionInterfaceGetVariantGetInternalPtrFunc>("variant_get_ptr_internal_getter");
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
-	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
+	for (Type t : {I32, F32, F64, V3, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
 		gd.data[t] = getter(t);
 	// Stable Godot ptrcall signature hashes from --dump-extension-api.
 	for (Type t : {I32, F32, F64, V3}) gd.size[t] = builtin(t, &size, 3173160232);
@@ -283,15 +393,25 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	load<GDExtensionInterfaceClassdbRegisterExtensionClass6>("classdb_register_extension_class6")(library, &gd.class_name, &parent, &info);
 	void *empty = nullptr;
 	GDExtensionPropertyInfo ret{I32, &empty, &empty, 0, &empty, 0};
-	GDExtensionClassMethodInfo m{};
-	m.name = &method;
-	m.call_func = call;
-	m.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT | GDEXTENSION_METHOD_FLAG_STATIC | GDEXTENSION_METHOD_FLAG_VARARG;
-	m.has_return_value = true;
-	m.return_value_info = &ret;
-	load<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library, &gd.class_name, &m);
-	fracture::install(library, &size, m);
-	for (void **s : {&parent, &method, &size, &resize}) gd.free_name(s);
+	auto register_method = load<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method");
+	auto bind = [&](const char *label, GDExtensionClassMethodCall callback) {
+		void *method;
+		name(&method, label, false);
+		GDExtensionClassMethodInfo m{};
+		m.name = &method;
+		m.call_func = callback;
+		m.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT | GDEXTENSION_METHOD_FLAG_STATIC | GDEXTENSION_METHOD_FLAG_VARARG;
+		m.has_return_value = true;
+		m.return_value_info = &ret;
+		register_method(library, &gd.class_name, &m);
+		gd.free_name(&method);
+	};
+	fracture::initialize(&size);
+	bind("scan", call);
+	bind("build_grid", build_grid);
+	bind("filter_motions", filter_motions);
+	bind("pack_surface", fracture::pack);
+	for (void **s : {&parent, &size, &resize}) gd.free_name(s);
 }
 
 void deinitialize(void *library, GDExtensionInitializationLevel level) {

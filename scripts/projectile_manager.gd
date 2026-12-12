@@ -113,6 +113,7 @@ var _torp_live := PackedByteArray()        # cleared when a round kills it this 
 var _tracers: Array[GpuPool] = []          # indexed by kind
 var _scans: Array[Scan] = []
 var _native_scan := false
+var _native_grid := false
 var _scan_dt := 0.0
 var _scan_now := 0.0
 var _last_dt := 1.0 / 60.0
@@ -133,6 +134,7 @@ var stats := {"pdc_fired": 0, "rail_fired": 0, "rail_hits": 0, "pdc_torp_kills":
 func setup(p_battle: Node) -> void:
 	battle = p_battle
 	_native_scan = _load_native_scan()
+	_native_grid = _native_scan and ClassDB.class_has_method(&"FleetBroadphase", &"build_grid")
 	_grid_head.resize(GRID_VOLUME * 2)
 	_grid_head.fill(-1)
 	_th_uid.resize(TORP_HASH_SIZE); _th_uid.fill(-1)
@@ -855,11 +857,9 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 	var n := ships.size()
 	var nb := n + frags.size()
 	_n_ships = n
-	_bodies.resize(nb)
-	for j in n:
-		_bodies[j] = ships[j]
-	for q in frags.size():
-		_bodies[n + q] = frags[q]
+	_bodies.clear()
+	_bodies.append_array(ships)
+	_bodies.append_array(frags)
 	if _ship_pos.size() != nb:
 		_ship_pos.resize(nb)
 		_ship_prev.resize(nb)
@@ -874,7 +874,8 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 		_ship_box_cnt.resize(nb)
 	_alive0.resize(0)
 	_alive1.resize(0)
-	_grid_head.fill(-1)
+	if not _native_grid:
+		_grid_head.fill(-1)
 	_grid_count = 0
 	var boxes_dirty := _cached_box_ver.size() != n
 	if not boxes_dirty:
@@ -902,7 +903,7 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 			var fr := frags[q]
 			_put_boxes(n + q, fbox, fr.hull_boxes, fr.hull_bounds)
 			fbox += fr.hull_boxes.size()
-	if _grid_ship.size() < nb * 16:
+	if not _native_grid and _grid_ship.size() < nb * 16:
 		_grid_ship.resize(nb * 16)
 		_grid_next.resize(nb * 16)
 	for j in n:
@@ -910,10 +911,12 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 		var r := _put_body(j, o.sim_pos, o.prev_position, o.radius, o.sim_basis)
 		if not o.alive or o.faction_id == 0:
 			_alive0.append(j)
-			_grid_add(0, j, o.sim_pos, r)
+			if not _native_grid:
+				_grid_add(0, j, o.sim_pos, r)
 		if not o.alive or o.faction_id == 1:
 			_alive1.append(j)
-			_grid_add(1, j, o.sim_pos, r)
+			if not _native_grid:
+				_grid_add(1, j, o.sim_pos, r)
 	# Wreckage stops either fleet's rounds.
 	for q in frags.size():
 		var fr := frags[q]
@@ -923,8 +926,31 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int) -> void
 		var r := _put_body(j, fr.position, fr.prev_position, fr.radius, fr.basis)
 		_alive0.append(j)
 		_alive1.append(j)
-		_grid_add(0, j, fr.position, r)
-		_grid_add(1, j, fr.position, r)
+		if not _native_grid:
+			_grid_add(0, j, fr.position, r)
+			_grid_add(1, j, fr.position, r)
+	if _native_grid and not _build_native_grid():
+		# Retry this read-only snapshot once with the portable builder.
+		_native_grid = false
+		_snapshot(ships, frags, frags_ver)
+
+
+# Native result concatenates the two fleets' heads, occupied body slots and
+# their next links. Only the active prefix of each list is used by the scan.
+func _build_native_grid() -> bool:
+	var result: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"build_grid",
+		GRID_BITS, INV_CELL, GRID_STEP, _ship_pos, _ship_rad, _ship_move, _alive0, _alive1)
+	if not result is PackedInt32Array:
+		return false
+	var packed: PackedInt32Array = result
+	var length := packed.size() - 2 * GRID_VOLUME
+	if length < 0 or length % 2 != 0:
+		return false
+	_grid_count = length >> 1
+	_grid_head = packed.slice(0, 2 * GRID_VOLUME)
+	_grid_ship = packed.slice(2 * GRID_VOLUME, 2 * GRID_VOLUME + _grid_count)
+	_grid_next = packed.slice(2 * GRID_VOLUME + _grid_count)
+	return true
 
 
 ## Copies body j's hit boxes into _box_min/_box_max from `off`.

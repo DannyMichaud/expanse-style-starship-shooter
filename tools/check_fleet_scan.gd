@@ -16,8 +16,12 @@ func _run() -> void:
 	pool.setup(null)
 	var native: bool = pool._native_scan
 	var ok := _check(pool) and _check_targets(pool) and _check_grid(pool)
-	if native != pool._native_scan or ("--require-native" in OS.get_cmdline_user_args() and not native):
-		printerr("FAIL native scan unavailable or fell back during the test")
+	if "--require-native" in OS.get_cmdline_user_args():
+		if not native or not pool._native_grid or not _check_motions():
+			printerr("FAIL native fleet helpers unavailable or results did not match")
+			ok = false
+	if native != pool._native_scan:
+		printerr("FAIL native scan fell back during the test")
 		ok = false
 	pool.free()
 	if ok:
@@ -102,8 +106,43 @@ func _check_grid(pool) -> bool:
 		pool.vel[i] = Vector3.RIGHT * pool.v_step[i] * 60.0
 	pool._scan_all(1.0 / 60.0, 1.0, 2)
 	var ok: bool = pool._todo_ship_buf == PackedInt32Array([0, 0])
+	if pool._native_grid:
+		# Check shared wrecks, a sweep spanning the grid, and relinking.
+		hulls[1].alive = false
+		hulls[2].prev_position -= Vector3(13000.0, 0.0, 0.0)
+		pool._snapshot(hulls, fragments, 0)
+		ok = ok and pool._native_grid
+		var heads: PackedInt32Array = pool._grid_head
+		var bodies: PackedInt32Array = pool._grid_ship
+		var links: PackedInt32Array = pool._grid_next
+		pool._native_grid = false
+		pool._snapshot(hulls, fragments, 0)
+		ok = ok and heads == pool._grid_head and links.size() == pool._grid_count
+		ok = ok and links == pool._grid_next.slice(0, pool._grid_count)
+		ok = ok and bodies == pool._grid_ship.slice(0, pool._grid_count)
+		pool._native_grid = true
 	for hull in hulls:
 		hull.free()
 	if not ok:
 		printerr("FAIL grid changed ordered body selection")
 	return ok
+
+
+## Include a tangent, a gap outside the radius, a receding point and a
+## recent point. Survivors keep source order, even for nonmonotonic IDs.
+func _check_motions() -> bool:
+	if not ClassDB.class_has_method(&"FleetBroadphase", &"filter_motions"):
+		return false
+	var ids := PackedInt32Array([4, 1, 2, 0, 3])
+	var p := PackedVector3Array([Vector3(-80, 2, 0), Vector3(-80, 2.01, 0), Vector3(80, 0, 0),
+		Vector3(-80, 1, 0), Vector3(-80, 0, 1)])
+	var v := PackedVector3Array()
+	var dirs := PackedVector3Array()
+	v.resize(p.size())
+	dirs.resize(p.size())
+	v.fill(Vector3.RIGHT * 100.0)
+	dirs.fill(Vector3.RIGHT)
+	var age := PackedFloat32Array([1, 1, 1, 0, 1])
+	var subset: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"filter_motions",
+		ids, p, v, dirs, age, Vector3.ZERO, Vector3.ZERO, 0.1, 2.0, 0.0)
+	return subset is PackedInt32Array and subset == PackedInt32Array([4, 0])

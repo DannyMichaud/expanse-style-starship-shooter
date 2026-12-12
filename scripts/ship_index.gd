@@ -27,6 +27,7 @@ var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat3
 
 # Preserve the original order within each side of the motion snapshot.
 # The AI uses the original packed buffers and only needs these indices.
+var filter_motions := false
 var motion_dir := PackedVector3Array()
 var motion_ids: Array[PackedInt32Array] = [PackedInt32Array(), PackedInt32Array()]
 
@@ -53,10 +54,6 @@ func _init() -> void:
 	_h_head.resize(HASH_SIZE); _h_head.fill(-1)
 
 
-func _cell_hash(cx: int, cy: int, cz: int) -> int:
-	return ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & _hash_mask
-
-
 static func cell_of(p: Vector3, size: float) -> Vector3i:
 	var inv := 1.0 / size
 	return Vector3i(floori(p.x * inv), floori(p.y * inv), floori(p.z * inv))
@@ -77,6 +74,10 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 	alive[1].clear()
 	rail_ships[0].clear()
 	rail_ships[1].clear()
+	for f in 2:
+		alive_pos[f].clear()
+		alive_rad[f].clear()
+		live_pos[f].clear()
 	max_radius = 0.0
 	var max_speed2 := 0.0
 	_cells.clear()
@@ -101,54 +102,87 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		_all_id.resize(total_n)
 	_all_cnt = 0
 
-	for s in ships:
-		var o: Ship = s
-		var p := o.position
-		var b := o.global_basis
-		o.sim_pos = p
-		o.sim_basis = b
-		o.sim_inv_basis = b.transposed()
-		# Wrecks stay in the collision and avoidance grids only.
-		if o.alive:
-			var f := o.faction_id
-			alive[f].append(o)
-			if not o.derelict:
-				live[f].append(o)
-		var radius := o.radius
-		var velocity := o.velocity
-		max_radius = maxf(max_radius, radius)
-		max_speed2 = maxf(max_speed2, velocity.length_squared())
-		_mirror(p, velocity, radius, o.get_instance_id(), o)
+	# One pass fills both grids and the packed team snapshots. Hulls must
+	# precede all fragments to preserve the query order and cell buckets.
+	var num_ships := ships.size()
+	var wreck_max := 0.0
+	for i in total_n:
+		var o: Ship = null
+		var p: Vector3
+		var velocity: Vector3
+		var radius: float
+		var id: int
+		if i < num_ships:
+			o = ships[i]
+			id = o.get_instance_id()
+			p = o.position
+			var b := o.global_basis
+			o.sim_pos = p
+			o.sim_basis = b
+			o.sim_inv_basis = b.transposed()
+			radius = o.radius
+			velocity = o.velocity
+			# Pack live and alive snapshots in fleet order on this pass.
+			if o.alive:
+				var f := o.faction_id
+				alive[f].append(o)
+				alive_pos[f].append(p)
+				alive_rad[f].append(radius)
+				if not o.derelict:
+					live[f].append(o)
+					live_pos[f].append(p)
+			max_radius = maxf(max_radius, radius)
+			max_speed2 = maxf(max_speed2, velocity.length_squared())
+		else:
+			var fr := wreck[i - num_ships]
+			if not fr.alive or fr.hull_boxes.is_empty():
+				continue
+			p = fr.position
+			velocity = fr.velocity
+			radius = fr.radius
+			wreck_max = maxf(wreck_max, radius)
+			# While the piece still overlaps its source, only that ship ignores it.
+			id = fr.parent.get_instance_id() if fr.parent != null else 0
+
+		var cx := floori(p.x * INV_CELL)
+		var cy := floori(p.y * INV_CELL)
+		var cz := floori(p.z * INV_CELL)
+		var key := ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
+		var ai := _all_cnt
+		_all_cnt += 1
+		_all_pos[ai] = p
+		_all_vel[ai] = velocity
+		_all_rad[ai] = radius
+		_all_id[ai] = id
+		var h := ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & _hash_mask
+		while _h_key[h] != -1 and _h_key[h] != key:
+			h = (h + 1) & _hash_mask
+		if _h_key[h] == -1:
+			_h_key[h] = key
+		_h_next[ai] = _h_head[h]
+		_h_head[h] = ai
+		# Public queries return only hulls, in insertion order. Wreckage
+		# shares the same coordinate calculation and the avoidance grid.
+		if o != null:
+			var bucket: Array
+			if _h_next[ai] < 0:
+				if _cell_used < _cell_pool.size():
+					bucket = _cell_pool[_cell_used]
+				else:
+					bucket = []
+					_cell_pool.append(bucket)
+				_cell_used += 1
+				_cells[key] = bucket
+			else:
+				bucket = _cells[key]
+			bucket.append(o)
+
 	max_speed = sqrt(max_speed2)
-	_avoid_rad = max_radius
-	for fr in wreck:
-		if fr.alive and not fr.hull_boxes.is_empty():
-			# A piece still overlapping the ship it tore from carries that
-			# ship's id: avoidance_push() skips it for that ship alone.
-			_mirror(fr.position, fr.velocity, fr.radius, fr.parent.get_instance_id() if fr.parent != null else 0)
-			_avoid_rad = maxf(_avoid_rad, fr.radius)
-
-	# Build packed alive_pos/alive_rad & live_pos so workers avoid shared Array/Object reads.
-	for f in 2:
-		var af: Array = alive[f]
-		var an := af.size()
-		var ap: PackedVector3Array = alive_pos[f]
-		var ar: PackedFloat32Array = alive_rad[f]
-		ap.resize(an)
-		ar.resize(an)
-		for i in an:
-			var ao: Ship = af[i]
-			ap[i] = ao.sim_pos
-			ar[i] = ao.radius
-		var lf: Array = live[f]
-		var ln := lf.size()
-		var lp: PackedVector3Array = live_pos[f]
-		lp.resize(ln)
-		for i in ln:
-			lp[i] = (lf[i] as Ship).sim_pos
+	_avoid_rad = maxf(max_radius, wreck_max)
 
 	for f in 2:
 		var lf: Array = live[f]
+		var lp := live_pos[f]
 		var sf: Array = seen[f]
 		var rf: Array = rail_ships[f]
 		var enemy_lp: PackedVector3Array = live_pos[1 - f]
@@ -167,7 +201,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		var rn := 0
 		for i in ln:
 			var o: Ship = lf[i]
-			var op := o.sim_pos
+			var op := lp[i]
 			o.hidden = o.stealth_range > 0.0 and now >= o.revealed_until and not _enemy_near_pos(op, o.stealth_range, enemy_lp)
 			if not o.hidden:
 				sf.append(o)
@@ -207,6 +241,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 
 
 func _pack_motions(pm: ProjectileManager) -> void:
+	filter_motions = pm._native_scan and ClassDB.class_has_method(&"FleetBroadphase", &"filter_motions")
 	var vel := pm.rail_vel
 	var fac := pm.rail_fac
 	motion_dir.resize(vel.size())
@@ -301,42 +336,6 @@ func query_near(p: Vector3, r: float, out: Array) -> bool:
 						found = true
 					out.append_array(list as Array)
 	return found
-
-
-## Adds a body (ship or wreckage) to the flat hash avoidance_push() reads.
-func _mirror(p: Vector3, v: Vector3, r: float, id: int, hull: Ship = null) -> void:
-	var cx := floori(p.x * INV_CELL)
-	var cy := floori(p.y * INV_CELL)
-	var cz := floori(p.z * INV_CELL)
-	var key := _cell_key(cx, cy, cz)
-	var ai := _all_cnt
-	_all_cnt += 1
-	_all_pos[ai] = p
-	_all_vel[ai] = v
-	_all_rad[ai] = r
-	_all_id[ai] = id
-	var h := _cell_hash(cx, cy, cz)
-	while _h_key[h] != -1 and _h_key[h] != key:
-		h = (h + 1) & _hash_mask
-	if _h_key[h] == -1:
-		_h_key[h] = key
-	_h_next[ai] = _h_head[h]
-	_h_head[h] = ai
-	# Public queries return only hulls, in insertion order. Wreckage
-	# shares the same coordinate calculation and the avoidance grid.
-	if hull != null:
-		var bucket: Array
-		if _h_next[ai] < 0:
-			if _cell_used < _cell_pool.size():
-				bucket = _cell_pool[_cell_used]
-			else:
-				bucket = []
-				_cell_pool.append(bucket)
-			_cell_used += 1
-			_cells[key] = bucket
-		else:
-			bucket = _cells[key]
-		bucket.append(hull)
 
 
 ## Zero-allocation, lock-free collision-avoidance velocity nudge for `ship` (100% Packed*Array).

@@ -116,7 +116,7 @@ void pack(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 	}
 }
 
-void install(void *library, void *size, GDExtensionClassMethodInfo method) {
+void initialize(void *size) {
 	auto getter = load<GDExtensionInterfaceGetVariantGetInternalPtrFunc>("variant_get_ptr_internal_getter");
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
 	for (Type t : {UV, COLOR}) {
@@ -125,11 +125,5 @@ void install(void *library, void *size, GDExtensionClassMethodInfo method) {
 	}
 	uv_at = load<decltype(uv_at)>("packed_vector2_array_operator_index_const");
 	color_at = load<decltype(color_at)>("packed_color_array_operator_index_const");
-	void *name;
-	load<GDExtensionInterfaceStringNameNewWithLatin1Chars>("string_name_new_with_latin1_chars")(&name, "pack_surface", false);
-	method.name = &name;
-	method.call_func = pack;
-	load<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library, &gd.class_name, &method);
-	gd.free_name(&name);
 }
 } // namespace fracture
