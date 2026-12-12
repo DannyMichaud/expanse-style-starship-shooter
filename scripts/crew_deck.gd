@@ -31,6 +31,7 @@ static var _engineering: ArrayMesh
 static var _operations: ArrayMesh
 static var _stores: Array[ArrayMesh] = []
 static var _bridge_stores: Array[ArrayMesh] = []
+static var _plant_stores: Array[ArrayMesh] = []
 static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
 var _origin_x := INF
@@ -74,14 +75,7 @@ func _init(trim: Color) -> void:
 		for order in 2:
 			var cases := Parts.new()
 			var x := WALL_BAYS * BAY_WIDTH * (0.5 - order)
-			_rescue(cases,Vector3(-x,0,-3.43))
-			_service(cases,Vector3(x,0,-3.43))
-			for side: float in [-1.0,1.0]:
-				var id := Vector3(side*x-BAY_WIDTH-0.313,2.132,-3.032)
-				_legend(cases,id,"01" if side < 0 else "02",0.091,SKIN)
-				_decal(cases,id+Vector3(0,-0.072,0),0.156,0.014,Color("70b9ab") if side < 0 else WARM)
-				if side > 0:
-					_inspection_card(cases,Vector3(side*x-BAY_WIDTH+0.319,1.392,-3.034))
+			_locker_pair(cases,x)
 			_bridge_stores.append(cases.build())
 			# The lower shelf belongs to this run. Keep its contents in
 			# the same place as the deck rebases one bay group over.
@@ -138,6 +132,17 @@ func _init(trim: Color) -> void:
 		add_child(lamp)
 
 
+static func _locker_pair(cases: Parts, x: float) -> void:
+	_rescue(cases,Vector3(-x,0,-3.43))
+	_service(cases,Vector3(x,0,-3.43))
+	for side: float in [-1.0,1.0]:
+		var id := Vector3(side*x-BAY_WIDTH-0.313,2.132,-3.032)
+		_legend(cases,id,"01" if side < 0 else "02",0.091,SKIN)
+		_decal(cases,id+Vector3(0,-0.072,0),0.156,0.014,Color("70b9ab") if side < 0 else WARM)
+		if side > 0:
+			_inspection_card(cases,Vector3(side*x-BAY_WIDTH+0.319,1.392,-3.034))
+
+
 static func _lamp_position(index: int) -> Vector3:
 	return Vector3(index*BAY_WIDTH + 0.47,2.668,-1.484)
 
@@ -149,6 +154,8 @@ func _locker_order() -> void:
 	var stores := _stores[posmod(order,2)]
 	if _equipment.mesh == _operations:
 		stores = _bridge_stores[posmod(order+1,2)]
+	elif _equipment.mesh == _engineering:
+		stores = _plant_stores[posmod(order,2)]
 	if _lockers.mesh != stores:
 		_lockers.mesh = stores
 	# The standby bank runs at half brightness. Like the stores, it
@@ -199,6 +206,7 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	_lining.set_shader_parameter(&"sled",sled)
 	_lining.set_shader_parameter(&"deck_origin",Vector2(-position.y,position.x))
 	_finish.set_shader_parameter(&"aisle",-position.y)
+	_finish.set_shader_parameter(&"deck_row",position.x)
 	_lining.set_shader_parameter(&"pressure",pressure)
 	_finish.set_shader_parameter(&"pressure", pressure)
 
@@ -958,8 +966,8 @@ static func _monitor(m: Parts, p: Vector3, rot: Basis, w: float, readout: float)
 			var pin := rail+rot*Vector3(0,(h*0.5-0.088)*end,0.028)
 			m.pipe(pin,pin+rot.z*0.005,0.009,EDGE,Parts.STEEL,6,true)
 	# Blackened sunshade with short returns over the upper corners.
-	var lip := glass+rot*Vector3(0,h*0.5,0.031)
-	m.box(lip,Vector3(w+0.044,0.021,0.095),INK,Parts.PAINT,0.008,rot)
+	var lip := glass+rot*Vector3(0,h*0.5,0.008)
+	m.box(lip,Vector3(w+0.044,0.021,0.061),INK,Parts.PAINT,0.008,rot)
 	for side: float in [-1.0,1.0]:
 		var cheek := lip+rot.x*(w*0.5+0.011)*side
 		m.box(cheek+rot*Vector3(0,-0.066,-0.021),Vector3(0.016,0.146,0.079),FACE,Parts.PAINT,0,rot)
@@ -1201,11 +1209,28 @@ static func _plant() -> ArrayMesh:
 				_coolant(m, at)
 			1: _circulator(m, at)
 			2: _hatch_sign(m,i,"ENG",Color("c27d38"))
-			4:
-				_exchanger(m, at)
-				_step(m, at.x)
 		if posmod(i,WALL_BAYS) in [1,4]:
 			_overhead(m,at.x,true)
+	# Only the interchangeable racks move between runs. The forward
+	# pair carries cooling and tools, the return pair power and air.
+	# Swap the same cached mesh as the locker contents on each rebase.
+	for order in 2:
+		var cases := Parts.new()
+		var x := WALL_BAYS * BAY_WIDTH * (0.5 - order)
+		_locker_pair(cases,x)
+		var coil := Vector3(BAY_WIDTH-x,0,-3.43)
+		var tools := coil+Vector3.RIGHT*BAY_WIDTH
+		_exchanger(cases,coil)
+		_step(cases,coil.x)
+		_case(cases,tools+Vector3(0,1.995,0.236),true)
+		_umbilical(cases,tools+Vector3(0,1.475,0.236))
+		_tool_roll(cases,tools)
+		var power := Vector3(BAY_WIDTH+x,0,-3.43)
+		var air := power+Vector3.RIGHT*BAY_WIDTH
+		_distribution(cases,power)
+		_scrubbers(cases,air)
+		_regulator(cases,air)
+		_plant_stores.append(cases.build())
 	_jumper(m)
 	_engineering = m.build()
 	return _engineering
@@ -1355,6 +1380,63 @@ static func _circulator(m: Parts, at: Vector3) -> void:
 	m.box(at+Vector3(0.109,0.71,0.264),Vector3(0.571,0.302,0.16),FACE,Parts.PAINT,0.028)
 	m.box(at+Vector3(0.109,0.71,0.352),Vector3(0.483,0.218,0.03),INK,PRESSURE,0.009)
 	_legend(m,at+Vector3(0.109,0.838,0.345),"ATM",0.022,SKIN)
+
+
+## The reserve feeds fold into the breaker cabinet from a narrow
+## junction box at the top of the bay. Keep the loops behind the
+## stowed isolator handle, out of the path of the adjacent air bottles.
+static func _distribution(m: Parts, at: Vector3) -> void:
+	var p := at+Vector3(0,1.394,0.181)
+	m.box(p,Vector3(1.095,1.97,0.137),SEAL,Parts.GRILLE,0.057)
+	var head := p+Vector3(0,0.817,0.134)
+	m.box(head,Vector3(1.032,0.241,0.25),FACE,Parts.PAINT,0.032)
+	m.box(head+Vector3.BACK*0.119,Vector3(0.906,0.15,0.056),INK,Parts.PAINT,0.011)
+	_legend(m,head+Vector3.BACK*0.149,"DC",0.071,SKIN)
+	var board := p+Vector3(0,-0.312,0.169)
+	m.box(board,Vector3(1.029,1.206,0.308),Color("566270"),Parts.PAINT,0.048)
+	m.box(board+Vector3.BACK*0.15,Vector3(0.904,1.097,0.047),INK,Parts.RUBBER,0.037)
+	for side: float in [-1.0,1.0]:
+		var tab := head+Vector3(0.31*side,0,0.151)
+		_decal(m,tab,0.227,0.036,Color("b87937") if side < 0 else Color("57808b"))
+		var clamp_pos := p+Vector3(side*0.368,0.494,0.236)
+		m.box(clamp_pos-Vector3.BACK*0.072,Vector3(0.253,0.062,0.22),INK,Parts.RUBBER,0)
+		m.box(clamp_pos+Vector3.BACK*0.049,Vector3(0.227,0.031,0.019),EDGE,Parts.STEEL,0)
+		for j in 3:
+			var tint := Color("9d4b2a") if side < 0 else Color("456580")
+			var origin := p+Vector3(side*(0.206+0.067*j),0.299,0.167)
+			var lead := PackedVector3Array()
+			for k in 13:
+				var u := float(k)/12.0
+				var bow := sin(PI*u)
+				lead.append(origin+Vector3(side*0.095*bow*bow,0.405*u,0.076*bow))
+			_hose(m,lead,0.024,Vector3.BACK,Color(INK if j==1 else tint,Parts.RUBBER))
+			for end: Vector3 in [lead[0],lead[-1]]:
+				m.pipe(end-Vector3.UP*0.028,end+Vector3.UP*0.028,0.032,EDGE,Parts.STEEL,8)
+	# Removable banks of ceramic breakers. A steel loop sits proud of
+	# the reset toggles so a passing sleeve cannot catch them.
+	for row in 3:
+		var bank := board+Vector3(0,0.366-row*0.245,0.174)
+		m.box(bank,Vector3(0.821,0.219,0.072),FACE,Parts.STEEL,0.013)
+		_legend(m,bank+Vector3(-0.348,0,0.038),"0%d" % (row+1),0.04,SKIN)
+		for j in 6:
+			var fuse := bank+Vector3(-0.236+0.102*j,0,0.058)
+			var open := row==2 and j>2
+			m.box(fuse,Vector3(0.094,0.148,0.061),Color("b4b2a3"),Parts.PAINT,0)
+			m.box(fuse+Vector3(0,0.043,0.034),Vector3(0.062,0.018,0.014),INK if open else Color("3f745e"),Parts.PAINT,0)
+			m.box(fuse+Vector3(0,-0.039 if open else -0.008,0.045),Vector3(0.067,0.047,0.053),INK,Parts.RUBBER,0)
+		m.box(bank+Vector3(0.354,0,0.04),Vector3(0.029,0.047,0.016),COOL if row<2 else WARM,Parts.LIGHT,0)
+		var rail := bank+Vector3(0,-0.092,0.156)
+		m.pipe(rail-Vector3.RIGHT*0.379,rail+Vector3.RIGHT*0.379,0.012,EDGE,Parts.STEEL,8)
+		for side: float in [-1.0,1.0]:
+			var post := rail+Vector3.RIGHT*side*0.379
+			m.pipe(post-Vector3.BACK*0.122,post+Vector3.BACK*0.012,0.016,EDGE,Parts.STEEL,8,true)
+	var lock := board+Vector3(0,-0.386,0.187)
+	m.box(lock,Vector3(0.817,0.19,0.069),FACE,Parts.PAINT,0.019)
+	_tag(m,lock+Vector3(-0.251,0,0.036),"DC")
+	m.box(lock+Vector3(0.121,0,0.041),Vector3(0.419,0.111,0.019),INK,Parts.RUBBER,0)
+	for side: float in [-1.0,1.0]:
+		m.box(lock+Vector3(0.121+0.149*side,0,0.084),Vector3(0.042,0.056,0.081),EDGE,Parts.STEEL,0)
+	m.pipe(lock+Vector3(-0.066,0,0.119),lock+Vector3(0.308,0,0.119),0.027,WARM,Parts.TRIM,12,true)
 
 
 static func _exchanger(m: Parts, at: Vector3) -> void:
@@ -1792,11 +1874,8 @@ static func _service_bay(m: Parts, index: int, plant := false) -> void:
 	_jambs(m,x,mode)
 	if mode != 1:
 		_riser(m,Vector3(x+0.751,0,back),mode)
-	if mode == 5:
+	if mode == 5 and not plant:
 		_case(m,Vector3(x,1.995,back+0.236),true)
-		if plant:
-			_tool_roll(m,Vector3(x,0,back))
-			return
 		_drawer(m,Vector3(x,0.518,back+0.183))
 		# Deep pull-out bin below the strapped cases. A lip and twin
 		# recessed latches retain it in any direction of acceleration.

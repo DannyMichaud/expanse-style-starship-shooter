@@ -49,23 +49,53 @@ void fragment() {
 	if (walkway) {
 		// Footfalls polish the routes between hatches and stations. The
 		// scuffs follow the traffic, even when the room changes origin.
+		// The source roughness plate has a mean of 0.284. Centre it
+		// before combining the two scales to preserve the dark strokes.
+		grit = clamp((scuff-0.284)*4.6 + (grainy-0.284)*4.3,-1.0,1.0);
+		vec2 sheet = p/vec2(1.6,1.32);
+		vec2 joint = (0.5-abs(fract(sheet+0.5)-0.5))*vec2(1.6,1.32);
+		float seam = min(joint.x,joint.y);
+		vec2 phase = fract(floor(sheet+0.5) * mat2(vec2(0.194,0.375),vec2(0.507,0.293)));
+		// Neighbouring cassettes have different replacement dates.
+		// Anchor each colour to the sheet, not its current array slot.
+		paint *= 0.75+0.35*phase.x+0.16*phase.y;
 		vec2 bay = vec2(p.x/9.6,p.y/2.64);
 		float hatch = abs(fract(bay.x-0.33333+0.5)-0.5)*9.6;
 		float aisle = abs(fract(bay.y+0.5)-0.5)*2.64;
 		float across = min(hatch,abs(fract(bay.x+0.5)-0.5)*9.6);
-		float path = 1.0 - smoothstep(0.13,0.68,min(aisle,across)+grit*0.12);
-		vec3 lengthwise = texture(coating,p*vec2(0.44,2.47)).rgb;
-		vec3 transverse = texture(coating,p.yx*vec2(0.44,2.47)).rgb;
+		float path = 1.0 - smoothstep(0.12,0.86,min(aisle,across)+grit*0.14);
+		// Cross two passes of abrasion at a shallow angle. Warp the
+		// long scratches around foot pivots rather than along UV seams.
+		vec2 warp = 0.028*sin(p.yx*7.2+p*3.9) + 0.013*sin(p*12.7-p.yx*9.0);
+		vec2 skew = mat2(vec2(0.951,-0.309),vec2(0.309,0.951))*(p+warp);
+		vec3 lengthwise = texture(coating,skew*vec2(0.81,3.32)).rgb;
+		vec3 transverse = texture(coating,skew.yx*vec2(0.65,2.97)).rgb;
 		vec3 rub = mix(lengthwise,transverse,smoothstep(-0.14,0.14,aisle-across));
-		float worn = path*smoothstep(0.19,0.34,rub.g+0.027*grit);
-		float scuffed = smoothstep(0.176,0.324,scan.r+0.035*grit);
+		float drag = smoothstep(0.17,0.263,rub.r+0.022*grit);
+		float dust = texture(grain,skew*0.83+0.17).r;
+		float patches = smoothstep(0.226,0.389,dust+0.034*grit);
+		float worn = path*clamp(0.09+0.67*patches+0.61*drag,0.0,1.0);
+		float scuffed = smoothstep(0.164,0.293,scan.r+0.035*grit);
 		float lip = smoothstep(-0.041,0.002,part.y);
-		shade = mix(0.19,1.0,lip);
+		shade = mix(0.19,1.0,lip)*(0.55+0.45*smoothstep(0.009,0.071,seam));
 		height = 0.00022*grit;
 		if (id < 0.15) {
+			float rim = 1.0-smoothstep(0.014,0.031,seam);
+			float nick = smoothstep(0.238,0.31,scan.r+0.065*grit+rim*0.084);
 			metal = id < 0.05 ? 0.43 : 0.8;
-			rough = 0.52 - 0.19*worn + 0.12*grit;
-			paint = mix(paint,steel*age, (0.06 + 0.38*worn)*scuffed);
+			rough = 0.53-0.15*worn+0.13*grit-0.19*nick;
+			paint *= 0.63+0.33*patches+0.14*grit;
+			paint = mix(paint,steel*age,0.53*nick+0.25*worn*scuffed);
+			height -= 0.00041*nick;
+			// Flush corner fasteners. Keep the worn slot aligned with its
+			// own plate and fade its relief before reaching pixel size.
+			vec2 bolt = joint-vec2(0.057,0.073);
+			float radius = length(bolt);
+			float socket = line(radius,0.022);
+			float head = line(radius,0.015);
+			float groove = head*line(bolt.x+(phase.x-0.42)*bolt.y,0.002);
+			height += 0.0015*(head-socket)-0.0007*groove;
+			paint = mix(paint,steel*age*0.58,head)*(1.0-0.79*(socket-head)-0.68*groove);
 		} else if (id < 0.25) {
 			metal = 0.0;
 			rough = 0.82;
@@ -83,12 +113,14 @@ void fragment() {
 			float rib = 1.0 - smoothstep(0.097,0.24,d);
 			float relief = mix(rib,plant ? 0.19 : 0.10,smoothstep(0.18,0.76,px));
 			vec3 mat = plant ? vec3(0.16,0.137,0.104) : vec3(0.091,0.144,0.169);
-			float polish = worn*(0.43 + 0.81*scuffed);
-			paint = mix(paint*1.23,mat,0.019+0.28*polish+0.089*relief);
-			paint *= clamp(0.87+0.27*grit+0.11*path,0.59,1.24);
+			float polish = worn*(0.63 + 0.36*scuffed);
+			float transfer = smoothstep(0.271,0.379,dust+grit*0.016)*drag;
+			paint = mix(paint*1.23,mat,0.019+0.32*polish+0.093*relief);
+			paint *= clamp(0.80+0.28*grit+0.26*path,0.46,1.35);
+			paint += vec3(0.072,0.061,0.044)*transfer*(0.31+path);
 			height += relief*(0.0018-0.0008*worn);
 			metal = 0.04;
-			rough = 0.65 + 0.13*grit - 0.22*polish;
+			rough = 0.68 + 0.13*grit - 0.35*polish;
 		} else {
 			float stripe = step(0.5,fract((UV.x+UV.y*0.05)*11.0));
 			paint = id < 0.7 ? paint*(0.09+0.91*stripe) : (plant ? vec3(0.46,0.21,0.05) : vec3(0.08,0.34,0.48));

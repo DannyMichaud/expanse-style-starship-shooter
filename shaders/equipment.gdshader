@@ -14,6 +14,7 @@ uniform bool cabin = false;
 uniform bool bridge = false;
 uniform bool plant = false;
 uniform float aisle = 0.0;
+uniform float deck_row = 0.0;
 uniform float detail_scale = 1.0;
 uniform vec4 shell_frame = vec4(0.0);
 uniform vec4 enamel : source_color;
@@ -26,6 +27,7 @@ uniform vec2 bonded_to = vec2(0.21);
 uniform float cuff_travel = -1.0;
 varying vec3 part;
 varying vec3 face;
+#include "res://shaders/helmet_interior.gdshaderinc"
 
 void vertex() {
 	part = VERTEX;
@@ -243,6 +245,9 @@ void fragment() {
 		// Only front and top projections carry the aisle coordinate.
 		if (n.z > max(n.x,n.y) || n.y > n.x) {
 			uv.x += aisle;
+		}
+		if (n.y > 0.75 && part.y < 0.005) {
+			uv.y += deck_row;
 		}
 		vec2 wide = mat2(vec2(0.21, -0.13), vec2(0.13, 0.21)) * uv + 0.047 * part.zy;
 		surface = vec4(texture(coating, uv * 0.79).rgb, texture(scuff, uv * 0.79).r);
@@ -477,6 +482,19 @@ void fragment() {
 			ROUGHNESS += 0.20*dirt + 0.34*abrasion + 0.11*bond;
 			EMISSION += mix(filter_color, filter_color.gbr, tint*0.26)
 				* (0.21 + 0.56*tint) * tint * (1.0 - 0.57*seat);
+			// The ray resumes its original direction in the air gap after
+			// crossing the two parallel surfaces of the polycarbonate.
+			vec3 path = transpose(mat3(MODEL_MATRIX)) * mat3(INV_VIEW_MATRIX) * -VIEW;
+			vec3 entry = part + inward * (0.006/max(0.62,-dot(face,inward)));
+			float transmit = (1.0-seat)*(1.0-fresnel);
+			CLEARCOAT = 1.0 - 0.78*transmit;
+			SPECULAR *= 1.0 - 0.53*transmit;
+			ALBEDO *= 1.0 - 0.52*transmit;
+			if (transmit > 0.01 && length(VERTEX) < 3.2) {
+				float fade = 1.0 - smoothstep(1.55,3.2,length(VERTEX));
+				EMISSION += helmet_wearer(entry*1000.0,normalize(path),shell_frame)
+					* transmit * fade * (vec3(0.87) + filter_color);
+			}
 			if (reading) {
 				// The operator's side of the gauge faces -Z in the tester
 				// frame. Reflect its active area in the curved laminate.
@@ -502,6 +520,24 @@ void fragment() {
 		float slot = smoothstep(0.2, 0.45, abs(fract(uv.y * 56.0) - 0.5));
 		ALBEDO *= 0.038 + slot;
 		ROUGHNESS -= 0.18 * slot;
+	}
+	// The station inserts change with the compartment. Match their
+	// polish to the traffic on the surrounding fixed deck cassettes.
+	if (cabin && face.y > 0.9 && part.y >= 0.0 && part.y < 0.005) {
+		vec2 foot = part.xz + vec2(aisle,deck_row);
+		float shift = 0.067*sin(foot.y*17.0) + smudge;
+		float path = abs(fract(foot.x/9.6+0.5)-0.5)*9.6;
+		float traffic = 1.0-smoothstep(0.15,0.7,path+shift);
+		float rub = smoothstep(0.16,0.26,grain.r+0.24*smudge);
+		float wear_strip = traffic * rub;
+		if (id > 0.45 && id < 0.55) {
+			ALBEDO += (plant ? vec3(0.076,0.057,0.039) : vec3(0.038,0.054,0.068))*wear_strip;
+			ROUGHNESS = clamp(0.66 + smudge - wear_strip*0.31,0.3,0.84);
+		} else if (id < 0.05 || (id > 0.55 && id < 0.65)) {
+			ALBEDO *= clamp(0.58 + 2.6*smudge + 0.27*wear_strip,0.40,1.1);
+			ALBEDO = mix(ALBEDO,vec3(0.37,0.35,0.33),smoothstep(0.26,0.41,grain.r)*0.56);
+			ROUGHNESS = clamp(0.53 - wear_strip*0.17 + smudge,0.25,0.69);
+		}
 	}
 	// Diffuse spill from the fixed strips in crew_deck._bay. The work
 	// lamps face down over the racks. The amber pair at the foot of

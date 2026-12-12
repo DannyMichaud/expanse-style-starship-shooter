@@ -292,6 +292,15 @@ func _walk(hz: int, g: float) -> bool:
 	var clearance := INF
 	var support := INF
 	var torso_pitch := 0.0
+	var lean_min := INF
+	var lean_max := -INF
+	var heel_strikes := Vector2i.ZERO
+	var push_offs := Vector2i.ZERO
+	var previous_toe := Vector2.ZERO
+	var arm_lead := INF
+	var shortest := INF
+	var longest := 0.0
+	var last_contact := INF
 	var samples := 0
 	var site := Vector3.RIGHT * 4.544
 	for frame in 6 * hz:
@@ -306,7 +315,10 @@ func _walk(hz: int, g: float) -> bool:
 		if t > 0.6 and t < 3.6:
 			# The pack moves forward with the stride even when the helmet
 			# stays level. Measure pitch independently of side-to-side roll.
-			torso_pitch += asin(rig._controls.basis.y.z)
+			var tilt := asin(rig._controls.basis.y.z)
+			torso_pitch += tilt
+			lean_min = minf(lean_min,tilt)
+			lean_max = maxf(lean_max,tilt)
 			samples += 1
 			var stance := sin(rig._phase)
 			if absf(stance) > 0.98:
@@ -335,19 +347,40 @@ func _walk(hz: int, g: float) -> bool:
 				var lug := ankle - up * 0.123 + forward * (-0.085 if end == 0 else 0.193)
 				lowest = minf(lowest, lug.y)
 				var slot := 2 * side + end
-				if testing or lug.y > -0.939999:
+				# Test the braking step as well as the walk. The loaded
+				# foot must wait for the other boot to carry the pack.
+				if lug.y > -0.939999:
+					if end == 1 and planted[slot].is_finite() and t > 0.6 and t < 3.6:
+						if previous_toe[side] > 0.12:
+							push_offs[side] += 1
 					planted[slot] = Vector3.INF
 				elif planted[slot].is_finite():
 					drift = maxf(drift, planted[slot].distance_to(rig.transform * lug))
 				else:
 					planted[slot] = rig.transform * lug
+					# At heel contact the front tread is still in the air
+					# and the opposite glove is ahead of the breastplate.
+					if end == 0 and t > 0.6 and t < 3.6 and forward.y*0.278 > 0.044:
+						heel_strikes[side] += 1
+						var hand := rig._gloves[1-side].position
+						arm_lead = minf(arm_lead, hand.z - rig._controls.position.z)
+						var strike: float = planted[slot].x
+						if is_finite(last_contact):
+							shortest = minf(shortest,strike-last_contact)
+							longest = maxf(longest,strike-last_contact)
+						last_contact = strike
+			previous_toe[side] = -forward.y*0.278
 		floor_error = maxf(floor_error, absf(lowest + 0.94))
 	rig.free()
 	var lean := rad_to_deg(torso_pitch / samples)
 	print("Walk %.2f g at %d Hz, drift %.3f mm, floor error %.3f mm, knee %.1f–%.1f deg, palm %.1f mm, hip %.1f mm, lean %.1f deg" %
 		[g, hz, drift * 1000.0, floor_error * 1000.0, rad_to_deg(extension), rad_to_deg(flexion),
 		clearance * 1000.0, support * 1000.0, lean])
-	return drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
+	print("  Heel strikes %s, toe offs %s, step %.3f–%.3f m, arm lead %.3f m, pitch range %.1f deg" %
+		[heel_strikes,push_offs,shortest,longest,arm_lead,rad_to_deg(lean_max-lean_min)])
+	return heel_strikes[heel_strikes.min_axis_index()] >= 2 and push_offs[push_offs.min_axis_index()] >= 2 \
+		and longest - shortest > 0.05 and arm_lead > 0.12 and lean_max-lean_min > 0.18 \
+		and drift < 0.001 and floor_error < 0.0001 and extension > 0.05 and extension < 0.52 and flexion > 1.0 \
 		and clearance > 0.055 and support > 0.058 and is_finite(support) and lean > 9.0 and lean < 22.0
 
 
