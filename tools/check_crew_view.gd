@@ -51,7 +51,7 @@ func _process(_dt: float) -> bool:
 		if ship.class_id == "corvette" and not _check_neighbor(view, ship, member):
 			return _fail("nearby patient lost suit detail after treatment")
 		if ship.class_id == "corvette" and not _check_decks(view._deck, ship):
-			return _fail("command instruments, plant or lift did not follow the crew member")
+			return _fail("missing deck equipment, lift or cabin boundary")
 		var start: Vector3 = ship.global_transform * member.pos
 		var out: Vector3 = ship.global_basis.x
 		ship.crew_sys.leave_ship(member, {
@@ -325,6 +325,20 @@ func _check_decks(deck, ship) -> bool:
 		if deck._equipment.mesh == null or deck._equipment.mesh in bays or not deck._ports.visible:
 			return false
 		bays.append(deck._equipment.mesh)
+	# Just before the aisle rebases, the edge of a side orbit looks
+	# along the last visible row. Test both ends and the floor under
+	# the camera against the rendered surfaces, including the return.
+	var walls: TriangleMesh = deck.mesh.generate_triangle_mesh()
+	var floor_mesh: TriangleMesh = deck._floor.mesh.generate_triangle_mesh()
+	for side: float in [-1.0, 1.0]:
+		var eye := Vector3(2.0 * side, 1.34, 6.4)
+		for height: float in [0.15, 1.34, 2.65]:
+			if walls.intersect_segment(eye, Vector3(12.0 * side, height, 5.7)).is_empty():
+				return false
+		if walls.intersect_segment(eye, eye + Vector3.BACK * 6.0).is_empty():
+			return false
+		if floor_mesh.intersect_segment(eye, eye + Vector3(0, -2, -0.4)).is_empty():
+			return false
 	var local: Basis = ship.sim_basis.transposed()
 	var v: Vector3 = local * ship.velocity
 	var up := local * Vector3.UP

@@ -25,6 +25,8 @@ const STORES_BACK := -4.06
 const TRACK_LIP := 0.128
 const PITCH := 1.32
 const FIRST_PANEL := -3.43 + 0.793
+const DECK_ROWS := 9
+const NEAR_WALL := FIRST_PANEL + (DECK_ROWS - 0.5) * PITCH
 static var _room: ArrayMesh
 static var _plating: ArrayMesh
 static var _glazing: ArrayMesh
@@ -311,10 +313,15 @@ static func _lift(m: Parts, index: int) -> void:
 static func _end_wall(m: Parts, side: float) -> void:
 	var rot := Basis(Vector3.UP, -side*PI*0.5)
 	var p := Vector3(side*((WALL_BAYS + 0.5)*BAY_WIDTH - 0.07),1.4,0.0)
-	m.box(p,Vector3(8,3.0,0.12),INK,Parts.RUBBER,0,rot)
+	# Cover the full depth of the pressure sheet. At the end of a long
+	# stride the viewer can see back past the original five locker bays.
+	var depth := NEAR_WALL - STORES_BACK
+	m.box(p + Vector3.BACK * (STORES_BACK + 0.5 * depth),
+			Vector3(depth,3.0,0.12),INK,Parts.RUBBER,0,rot)
 	_freight(m,Vector3(p.x-0.662*side,0,FIRST_PANEL+PITCH),rot,side<0)
-	for j in 5:
-		var at := p+rot*Vector3((j-2)*1.48,0,0.08)
+	for j in 8:
+		var along := (j-2)*1.48
+		var at := p+rot*Vector3(along if j < 5 else side*along,0,0.08)
 		m.box(at,Vector3(1.44,2.68,0.18),FACE,Parts.PAINT,0.16,rot)
 		m.box(at+rot.z*0.09,Vector3(1.19,2.19,0.09),INK,Parts.RUBBER,0.101,rot)
 		if j == 2:
@@ -2484,11 +2491,17 @@ static func _bay(m: Parts, air: Parts, glass: Parts, floor_panels: Parts, index:
 		_riser(m,Vector3(x+0.751,0,-3.43),mode)
 	# The backing sheets and beam are continuous below and above the
 	# cassettes. Avoid generating coincident end faces at every joint.
-	var spine := FIRST_PANEL+3*PITCH
-	floor_panels.box(Vector3(x,-0.146,spine),Vector3(1.6,0.052,7*PITCH),INK,Parts.RUBBER,0)
-	m.box(Vector3(x,2.88,spine),Vector3(1.6,0.121,7*PITCH),FACE,Parts.PAINT,0)
-	m.box(Vector3(x+0.744,2.776,spine),Vector3(0.117,0.188,7*PITCH),INK,Parts.PAINT,0.023)
-	for j in 7:
+	var spine := FIRST_PANEL + 0.5 * (DECK_ROWS-1) * PITCH
+	floor_panels.box(Vector3(x,-0.146,spine),Vector3(1.6,0.052,DECK_ROWS*PITCH),INK,Parts.RUBBER,0)
+	m.box(Vector3(x,2.88,spine),Vector3(1.6,0.121,DECK_ROWS*PITCH),FACE,Parts.PAINT,0)
+	m.box(Vector3(x+0.744,2.776,spine),Vector3(0.117,0.188,DECK_ROWS*PITCH),INK,Parts.PAINT,0.023)
+	# Only the inward face should be visible on a wide side orbit. Allow
+	# the camera to pull back through it during the cutaway transition.
+	var corner := Vector3(x-0.5*BAY_WIDTH,-0.16,NEAR_WALL)
+	var top := corner + Vector3.UP*3.1
+	var across := Vector3.RIGHT*BAY_WIDTH
+	m.quad(corner,corner+across,top+across,top,Color(FACE,Parts.PAINT),Vector3.FORWARD)
+	for j in DECK_ROWS:
 		var z := FIRST_PANEL+j*PITCH
 		_floor_panel(floor_panels,Vector3(x,0,z),mode,j)
 		if j%2 == 0 and (j != 0 or mode == 2):
