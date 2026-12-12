@@ -13,6 +13,8 @@ const HOLD_MIN := 20.0        # s a scene is held before the director may move o
 const CLOSE_HOLD := 8.0       # s for each of two views inside the same engagement
 const WIDE_HOLD := 3.5        # s for a view along the formation
 const FORMATION_FOV := 17.0   # compress the range between foreground and escort
+const OPENING_FOV := 16.0
+const OPENING_DISTANCE := 3.16
 const COMPANION_WEIGHT := 1.4
 const SECOND_COMPANION := 0.35
 const NO_VIEW := Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO)
@@ -66,6 +68,7 @@ var _shot_start := 0.0
 var _pass_axis := Vector3.FORWARD
 var _pass_slide := Vector3.ZERO
 var _pass_reverse := false
+var _opening := false
 var _view_yaw := BASE_YAW
 var _view_pitch := BASE_PITCH
 var _flip_bias := 0.0
@@ -107,6 +110,7 @@ func reset(s: Ship) -> void:
 	_shot_start = 0.0
 	_pass_slide = Vector3.ZERO
 	_pass_reverse = false
+	_opening = false
 	_establishing = false
 	_shock = 0.0
 	_scene.clear()
@@ -494,8 +498,9 @@ static func companion_score(view: Basis, distance: float, tangent: Vector2,
 
 ## Choose a straight tracking pass at the cut. Prefer an oblique view
 ## across the plating to a plan view of two symmetric banks of pods.
-## Keep the first shot high enough to put the limb of Earth in frame.
+## In the opening shot reserve headroom for the distant formation.
 func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
+	_opening = _float_t < CLOSE_HOLD and battle.ships.size() > 2
 	_pass_reverse = _sequence_time() >= CLOSE_HOLD
 	var heading := atan2(aim.x, aim.z)
 	var sun: Vector3 = battle.SUN_DIR.normalized()
@@ -509,6 +514,11 @@ func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
 	var travel := PackedVector3Array()
 	var distance := extent * (1.24 if _pass_reverse else 1.42)
 	var tangent := Vector2(aspect, 1.0) * tan(deg_to_rad(23.5 if _pass_reverse else 17.5))
+	# A longer opening lens keeps a distant formation readable behind
+	# the capital ship. Use that lens for scouting the shot as well.
+	if _opening:
+		distance = extent * OPENING_DISTANCE
+		tangent = Vector2(aspect, 1.0) * tan(deg_to_rad(OPENING_FOV * 0.5))
 	var lead := CLOSE_HOLD * 0.435
 	var sp := _pos(subject)
 	for escort: Ship in battle.ships:
@@ -524,16 +534,23 @@ func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
 		spans.append(escort.global_basis.z * escort.length)
 	var best := -INF
 	var elevations := [-0.52, -0.29, -0.12, 0.16, 0.35] if _pass_reverse else [-0.68, -0.58, -0.48, -0.41]
-	for i in 48:
-		var h := heading + TAU * (i + 0.5) / 48.0
+	if _opening:
+		elevations = [-0.47, -0.37, -0.34, -0.315, -0.30]
+	var angles := 96 if _opening else 48
+	for i in angles:
+		var h := heading + TAU * (i + 0.5) / angles
 		for elev: float in elevations:
 			var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
 			var local := hull.transposed() * view
 			var score := -absf(view.dot(sun) + 0.33)
-			score -= 1.45 * absf(absf(local.z) - (0.48 if _pass_reverse else 0.32))
+			# Leave room for rotation over the take. A ship seen tail-on
+			# obscures its own plating for much of the following pass.
+			score -= 2.1 * absf(absf(local.z) - (0.35 if _pass_reverse else 0.32))
+			if not _opening:
+				score -= 1.2 * maxf(0.0, absf(local.y) - 0.62)
 			score -= 0.79 * absf(absf(local.y) - 0.37)
 			score -= 0.28 * absf(view.dot(aim))
-			score += 0.92 * plating_light(hull, -view, sun)
+			score += (0.92 if _opening else 1.62) * plating_light(hull, -view, sun)
 			score -= 1.3 * maxf(0.34 + view.dot(sun), 0.0)
 			# Skip projecting every escort when even two ideal silhouettes
 			# cannot make up for poor light or an end-on angle.
@@ -551,6 +568,10 @@ func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
 	# through the midpoint instead of pivoting with every target change.
 	var track := hull.z.slide(_pass_axis).normalized()
 	_pass_slide = track * (0.57 if _pass_reverse else -0.38)
+	if _opening:
+		# Truck against the pass while descending. A small change of
+		# elevation makes a large difference through the longer lens.
+		_pass_slide = track * 0.24 + Vector3.UP.slide(_pass_axis).normalized() * 0.084
 
 
 ## Solve each frustum plane for the camera distance. Include the depth
@@ -749,6 +770,10 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 			var sight := _pass_axis + phase * _pass_slide
 			want_dir = sight.normalized()
 			want_dist = extent * (0.68 if _pass_reverse else 0.86) * sight.length()
+			if _opening:
+				want_dist = extent * OPENING_DISTANCE / TELE_DIST_SCALE
+				var frame := Basis.looking_at(want_dir, Vector3.UP)
+				want_off = extent * (frame.y * 0.124 + frame.x * phase * 0.25)
 			base_yaw = 0.0
 			base_pitch = 0.0
 		elif opp != null:
@@ -779,7 +804,9 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		push_target = maxf(push_target, 0.35 * _flip_bias)
 	_tele_push = push_target if _snap or dt <= 0.0 else lerpf(_tele_push, push_target, minf(1.0, dt * 1.1))
 	var fov_want := lerpf(FOV, FOV_TIGHT, _tele_push)
-	if _pass_reverse and not manual and not lingering:
+	if _opening and not manual and not lingering:
+		fov_want = OPENING_FOV
+	elif _pass_reverse and not manual and not lingering:
 		fov_want += 12.0
 	_fov = fov_want if _snap or dt <= 0.0 else lerpf(_fov, fov_want, minf(1.0, dt * 1.6))
 	_snap = false
