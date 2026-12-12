@@ -1882,7 +1882,7 @@ func _bind_client_local_ship(s: Ship) -> void:
 	if battle.hud != null:
 		battle.hud._down_text = ""
 		if not battle.hud.mp_hud.show_squadrons and not battle.ended and DisplayServer.get_name() != "headless":
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			battle.capture_flight_input()
 
 
 func _show_end_local(win_f: int, title: String, summary: String) -> void:
@@ -1903,7 +1903,7 @@ func _step_mp_test_harness(dt: float) -> void:
 			_mp_hud_shot_stage = 2
 			Game.save_screenshot("mp_battle_f4_roster")
 			Net.disconnect_net()
-			get_tree().quit(0)
+			battle.finish_test()
 			return
 	if Net.cli_test_seconds <= 0.0:
 		return
@@ -1998,7 +1998,7 @@ func _step_mp_test_harness(dt: float) -> void:
 			print("[mp-test] client '%s' simulating disconnect at t=%.1f" % [Net.local_name, _mp_test_elapsed])
 			_write_mp_log("disconnect_test_done")
 			Net.disconnect_net()
-			get_tree().quit(0)
+			battle.finish_test()
 			return
 
 	_mp_log_accum += dt
@@ -2010,7 +2010,7 @@ func _step_mp_test_harness(dt: float) -> void:
 		_record_sync_sample()
 		_write_mp_log("finished")
 		Net.disconnect_net()
-		get_tree().quit(0)
+		battle.finish_test()
 
 
 func _nearest_enemy_for(pl: Ship) -> Ship:

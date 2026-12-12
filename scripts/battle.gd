@@ -250,7 +250,7 @@ func _ready() -> void:
 		add_child(autotest)
 		autotest.setup(self)
 	elif not Game.tutorial and not Net.is_dedicated_server():
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		capture_flight_input()
 	# The fleet benchmark uses the same shader warmup as interactive play.
 	if not Net.is_dedicated_server() and (not Game.autotest or "--bench-fleet" in OS.get_cmdline_user_args()):
 		_warmup_vp = Warmup.create_battle_shader_burst(self)
@@ -260,6 +260,20 @@ func _ready() -> void:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
 	elif not Net.is_multiplayer():
 		log_event("Battle stations. The %s fleet (%d ships) is burning for high orbit; the %s fleet (%d ships) moves to intercept." % [team_factions[0], n, team_factions[1], n], 4, null)
+
+
+## A server can start a match or hand over a ship long after the last
+## user gesture. Browsers only allow pointer lock with recent input.
+func capture_flight_input() -> void:
+	if OS.has_feature("web"):
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			return
+		if JavaScriptBridge.eval("navigator.userActivation?.isActive === false", true):
+			# PlayerController captures the mouse on the next flight click.
+			if hud != null:
+				hud.flash("Click to capture the mouse")
+			return
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func team_of_faction(fac: String) -> int:
@@ -1150,6 +1164,18 @@ func _check_end() -> void:
 	Game.last_result = {"title": title, "summary": summary}
 	hud.show_end(title, summary)
 	log_event("Battle over: %s" % title, 4, null)
+
+
+## Single-player and network harnesses can end with streaming voices
+## still active. Give the mixer time to detach them before engine shutdown.
+func finish_test() -> void:
+	if OS.has_feature("web") or not Engine.get_write_movie_path().is_empty():
+		set_physics_process(false)
+		sfx.set_process(false)
+		sfx.stop_all()
+		for i in 6:
+			await get_tree().process_frame
+	get_tree().quit()
 
 
 func _fmt_time(t: float) -> String:

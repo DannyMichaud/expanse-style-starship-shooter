@@ -286,12 +286,4 @@ func finish() -> void:
 			Performance.get_monitor(Performance.OBJECT_COUNT), Performance.get_monitor(Performance.OBJECT_NODE_COUNT)])
 		Game.return_to_menu()
 		return
-	if OS.has_feature("web") or not Engine.get_write_movie_path().is_empty():
-		# Let the audio worklet or movie writer release stopped voices
-		# on the next audio ticks before shutting down the engine.
-		battle.set_physics_process(false)
-		battle.sfx.set_process(false)
-		battle.sfx.stop_all()
-		for i in 6:
-			await get_tree().process_frame
-	get_tree().quit()
+	battle.finish_test()
