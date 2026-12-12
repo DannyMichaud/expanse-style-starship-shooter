@@ -6,6 +6,8 @@ const PLATE := Vector3(-5.715, -0.05, -11.7)
 var frame := 0
 var fragment: Node3D
 var entry: Dictionary
+var leaks: Node3D
+var old_leak: WeakRef
 
 
 func _fail(message: String) -> bool:
@@ -66,6 +68,37 @@ func _process(_dt: float) -> bool:
 		fx.clear_all()
 		if not fx._scars.is_empty() or not entry.materials.is_empty():
 			return _fail("pool reset retained a material")
-		print("Breach override, ring reuse, transfer and cleanup passed.")
+		# Containment can fail on the same tick that a section comes off.
+		# No emitter should be anchored to a hull that's still rebuilding.
+		var hull = ship.hull_tri
+		ship.hull_tri = null
+		ship._start_breach(ship.mod["reactor"], 1.23)
+		fx._step_reactor_breaches(0.0)
+		leaks = fx._breach_fx[ship].glow
+		if leaks.get_child_count() != 0:
+			return _fail("reactor lit an absent hull")
+		ship.hull_tri = hull
+		fx._step_reactor_breaches(0.0)
+		if leaks.get_child_count() != 3:
+			return _fail("corvette did not resolve three reactor leak surfaces")
+		old_leak = weakref(leaks.get_child(0))
+		var joint = ship.structure.joints[0]
+		ship.structure.damage(joint, joint.hp, [])
+		ship.structure.flush()
+		fx._step_reactor_breaches(0.0)
+		if old_leak.get_ref() != null and old_leak.get_ref().visible:
+			return _fail("reactor still lit a superseded hull")
+	elif frame == 14:
+		if old_leak.get_ref() != null or not is_instance_valid(leaks) or leaks.get_child_count() == 0:
+			return _fail("reactor leaks did not follow the rebuilt hull")
+		for leak in leaks.get_children():
+			if not ship.structure.has_section(ship.structure.section_at(leak.position)):
+				return _fail("reactor leak remained on a missing section")
+		ship.breach_timer = 0.0
+		fx._step_reactor_breaches(0.0)
+	elif frame == 16:
+		if is_instance_valid(leaks) or fx._breach_fx.has(ship):
+			return _fail("reactor effect survived the breach")
+		print("Breach override, ring reuse, transfer, reactor leaks and cleanup passed.")
 		quit()
 	return false

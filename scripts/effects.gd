@@ -71,7 +71,7 @@ var _rail_flashes: Array = []      # [Railgun, age]: barrel flashes, drawn along
 var _arc_guns: Dictionary = {}     # Railgun -> Vector2(battle time its charge arcs, after-shot lightning end)
 var _hit_arcs: Array = []          # [Ship, entry_local, exit_local, age, duration]
 var _pdc_heat: Dictionary = {}     # PDC -> heat (0..1)
-var _breach_fx: Dictionary = {}    # Ship -> {"max_t": float, "cd": float, "glow": Sprite3D, "mat": StandardMaterial3D, "rc": Vector3, "rr": float, "light_e": float}
+var _breach_fx: Dictionary = {}    # Ship -> {"max_t": float, "cd": float, "glow": Node3D, "mat": ShaderMaterial, "rc": Vector3, "rr": float, "light_e": float}
 var _glitter: GpuPool
 var _spray_pool: GpuPool
 var _streaks: GpuPool
@@ -1844,6 +1844,30 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 				Color(battle.time, _vfx_rng.randf_range(0.24, 0.61), 0.0, 0.0))
 
 
+## Trace the casing once per hull configuration. The closest
+## faces carry the strongest leaks. These stay attached to the actual
+## skin and share the noise field without consuming any effect RNG.
+func _reactor_leaks(ship: Ship, center: Vector3, radius: float, mat: ShaderMaterial, root: Node3D) -> void:
+	var faces := []
+	var reach := maxf(ship.length * 0.5, radius * 4.0)
+	for axis: Vector3 in [Vector3.UP, Vector3.LEFT, Vector3.DOWN, Vector3.RIGHT]:
+		var hit := _mesh_hit(ship, center + axis*reach, center)
+		if not hit.is_empty() and ship.structure.has_section(ship.structure.section_at(hit[0])):
+			faces.append([center.distance_squared_to(hit[0]), hit[0], hit[1]])
+	faces.sort_custom(func(a, b): return a[0] < b[0])
+	for i in mini(3, faces.size()):
+		var point: Vector3 = faces[i][1]
+		var normal: Vector3 = faces[i][2]
+		var dir := (normal + center.direction_to(point)).normalized()
+		var up := Vector3.BACK if absf(dir.z) < 0.9 else Vector3.UP
+		var leak := MeshInstance3D.new()
+		leak.mesh = _sphere
+		leak.material_override = mat
+		leak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		leak.transform = Transform3D(Basis.looking_at(-dir,up).scaled(Vector3.ONE * radius * (1.38 - 0.31*i)), point)
+		root.add_child(leak)
+
+
 ## Multi-stage visual buildup during reactor containment failure (pulsing
 ## Cherenkov blue-white glow & plasma ejecta leaking from engineering).
 func _step_reactor_breaches(dt: float) -> void:
@@ -1859,25 +1883,28 @@ func _step_reactor_breaches(dt: float) -> void:
 		var rc: Vector3 = ship.mod["reactor"].aabb.get_center() if ship.mod.has("reactor") else Vector3(0.0, 0.0, ship.length * 0.2)
 		var rr: float = maxf(ship.mod["reactor"].aabb.size.length() * 0.5, ship.length * 0.08) if ship.mod.has("reactor") else ship.length * 0.1
 		if st.is_empty():
-			var glow := Sprite3D.new()
-			glow.texture = ShipBuilder.glow_texture()
-			var mat := ShipBuilder.glow_sprite_material(CHERENKOV_GLOW, 0.0)
-			glow.material_override = mat
-			glow.position = rc
-			glow.pixel_size = rr * 2.5 / 128.0
-			glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var mat := ShaderMaterial.new()
+			mat.shader = preload("res://shaders/reactor_leak.gdshader")
+			mat.set_shader_parameter(&"turbulence", NOISE.noise_map())
+			var glow := Node3D.new()
 			ship.add_child(glow)
-			st = {"max_t": maxf(ship.breach_timer, 0.5), "cd": 0.05, "glow": glow, "mat": mat, "rc": rc, "rr": rr, "light_e": 0.0}
+			st = {"max_t": maxf(ship.breach_timer, 0.5), "cd": 0.05, "glow": glow, "hull": null, "mat": mat, "rc": rc, "rr": rr, "light_e": 0.0}
 			_breach_fx[ship] = st
+		# A separation can leave the visual hull unavailable for a tick.
+		if st.hull != ship.hull_tri:
+			for leak in st.glow.get_children():
+				leak.hide()
+				leak.queue_free()
+			st.hull = ship.hull_tri
+			if ship.hull_tri != null and ship.structure.has_section(ship.structure.layout.core):
+				_reactor_leaks(ship, rc, rr, st.mat, st.glow)
 		var prog := clampf(1.0 - ship.breach_timer / float(st.max_t), 0.0, 1.0)
 		var pulse_hz := lerpf(4.0, 18.0, prog)
 		var pulse := 0.55 + 0.45 * sin(battle.time * pulse_hz * TAU)
-		var energy := (0.4 + 6.5 * prog * prog) * (0.65 + 0.55 * pulse)
-		var col := CHERENKOV_GLOW.lerp(CHERENKOV_CORE, prog * 0.75)
-		var mat: StandardMaterial3D = st.mat
-		mat.albedo_color = Color(col.r * energy, col.g * energy, col.b * energy, 1.0)
-		var glow: Sprite3D = st.glow
-		glow.pixel_size = float(st.rr) * (2.2 + 5.0 * prog * prog) * (0.85 + 0.25 * pulse) / 128.0
+		var mat: ShaderMaterial = st.mat
+		mat.set_shader_parameter(&"progress", prog)
+		mat.set_shader_parameter(&"age", prog * float(st.max_t))
+		mat.set_shader_parameter(&"surge", pulse)
 		st.light_e = (1.5 + 14.0 * prog * prog) * (0.6 + 0.5 * pulse)
 		st.cd -= dt
 		if st.cd <= 0.0:
