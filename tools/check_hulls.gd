@@ -220,14 +220,14 @@ func _check_folds() -> bool:
 
 # Reproduce the second failure on Okonkwo. Freeze the new cut in the
 # pending state so the check does not depend on worker or GPU timing.
-func _check_second_break(spec: Dictionary, geo: Dictionary) -> void:
+func _check_second_break(spec: Dictionary, geo: Dictionary) -> bool:
 	var builder := load("res://scripts/ship_builder.gd")
 	var fracture := load("res://scripts/hull_fracture.gd")
 	var previous := 0b11110  # prow gone
 	var remaining := 0b10110  # port sponson gone too
 	var cut = fracture.new(spec, geo.sec_surf, geo.struct, previous)
 	cut.run(0)
-	var g := {"struct": geo.struct, "sec_surf": geo.sec_surf, "masks": {}, "tears": {},
+	var g := {"mesh": geo.mesh, "struct": geo.struct, "sec_surf": geo.sec_surf, "masks": {}, "tears": {},
 		"frac": {previous: cut.result, remaining: true}}
 	var before: ArrayMesh = builder._mask_mesh(g, spec, previous, 0)
 	var pending: ArrayMesh = builder._mask_mesh(g, spec, remaining, previous)
@@ -240,6 +240,7 @@ func _check_second_break(spec: Dictionary, geo: Dictionary) -> void:
 		"Old torn edges disappeared during the second failure")
 	_check(builder._surviving_cut(g, 0b00100, previous).is_empty(),
 		"An isolated drive retained the main body's exposed interior")
+	return not _failed
 
 
 func _check_classes() -> bool:
@@ -250,8 +251,8 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
-		if id == "munroe":
-			_check_second_break(spec, geo)
+		if id == "munroe" and not _check_second_break(spec, geo):
+			return false
 		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
 			return false
 		if id in ["morrigan", "munroe", "leonidas", "nathan_hale", "crucible", "anvil", "borealis"]:

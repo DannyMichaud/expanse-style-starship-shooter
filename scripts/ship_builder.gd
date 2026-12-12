@@ -15,7 +15,7 @@ static var _drive_glow_mat: StandardMaterial3D
 static var _plume_meshes_hi: Dictionary = {}
 static var _plume_meshes_lo: Dictionary = {}
 static var _unit_quad: QuadMesh
-static var _frac_jobs: Array = []   # torn hulls being built: [geometry, livery, mask, HullFracture, task or -1, surfaces]
+static var _frac_jobs: Array = []   # [geometry, livery, mask, web builder, task or -1, finished data]
 
 const TEAR_SHADER := preload("res://shaders/torn_metal.gdshader")
 ## Buckets drawn with vertex colours (each vertex its own colour).
@@ -315,22 +315,121 @@ static func prefetch_fracture(def: Dictionary, masks: Array) -> void:
 static func _start_fracture(def: Dictionary, g: Dictionary, mask: int) -> void:
 	if g.frac.has(mask) or not fracture_enabled():
 		return
-	var web := OS.has_feature("web")
-	var hf := HullFracture.new(def, g.sec_surf, g.struct, mask, 0.6 if web else 1.0)
-	if hf.idle():
+	var layout: Dictionary = g.struct
+	if HullFracture.torn_joints(layout, mask).is_empty():
 		g.frac[mask] = null
 		return
-	var livery: String = def.livery
 	var sec_surf: Array = g.sec_surf
-	var job := [g, livery, mask, hf, -1, null]
+	var job := [g, def.livery, mask, null, -1, null]
 	g.frac[mask] = true   # (pending; not the job: g -> job -> g would never be freed)
-	if not web:
-		# Surfaces merged on the worker too: putting them in place is then
-		# only the upload.
+	if OS.has_feature("web"):
+		job[3] = HullFracture.new(def, sec_surf, layout, mask, 0.6)
+	else:
+		var pack := _can_pack(g.mesh)
 		job[4] = WorkerThreadPool.add_task(func() -> void:
-			hf.run(0)
-			job[5] = _merged(sec_surf, livery, mask, hf.result), false, "hull fracture")
+			job[5] = _build_cut(def, sec_surf, layout, mask, pack), false, "hull fracture")
 	_frac_jobs.append(job)
+
+
+## The private builder owns large temporary edge maps and bound tasks.
+## Let the worker reclaim these as well. Only the result and upload data
+## survive. No resource lookups, materials, meshes or RIDs on the worker.
+static func _build_cut(def: Dictionary, sections: Array, layout: Dictionary, mask: int, pack: bool) -> Dictionary:
+	var hf := HullFracture.new(def, sections, layout, mask)
+	hf.run(0)
+	var merged := _merged(sections, def.livery, mask, hf.result)
+	var surfaces := []
+	var tear := []
+	if pack:
+		surfaces = _pack_surfaces(merged)
+		if not hf.result.tear[0].is_empty():
+			var edge := _pack_surface(hf.result.tear, "")
+			if not edge.is_empty():
+				tear.append(edge)
+	return {"cut": hf.result, "merged": merged if surfaces.is_empty() else {}, "surfaces": surfaces, "tear": tear}
+
+
+## Match the single-precision Godot 4.7 ArrayMesh serialization format.
+## Use the ordinary add_surface_from_arrays path on other builds or when
+## the optional local extension does not include the packing helper.
+const SURFACE_VERSION := RenderingServer.ARRAY_FLAG_FORMAT_VERSION_2
+const FRAME_FORMAT := SURFACE_VERSION | Mesh.ARRAY_FORMAT_VERTEX | Mesh.ARRAY_FORMAT_NORMAL | Mesh.ARRAY_FORMAT_TANGENT
+
+
+static func _can_pack(mesh: ArrayMesh) -> bool:
+	if not ClassDB.class_exists(&"FleetBroadphase") or not ClassDB.class_has_method(&"FleetBroadphase", &"pack_surface"):
+		return false
+	var engine := Engine.get_version_info()
+	if engine.major != 4 or engine.minor != 7 or OS.get_environment("FLIP_NO_NATIVE") == "1":
+		return false
+	if not OS.has_feature("single") or not OS.has_feature("x86_64") or not mesh.has_method(&"_set_surfaces"):
+		return false
+	if RenderingServer.ARRAY_FLAG_FORMAT_CURRENT_VERSION != SURFACE_VERSION or not mesh.get_surface_count():
+		return false
+	var version_mask := RenderingServer.ARRAY_FLAG_FORMAT_VERSION_MASK << RenderingServer.ARRAY_FLAG_FORMAT_VERSION_SHIFT
+	if mesh.surface_get_format(0) & version_mask != SURFACE_VERSION:
+		return false
+	var format := FRAME_FORMAT | Mesh.ARRAY_FORMAT_COLOR | Mesh.ARRAY_FORMAT_TEX_UV
+	return (RenderingServer.mesh_surface_get_format_vertex_stride(format, 3) == 12
+		and RenderingServer.mesh_surface_get_format_normal_tangent_stride(format, 3) == 8
+		and RenderingServer.mesh_surface_get_format_attribute_stride(format, 3) == 12)
+
+
+static func _pack_surfaces(merged: Dictionary) -> Array:
+	var surfaces := []
+	for key: String in merged:
+		var part: Array = merged[key]
+		if part[0].is_empty():
+			continue
+		var surface := _pack_surface(part, key)
+		if surface.is_empty():
+			return []
+		surfaces.append(surface)
+	return surfaces
+
+
+static func _pack_surface(part: Array, key: String) -> Dictionary:
+	var points: PackedVector3Array = part[0]
+	var colors: PackedColorArray = PackedColorArray() if part[2] == null else part[2]
+	var uv := _surface_uv(part, key)
+	var result: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pack_surface", points, part[1], colors, uv)
+	var count := points.size()
+	# Six float32 bounds and a pair of octahedral directions per vertex.
+	# Optional RGBA8 and two float32 UV coordinates share a second stream.
+	if not result is PackedInt32Array or result.size() != 6 + count * 2 + colors.size() + uv.size() * 2:
+		return {}
+	var buffer: PackedByteArray = result.to_byte_array()
+	var lower := Vector3(buffer.decode_float(0), buffer.decode_float(4), buffer.decode_float(8))
+	var extent := Vector3(buffer.decode_float(12), buffer.decode_float(16), buffer.decode_float(20))
+	var data := points.to_byte_array()
+	var end := 24 + count * 8
+	data.append_array(buffer.slice(24, end))
+	var format := FRAME_FORMAT
+	if not colors.is_empty():
+		format |= Mesh.ARRAY_FORMAT_COLOR
+	if not uv.is_empty():
+		format |= Mesh.ARRAY_FORMAT_TEX_UV
+	var surface := {"primitive": Mesh.PRIMITIVE_TRIANGLES, "format": format,
+		"vertex_count": count, "vertex_data": data, "aabb": AABB(lower, extent.max(Vector3.ONE * 0.00001))}
+	if buffer.size() > end:
+		surface.attribute_data = buffer.slice(end)
+	if not key.is_empty():
+		surface.material = key  # Resolved on the main thread.
+	return surface
+
+
+## ArrayMesh's serialized surface setter replaces all surfaces on the
+## existing RID, preserving references held by active ships and wrecks.
+## Notify dependents once, after the whole set and materials are valid.
+static func _publish(mesh: ArrayMesh, livery: String, surfaces: Array) -> bool:
+	for surface: Dictionary in surfaces:
+		if surface.has("material"):
+			surface.material = material(livery, surface.material)
+	mesh.set(&"_surfaces", surfaces)
+	if mesh.get_surface_count() != surfaces.size():
+		return false
+	mesh.emit_changed()
+	return true
 
 
 ## Puts the torn hulls that have been built in place; where there are no
@@ -339,28 +438,32 @@ static func pump_fractures(budget_usec := 3000) -> void:
 	var i := 0
 	while i < _frac_jobs.size():
 		var job: Array = _frac_jobs[i]
-		var hf: HullFracture = job[3]
 		if job[4] >= 0:
 			if not WorkerThreadPool.is_task_completed(job[4]):
 				i += 1
 				continue
 			WorkerThreadPool.wait_for_task_completion(job[4])
-		elif not hf.run(budget_usec):
+		elif not job[3].run(budget_usec):
 			return
 		_frac_jobs.remove_at(i)
 		var g: Dictionary = job[0]
 		var mask: int = job[2]
-		g.frac[mask] = hf.result
-		# The worker can finish while the joint is still holding. Retain
-		# the finished mesh, otherwise a later break must merge the same
-		# surfaces a second time, on the simulation thread.
-		if job[5] != null and not g.masks.has(mask):
+		var ready: Variant = job[5]
+		var cut: Dictionary = ready.cut if ready != null else job[3].result
+		g.frac[mask] = cut
+		# Retain prefetched meshes so a subsequent failure needs no upload.
+		if ready != null and not g.masks.has(mask):
 			g.masks[mask] = ArrayMesh.new()
 		if g.masks.has(mask):
-			var merged: Dictionary = job[5] if job[5] != null else _merged(g.sec_surf, job[1], mask, hf.result)
-			_set_surfaces(g.masks[mask], job[1], merged)
-		if g.tears.has(mask):
-			_fill_tear_mesh(g.tears[mask], hf.result)
+			var packed: bool = ready != null and not ready.surfaces.is_empty()
+			if not packed or not _publish(g.masks[mask], job[1], ready.surfaces):
+				var merged: Dictionary = ready.merged if ready != null and not packed else _merged(g.sec_surf, job[1], mask, cut)
+				_set_surfaces(g.masks[mask], job[1], merged)
+		var edge: bool = ready != null and not ready.tear.is_empty()
+		if edge and not g.tears.has(mask):
+			g.tears[mask] = ArrayMesh.new()
+		if g.tears.has(mask) and (not edge or not _publish(g.tears[mask], job[1], ready.tear)):
+			_fill_tear_mesh(g.tears[mask], cut)
 		return   # one upload per frame
 
 
@@ -414,6 +517,11 @@ static func clear_render_cache() -> void:
 	for job: Array in _frac_jobs:
 		if job[4] >= 0:
 			WorkerThreadPool.wait_for_task_completion(job[4])
+		# Provisional meshes include folds from this particular break
+		# sequence. A new battle may reach the same mask another way.
+		job[0].frac.erase(job[2])
+		job[0].masks.erase(job[2])
+		job[0].tears.erase(job[2])
 	_frac_jobs.clear()
 	for g_v in _geom_cache.values():
 		var g: Dictionary = g_v
@@ -491,7 +599,12 @@ static func _mask_mesh(g: Dictionary, def: Dictionary, mask: int, previous: int)
 			if not g.tears.has(mask):
 				g.tears[mask] = ArrayMesh.new()
 			_fill_tear_mesh(g.tears[mask], {"tear": sheet})
-	_set_surfaces(mesh, def.livery, _merged(g.sec_surf, def.livery, mask, frac if frac is Dictionary else {}))
+	# A sudden failure can beat the worker. Show the correct surviving
+	# geometry on this tick, using the same packing as the final cut.
+	var merged := _merged(g.sec_surf, def.livery, mask, frac if frac is Dictionary else {})
+	var packed := _pack_surfaces(merged) if _can_pack(g.mesh) else []
+	if packed.is_empty() or not _publish(mesh, def.livery, packed):
+		_set_surfaces(mesh, def.livery, merged)
 	g.masks[mask] = mesh
 	return mesh
 
@@ -631,6 +744,14 @@ static func _fleet_indices(sections: Array, livery: String) -> Dictionary:
 	return result
 
 
+static func _surface_uv(part: Array, key: String) -> PackedVector2Array:
+	if key == "windows":
+		return _window_uv(part[0], part[1])
+	if key in ["_hull_panel", "metal"]:
+		return part[3]
+	return PackedVector2Array()
+
+
 static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary,
 		fleet := {}, threshold := 0.0) -> void:
 	mesh.clear_surfaces()
@@ -645,10 +766,9 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary,
 		arrays[Mesh.ARRAY_NORMAL] = dst[1]
 		if dst[2] != null:
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
-		if bkey == "windows":
-			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
-		elif bkey in ["_hull_panel", "metal"]:
-			arrays[Mesh.ARRAY_TEX_UV] = dst[3]
+		var uv := _surface_uv(dst, bkey)
+		if not uv.is_empty():
+			arrays[Mesh.ARRAY_TEX_UV] = uv
 		var lods := {}
 		if fleet.has(bkey):
 			arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(range(dst[0].size()))
@@ -681,8 +801,16 @@ static func _merge_chunk(merged: Dictionary, livery: String, key: String, src: A
 		var uv: PackedVector2Array = dst[3]
 		if src.size() > 2 and src[2] is PackedVector2Array:
 			uv.append_array(src[2])
+		elif src.size() > 3 and src[3] is PackedVector2Array:
+			uv.append_array(src[3])
 		else:
-			uv.append_array(_edge_profile(verts, norms, bkey == "metal", key == "hull2"))
+			var profile := _edge_profile(verts, norms, bkey == "metal", key == "hull2")
+			# A cut has colors in slot two. Keep its own edge profile in
+			# slot three so a later failure can carry that cut forward
+			# without repeating edge matching during the physics tick.
+			if src.size() == 3 and src[2] is PackedColorArray:
+				src.append(profile)
+			uv.append_array(profile)
 	if not use_vc:
 		return
 	var vc: PackedColorArray = dst[2]

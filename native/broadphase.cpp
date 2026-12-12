@@ -248,6 +248,8 @@ void call(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 GDExtensionInterfaceGetProcAddress api;
 template<class F> F load(const char *name) { return reinterpret_cast<F>(api(name)); }
 
+#include "fracture_surface.h"
+
 void initialize(void *library, GDExtensionInitializationLevel level) {
 	if (level != GDEXTENSION_INITIALIZATION_SCENE) return;
 	auto name = load<GDExtensionInterfaceStringNameNewWithLatin1Chars>("string_name_new_with_latin1_chars");
@@ -288,6 +290,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	m.has_return_value = true;
 	m.return_value_info = &ret;
 	load<GDExtensionInterfaceClassdbRegisterExtensionClassMethod>("classdb_register_extension_class_method")(library, &gd.class_name, &m);
+	fracture::install(library, &size, m);
 	for (void **s : {&parent, &method, &size, &resize}) gd.free_name(s);
 }
 

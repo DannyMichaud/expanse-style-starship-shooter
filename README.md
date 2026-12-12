@@ -14,11 +14,12 @@ The [realism review](docs/realism.md) tracks the current visual and sound target
 
 ### Optional fleet acceleration
 
-The default build runs all collision checks in GDScript. On x86-64 Linux with single-precision Godot 4.7 and a C++17 compiler, run the following from the project root for a faster first pass over the incoming rounds.
+The default build runs all collision checks in GDScript. On x86-64 Linux with single-precision Godot 4.7 and a C++17 compiler, run the following from the project root to speed up the fleet collision scan and build torn hull meshes on background threads.
 
 ```sh
 ./tools/build_broadphase.sh
 godot --headless -s tools/check_fleet_scan.gd -- --require-native
+godot --headless -s tools/check_fracture_surfaces.gd
 FLIP_NO_NATIVE=1 godot --headless -s tools/check_fleet_scan.gd
 ```
 
