@@ -204,7 +204,10 @@ func _check_flight_orbit(view) -> bool:
 	for frame in 331:
 		var t := frame / 30.0
 		var dir: Vector3 = view._flight_direction(body, t, 0.0)
-		valid = valid and dir.is_normalized() and previous.angle_to(dir) < deg_to_rad(3.0)
+		# After clearing the hull, turn slowly enough to read a
+		# tumbling figure against the moving horizon.
+		var limit := 18.0 if t >= 4.2 else 90.0
+		valid = valid and dir.is_normalized() and previous.angle_to(dir) < deg_to_rad(limit / 30.0)
 		if body.outward().dot(dir) < 0.0:
 			valid = valid and body.velocity.distance_to(body._coast) * t > view._span * 1.18
 		previous = dir

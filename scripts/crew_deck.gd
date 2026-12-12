@@ -1567,6 +1567,7 @@ static func _plant() -> ArrayMesh:
 		_case(cases,tools+Vector3(0,1.995,0.236),true)
 		_umbilical(cases,tools+Vector3(0,1.475,0.236))
 		_tool_roll(cases,tools)
+		_tool_cover(cases,tools.x)
 		var kit := _kit_position(order)
 		_field_bag(cases, Vector3(kit.x,0,kit.y))
 		var power := Vector3(BAY_WIDTH+x,0,-3.43)
@@ -1576,8 +1577,106 @@ static func _plant() -> ArrayMesh:
 		_regulator(cases,air)
 		_plant_stores.append(cases.build())
 	_jumper(m)
+	_pump_cradle(m)
 	_engineering = m.build()
 	return _engineering
+
+
+## A sliding cover keeps the tool pockets closed during hard burns.
+## Here the bottom and top tracks are locked back, the folds gathered
+## into a retaining strap so the roll can be reached from the aisle.
+static func _tool_cover(m: Parts, x: float) -> void:
+	var seam := Vector3(x-0.541,1.432,-2.573)
+	var canvas := Color("485d65")
+	for end: float in [-1.0,1.0]:
+		var rail := seam+Vector3.UP*(end*0.91)
+		m.box(rail+Vector3.RIGHT*0.54,Vector3(1.349,0.047,0.074),FACE,Parts.STEEL,0.008)
+		m.box(rail+Vector3(0.54,0,0.036),Vector3(1.278,0.017,0.007),SEAL,Parts.RUBBER,0)
+		for dx: float in [-0.072,1.16]:
+			var peg := rail+Vector3.RIGHT*dx
+			m.box(peg-Vector3.BACK*0.258,Vector3(0.068,0.087,0.617),INK,Parts.STEEL,0.011)
+			m.pipe(peg,peg+Vector3.BACK*0.054,0.023,EDGE,Parts.STEEL,6,true)
+		for k in 5:
+			var slide := rail+Vector3.RIGHT*k*0.069
+			m.box(slide-Vector3.UP*(0.035*end),Vector3(0.038,0.103,0.054),EDGE,Parts.STEEL,0.008)
+	# Bias the stack toward the jamb as the strap takes up the fabric.
+	for i in 35:
+		var v := i/34.0
+		var gather := 1.0 - smoothstep(0.025,0.34,absf(v-0.423))
+		var width := 0.282 - 0.097*gather
+		var points := PackedVector3Array()
+		var normals := PackedVector3Array()
+		for j in 41:
+			var u := j/40.0
+			var fold := u*4.0*TAU + 0.33*sin(9*v+2*u)
+			var r := 0.056 - gather*0.021
+			var wrinkle := 0.009*sin(23*v+fold) * sin(v*PI)
+			var p := Vector3(width*u,1.695*(v-0.5),r*sin(fold)+wrinkle)
+			points.append(seam+p)
+			normals.append(Vector3(-4.0*TAU*r*cos(fold),-0.055*cos(23*v+fold),width).normalized())
+		m.row(points,normals,Color(canvas,WEBBING),v,i == 0)
+	var buckle := seam+Vector3(0.096,-0.129,0.042)
+	m.box(buckle,Vector3(0.229,0.095,0.022),Color("a16738"),WEBBING,0.009)
+	for side: float in [-1.0,1.0]:
+		var pin := buckle+Vector3(0.112*side,0,-0.061)
+		m.box(pin,Vector3(0.012,0.093,0.131),Color("a16738"),WEBBING,0)
+	m.box(buckle+Vector3.BACK*0.017,Vector3(0.093,0.112,0.031),INK,Parts.RUBBER,0.016)
+	m.box(buckle+Vector3.BACK*0.036,Vector3(0.044,0.064,0.012),EDGE,Parts.STEEL,0.009)
+
+
+## The reservoir and pump share one cantilevered cradle. Its return
+## crosses the jamb, well behind the walkable edge of the first row.
+static func _pump_cradle(m: Parts) -> void:
+	var foot := Vector3(0.71,0.289,-2.664)
+	var oxide := Color("985e39")
+	var alloy := Color("737f83")
+	m.box(foot,Vector3(2.782,0.138,0.58),INK,Parts.PAINT,0.035)
+	m.box(foot+Vector3(0,0.051,0.293),Vector3(2.753,0.038,0.035),alloy,Parts.STEEL,0.008)
+	for x: float in [-0.529,0.831,1.959]:
+		var seat := Vector3(x,foot.y,-2.921)
+		m.box(seat,Vector3(0.13,0.201,0.553),FACE,Parts.STEEL,0.013)
+		m.pipe(seat-Vector3.BACK*0.27-Vector3.UP*0.202,seat+Vector3.BACK*0.463,0.046,alloy)
+		var pin := seat+Vector3.BACK*0.544
+		m.box(pin,Vector3(0.14,0.149,0.061),FACE,Parts.STEEL,0.012)
+		m.pipe(pin,pin+Vector3.BACK*0.048,0.037,EDGE,Parts.STEEL,6,true)
+	# Separate pipe diameters and bends for the feed and return.
+	var front := -2.479
+	for line in 2:
+		var tube := PackedVector3Array()
+		var z := front - 0.165*line
+		var y := 0.517 + 0.179*line
+		var radius := 0.086 if not line else 0.043
+		for side: float in [-1.0,1.0]:
+			var leg := PackedVector3Array()
+			var x := -0.538 + line*0.089 if side < 0 else 1.168 - line*0.109
+			var socket := Vector3(x,(0.918 if side < 0 else 1.085)+line*0.172,z)
+			var outward := -Vector3.RIGHT*side
+			var bend := 0.196 - line*0.054
+			# Turn into the wall through the rubber socket.
+			for j in 9:
+				var a := j*PI/16
+				var corner := socket+Vector3(0,-0.12*(1.0-cos(a)),-0.12*(1.0-sin(a)))
+				leg.append(corner)
+			m.pipe(socket-Vector3.BACK*0.756,socket-Vector3.BACK*0.108,radius+0.017,FACE,Parts.STEEL,12,true)
+			m.pipe(socket-Vector3.BACK*0.202,socket-Vector3.BACK*0.149,radius+0.028,INK,Parts.RUBBER,12,true)
+			for j in 9:
+				var a := j*PI/16
+				var curve := Vector3(x,y+bend*(1-sin(a)),z)+outward*bend*(1-cos(a))
+				leg.append(curve)
+			if side > 0:
+				leg.reverse()
+			tube.append_array(leg)
+		_hose(m,tube,radius,Vector3(1,0,1).normalized(),Color(oxide if line else alloy,Parts.STEEL),12)
+		for x: float in [-0.275,0.493,0.774]:
+			var coupling := Vector3(x,y,z)
+			m.pipe(coupling-Vector3.RIGHT*0.048,coupling+Vector3.RIGHT*0.048,radius+0.016,INK,Parts.RUBBER,12,true)
+			m.pipe(coupling-Vector3.RIGHT*0.025,coupling+Vector3.RIGHT*0.025,radius+0.021,EDGE,Parts.STEEL,12,true)
+			if not line:
+				m.box(coupling-Vector3.UP*0.132,Vector3(0.087,0.11,0.144),FACE,Parts.STEEL,0.009)
+	var label := Vector3(0.104,0.523,front+0.093)
+	m.box(label,Vector3(0.484,0.146,0.045),INK,Parts.RUBBER,0.029)
+	_legend(m,label+Vector3.BACK*0.024,"RETURN",0.067,SKIN)
+	_decal(m,label+Vector3(0,-0.047,0.024),0.333,0.012,Color("d09552"))
 
 
 ## Portable work light and shift card clipped beside the coolant vessel.
@@ -2171,6 +2270,8 @@ static func _riser(m: Parts, at: Vector3, mode: int, holds_lamp := false) -> voi
 static func _jambs(m: Parts, x: float, mode: int) -> void:
 	var back := -3.43
 	for side: float in [-1.0,1.0]:
+		if (mode == 0 and side > 0 and x < WALL_BAYS*BAY_WIDTH) or (mode == 1 and side < 0):
+			continue
 		var jamb := Vector3(x+side*0.614,1.43,back+0.205)
 		if mode in [3,5]:
 			m.box(jamb,Vector3(0.105,2.05,0.257),INK,Parts.RUBBER,0)
@@ -2434,7 +2535,12 @@ static func _bay(m: Parts, air: Parts, glass: Parts, floor_panels: Parts, index:
 		_stores_recess(m,x)
 	if mode != 2:
 		m.box(Vector3(x,1.5,back-0.1), Vector3(1.6,3.0,0.21), INK, Parts.RUBBER, 0.0)
-		m.box(Vector3(x,1.44,back+0.072), Vector3(1.48,2.59,0.14), FACE, Parts.PAINT, 0.174)
+		# Two service racks share one deep frame. The pressure skin
+		# behind them remains on the same pitch as the floor.
+		if mode == 0 and index < WALL_BAYS:
+			m.box(Vector3(x+0.5*BAY_WIDTH,1.44,back+0.072),Vector3(3.08,2.59,0.14),FACE,Parts.PAINT,0.174)
+		elif mode != 1:
+			m.box(Vector3(x,1.44,back+0.072),Vector3(1.48,2.59,0.14),FACE,Parts.PAINT,0.174)
 	if mode in [5,0,1]:
 		_service_bay(air,index)
 	elif mode != 2:

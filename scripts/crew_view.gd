@@ -406,12 +406,12 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# Keep the opening in shot as the wearer coasts past. Leave a
 	# little transverse motion instead of matching the belt exactly.
 	var pass_by := smoothstep(2.42, 6.13, clear)
-	var travel := minf(_span * (0.32 + 0.14 * wide), 1.58) * (1.0 - portrait)
+	var travel := minf(_span * (0.24 + 0.095 * wide), 1.22) * (1.0 - portrait)
 	# Let the suit cross back into the frame as the lens falls behind.
 	# This is a single correction following the roll, with no idle sway.
-	var settle := smoothstep(5.97, 10.46, clear)
+	var settle := smoothstep(5.61, 10.86, clear)
 	var across := up.cross(dir).normalized()
-	focus += across * (_orbit_sign * (pass_by - 0.95 * settle) * travel)
+	focus += across * (_orbit_sign * (pass_by - 0.68 * settle) * travel)
 	focus += up * (travel * (0.13 * smoothstep(0.97, 2.47, clear) - 0.31 * pass_by + 0.29 * settle))
 	# After the debris has passed, tighten a full-length view on the
 	# wearer. Leave manual close-ups and fleet-scale views unchanged.
@@ -429,7 +429,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# The lens coasts off the deck vertical through the turn. Let it
 	# recover after the pan without pinning the horizon to the helmet.
 	var roll := smoothstep(0.62, 4.08, clear) - smoothstep(4.42, 10.52, clear)
-	var bank := -0.126 * _orbit_sign * roll * (travel / 1.59)
+	var bank := -0.073 * _orbit_sign * roll * (travel / 1.22)
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up.rotated(dir, bank))
 	if _bridge_active:
 		_departure(body, pose, focus, dist)
@@ -467,13 +467,15 @@ func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector
 	var separation := (body.velocity - body._coast).length() * clear
 	var sun: Vector3 = _battle.SUN_DIR
 	var azimuth := atan2(absf(up.cross(normal).dot(sun)), normal.dot(sun))
-	var arc := smoothstep(1.84, 7.22, clear) * smoothstep(1.25, 2.1, separation / _span)
-	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
+	# Settle at a raking angle. Chasing the sun all the way around
+	# the body would pan the planet across the frame during the roll.
+	var arc := smoothstep(1.1, 7.66, clear) * smoothstep(1.25, 2.1, separation / _span)
+	turn += clampf(azimuth - 1.12, 0.0, 1.24) * arc
 	var dir := normal.rotated(up, _orbit_sign * turn)
 	# Let sunlight rake across the suit. Keep the deck axis as the
 	# horizon during the roll.
 	var rise := up.dot(sun) * 0.30 * smoothstep(0.55, 3.94, clear)
-	rise += 0.46 * smoothstep(2.62, 7.85, clear)
+	rise += 0.23 * smoothstep(2.38, 7.18, clear)
 	dir = (dir + up * rise).normalized()
 	if _matched and clear < 4.0:
 		var shoulder := body._rotation * _through_opening(body, _deck_direction(false, portrait))
@@ -656,22 +658,22 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
 			"seal":
 				# Look along the first track, then across the seam as
 				# the roller comes back toward the operator.
-				orbit = Vector2(0.32 - 0.082*read, 0.32 + 0.072*read)
-				offset = -0.29
+				orbit = Vector2(0.52 + 0.085*read, 0.32 + 0.072*read)
+				offset = -0.22
 			"patch_suit":
-				orbit = Vector2(-0.16 - 0.13*read, 0.205 - 0.067*read)
-				offset = 0.39
-				push = 0.104 + 0.037*read
+				orbit = Vector2(-0.22 - 0.16*read, 0.231 - 0.064*read)
+				offset = 0.39 + 0.071*read
+				push = 0.117 + 0.064*read
 			"triage":
-				orbit = Vector2((0.37 - 0.081*read) * side, 0.165 - 0.093*read)
+				orbit = Vector2((0.52 - 0.073*read) * side, 0.19 - 0.093*read)
 			"transfer":
-				orbit = Vector2((-0.28 + 0.086*read) * side, 0.175 + 0.025*read)
+				orbit = Vector2((-0.24 - 0.15*read) * side, 0.141 + 0.126*read)
 			"repair":
 				# See across the face of the gauge while the piston
 				# seats. When pressure builds, come level with the readout.
-				orbit = Vector2(-0.21 - 0.082*read, 0.186 - 0.114*read)
-				offset = 0.382
-				push = 0.022 + 0.027*read
+				orbit = Vector2(-0.24 - 0.094*read, 0.077 - 0.114*read)
+				offset = 0.265
+				push = 0.033 + 0.05*read
 		# Keep both visors and the reader in the tighter two-shot, with
 		# room for the patient's shoulders to shift under the examiner.
 		var pair := smoothstep(0.1, 0.74, person.partner_offset.length())
@@ -927,9 +929,11 @@ func _process(dt: float) -> void:
 	var focus := person.position + person.basis.y * (0.685 * portrait)
 	if close:
 		focus += _work_aim * (portrait * _work_weight)
-		# At full length a close casualty used to be framed only by
-		# accident. Keep the work between them in the wide shot too.
-		focus.y += _pair_offset * (1.0 - portrait) * _work_weight
+		# In wide shots retain the feet while allowing space for
+		# either the tool or the casualty on the working side.
+		var reach := smoothstep(0.03, 0.91, person._work)
+		var work_side := lerpf(_pair_offset, _work_aim.y * 1.23, 0.74 * reach)
+		focus.y += work_side * (1.0 - portrait) * _work_weight
 		if crossing:
 			var shift := _release_offset(body, body._rotation * person.basis.y, portrait)
 			focus += body._rotation.transposed() * shift
