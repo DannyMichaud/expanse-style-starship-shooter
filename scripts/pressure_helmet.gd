@@ -77,6 +77,11 @@ static func shell_finish(trim: Color, offset: float, role := "crew",
 	var features := Vector4(cos(offset*1.77),sin(offset*2.63),
 		0.5 + 0.5*cos(offset*1.41),0.5 + 0.5*sin(offset*3.24))
 	material.set_shader_parameter(&"features", features)
+	# Each face retains its width and cheek height. Fit the facepiece
+	# to the nose and offset the side straps independently, in mm.
+	var fit := Vector4(3.0*cos(offset*0.87),2.1*sin(offset*1.91),
+		1.5*cos(offset*1.62)-0.46*(bones.y-9.0),1.05*sin(offset*0.92))
+	material.set_shader_parameter(&"head_fit",fit)
 	material.set_shader_parameter(&"skin_noise", preload("res://scripts/hull_finish.gd").noise_map())
 	material.set_shader_parameter(&"facial_bones", bones)
 	material.set_shader_parameter(&"lid_shape", lids)

@@ -83,6 +83,7 @@ var _surge := 0.0
 var _steer := 0.0
 var _corner := 0.0
 var _pivot := 0.0
+var _course := Vector3.BACK
 var _support_pose := Vector3.ZERO
 var _pack := Vector3.ZERO
 var _strap := 0.0
@@ -456,15 +457,23 @@ func _footprint(side: float, gait: float, strain: float, variation: float, plant
 				landing.x = side * (STANDING_WIDTH - (0.047-0.031*_step_load.z)
 					* smoothstep(0.0,0.21,_remaining-landing.z))
 			if pivoting > 0.001:
-				# Shorten the step and land wide of the planted boot,
-				# which can now be across the new line of travel.
-				boot = Basis(Vector3.UP,0.53*_corner)*boot
+				# During a reversal the route can run almost straight back
+				# under the wearer. Plant for that line of travel while
+				# the pelvis is still rotating toward it.
+				var turn := Basis(Vector3.UP,0.52*_corner)
+				boot = turn*boot
 				var other := inverse * _footfalls[1-leg].origin
-				landing.x = side * maxf(side*landing.x + 0.069*pivoting, minf(0.465,side*other.x+0.248+0.075*pivoting))
-				landing.z *= 1.0 - 0.51*pivoting
-				# When the planted boot is already across the new line,
-				# put the heel beyond its toe instead of alongside it.
-				landing.z += 0.138*smoothstep(0.03,0.19,side*other.x)*pivoting
+				var step_to := turn.x * side * 0.169 + 0.167*_course
+				step_to.z += 0.43*maxf(0.0,landing.z-LEAD)
+				landing.x = lerpf(landing.x,step_to.x,pivoting)
+				landing.z = lerpf(landing.z,step_to.z,pivoting)
+				landing.x = side*maxf(side*landing.x, minf(0.384,side*other.x+0.258+0.034*pivoting))
+				# Step past the toe when turning forward. On a reversal,
+				# catch the weight behind the planted heel instead.
+				landing.z += 0.156*smoothstep(0.0,0.14,side*other.x)*smoothstep(0.20,0.73,_course.z)
+				var cross := smoothstep(-0.082,0.11,side*other.x) * (1.0-smoothstep(0.05,0.58,_course.z))
+				landing.z = lerpf(landing.z,minf(landing.z,maxf(-0.225,other.z-0.4)),cross)
+				landing.x = lerpf(landing.x,side*0.284,cross)
 			if phase < stance and _strikes[leg] != strike:
 				_footfalls[leg] = transform * Transform3D(boot,landing)
 				_strikes[leg] = strike
@@ -524,7 +533,7 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 		# around. A reversal takes several short steps under the pack.
 		var error := angle_difference(last_heading,_heading)
 		_steer = lerpf(_steer, clampf(error,-1.0,1.0), 1.0-exp(-6.6*dt))
-		var rate := (3.61-0.57*_effort) * (0.45+0.55*smoothstep(0.0,0.33,absf(_steer)))
+		var rate := (3.48-0.47*_effort) * (0.28+0.72*smoothstep(0.0,0.49,absf(_steer)))
 		_heading = rotate_toward(last_heading,_heading,dt*rate)
 	else:
 		_steer = 0.0
@@ -543,6 +552,7 @@ func aboard(p: Vector3, goal: Vector3, task: String, buckled: bool, g: float,
 	# Let the outside foot finish the pivot before accelerating back
 	# into a full stride. The pack takes longer to come out of a turn.
 	_pivot = lerpf(_pivot,absf(_corner),1.0-exp(-6.4*dt)) if walk else 0.0
+	_course = basis.transposed() * delta.normalized() if walk and along_deck else Vector3.BACK
 	var before := position
 	# Let the pelvis check its motion during a pivot. Follow the new
 	# line as the outside boot takes the load.
@@ -1277,7 +1287,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 		var lens := _helmet.material_override as ShaderMaterial
 		# Eyes lead the helmet during a scan. Use the same simulation clock
 		# as the skeleton so pausing a replay also holds a blink in place.
-		lens.set_shader_parameter(&"eyes", Garment.gaze(time, _offset, gaze, pitch, maxf(hold, engagement), limp))
+		lens.set_shader_parameter(&"eyes", Garment.gaze(time, _offset, gaze, pitch, maxf(hold, engagement), limp, strain))
 		var reading := _tester != null and _tester.visible
 		lens.set_shader_parameter(&"reading", reading)
 		if reading:
@@ -1382,7 +1392,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				knee_guide.x = side * (0.14 - 0.062*gait + 0.112*check + 0.075*brake + 0.04*strain)
 				# Lead the wide pivot with the outside knee. Keep the
 				# opposite kneecap clear as the free leg swings through.
-				knee_guide.x += side * (0.25*pivoting + 0.085*maxf(0.0,-side*corner))
+				knee_guide.x += side * (0.43*pivoting + 0.11*maxf(0.0,-side*corner))
 				knee_guide.x *= 1.0 - smoothstep(0.0,0.36,kneeling)
 			if on_pad > 0.0:
 				var pad := KNEE_REST*Vector3(side,1,1) - _shift

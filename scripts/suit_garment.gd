@@ -14,12 +14,13 @@ static var _digits: ImageTexture
 var _skin := PackedVector2Array()
 
 
-# Direction of the corneal pole in helmet-space millimetres, plus lid
-# closure. Use simulation time for repeatable fixations across camera cuts.
+# Direction of the corneal pole in helmet-space millimetres, lid closure
+# and expression. Negative values lift the brows, positive values draw
+# them together. Use simulation time so a replay can hold a blink.
 static func gaze(time: float, offset: float, yaw: float, pitch: float,
-		concentration: float, limp: bool) -> Vector3:
+		concentration: float, limp: bool, strain := 0.0) -> Vector4:
 	if limp:
-		return Vector3(0.0,0.0,1.0)
+		return Vector4(0.0,0.0,1.0,0.0)
 	# Vary the length of a fixation without accumulating mutable timers.
 	var scan := time*1.31+0.21*sin(2.2*time+offset)+0.13*sin(3.1*time)
 	var index := floorf(scan)
@@ -31,7 +32,7 @@ static func gaze(time: float, offset: float, yaw: float, pitch: float,
 	# A small refixation after a long sweep, then drift during the hold.
 	aim += (next-first)*0.063*shift*(1.0-smoothstep(0.14,0.21,phase))
 	aim += Vector2(sin(7.1*time),cos(8.6*time))*0.071
-	aim *= 1.0-0.81*concentration
+	aim *= (1.0-0.81*concentration)*(1.0-0.28*strain)
 	aim.x += 3.35*yaw
 	aim.y -= 3.1*pitch+0.64*concentration
 	# Lids close quickly and relax slowly. Stagger the interval and the
@@ -42,7 +43,15 @@ static func gaze(time: float, offset: float, yaw: float, pitch: float,
 	var blink := _blink(t)
 	if cos(floorf((beat-0.69)/period)*2.8+offset)>0.85:
 		blink += 0.84*_blink(t-0.29)
-	return Vector3(clampf(aim.x,-4.3,4.3),clampf(aim.y,-5.4,2.8),blink)
+	# The brow follows a large change of focus more slowly than the
+	# iris, then settles. Keep this reflex small on a nearby task.
+	var orient := smoothstep(1.55,3.85,first.distance_to(next))
+	orient *= smoothstep(0.012,0.29,phase)*(1.0-smoothstep(0.34,0.83,phase))
+	var breath := sin(time*2.3+0.16*sin(time*0.75))
+	var attention := (0.57+0.18*cos(offset))*orient*(1.0-concentration)
+	var exertion := 0.34*concentration+0.58*strain
+	var expression := exertion-attention+(0.095+0.060*strain)*breath
+	return Vector4(clampf(aim.x,-4.3,4.3),clampf(aim.y,-5.4,2.8),blink,clampf(expression,-1.0,1.0))
 
 
 static func _fixation(index: float, offset: float) -> Vector2:

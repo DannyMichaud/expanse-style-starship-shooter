@@ -363,7 +363,8 @@ func _departure(hz: int) -> bool:
 	var reach := 0.0
 	var grip := false
 	var prior: Array[Vector3] = []
-	var peak := Vector3.ZERO
+	var peak := Vector4.ZERO
+	var span := 0.0
 	for frame in 9*hz:
 		var t := dt*frame
 		if t < 5.5:
@@ -381,6 +382,8 @@ func _departure(hz: int) -> bool:
 		var p := rig._palette
 		width = minf(width,_joint(p,24).x-_joint(p,9).x)
 		clearance = minf(clearance,_joint(p,12).distance_to(_joint(p,27)))
+		if t >= 6.86:
+			span = maxf(span,_joint(p,12).distance_to(_joint(p,27)))
 		var soles := PackedVector3Array()
 		for side in 2:
 			var i := 15*side
@@ -391,9 +394,9 @@ func _departure(hz: int) -> bool:
 			soles.append(ankle-0.067*up+0.193*forward)
 			reach = maxf(reach,ankle.distance_to(_joint(p,i+6)))
 			# The wrist alone misses a flip of the elbow plane.
-			var points := [rig._gloves[side].position,_joint(p,i+3),ankle]
-			for j in 3:
-				var slot := 3*side+j
+			var points := [rig._gloves[side].position,_joint(p,i+3),ankle,_joint(p,i+9)]
+			for j in 4:
+				var slot := 4*side+j
 				var world: Vector3 = rig.transform*points[j]
 				if slot == prior.size():
 					prior.append(world)
@@ -407,9 +410,11 @@ func _departure(hz: int) -> bool:
 	rig.free()
 	print("Departure %d Hz, peak wrist %.2f elbow %.2f boot %.2f m/s, knee width %.3f m, ankles %.3f m" %
 		[hz,peak.x,peak.y,peak.z,width,clearance])
-	print("  Tread clearance %.1f mm" % (1000*tread))
+	# An overlong recovery can whip the knee through even while
+	# the boot itself stays within its speed limit.
+	print("  Tread clearance %.1f mm, reversal span %.3f m, peak knee %.2f m/s" % [1000*tread,span,peak.w])
 	return grip and peak.x < 6.0 and peak.y < 6.0 and peak.z < 6.8 \
-		and width > 0.21 and clearance > 0.18 and tread > 0.0 and reach < 0.814
+		and peak.w < 5.8 and span < 0.78 and width > 0.21 and clearance > 0.18 and tread > 0.0 and reach < 0.814
 
 
 func _turns(hz: int) -> bool:
