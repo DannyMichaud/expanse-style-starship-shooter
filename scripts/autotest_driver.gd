@@ -12,6 +12,7 @@ var _last_frame_us := 0
 var _draw_begin_us := 0
 var _fuzz_timer := 0.0
 var _fuzz_held: Dictionary = {}  # action -> steps left held
+var _benchmark: RefCounted
 
 
 func setup(p_battle: Node) -> void:
@@ -25,6 +26,8 @@ func setup(p_battle: Node) -> void:
 	Prof.enabled = true
 	Prof.take()
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	if "--bench-fleet" in OS.get_cmdline_user_args():
+		_benchmark = preload("res://scripts/fleet_benchmark.gd").new()
 	# Wall time of the rendering server's whole draw step (culling, canvas and
 	# viewport rendering, presentation); render_cpu/gpu are parts of it.
 	RenderingServer.frame_pre_draw.connect(_on_pre_draw)
@@ -61,6 +64,8 @@ func _process(dt: float) -> void:
 	# Wall-clock frame time (dt is fixed under --fixed-fps) and the renderer's
 	# own CPU/GPU cost of the previous frame, as profiler sections.
 	var now := Time.get_ticks_usec()
+	if _benchmark != null and not _done:
+		_benchmark.frame(battle, now - _last_frame_us)
 	if _last_frame_us > 0:
 		Prof.end(&"frame", _last_frame_us)
 	_last_frame_us = now
@@ -253,6 +258,8 @@ func finish() -> void:
 	if _done:
 		return
 	_done = true
+	if _benchmark != null:
+		_benchmark.report()
 	if battle.ended:
 		Game.save_screenshot("battle_end")
 	print("[autotest] finished at t=%.1f ended=%s winner=%d stats=%s proj=%s" % [battle.time, battle.ended, battle.winner,

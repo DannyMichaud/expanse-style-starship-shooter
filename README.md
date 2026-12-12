@@ -84,6 +84,7 @@ Options after `--`:
 | --- | --- |
 | `--ship=<id>` | Player ship. One of `corvette`, `morrigan`, `donnager`, `munroe`, `truman`. |
 | `--seconds=N` | Game time to run. |
+| `--bench-fleet` | With `--autotest`, report wall-clock FPS, slow frames and GPU timing after 90 warmup frames. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
 | `--shot-views=xray,tactical,help,pause,settings,side,side_r` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side` / `side_r`, three-quarter camera orbits onto either flank. With `--menu-shot`, `controls` and `settings` open those menu panels and `cutaway` captures the ship interior. |
@@ -95,6 +96,16 @@ Options after `--`:
 | `--observer --cinematic` | Follow the battle automatically with the HUD hidden. Press F7 to bring it back. |
 
 The automated run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.
+
+## Measuring 100v100
+
+Run a 72-second battle through the close pass, with the director camera and HUD.
+
+```sh
+./run.sh --disable-vsync --fixed-fps 60 --resolution 3840x2160 -- --autotest --bench-fleet --observer --squadrons=20 --factions=OUTER,SOL --templates=0,0 --seed=3 --seconds=72
+```
+
+For a release measurement, replace `./run.sh` with the exported game. Check the first `FLEET` line for 200 ships, 3840×2160 actual output and 1.0 render scale. The window manager may choose a smaller size. Each numbered line covers a ten-second interval starting at that simulation time, shortened at the beginning and end of the run. Durations are in milliseconds. `over_budget` is the percentage of intervals longer than 1/60 second. FPS uses frames divided by elapsed wall time. The fixed step makes each frame simulate one tick even if the machine falls behind. Omit `--fixed-fps 60` to check real-time pacing. Record screenshots separately since they stall rendering.
 
 ## Fleet demo
 
