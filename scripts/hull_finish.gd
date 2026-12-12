@@ -9,8 +9,45 @@ static var _noise: ImageTexture
 static var _abrasion: ImageTexture
 
 var _rng := RandomNumberGenerator.new()
-var _map := Image.create(SIZE, SIZE, false, Image.FORMAT_RGB8)
+var _map := Image.create(SIZE, SIZE, false, Image.FORMAT_RGBA8)
 var _height := Image.create(SIZE, SIZE, false, Image.FORMAT_L8)
+
+
+# Small hex heads and their washers end in six and ten triangle fans.
+# Store the cap in radius units in the same frame as the shader, positive
+# U for heads, negative for washers. Plain metal needs no UV allocation.
+static func fastener_uv(points: PackedVector3Array, normals: PackedVector3Array) -> PackedVector2Array:
+	var uv := PackedVector2Array()
+	for i in range(0, points.size() - 17, 3):
+		var center := points[i]
+		if points[i + 15] != center or points[i + 3] != center or (i > 0 and points[i - 3] == center):
+			continue
+		var radius := center.distance_to(points[i + 1])
+		if radius < 0.01 or radius > 0.06:
+			continue
+		var end := i
+		while end < points.size() and points[end] == center:
+			end += 3
+		if end - i != 18 and end - i != 30:
+			continue
+		# The perimeter must close. A clipped rectangular part can have
+		# six triangles sharing a corner instead of a radial cap.
+		if points[i + 1] != points[end - 1] and points[i + 2] != points[end - 2]:
+			continue
+		var offset := 2.0 if end - i == 18 else -2.0
+		var n := normals[i]
+		var axis := n.abs().max_axis_index()
+		var u := Vector3.UP if axis == Vector3.AXIS_X else Vector3.RIGHT
+		u = u.slide(n).normalized()
+		var v := n.cross(u)
+		if v.dot(Vector3.UP if axis == Vector3.AXIS_Z else Vector3.BACK) < 0.0:
+			v = -v
+		if uv.is_empty():
+			uv.resize(points.size())
+		for j in range(i, end):
+			var p := (points[j] - center) / radius
+			uv[j] = Vector2(offset + p.dot(u), p.dot(v))
+	return uv
 
 
 static func noise_map() -> ImageTexture:
@@ -29,16 +66,22 @@ static func noise_map() -> ImageTexture:
 # separate scale from the plate relief so large parts do not repeat marks.
 func _abrasions() -> ImageTexture:
 	var img := Image.create(SIZE, SIZE, false, Image.FORMAT_L8)
-	for i in 1320:
+	for i in 530:
 		var center := Vector2i(_rng.randi_range(0, SIZE - 1), _rng.randi_range(0, SIZE - 1))
 		var extent := _rng.randf()
-		var steps := 1 + int(58.0 * pow(extent, 8.0))
 		var drift := Vector2.from_angle(_rng.randf_range(-PI, PI))
-		var grain := _rng.randf_range(0.22, 1.0)
-		for j in steps:
-			var pixel := (center + Vector2i.ONE * SIZE + Vector2i((drift * j).round())) % SIZE
-			var v := grain * _rng.randf_range(0.51, 1.0) * (1.0 - 0.76 * float(j) / steps)
-			img.set_pixelv(pixel, Color(v, v, v))
+		# A slipped tool often leaves several broken parallel tracks. Vary
+		# their reach, opening angle and the spacing between adjacent scars.
+		var count := 1 if extent < 0.8 else _rng.randi_range(2, 4)
+		for track in count:
+			var steps := 1 + int(_rng.randf_range(21.0, 74.0) * pow(extent, 6.0))
+			var grain := _rng.randf_range(0.4, 1.0)
+			var direction := drift.rotated(_rng.randf_range(-0.05, 0.05))
+			var offset := drift.orthogonal() * track * _rng.randf_range(1.7, 4.3)
+			for j in steps:
+				var pixel := (center + Vector2i.ONE * SIZE + Vector2i((direction * j + offset).round())) % SIZE
+				var v := grain * _rng.randf_range(0.26, 1.0) * (1.0 - 0.76 * float(j) / steps)
+				img.set_pixelv(pixel, Color(v, v, v))
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
@@ -68,7 +111,8 @@ func material(base: Color, roughness: float, metal: float, vertex_paint: bool, s
 	return m
 
 
-# R = paint value / occlusion, G = roughness, B = exposed metal.
+# R = paint value / occlusion, G = roughness, B = exposed metal,
+# A = proximity to a seam, latch or other frequently handled edge.
 func _stamp(r: Rect2i, color: Color, height: float) -> void:
 	_map.fill_rect(r, color)
 	_height.fill_rect(r, Color(height, height, height))
@@ -93,7 +137,12 @@ func _split(r: Rect2i) -> void:
 	_stamp(r.grow(-1), Color(0.48, 0.54, 0.035), z - 0.12)
 	# A slightly proud pressed shoulder catches light beyond the recess.
 	_stamp(r.grow(-2), Color(paint.r, 0.34, 0.09), z + 0.095)
-	_stamp(r.grow(-3), paint, z)
+	_height.fill_rect(r.grow(-3), Color(z, z, z))
+	# 15.625 mm per texel. Fade the handling zone into the undisturbed
+	# enamel over 12–22 cm. Leave the height map flat across that zone.
+	var width := 8 + (w + h) % 7
+	for i in width + 1:
+		_map.fill_rect(r.grow(-3 - i), Color(paint, 0.89 * pow(1.0 - float(i) / width, 1.7)))
 	var x := r.position.x
 	var y := r.position.y
 	# Pressed corner gussets and narrow fastener strips are part of the
@@ -136,7 +185,7 @@ func _split(r: Rect2i) -> void:
 			if w % 2 == 0:
 				hatch.position[across] = r.end[across] - hatch.size[across] - 11
 			_stamp(hatch, Color(0.24, 0.66, 0.0), 0.30)
-			_stamp(hatch.grow(-2), Color(paint.r * 0.92, 0.39, 0.03), z - 0.06)
+			_stamp(hatch.grow(-2), Color(paint.r * 0.92, 0.39, 0.03, 0.18), z - 0.06)
 			_stamp(Rect2i(hatch.position + Vector2i(4, 4), Vector2i(4, 7)), well, z - 0.2)
 	elif roll < 0.68:
 		# Inspection stencils, paired latch tabs and a recessed stringer.

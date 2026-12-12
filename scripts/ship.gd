@@ -366,7 +366,8 @@ func _build_drive_visuals() -> void:
 			var gm := MeshInstance3D.new()
 			gm.mesh = inst_quad
 			gm.material_override = inst_flare_mat
-			gm.position = d.pos + Vector3(0, 0, -r * 0.35)
+			# The luminous column begins here even when the burn is short.
+			gm.position = d.pos - Vector3.BACK * (r * 0.66)
 			gm.scale = Vector3(r * 2.6, r * 2.6, 1.0)
 			gm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			var glin := Color(0.82 * 2.2, 0.92 * 2.2, 1.0 * 2.2, 1.0).srgb_to_linear()
@@ -388,6 +389,7 @@ func _build_drive_visuals() -> void:
 		flare.position = d.pos + Vector3(0, 0, r * 0.25)
 		flare.visible = false
 		if _instanced_plumes:
+			flare.position = glow.position
 			flare.mesh = inst_quad
 			flare.material_override = inst_flare_mat
 			flare.set_instance_shader_parameter(&"tint", Vector3.ZERO)
@@ -399,7 +401,7 @@ func _build_drive_visuals() -> void:
 		add_child(flare)
 		_plumes.append([plume, glow, r, d.pos, structure.layout.drive_section[di], flare, flare_mat])
 	_drive_light = OmniLight3D.new()
-	_drive_light.light_color = Color(0.59, 0.79, 1.0)
+	_drive_light.light_color = Color(0.53, 0.73, 1.0)
 	_drive_light.omni_attenuation = 2.0
 	_drive_light.light_energy = 0.0
 	_drive_light.shadow_enabled = false
@@ -1841,7 +1843,7 @@ func _place_drive_light() -> void:
 		var r: float = p[2]
 		centre += (p[3] as Vector3) * r * r
 		area += r * r
-	_drive_energy = area * 2.8
+	_drive_energy = area * 6.25
 	if area <= 0.0:
 		_drive_light.light_energy = 0.0
 		return

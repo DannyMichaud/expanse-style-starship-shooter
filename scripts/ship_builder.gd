@@ -491,6 +491,10 @@ static func _set_surfaces(mesh: ArrayMesh, livery: String, merged: Dictionary) -
 			arrays[Mesh.ARRAY_COLOR] = dst[2]
 		if bkey == "windows":
 			arrays[Mesh.ARRAY_TEX_UV] = _window_uv(dst[0], dst[1])
+		elif bkey == "metal":
+			var heads := _finish.fastener_uv(dst[0], dst[1])
+			if not heads.is_empty():
+				arrays[Mesh.ARRAY_TEX_UV] = heads
 		elif bkey == "_hull_panel":
 			arrays[Mesh.ARRAY_TEX_UV] = dst[3]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -1484,8 +1488,34 @@ static func _emit_service_bay(surfaces: Dictionary, xf: Transform3D, w: float, l
 	_emit_box(surfaces, "metal", latch, Vector3(w * 0.47, h * 0.21, h * 0.4))
 
 
-## Radial cooling channels, inner lip and dark recessed throat. Follow
-## each change of slope on the bell, including multi-stage flared exits.
+## Turn a sheet profile around the drive axis. Coordinates are (radius,
+## distance aft) in units of the reference radius. Walk from the inside out
+## so that the face normals follow the rolled edge all the way around.
+static func _turn_profile(xf: Transform3D, radius: float, sides: int, profile: PackedVector2Array, bands: Array) -> void:
+	assert(profile.size() == bands.size() + 1)
+	var axis := Vector3.BACK
+	var a := Vector3.RIGHT
+	for i in sides:
+		var angle := TAU * ((i + 1) % sides) / sides
+		var b := Vector3(cos(angle), sin(angle), 0.0)
+		var p := radius * (profile[0].x * a + profile[0].y * axis)
+		var q := radius * (profile[0].x * b + profile[0].y * axis)
+		for j in bands.size():
+			var end := profile[j + 1]
+			var r := radius * (end.x * a + end.y * axis)
+			var s := radius * (end.x * b + end.y * axis)
+			var step := end - profile[j]
+			var n0 := axis * step.x - a * step.y
+			var n1 := axis * step.x - b * step.y
+			_tri(bands[j], xf, p, q, s, n0, n0, n1, n1)
+			_tri(bands[j], xf, p, s, r, n0, n0, n1, n0)
+			p = r
+			q = s
+		a = b
+
+
+## The inner channels share their corners across slope changes. Both
+## ends disappear behind the flanges, leaving just three exposed faces.
 static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 	var secs: Array = part.sections
 	var xf: Transform3D = part.xf
@@ -1493,27 +1523,54 @@ static func _emit_liner(surfaces: Dictionary, part: Dictionary) -> void:
 	var sides: int = part.round
 	var rim: float = secs[-1][0]
 	var throat: float = secs[0][0]
-	var bore: float = secs[0][1] * 0.26
-	var lip := [[rim - radius * 0.06, 1.89 * radius, 1.89 * radius, 0, 0],
-		[rim + radius * 0.025, 1.92 * radius, 1.92 * radius, 0, 0],
-		[rim + radius * 0.03, 2.025 * radius, 2.025 * radius, 0, 0],
-		[rim - radius * 0.05, 2.04 * radius, 2.04 * radius, 0, 0]]
-	_emit_loft(surfaces, {"sections": lip, "xf": xf, "round": sides, "chamfer": 0.0, "mat": "metal", "open": true, "hollow": true})
-	var hub := [[throat + radius * 0.015, bore, bore, 0, 0], [throat + radius * 0.08, bore * 1.06, bore * 1.06, 0, 0]]
-	_emit_loft(surfaces, {"sections": hub, "xf": xf, "round": sides, "chamfer": 0.0, "mat": "dark", "hollow": true})
+	var metal := _surf(surfaces, "metal")
+	var liner := _surf(surfaces, "engine")
+	var groove := _surf(surfaces, "dark")
+	# A stepped reveal separates the turned rim from the liner.
+	_turn_profile(xf.translated_local(Vector3.BACK * rim), radius, sides * 2,
+		PackedVector2Array([Vector2(0.928, -0.083), Vector2(0.938, 0.017), Vector2(0.951, 0.03),
+			Vector2(0.964, 0.03), Vector2(0.970, 0.015), Vector2(0.984, 0.015),
+			Vector2(0.989, 0.034), Vector2(1.013, 0.034), Vector2(1.026, 0.014),
+			Vector2(1.026, -0.061), Vector2(0.928, -0.083)]),
+		[liner, metal, liner, groove, groove, metal, metal, metal, liner, liner])
+	# Size the dished recess to the root of this particular bell.
+	_turn_profile(xf.translated_local(Vector3.BACK * throat), secs[0][1] * 0.5, sides,
+		PackedVector2Array([Vector2(0.245, 0.0), Vector2(0.267, 0.15), Vector2(0.31, 0.18),
+			Vector2(0.35, 0.18), Vector2(0.47, 0.06), Vector2(0.76, 0.05),
+			Vector2(0.91, 0.14), Vector2(1.0, 0.0)]),
+		[groove, metal, liner, liner, groove, liner, metal])
+	var inset := cos(PI / sides)
 	for i in sides:
 		var angle := TAU * (i + 0.5) / sides
 		var radial := Vector3(cos(angle), sin(angle), 0)
-		var inset := cos(PI / sides)
-		for j in range(1, secs.size()):
-			var a: Vector3 = radial * (secs[j - 1][1] * 0.5 * inset) + Vector3.BACK * secs[j - 1][0]
-			var b: Vector3 = radial * (secs[j][1] * 0.5 * inset) + Vector3.BACK * secs[j][0]
-			var z := (b - a).normalized()
-			var x := radial.cross(z).normalized()
-			var rib := Transform3D(Basis(x, z.cross(x), z), (a + b) * 0.5)
-			_emit_box(surfaces, "metal" if i % 3 == 0 else "hull2", xf * rib, Vector3(radius * 0.034, radius * 0.055, a.distance_to(b)))
-		var lock := Transform3D(Basis(Vector3.BACK, angle), radial * radius * 1.01 + Vector3.BACK * (rim - radius * 0.025))
-		_emit_box(surfaces, "hull2", xf * lock, Vector3(0.067, 0.116, 0.14) * radius)
+		var tangent := Vector3.BACK.cross(radial)
+		var wide := i % 2 == 0
+		var cap := liner if wide else groove
+		var side := metal if wide else liner
+		var prev := Vector3.ZERO
+		var foot := tangent * radius * (0.033 if wide else 0.016)
+		var top := foot * 0.63
+		var height := radial * radius * (0.034 if wide else 0.019)
+		for j in secs.size():
+			var at: Vector3 = radial * (secs[j][1] * 0.5 * inset) + Vector3.BACK * secs[j][0]
+			if j > 0:
+				var a := prev - height
+				var b := at - height
+				_tri(cap, xf, a - top, b - top, b + top, -radial)
+				_tri(cap, xf, a - top, b + top, a + top, -radial)
+				for signum: float in [-1.0, 1.0]:
+					var lip := top * signum
+					var base := foot * signum
+					_tri(side, xf, prev + base, a + lip, b + lip, base)
+					_tri(side, xf, prev + base, b + lip, at+base, base)
+			prev = at
+		# Saddle the edge with a tapered keeper and a metal tongue.
+		var lock := Transform3D(Basis(Vector3.BACK, angle), radial * radius + Vector3.BACK * rim)
+		var keeper := [[-0.112, 0.082, 0.101, 0, 0], [-0.014, 0.080, 0.105, 0, 0.018],
+			[0.043, 0.047, 0.081, 0, 0.008]]
+		var seat := xf * lock.scaled_local(Vector3.ONE * radius)
+		_emit_loft(surfaces, {"sections": keeper, "xf": seat, "round": 0, "chamfer": 0.0, "mat": "engine"}, true)
+		_emit_box(surfaces, "metal", seat.translated_local(Vector3(0.011, 0, 0.043)), Vector3(0.022, 0.052, 0.009), true)
 
 
 ## Surface-mounted equipment covers. The foot follows the slope between
@@ -1814,6 +1871,7 @@ static func drive_flare_material() -> ShaderMaterial:
 		_drive_flare_mat = ShaderMaterial.new()
 		_drive_flare_mat.shader = preload("res://shaders/drive_flare.gdshader")
 		_drive_flare_mat.set_shader_parameter(&"glow", glow_texture())
+		_drive_flare_mat.set_shader_parameter(&"flow", _finish.noise_map())
 	return _drive_flare_mat
 
 

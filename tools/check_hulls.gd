@@ -118,6 +118,8 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
+		if not _check_liners(spec, builder):
+			return false
 		if not _check_framing(id, geo.mesh.get_aabb()):
 			return false
 		var shaded := false
@@ -147,6 +149,35 @@ func _check_classes() -> bool:
 			_check(count % 3 == 0 and count == surface[1].size() and count == surface[2].size(),
 				id + " has malformed interior triangles")
 	print("Checked %d ship classes." % defs.all_ids().size())
+	return not _failed
+
+
+## The liner is visual geometry. Inspect it separately from the solid
+## throat plate so the check can catch an accidentally capped opening.
+func _check_liners(spec: Dictionary, builder: Script) -> bool:
+	var count := 0
+	for part: Dictionary in spec.parts:
+		if part.get("mat") != "engine" or not part.get("hollow", false):
+			continue
+		count += 1
+		var surfaces := {}
+		builder._emit_liner(surfaces, part)
+		var to_local: Transform3D = part.xf.affine_inverse()
+		var clearance: float = part.sections[0][1] * 0.11
+		for surface: Array in surfaces.values():
+			var v: Array = surface[0]
+			var normals: Array = surface[1]
+			for i in range(0, v.size(), 3):
+				var face: Vector3 = (v[i + 2] - v[i]).cross(v[i + 1] - v[i])
+				for k in range(i, i + 3):
+					var p: Vector3 = to_local * v[k]
+					if not p.is_finite() or Vector2(p.x, p.y).length() < clearance:
+						_check(false, spec.id + " obstructed drive throat")
+						return false
+					if not normals[k].is_normalized() or face.dot(normals[k]) <= 0.0:
+						_check(false, spec.id + " malformed drive liner face")
+						return false
+	_check(count == spec.drives.size(), spec.id + " drive count differs from visible bells")
 	return not _failed
 
 

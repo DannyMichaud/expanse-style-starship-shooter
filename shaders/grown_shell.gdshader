@@ -77,10 +77,18 @@ void fragment() {
 	mineral = mix(mineral, vec3(0.089, 0.152, 0.172), silver);
 	mineral *= 0.78 + 0.18 * pores + 0.17 * dust + 0.070 * laminate - 0.43 * fissure - 0.17 * pit;
 
-	// Recessed ligaments retain the same mineral layer under a duller
-	// finish. Vertex alpha carries the cover flag through a fracture.
+	// A cover with enamel is a recessed ligament. The bare mineral
+	// covers form the beds of the luminous veins. Let a little blue
+	// light diffuse through that layer, attenuated by its inclusions.
+	// Vertex alpha keeps both finishes on the same batch after a tear.
 	float root = enamel * (1.0 - COLOR.a);
-	mineral *= 1.0 - root * 0.69;
+	float bed_light = (1.0 - enamel) * (1.0 - COLOR.a);
+	// Most of the light emerges at the crest of each rolled bed.
+	float transmission = smoothstep(0.65, 1.0, abs(surface_normal.x));
+	vec3 scatter = vec3(0.002, 0.018, 0.043) * (bed_light * transmission)
+			* (0.49 + 0.65 * film + 0.32 * gem - 0.41 * fissure) * (1.0 - 0.64 * rim);
+	EMISSION = OUTPUT_IS_SRGB ? pow(scatter, vec3(1.0 / 2.2)) : scatter;
+	mineral *= 1.0 - root * 0.69 - bed_light * 0.43;
 	ALBEDO = OUTPUT_IS_SRGB ? pow(mineral, vec3(1.0 / 2.2)) : mineral;
 	METALLIC = 0.33 + 0.12 * enamel + 0.06 * gem;
 	SPECULAR = 0.34;

@@ -5,6 +5,7 @@ render_mode blend_add, unshaded, cull_disabled, shadows_disabled, depth_draw_nev
 
 global uniform float battle_now;
 uniform sampler2D glow : source_color, filter_linear, repeat_disable;
+uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
 instance uniform vec3 tint = vec3(1.0);
 
 varying flat float transmission;
@@ -25,20 +26,16 @@ void vertex() {
 	aperture = smoothstep(0.80, 1.0, cosine) * smoothstep(2.0, 6.15, tint.b);
 	transmission = mix(0.74 * smoothstep(-0.05, 0.73, cosine),
 		0.34 * smoothstep(0.67, 0.99, cosine), streak);
-	// Project the throat onto both billboards. Their centres start
-	// at different depths on the bell, most noticeable at oblique angles.
-	vec2 tilt = aft.xy - cosine * to_eye.xy;
+	// Both images start at the column root. Slide along the sightline,
+	// with the same angular size, to clear the rim when looking into it.
+	float diameter = sz.x;
 	if (streak > 0.5) {
-		center.xy -= 5.2 * sz.y * tilt;
+		diameter = 15.0 * sz.y;
 		sz *= vec2(0.72, 4.7);
-	} else {
-		center.xy -= 0.24 * sz.x * aperture * tilt;
-		// Bring the light just clear of the rim along the sightline,
-		// keeping its projected size. Retain depth testing for occluders.
-		float shift = min(0.8, 0.32 * aperture * sz.x / distance_to_eye);
-		center *= 1.0 - shift;
-		sz *= 1.0 - shift;
 	}
+	float shift = min(0.8, 0.32 * smoothstep(0.75, 0.97, cosine) * diameter / distance_to_eye);
+	center *= 1.0 - shift;
+	sz *= 1.0 - shift;
 	// Modulate the glints independently for a cluster of drives.
 	pulse = 1.0 + 0.065 * sin(battle_now * 14.9 + to_eye.x * 26.0)
 			+ 0.043 * sin(battle_now * 23.1 + to_eye.y * 41.0);
@@ -71,18 +68,18 @@ void fragment() {
 		light = vec3(0.44, 0.72, 1.0) * halo
 				+ vec3(1.14, 0.97, 0.79) * core * (0.39 + 0.60 * aperture);
 		if (aperture > 0.0) {
-			// A trace of radial gas structure for resolved nozzles.
-			vec2 dir = p * inversesqrt(0.004 + r2);
+			// Carry the turbulent edge of the plume across the end view.
+			// Shear the two layers independently to avoid fixed sunbursts.
 			float detail = 1.0 - smoothstep(0.009, 0.040, fwidth(p.x));
-			float drift = sin(9.7 * dir.x + 6.8 * dir.y + 2.3 * pulse);
-			float striae = sin(41.0 * dir.x - 19.0 * dir.y + 3.3 * drift)
-					* sin(53.0 * dir.y + 27.0 * dir.x + 3.9 * pulse);
-			float column = exp(-r2 * (11.5 + detail * (0.77 * striae + 0.48 * drift)));
+			vec2 path = p * inversesqrt(0.06 + r2);
+			float drift = texture(flow, path * 0.27 + battle_now * vec2(0.16, -0.10)).r - 0.5;
+			float wisp = texture(flow, path * 0.83 + 0.11 * drift - battle_now * vec2(0.19, 0.12)).r - 0.5;
+			float column = exp(-r2 * (12.1 + detail * (5.8 * drift + 3.1 * wisp)));
 			// Three pairs of short diffraction rays, fixed to the camera.
 			vec3 cross_distance = vec3(dot(p, vec2(0.34, 0.94)), dot(p, vec2(0.98, 0.20)),
 					dot(p, vec2(0.67, -0.74)));
-			vec3 rays = exp(-cross_distance * cross_distance * 476.0);
-			float glints = dot(rays, vec3(0.49, 0.27, 0.19)) * detail * exp(-r2 * 4.6)
+			vec3 rays = exp(-cross_distance * cross_distance * 970.0);
+			float glints = dot(rays, vec3(0.22, 0.12, 0.10)) * detail * exp(-r2 * 6.1)
 					* (1.0 - smoothstep(0.69, 0.98, r2));
 			light += aperture * (vec3(1.04, 1.22, 1.91) * column + vec3(0.31, 0.61, 1.0) * glints);
 		}

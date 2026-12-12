@@ -117,12 +117,10 @@ static func build() -> Dictionary:
 	for rz in [[21.6, 3.12], [22.6, 3.8], [23.6, 4.45]]:
 		_ring(d, Vector3.ZERO, [[rz[0] - 0.22, rz[1] + 0.06], [rz[0] + 0.22, rz[1] + 0.14]], "metal", Basis.IDENTITY, 24)
 	_ring(d, Vector3.ZERO, [[24.1, 4.78], [24.4, 4.92]], "metal", Basis.IDENTITY, 24)
-	for rr in [0.9, 1.6, 2.3]:
-		_ring(d, Vector3.ZERO, [[20.86, rr], [20.9, rr + 0.3]], "metal", Basis.IDENTITY, 20)
 	for i in 8:
 		var a := TAU * (i + 0.5) / 8.0
 		var dir := Vector3(cos(a), sin(a), 0)
-		_strip(d, dir * 4.8 + Vector3(0, 0, 20.4), dir * 3.4 + Vector3(0, 0, 22.4), dir, 0.3, 0.35, "metal")
+		_strip(d, dir * 4.8 + Vector3(0, 0, 20.4), dir * 3.79 + Vector3(0, 0, 22.45), dir, 0.3, 0.35, "metal")
 	_drive(d, Vector3(0, 0, 24.3), 4.0)
 	# Keel railgun: runs the length of the keel and fires from under the nose
 	_bell(d, Vector3(0, -1.3, -22.0), [[-0.9, 0.55], [0.4, 0.62]], "metal", Basis.IDENTITY, 10)
@@ -182,7 +180,7 @@ static func _bow_covers(plate: Dictionary) -> void:
 			var p := _plate_top(plate, z)
 			var drop := 0.036 if z == a or z == b else 0.0
 			rim.append(_sec(z, p.x * 0.92 - 2.0 * drop, 0.086 - drop, p.y + 0.052 - drop * 0.5))
-		_skin(plate, rim, "accent", 0.81)
+		_skin(plate, rim, "cover_accent", 0.81)
 		for z: float in [a + 0.114, b - 0.114]:
 			var p := _plate_top(plate, z)
 			if i == 1:
@@ -200,7 +198,7 @@ static func _bow_covers(plate: Dictionary) -> void:
 				seat.basis = seat.basis.rotated(Vector3.UP, z * side)
 				# The washer disappears into the paint. The hexagonal
 				# head sits inside its lip, slightly proud of the panel.
-				plate.skins.append({"xf": plate.xf * seat, "mat": "dark", "chamfer": 0.0, "round": 10,
+				plate.skins.append({"xf": plate.xf * seat, "mat": "metal", "chamfer": 0.0, "round": 10,
 					"sections": [_sec(0.086, 0.092, 0.092), _sec(0.104, 0.084, 0.084)]})
 				plate.skins.append({"xf": plate.xf * seat, "mat": "metal", "chamfer": 0.0, "round": 6,
 					"sections": [_sec(0.098, 0.061, 0.061), _sec(0.119, 0.053, 0.053)]})
