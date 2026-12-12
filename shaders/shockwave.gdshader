@@ -9,29 +9,53 @@ uniform float progress : hint_range(0.0, 1.0) = 0.0;
 uniform float energy = 4.0;
 uniform sampler2D turbulence : repeat_enable, filter_linear_mipmap;
 uniform float seed;
+uniform vec3 outlet;
+uniform vec3 secondary;
 
 varying vec3 tint;
 varying vec2 sample_offset;
 varying vec2 across_span;
 
 void vertex() {
-	vec3 p = (MODELVIEW_MATRIX * vec4(VERTEX,1.0)).xyz;
-	vec3 axis = normalize(mat3(MODELVIEW_MATRIX) * VERTEX);
-	vec3 side = cross(axis, -p);
+	// Red and green weight each pocket toward a hull opening. Blue is
+	// shared across the pocket and alpha varies per grain within it.
+	float focus = COLOR.r + COLOR.g;
+	float reach = length(VERTEX);
+	vec3 dir = normalize(VERTEX * ((1.0 - focus) / reach)
+		+ outlet * COLOR.r + secondary * COLOR.g);
+	float grain = COLOR.a;
+	float salt = fract(seed + COLOR.b * 5.41);
 	bool dust = UV2.x > 0.01;
-	float taper = mix(dust ? 0.28 : 0.55, 1.0, UV.y);
-	float width = length(MODELVIEW_MATRIX[0].xyz) * UV2.x * taper;
+	// The plume stretches as its velocities diverge. A hot fleck leaves
+	// a short exposure trail, which does not lengthen with distance.
+	if (!dust) {
+		float exposure = 0.007 + 0.021 * grain * grain;
+		reach *= 1.0 - (1.0 - UV.y) * exposure / (progress + 0.061);
+	}
+	vec3 axis = mat3(MODELVIEW_MATRIX) * dir;
+	vec3 p = MODELVIEW_MATRIX[3].xyz + axis * reach;
+	vec3 side = cross(axis, -p);
+	float taper = mix(dust ? 0.39 : 0.58, 1.0, UV.y);
+	float width = length(axis) * UV2.x * taper * (dust ? 1.0 : 0.42 / (0.12 + progress));
 	// Conserve energy when a fine filament is narrower than a pixel.
 	float pixel = max(0.0, -p.z) * 2.0 / (PROJECTION_MATRIX[1][1] * VIEWPORT_SIZE.y);
-	float span = max(width, pixel * 1.7);
+	float span = max(width, pixel * 1.23);
 	// Interpolate physical distance across the tapered trail so the
 	// noise coordinates stay continuous across its shared diagonal.
 	across_span = vec2(span * (2.0 * UV.x - 1.0), span);
 	VERTEX = p + normalize(side + vec3(0.000001)) * across_span.x;
-	float cool = clamp(progress * (1.64 - UV2.y * 0.69), 0.0, 1.0);
+	float cool = min(1.0, progress * (1.0 + (dust ? 0.74 : 0.26) * (1.0 - grain)));
 	float falloff = (1.0 - cool) * (1.0 - cool);
-	tint = mix(color,core_color,(1.0-cool) * UV2.y) * (width/span) * UV2.y * energy * falloff;
-	sample_offset = vec2(UV2.y, UV2.x) * vec2(6.5, 12.7) + seed;
+	vec3 vapor = mix(color,core_color,0.25 + UV2.y * 0.49);
+	vec3 metal = mix(vec3(1.0,0.21,0.051),vec3(1.0,0.78,0.55),salt);
+	float warm = smoothstep(0.28,0.84,0.64*grain + 0.54*salt + 0.64*cool);
+	vec3 source = mix(vapor,metal,warm * (dust ? 0.63 : 1.0));
+	float power = UV2.y * energy * (0.55 + 0.71*focus) * falloff;
+	if (!dust) {
+		power *= 1.4 + 3.6*grain*grain;
+	}
+	tint = source * (width/span) * power;
+	sample_offset = vec2(salt, grain) * vec2(6.5, 12.7) + seed;
 }
 
 void fragment() {
@@ -41,15 +65,15 @@ void fragment() {
 	float density;
 	if (UV2.x > 0.01) {
 		// Shear the hot vapour along its direction of travel.
-		vec2 uv = vec2(x * (0.17 + y*0.092), y*0.19 - progress*0.035) + sample_offset;
+		vec2 uv = vec2(x * (0.17 + y*0.092), y*0.32 - progress*0.054) + sample_offset;
 		float body = texture(turbulence,uv).r;
 		float filaments = texture(turbulence, uv * vec2(4.7, 2.3) + body*0.087).r;
 		float plume = smoothstep(0.37,0.82,body*0.69 + filaments*0.31);
-		density = across*across * (0.013 + 0.58*plume*plume)
-			* smoothstep(0.0,0.31,y) * (1.0-smoothstep(0.37,1.0,y));
+		density = across*across * (0.007 + 0.68*plume*plume)
+			* smoothstep(0.0,0.47,y) * (1.0-smoothstep(0.53,1.0,y));
 	} else {
-		float cap = 1.0-smoothstep(0.85,1.0,y);
-		density = across*across*y*y*cap * (1.3 + 3.5*y*y);
+		float cap = 1.0-smoothstep(0.79,1.0,y + 0.19*x*x);
+		density = across*across*y*y*cap * (1.3 + 11.0*y*y);
 	}
 	ALBEDO = tint * density;
 	ALPHA = 1.0;

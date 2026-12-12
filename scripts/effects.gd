@@ -1383,11 +1383,13 @@ func _step_scars(dt: float) -> void:
 				_scars.erase(s)
 
 
-func explosion(pos: Vector3, size: float, color: Color, light := true, duration := 1.2, drift := Vector3.ZERO) -> void:
+func explosion(pos: Vector3, size: float, color: Color, light := true, duration := 1.2,
+		drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
 	if battle != null and size >= 6.0:
 		battle.play_sound("explosion_large" if size > 60.0 else "explosion_small", pos)
 	# Bright core flash & pooled OmniLight3D (0 scene nodes!).
-	_spawn_flash(pos, drift, size * 3.8, size * 3.8, Color(1.0, 0.9, 0.8), duration * 0.2, 2.6, 2.0, size * 0.34)
+	_spawn_flash(pos, drift, size * 2.74, size * 2.74, Color(1.0, 0.95, 0.88),
+		minf(duration * 0.2, 0.31), 3.32, 2.0, size * 0.24)
 	if light:
 		_add_light(pos, color, size * 12.0, clampf(size * size * 0.23, 8.0, 60000.0), duration, 2.0, null, Vector3.ZERO, drift)
 	# Large explosions shed broad jets of dust and incandescent particles.
@@ -1395,20 +1397,23 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 		var is_reactor := color.b > 0.7
 		var sw_col := Color(0.45, 0.8, 1.0) if is_reactor else Color(1.0, 0.68, 0.32)
 		var sw_core := Color(0.95, 0.98, 1.0) if is_reactor else Color(1.0, 0.95, 0.82)
-		_shockwave(pos, size * 0.25, size * 2.6, sw_col, sw_core, minf(duration * 0.45, 1.15), 1.5, drift)
-		_spawn_flash(pos, drift, size * 6.0, size * 0.052, sw_col, minf(duration * 0.34, 0.88), 2.1, 1.6)
-		_spawn_flash(pos, drift, size * 3.5, size * 0.027, sw_core, minf(duration * 0.18, 0.45), 2.25, 1.6)
+		_shockwave(pos, size * 0.12, size * 2.6, sw_col, sw_core,
+			minf(duration * 0.45, 1.15), 1.5, drift, outlet, secondary)
+		_spawn_flash(pos, drift, size * 5.0, size * 0.029, sw_col, minf(duration * 0.25, 0.42), 1.57, 1.6)
+		_spawn_flash(pos, drift, size * 3.1, size * 0.018, sw_core, minf(duration * 0.16, 0.25), 2.1, 1.6)
 	if _items.size() > MAX_ACTIVE:
 		return
-	_cloud(pos, size, color, duration, drift)
+	_cloud(pos, size, color, duration, drift, outlet, secondary)
 
 
-func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3, axis := Vector3.ZERO) -> MeshInstance3D:
+func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3,
+		axis := Vector3.ZERO, secondary := Vector3.ZERO) -> MeshInstance3D:
 	var ball := MeshInstance3D.new()
 	ball.mesh = _sphere
 	var m := ShaderMaterial.new()
 	m.shader = EJECTA_SHADER
 	m.set_shader_parameter(&"jet_axis", axis)
+	m.set_shader_parameter(&"secondary", secondary)
 	m.set_shader_parameter(&"color", color)
 	m.set_shader_parameter(&"turbulence", NOISE.noise_map())
 	m.set_shader_parameter(&"seed", _vfx_rng.randf())
@@ -1417,7 +1422,10 @@ func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vec
 	ball.position = pos
 	ball.scale = Vector3.ONE * (size * 0.25)
 	add_child(ball)
-	_items.append([ball, 0.0, duration, "explosion", {"mat": m, "size": size, "drift": drift}])
+	# Cool a large flash promptly. Keep its slot and lifetime unchanged so
+	# effect admission order and random streams are independent of rendering.
+	_items.append([ball, 0.0, duration, "explosion", {"mat": m, "size": size,
+		"drift": drift, "cool": maxf(1.0, duration / 1.24)}])
 	return ball
 
 
@@ -1430,24 +1438,35 @@ func _burst_mesh() -> ArrayMesh:
 	var pos := PackedVector3Array()
 	var uv := PackedVector2Array()
 	var profile := PackedVector2Array()
+	var packet := PackedColorArray()
 	var index := PackedInt32Array()
-	for pocket in 86:
+	for pocket in 72:
 		var axis := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
-		var reach := rng.randf_range(0.28, 0.93)
-		var spread := rng.randf_range(0.013, 0.095)
-		var heat := rng.randf_range(0.16, 1.0)
-		for i in 9:
-			var dust := i < 2
+		# Most of the ejecta escapes through one of two openings. Fast
+		# entrained grains keep the direction of their parent spray.
+		var focus := rng.randf_range(0.61, 0.93)
+		var primary := focus if pocket < 31 else 0.0
+		var secondary := focus if pocket >= 31 and pocket < 51 else 0.0
+		var reach := rng.randf_range(0.26, 0.92)
+		var spread := rng.randf_range(0.014, 0.093)
+		var heat := rng.randf_range(0.23, 1.0)
+		var salt := rng.randf()
+		for i in 10:
+			var dust := i == 0 or (i == 1 and pocket % 3 == 0)
 			var scatter := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * spread
-			var head := (axis + scatter).normalized() * reach * rng.randf_range(0.51, 1.21)
-			var tail := head * (rng.randf_range(0.05, 0.49) if dust else rng.randf_range(0.81, 0.99))
-			var width := rng.randf_range(0.035, 0.17) if dust else rng.randf_range(0.00085, 0.0028)
+			var head := (axis + scatter).normalized() * reach * rng.randf_range(0.51, 1.18)
+			# Only the slower gas has a physical tail. The shader gives
+			# the metal flecks a short, constant exposure instead.
+			var tail := head * rng.randf_range(0.18, 0.69) if dust else head
+			var width := rng.randf_range(0.043, 0.165) if dust else rng.randf_range(0.00052, 0.0025)
 			var power := heat * rng.randf_range(0.18, 1.0)
+			var state := Color(primary, secondary, salt, rng.randf())
 			var first := pos.size()
 			for corner in [Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]:
 				pos.append(tail if corner.y == 0.0 else head)
 				uv.append(corner)
 				profile.append(Vector2(width, power))
+				packet.append(state)
 			for j in [0, 1, 2, 0, 2, 3]:
 				index.append(first + j)
 	var arrays := []
@@ -1455,6 +1474,7 @@ func _burst_mesh() -> ArrayMesh:
 	arrays[Mesh.ARRAY_VERTEX] = pos
 	arrays[Mesh.ARRAY_TEX_UV] = uv
 	arrays[Mesh.ARRAY_TEX_UV2] = profile
+	arrays[Mesh.ARRAY_COLOR] = packet
 	arrays[Mesh.ARRAY_INDEX] = index
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
@@ -1463,7 +1483,8 @@ func _burst_mesh() -> ArrayMesh:
 
 
 ## An expanding spray of ablated material carries the energy of the blast.
-func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color, duration: float, energy := 4.0, drift := Vector3.ZERO) -> void:
+func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color, duration: float,
+		energy := 4.0, drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
 	if _items.size() > MAX_ACTIVE:
 		return
 	var mi := MeshInstance3D.new()
@@ -1478,6 +1499,10 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 	var phase := _vfx_rng.randf() * TAU
 	sm.set_shader_parameter(&"seed", phase)
 	mi.basis = Basis.from_euler(Vector3(phase * 1.9, phase, phase * 0.79))
+	# Rotate the cloud of dispersed particles for each event, while
+	# retaining the actual hull exits in world space.
+	sm.set_shader_parameter(&"outlet", mi.basis.transposed() * outlet if outlet != Vector3.ZERO else Vector3.BACK)
+	sm.set_shader_parameter(&"secondary", mi.basis.transposed() * secondary if secondary != Vector3.ZERO else Vector3(0.75, -0.30, -0.59))
 	mi.material_override = sm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = pos
@@ -1646,13 +1671,33 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	var world := ship.global_transform * origin
 	var reactor := kind == "reactor"
 	var color := Color(1.0, 0.95, 0.85) if reactor else Color(1.0, 0.7, 0.4)
-	explosion(world, reach * (4.0 if reactor else 3.0), color, true, 3.0 if reactor else 2.6, ship.velocity)
-	var damage_size := clampf(reach * 0.6, 2.0, 25.0)
+	# Reuse the four scar traces. The shortest paths out of the hull
+	# set the two main plumes, with no extra hull queries or RNG draws.
+	var walls := []
+	var outlet := Vector3.ZERO
+	var secondary := Vector3.ZERO
+	var nearest := INF
+	var second := INF
 	for axis: Vector3 in [Vector3.LEFT, Vector3.RIGHT, Vector3.UP, Vector3.DOWN]:
 		var outside := origin + axis * reach
 		var wall := _mesh_hit(ship, outside, origin)
 		if wall.is_empty():
 			continue
+		walls.append(wall)
+		var direction := ship.global_basis * (axis + (wall[1] as Vector3) * 0.56).normalized()
+		var distance := origin.distance_squared_to(wall[0])
+		if distance < nearest:
+			second = nearest
+			secondary = outlet
+			nearest = distance
+			outlet = direction
+		elif distance < second:
+			second = distance
+			secondary = direction
+	explosion(world, reach * (4.0 if reactor else 3.0), color, true, 3.0 if reactor else 2.6,
+		ship.velocity, outlet, secondary)
+	var damage_size := clampf(reach * 0.6, 2.0, 25.0)
+	for wall: Array in walls:
 		var point: Vector3 = wall[0]
 		var normal: Vector3 = wall[1]
 		var size := minf(damage_size, origin.distance_to(point) * 1.15)
@@ -2453,9 +2498,13 @@ func step(dt: float) -> void:
 				node.scale = Vector3.ONE * r
 				node.position += (data.drift as Vector3) * dt
 				var m: ShaderMaterial = data.mat
-				m.set_shader_parameter(&"progress", t)
+				var cooling := t * float(data.cool)
+				if cooling < 1.0:
+					m.set_shader_parameter(&"progress", cooling)
+				elif node.visible:
+					node.visible = false
 			"shockwave":
-				var r := lerpf(float(data.r0), float(data.r1), t * (1.45 - 0.45 * t))
+				var r := lerpf(float(data.r0), float(data.r1), t)
 				node.scale = Vector3.ONE * r
 				node.position += (data.drift as Vector3) * dt
 				var sm: ShaderMaterial = data.mat
