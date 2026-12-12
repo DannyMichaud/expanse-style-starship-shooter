@@ -880,7 +880,9 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 	var mi := MeshInstance3D.new()
 	mi.mesh = ShipBuilder.section_mesh(ship.def, mask)
 	ship.darken_hull(mi)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The detached section still shelters the exposed decks from the sun.
+	# The directional light culls casters beyond its shadow volume.
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
 	mi.visibility_range_end = 25000.0
 	f.body.add_child(mi)
 	f.body.add_child(ShipBuilder.tear_glow(ship.def, mask, battle.time))

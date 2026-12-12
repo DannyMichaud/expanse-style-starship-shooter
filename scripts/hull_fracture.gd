@@ -1051,7 +1051,10 @@ static func _heat(cut: Dictionary, p: Vector3) -> float:
 static func _shade(col: Color, s: float, ao_len: float) -> Color:
 	if s <= FAR * 0.5:
 		return col * 0.3
-	var f := lerpf(1.0, 0.45, clampf(-s / maxf(ao_len, 0.1), 0.0, 1.0))
+	# Partitions occlude most of the sky within the first few decks,
+	# even when the tear runs deep into a capital ship.
+	var depth := clampf(-s / clampf(ao_len, 0.1, 7.5), 0.0, 1.0)
+	var f := lerpf(1.0, 0.28, sqrt(depth))
 	var m := clampf(1.0 + s / 1.6, 0.0, 1.0) * 0.75
 	var c := col.lerp(SOOT, m) * f
 	return c

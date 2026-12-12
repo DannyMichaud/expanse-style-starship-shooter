@@ -296,12 +296,13 @@ func _build_environment() -> void:
 	we.environment = env
 	add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.light_energy = 4.45
+	sun.light_energy = 5.28
 	sun.light_specular = 0.84
 	sun.light_color = Color(1.0, 0.97, 0.92)
 	sun.shadow_enabled = true
 	if RenderingServer.get_current_rendering_method() == "forward_plus":
-		sun.light_angular_distance = 0.53
+		# Use the filtered directional map. Contact-hardening shadows
+		# leave single-texel steps under narrow lips on grazing passes.
 		detail_sun = sun
 	sun.shadow_bias = 0.045
 	sun.shadow_normal_bias = 0.51
@@ -316,7 +317,7 @@ func _build_environment() -> void:
 	# The planet subtends a broad patch of sky. Leave the narrow specular
 	# reflections to the sky map and the sun, including during a roll.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.90
+	earthshine.light_energy = 0.76
 	earthshine.light_specular = 0.12
 	earthshine.light_color = Color(0.61, 0.76, 1.0)
 	earthshine.shadow_enabled = false
