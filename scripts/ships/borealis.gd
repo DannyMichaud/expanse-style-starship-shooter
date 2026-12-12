@@ -19,6 +19,7 @@ static func build() -> Dictionary:
 	_section(d, "stern", "Foundry Drive Block", "spine", 2.6)
 	_in_section(d, "spine")
 	_loft(d, spine.slice(0, 4), "hull", Transform3D.IDENTITY, {"chamfer": 0.14, "greeble": 62})
+	_keel_works(d.parts[-1])
 	# Armour: overlapping belts down the flanks, deck and belly slabs.
 	for f in ["left", "right"]:
 		_plate(d, spine, -180.0, -100.0, f, -0.75, 0.75, 2.4, "hull3", 0.14)
@@ -57,6 +58,7 @@ static func build() -> Dictionary:
 			_sec(150.0, 32.0, 52.0, 0.0, side * 66.0),
 		]
 		_loft(d, sp, "hull2", Transform3D.IDENTITY, {"chamfer": 0.16, "greeble": 36})
+		_bastion_foot(d.parts[-1], side)
 		var outer := "left" if side < 0 else "right"
 		# Stepped bow ram and layered bastion armour.
 		var ram := [_sec(-182.0, 20.0, 34.0, 0.0, side * 66.0), _sec(-178.0, 32.0, 54.0, 0.0, side * 67.0),
@@ -233,3 +235,86 @@ static func _foundry_tanks(plate: Dictionary, x: float) -> void:
 	_skin(plate, [_sec(74, 5.6, 10, 43, x), _sec(79, 5.6, 10, 43, x)], "metal")
 	_skin(plate, [_sec(76, 5.6, 7, 48, x), _sec(117, 5.6, 7, 48, x),
 		_sec(125, 4.7, 3, 32, x)], "hull")
+
+
+## Ore-handling plant on the shaded face of each bastion. The stepped
+## end castings trap the long skids. Leave the middle open on the inside
+## edge, with the return pipes visible above the transfer bed.
+static func _bastion_foot(foot: Dictionary, s: float) -> void:
+	var x := 69.0 * s
+	_skin(foot, [_sec(-147, 23, 3, -30, x), _sec(-123, 32, 5.3, -31.8, x),
+		_sec(99, 34, 5.1, -33, x), _sec(129, 21, 3, -30.73, x)], "dark")
+	for edge: float in [-1, 1]:
+		var line := x + s * edge * 13
+		_skin(foot, [_sec(-156, 6, 5, -31, line), _sec(-138, 10, 11, -34, line),
+			_sec(-117, 9, 12.6, -34.8, line), _sec(-83, 8, 8.6, -33.18, line),
+			_sec(58, 7, 9, -34.97, line), _sec(94, 11, 14, -35.62, line),
+			_sec(131, 9, 9, -33, line), _sec(144, 5, 4, -27.9, line)], "hull", 0.63)
+		_skin(foot, [_sec(-124, 4.6, 1.74, -40.67, line), _sec(-117, 6.87, 2.2, -40.84, line),
+			_sec(-105, 5.23, 1.7, -39.94, line)], "stripe")
+		_skin(foot, [_sec(78, 3.73, 3, -39.03, line), _sec(94, 6.1, 4.53, -42.21, line),
+			_sec(112, 4.89, 2.8, -40.5, line), _sec(132, 2.92, 1.5, -36.1, line)], "hull3")
+		for span: Vector2 in [Vector2(-92, -47), Vector2(-44, 9), Vector2(12, 65)]:
+			_raceway(foot, Vector3(line, -37.77 - span.x * 0.014, span.x),
+				Vector3(line, -37.77 - span.y * 0.014, span.y), Vector3.DOWN, 5.1, 2.35, "hull2", "metal")
+	# Stagger the hatch pairs on the two sides of the ship.
+	var offset := 8.4 if s > 0 else -5.2
+	for k in 3:
+		var z := -83.0 + k * 44.0 + offset
+		_skin(foot, [_sec(z - 18, 13.9, 4.81, -34, x), _sec(z - 14, 19.5, 7.91, -35.48, x),
+			_sec(z + 12, 19.5, 8.5, -35.72, x), _sec(z + 18, 16, 4.52, -34, x)], "hull2", 0.62)
+		_skin(foot, [_sec(z - 11, 13.1, 2.6, -39.14, x), _sec(z + 12, 13.1, 2.6, -39.72, x)],
+			"hull3" if k == 0 else "hull", 0.43)
+		_skin(foot, [_sec(z - 11.5, 0.7, 0.51, -40.46, x), _sec(z + 12, 0.7, 0.51, -41.04, x)], "metal")
+		for i in 4:
+			var y := -40.43 - 0.15 * i
+			var p := z - 10.0 + 6.1 * i
+			_skin(foot, [_sec(p, 5.72, 1.18, y, x + 3.75 * s),
+				_sec(p + 0.68, 5.72, 1.22, y, x + 3.75 * s)], "metal", 0.3)
+		_skin(foot, [_sec(z + 10, 5.71, 2.2, -40.83, x - 3.81 * s),
+			_sec(z + 11.6, 5.71, 2.2, -40.83, x - 3.81 * s)], "accent")
+	for line: float in [x - 4.5, x + 4.5]:
+		_skin(foot, [_sec(12, 3, 3, -32, line), _sec(32, 4.7, 4.7, -38, line),
+			_sec(67, 5.4, 5.4, -38, line), _sec(84, 3.1, 3.1, -33.3, line)], "metal")
+		foot.skins[-1].round = 8
+	for z: float in [29, 64]:
+		_skin(foot, [_sec(z - 2.25, 21.1, 8.6, -37.31, x),
+			_sec(z + 2.25, 21.1, 8.6, -37.31, x)], "hull", 0.67)
+	# An armoured hood over the pumps with an open bank of heat vanes.
+	_skin(foot, [_sec(75, 11.2, 4.3, -34, x), _sec(86, 23.61, 12.75, -36.8, x),
+		_sec(112, 23, 11, -37.71, x), _sec(127, 17.9, 5.3, -34, x)], "hull2")
+	_skin(foot, [_sec(87, 17.11, 1.7, -42.71, x), _sec(109, 17.41, 1.9, -42.84, x)], "dark")
+	for i in 7:
+		var z := 88.1 + 2.94 * i
+		_skin(foot, [_sec(z, 16, 0.92, -43, x), _sec(z + 1.74, 15.35, 1.12, -45.5, x)], "hull3", 0.66)
+
+
+## Twin keels run clear of the central mount. Machinery access galleries
+## at opposite ends give the scale of the projecting armor around them.
+static func _keel_works(spine: Dictionary) -> void:
+	spine.inspection_walks = []
+	for s: float in [-1, 1]:
+		_skin(spine, [_sec(-197, 8, 5, -26.68, 14 * s), _sec(-179, 14, 11, -32.01, 18.64 * s),
+			_sec(-158, 16.5, 13.8, -34.3, 20.9 * s), _sec(-136, 16, 13.11, -34.37, 21.54 * s),
+			_sec(-94, 13, 5.73, -34.55, 22.83 * s)], "hull2", 0.66)
+		_skin(spine, [_sec(-141, 12.52, 2.74, -40.37, 21.65 * s),
+			_sec(-137, 13, 2.61, -40.69, 21.77 * s)], "accent")
+		_skin(spine, [_sec(-115, 8.48, 5.84, -35.47, 22.52 * s), _sec(-81, 15.76, 16.44, -37.34, 23.4 * s),
+			_sec(-58, 16.3, 13.87, -38.04, 23.92 * s), _sec(-17, 10.64, 7.47, -37.51, 24.2 * s),
+			_sec(32, 12.11, 8.06, -39.15, 25.5 * s), _sec(77, 15.86, 15.84, -41.26, 26.77 * s),
+			_sec(113, 19.4, 16.3, -42.15, 27.95 * s), _sec(157, 13.31, 8.43, -42.34, 29 * s)], "hull", 0.61)
+		_raceway(spine, Vector3(23.43 * s, -45.04, -82.71), Vector3(24.3 * s, -41, -17.34),
+			Vector3.DOWN, 7.71, 2.74, "hull2", "stripe")
+		_skin(spine, [_sec(47, 4.32, 2.11, -44.41, 26.26 * s), _sec(72, 8.75, 4.82, -48.24, 26.63 * s),
+			_sec(108, 9.14, 4.31, -50.22, 27.91 * s), _sec(141, 5.7, 2.44, -47.3, 28.62 * s)], "hull3")
+		for z: float in [73, 79, 91, 116]:
+			_skin(spine, [_sec(z, 12.4, 6.68, -48.74, 27.5 * s),
+				_sec(z + 2.43, 12.4, 6.68, -48.74, 27.5 * s)], "hull2", 0.72)
+		var seat := Vector3(s * 9.31, -38.4, 61) if s > 0 else Vector3(s * 9.31, -35.91, -83.3)
+		spine.inspection_walks.append({"xf": Transform3D(Basis(Vector3.BACK, PI), seat),
+			"span": 46.4, "glazed": false})
+	_skin(spine, [_sec(73, 12.32, 4.42, -39), _sec(97, 32.41, 11.54, -42.92),
+		_sec(126, 32.84, 12.53, -44.59), _sec(161.7, 19.76, 5.22, -42.77)], "hull2", 0.74)
+	_skin(spine, [_sec(99, 19.1, 2.83, -48.76), _sec(126, 21.8, 3.16, -50.8),
+		_sec(147, 11.56, 1.96, -47.91)], "hull", 0.63)
+	_coupling(spine, Vector3(0, -51.34, 116.41), Vector3.DOWN)
