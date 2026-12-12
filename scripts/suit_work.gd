@@ -13,6 +13,7 @@ const PIVOT := Vector3(0.227,0.304,0.494)
 const LEVER := Vector3(-0.394,0,0)
 const HANDLE := Vector3(-0.259,0.118,0)
 const RADIUS := 0.031
+const WEB := Parts.RUBBER - 0.025
 const KEY := Vector3(0.063,0.083,-0.012)
 const CLASP := Vector3(0,-0.043,0.088)
 const BAIL := Vector3(0,0.045,0.056)
@@ -23,6 +24,8 @@ var _moving := MeshInstance3D.new()
 var _detail := MeshInstance3D.new()
 var _kind := ""
 var _throw := 0.0
+var _unroll := 0.0
+var _surface: ShaderMaterial
 var _shift := Vector3.ZERO
 var left := Transform3D.IDENTITY
 var right := Transform3D.IDENTITY
@@ -44,7 +47,10 @@ var port := Vector3.ZERO
 
 
 func _init(finish: Material) -> void:
-	material_override = finish
+	# The casing receives its own contact state. The hand grips and
+	# rotating drum still share the suit panel's original material.
+	_surface = finish.duplicate() as ShaderMaterial
+	material_override = _surface
 	_moving.material_override = finish
 	_detail.material_override = finish
 	add_child(_moving)
@@ -67,6 +73,9 @@ func _equip(task: String) -> void:
 	_moving.mesh = _cache[task][1]
 	_detail.mesh = _cache[task][2]
 	_detail.transform = Transform3D.IDENTITY
+	material_override = _surface if task in ["seal","patch_suit"] else _moving.material_override
+	_surface.set_shader_parameter(&"roller",Vector3.ZERO)
+	_surface.set_shader_parameter(&"cuff_travel",-1.0)
 	_kind = task
 
 
@@ -225,6 +234,14 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 			transform = Transform3D(Basis(Vector3.RIGHT,0.18),Vector3(-0.003,0.112,0.536))
 			_moving.transform = Transform3D(Basis.IDENTITY,Vector3(x,h+RADIUS,track))
 			_detail.basis = Basis(Vector3.BACK,(0.193-x)/RADIUS)
+			# The first pass bonds the far half, the second the near one.
+			# Retracing the surface with the roller lifted leaves it bonded.
+			var pass_index := floori(age/1.98)
+			var front := x if t < 1.05 else -0.1
+			var tracks := Vector2(front if pass_index == 0 else -0.1,
+				0.21 if pass_index == 0 else (front if pass_index == 1 else -0.1))
+			_surface.set_shader_parameter(&"bonded_to",tracks)
+			_surface.set_shader_parameter(&"roller",_moving.position)
 			left = _grip(transform,HANDLE,-1.0,-0.27)
 			right = _grip(transform*_moving.transform,Vector3.UP*0.108,1.0,-0.86-0.37*across)
 			shoulder_l = Vector2(0.018*press,0.024-0.025*across)
@@ -294,6 +311,9 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				right.origin += shift-_shift
 		"patch_suit", "transfer":
 			var t := fposmod(age,2.95)
+			if task == "patch_suit":
+				_unroll = lift
+				_surface.set_shader_parameter(&"cuff_travel",_unroll)
 			_throw = stroke(t,0.24,0.95,2.12,2.73)
 			# The index finger finds the end of the bail just before the
 			# other three fingers take the load, then eases off first.
@@ -384,7 +404,21 @@ func sleeve(wrist: Vector3, fore: Basis) -> void:
 
 
 func _latch() -> void:
-	_moving.transform = Transform3D(Basis(Vector3.RIGHT,1.06*(1.0-_throw)),CLASP)
+	# Stow the lever flat under the wrist lip. The bail swings clear of the
+	# sleeve before the fingers take its weight. A hand-carried collar
+	# stays fully extended from the instant it leaves the hip.
+	var open := _unroll if _kind == "patch_suit" else 1.0
+	var rise := smoothstep(0.0,0.22,open)
+	var hinge := Vector3(0,lerpf(-0.0866,CLASP.y,open),lerpf(0.012,CLASP.z,rise))
+	var angle := lerpf(-0.63,1.06*(1.0-_throw),smoothstep(0.16,0.97,open))
+	var lever := Basis(Vector3.RIGHT,angle)
+	lever.x *= lerpf(0.73,1.0,rise)
+	# The two folding side struts extend only after the hinge clears the
+	# seal, so the centre of the grip never sweeps through the wrist dial.
+	var span := lerpf(0.22,1.0,smoothstep(0.12,0.65,open))
+	lever.y *= span
+	lever.z *= span
+	_moving.transform = Transform3D(lever,hinge)
 	var palm := basis * Basis(Vector3.RIGHT,PI+0.87-(0.28*_throw if _kind == "patch_suit" else 0.0))
 	right = Transform3D(palm,transform*(_moving.transform*BAIL) - palm*Glove.GRIP - _shift)
 
@@ -428,6 +462,7 @@ static func _jack(m: Parts, arm: Parts) -> void:
 static func _roller(m: Parts, frame: Parts, drum: Parts) -> void:
 	# One exposed cassette in the deck, tilted up on its maintenance legs.
 	var upright := Basis(Vector3.RIGHT,-0.18)
+	var top := Basis(Vector3.RIGHT,-PI*0.5)
 	m.box(Vector3(0,-0.073,0),Vector3(0.651,0.121,0.355),CASE,Parts.PAINT,0.026)
 	for side: float in [-1.0,1.0]:
 		var post := Vector3(side*0.246,-0.09,0)
@@ -435,22 +470,45 @@ static func _roller(m: Parts, frame: Parts, drum: Parts) -> void:
 		m.box(post-upright.y*0.944,Vector3(0.146,0.049,0.184),BOOT,Parts.RUBBER,0.01,upright)
 		m.box(Vector3(0,-0.061,side*0.178),Vector3(0.574,0.067,0.008),BOOT,Parts.RUBBER)
 		for k in 3:
-			m.box(Vector3((k-1)*0.188,-0.044,side*0.185),Vector3(0.064,0.064,0.021),STEEL,Parts.STEEL,0.01)
-		m.box(Vector3(-0.259,0.052,side*0.068),Vector3(0.025,0.13,0.022),LOCK,Parts.PAINT)
+			var latch := Vector3((k-1)*0.188,-0.044,side*0.185)
+			m.box(latch,Vector3(0.064,0.064,0.021),STEEL,Parts.STEEL,0.01)
+			m.box(latch+Vector3.BACK*side*0.011,Vector3(0.047,0.048,0.004),BOOT,Parts.RUBBER,0.007)
+			m.box(latch+Vector3.BACK*side*0.016,Vector3(0.031,0.033,0.009),CASE,Parts.STEEL,0.004)
+			var pin := latch+Vector3(0,-0.016,side*0.019)
+			m.pipe(pin-Vector3.RIGHT*0.025,pin+Vector3.RIGHT*0.025,0.005,STEEL,Parts.STEEL,12,true)
+		# Recessed side rails, retaining the edges of the backing cloth.
+		var rail := Vector3(0.034,-0.009,side*0.126)
+		m.box(rail,Vector3(0.453,0.035,0.009),BOOT,Parts.RUBBER,0.008,top)
+		m.box(rail+Vector3.UP*0.005,Vector3(0.447,0.028,0.005),CASE,Parts.STEEL,0.005,top)
+		for k in 5:
+			var fastener := rail+Vector3((k-2)*0.103,0.008,0)
+			m.pipe(fastener-Vector3.UP*0.002,fastener,0.009,BOOT,Parts.RUBBER,12,true)
+			m.pipe(fastener,fastener+Vector3.UP*0.002,0.006,STEEL,Parts.STEEL,6,true)
+			m.pipe(fastener,fastener+Vector3.UP*0.0025,0.003,BOOT,Parts.RUBBER,6,true)
+		# Both uprights run all the way up to the grip's top crossbar.
+		var leg := Vector3(-0.259,0,side*0.068)
+		m.box(leg,Vector3(0.063,0.032,0.062),BOOT,Parts.RUBBER,0.009)
+		m.box(leg+Vector3.UP*0.087,Vector3(0.025,0.202,0.022),LOCK,Parts.PAINT)
+		m.box(leg+Vector3.UP*0.047,Vector3(0.033,0.074,0.029),CASE,Parts.STEEL,0.006)
 	# The roller touches the top of the 4 mm sheet at y = 0. Sink the
 	# tread under it so movement cannot expose alternating coplanar faces.
 	m.box(Vector3(0.034,-0.012,0),Vector3(0.436,0.016,0.219),BOOT,Parts.TREAD,0.003)
-	m.box(Vector3(0.034,-0.002,0),Vector3(0.394,0.004,0.182),PALE,Parts.RUBBER,0.001)
+	m.box(Vector3(0.034,-0.002,0),Vector3(0.394,0.182,0.004),PALE,Parts.RUBBER,0.001,top)
 	_handle(m,HANDLE)
 	m.box(HANDLE+Vector3.UP*0.069,Vector3(0.026,0.022,0.159),LOCK,Parts.PAINT)
+	m.box(HANDLE-Vector3.UP*0.078,Vector3(0.026,0.021,0.159),CASE,Parts.STEEL)
 	for side: float in [-1.0,1.0]:
 		frame.box(Vector3(0,0.091,0.058*side),Vector3(0.023,0.196,0.014),LOCK,Parts.PAINT)
 		frame.box(Vector3(0,0.176,0.024*side),Vector3(0.029,0.022,0.07),CASE,Parts.PAINT)
-		drum.box(Vector3(0,0,side*0.049),Vector3(0.046,0.046,0.01),STEEL,Parts.STEEL,0.018)
+		var axis := Vector3.BACK*side
+		var hub := axis*0.049
+		frame.pipe(hub,hub+axis*0.018,0.022,CASE,Parts.STEEL,24,true)
+		drum.pipe(hub-axis*0.001,hub+axis*0.002,0.03,STEEL,Parts.STEEL,32,true)
+		drum.pipe(hub+axis*0.018,hub+axis*0.021,0.015,BOOT,Parts.RUBBER,20,true)
+		drum.pipe(hub+axis*0.021,hub+axis*0.023,0.011,STEEL,Parts.STEEL,6,true)
+		drum.box(axis*0.072,Vector3(0.016,0.004,0.002),LOCK,Parts.PAINT,0.001)
 	_handle(frame,Vector3.UP*0.108)
-	drum.pipe(Vector3.FORWARD*0.049,Vector3.BACK*0.049,RADIUS,BOOT,Parts.RUBBER,24)
-	drum.pipe(Vector3.FORWARD*0.069,Vector3.BACK*0.069,0.009,STEEL,Parts.STEEL,8)
-	drum.box(Vector3(0,0,0.069),Vector3(0.017,0.007,0.003),CASE,Parts.PAINT,0.001)
+	drum.pipe(Vector3.FORWARD*0.049,Vector3.BACK*0.049,RADIUS,BOOT,Parts.RUBBER,48)
 
 
 static func _slate(m: Parts, key: Parts, reserve: Parts) -> void:
@@ -471,21 +529,58 @@ static func _slate(m: Parts, key: Parts, reserve: Parts) -> void:
 	key.box(Vector3.ZERO,Vector3(0.049,0.014,0.034),LOCK,Parts.RUBBER,0.004)
 
 
+# Revolve the rubber liner, woven band and two folded beads together.
+# Closing the profile around the inside of the cuff matters when the
+# helper turns the empty collar end-on to check its fit.
+static func _web(m: Parts) -> void:
+	var section := [
+		[-69,81,BOOT],[-70,85,BOOT],[-70,92,BOOT],[-68,94,BOOT],[-61,94,BOOT],
+		[-59,91,STEEL],[-43,91,PALE],[-41,93,LOCK],[-34,93,LOCK],[-32,91,LOCK],
+		[32,91,PALE],[34,93,LOCK],[41,93,LOCK],[43,91,LOCK],[59,91,PALE],
+		[61,94,STEEL],[68,94,BOOT],[70,92,BOOT],[70,85,BOOT],[69,81,BOOT],[-69,81,BOOT]]
+	for j in range(1,section.size()):
+		var a: Array = section[j-1]
+		var b: Array = section[j]
+		for p in [a,b]:
+			var points := PackedVector3Array()
+			var normals := PackedVector3Array()
+			for k in 41:
+				var angle := TAU*k/40.0
+				var radial := Vector3(sin(angle),0,cos(angle))
+				points.append((radial*p[1]+Vector3.UP*p[0])*0.001)
+				normals.append((radial*(b[0]-a[0])+Vector3.UP*(a[1]-b[1])).normalized())
+			m.row(points,normals,Color(b[2],WEB),0.0 if p == a else 1.0,p == a)
+
+
 static func _wrap(m: Parts, clasp: Parts, transfer: bool) -> void:
+	_web(m)
 	if transfer:
 		var grip := Vector3.UP*0.157
-		m.pipe(grip-Vector3.RIGHT*0.073,grip+Vector3.RIGHT*0.073,0.016,BOOT,Parts.TREAD,16)
+		m.pipe(grip-Vector3.RIGHT*0.073,grip+Vector3.RIGHT*0.073,0.016,BOOT,Parts.TREAD,20)
 		for side: float in [-1.0,1.0]:
 			m.box(Vector3(side*0.068,0.111,0),Vector3(0.021,0.116,0.038),CASE,Parts.PAINT)
-		m.pipe(Vector3.DOWN*0.071,Vector3.UP*0.071,0.085,BOOT,Parts.RUBBER,32)
-	m.pipe(Vector3.DOWN*0.069,Vector3.UP*0.069,0.091,PALE,Parts.RUBBER,32)
-	for side: float in [-1.0,1.0]:
-		for y: float in [0.033,0.061]:
-			var pos := Vector3.UP*side*y
-			m.pipe(pos,pos+Vector3.UP*0.009*side,0.094,LOCK if y < 0.05 else BOOT,Parts.RUBBER,32)
-		var end := BAIL + Vector3.RIGHT*0.065*side
-		clasp.pipe(Vector3.RIGHT*0.065*side,end,0.009,STEEL,Parts.STEEL)
-		m.box(CLASP + Vector3.RIGHT*side*0.064,Vector3(0.022,0.039,0.058),CASE,Parts.PAINT)
+			m.box(Vector3(side*0.080,0.073,0),Vector3(0.027,0.043,0.042),BOOT,Parts.RUBBER,0.006)
+			var end := grip + Vector3.RIGHT*side*0.078
+			m.pipe(end,end+Vector3.RIGHT*side*0.004,0.013,STEEL,Parts.STEEL,16,true)
 	m.box(Vector3(0,0,0.091),Vector3(0.126,0.113,0.024),BOOT,Parts.RUBBER,0.012)
+	m.box(Vector3(0,0.009,0.104),Vector3(0.112,0.082,0.009),CASE,Parts.STEEL,0.008)
+	# A spring-loaded keeper bridge sits over the sliding tongue.
+	m.box(Vector3(0,0.008,0.109),Vector3(0.074,0.074,0.006),BOOT,Parts.RUBBER,0.004)
+	m.box(Vector3(0,0.002,0.113),Vector3(0.054,0.064,0.004),STEEL,Parts.STEEL,0.003)
+	m.box(Vector3(0,0.019,0.116),Vector3(0.081,0.022,0.008),LOCK,Parts.PAINT,0.004)
+	for i in 3:
+		m.box(Vector3(0,-0.004-i*0.009,0.115),Vector3(0.043,0.0035,0.003),BOOT,Parts.RUBBER,0.001)
+	for side: float in [-1.0,1.0]:
+		for y: float in [-0.019,0.036]:
+			var pin := Vector3(side*0.046,y,0.108)
+			m.pipe(pin,pin+Vector3.BACK*0.003,0.005,BOOT,Parts.RUBBER,12,true)
+			m.pipe(pin,pin+Vector3.BACK*0.004,0.003,STEEL,Parts.STEEL,6,true)
+		var end := BAIL + Vector3.RIGHT*0.065*side
+		var axis := Vector3.RIGHT*side
+		clasp.pipe(axis*0.065,end,0.009,STEEL,Parts.STEEL,14)
+		clasp.pipe(axis*0.078,axis*0.082,0.015,CASE,Parts.STEEL,16,true)
+		clasp.pipe(axis*0.082,axis*0.084,0.007,STEEL,Parts.STEEL,6,true)
+		clasp.pipe(end-axis*0.009,end+axis*0.011,0.017,CASE,Parts.STEEL,16,true)
+		m.box(CLASP + Vector3.RIGHT*side*0.064,Vector3(0.022,0.039,0.058),CASE,Parts.PAINT)
 	clasp.pipe(Vector3.LEFT*0.08,Vector3.RIGHT*0.08,0.013,STEEL,Parts.STEEL)
-	clasp.pipe(BAIL-Vector3.RIGHT*0.071,BAIL+Vector3.RIGHT*0.071,0.016,LOCK,Parts.TREAD,16)
+	clasp.pipe(BAIL-Vector3.RIGHT*0.071,BAIL+Vector3.RIGHT*0.071,0.016,LOCK,Parts.TREAD,24)

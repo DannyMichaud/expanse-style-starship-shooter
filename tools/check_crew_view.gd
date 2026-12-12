@@ -89,6 +89,8 @@ func _process(_dt: float) -> bool:
 		spray = view._spray
 		if not spray.is_visible_in_tree() or not view._matched or matte.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
 			return _fail("missing handoff compositor or suit mask")
+		if not _check_flight_orbit(view):
+			return _fail("exterior orbit snapped, lost manual control or swung back through the hull")
 		# Read back the rendered alpha. A valid camera mask can still
 		# produce an empty image on the compatibility renderer.
 		var silhouette := matte.get_texture().get_image()
@@ -114,8 +116,30 @@ func _process(_dt: float) -> bool:
 	return false
 
 
-## Keep the camera on the useful side of the lever and above the roller.
-## Sweeping the mouse must always turn the lens in the same direction.
+## Check the full automatic orbit without delaying the live light cleanup.
+func _check_flight_orbit(view) -> bool:
+	var original: float = view._angle
+	var start: Vector3 = body._rotation * view._deck_direction(false, 0.0)
+	var previous := start
+	var valid := true
+	for frame in 181:
+		var t := frame / 30.0
+		var dir: Vector3 = view._flight_direction(body, t, 0.0)
+		valid = valid and dir.is_normalized() and previous.angle_to(dir) < deg_to_rad(3.0)
+		if body.outward().dot(dir) < 0.0:
+			valid = valid and body.velocity.distance_to(body._coast) * t > view._span * 1.18
+		previous = dir
+	valid = valid and start.angle_to(previous) > 0.28
+	for i in range(-81, 82):
+		view._angle = i * 0.01
+		var dir: Vector3 = view._flight_direction(body, 6.0, 0.0)
+		if i > -81:
+			valid = valid and previous.signed_angle_to(dir, body.deck_up()) * view._orbit_sign > 0.0
+		previous = dir
+	view._angle = original
+	return valid
+
+
 func _check_neighbor(view, ship, member: CrewMember) -> bool:
 	var patient: CrewMember = ship.crew[1] if ship.crew[1] != member else ship.crew[0]
 	var pos := patient.pos
@@ -149,6 +173,8 @@ func _check_neighbor(view, ship, member: CrewMember) -> bool:
 	return valid
 
 
+## Keep the camera on the useful side of the lever and above the roller.
+## Sweeping the mouse must always turn the lens in the same direction.
 func _check_work_orbit(view) -> bool:
 	var rig := CrewRig.new("engineer", 4, "MCRN")
 	view._viewport.add_child(rig)
@@ -171,6 +197,14 @@ func _check_work_orbit(view) -> bool:
 			var yaw := atan2(dir.y, dir.x)
 			valid = valid and yaw > last and absf(yaw) <= 0.811
 			last = yaw
+		# A brief stop between tasks should not reset to a centred portrait.
+		var bearing: Vector2 = view._work_orbit
+		for i in 28:
+			rig.aboard(Vector3.ZERO, Vector3.ZERO, "station", false, 0.75, 2.0+i/30.0, 1.0/30, false)
+			view._compose_work(rig, true, null, 1.0/30)
+		valid = valid and view._work_orbit.dot(bearing) > 0.25 * bearing.length_squared()
+		view._compose_work(rig, true, null, 12.0)
+		valid = valid and view._work_orbit.length() < 0.002
 	view._angle = original
 	view._compose_work(rig, false, null, 0.0)
 	rig.free()

@@ -85,9 +85,9 @@ func _check_steps(steps: Array) -> void:
 	_check(earliest < 0.04 and latest > 0.065, "Missing heel or sole emphasis for " + steps[0])
 
 
-# Check that the pawl leaves distinct energy above the low rumble,
-# even after taking off the high frequencies lost inside the cabin.
-func _check_pawl(kind: String) -> void:
+# Compare the working surface with the vibration transmitted through
+# the mount, after taking off the highs lost inside the cabin.
+func _surface_ratio(kind: String) -> float:
 	var pcm: PackedByteArray = mix.stream(kind).data
 	var broad := 0.0
 	var low := 0.0
@@ -101,7 +101,7 @@ func _check_pawl(kind: String) -> void:
 		low += b * (sample - low)
 		lows += low * low
 		clicks += (broad - low) * (broad - low)
-	_check(lows > 0.0 and clicks > 2.5 * lows, "Tester lost the steel clicks " + kind)
+	return clicks / maxf(1.0, lows)
 
 
 func _check_tracking() -> void:
@@ -185,10 +185,15 @@ func _process(_dt: float) -> bool:
 			_check(lock > 0.05 and lock < 0.28, "Cuff lost the tightening stroke")
 		for roll in mix.ROLLS:
 			_check(_half_energy(roll) > 0.31, "Roller lost the sustained contact")
+			var peel := _surface_ratio(roll)
+			_check(peel > 0.4 and peel < 1.0, "Missing adhesive peel or panel vibration " + roll)
+		for jack in ["brace_ratchet", "brace_ratchet_b"]:
+			var teeth := _surface_ratio(jack)
+			_check(teeth > 1.0 and teeth < 4.0, "Missing teeth or loaded post " + jack)
 		for draw in mix.PULLS:
 			var travel := _half_energy(draw)
 			_check(travel > 0.20 and travel < 0.31, "Tester ratchet lost its shorter travel")
-			_check_pawl(draw)
+			_check(_surface_ratio(draw) > 2.5, "Tester lost the steel clicks " + draw)
 		for take: AudioStreamWAV in mix.CONTACTS + [mix.STRAIN]:
 			_check(take.format == AudioStreamWAV.FORMAT_16_BITS and not take.stereo and take.mix_rate == mix.RATE, "Incorrect contact format")
 		for takes: Array in [mix.HITS] + mix.VARIANTS.values():
@@ -220,6 +225,9 @@ func _process(_dt: float) -> bool:
 		_check(mix._loop_target.flow_loop == 0.0, "Coolant running while coasting")
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.FAN_BUS)) == mix.HULL_BUS, "Fan bypassed hull filter")
+		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.TOOL_BUS)) == mix.HULL_BUS, "Work sounds bypassed hull filter")
+		_check(mix._reflections.tap1_delay_ms < mix._reflections.tap2_delay_ms and mix._reflections.tap2_delay_ms < 25.0
+				and not mix._reflections.feedback_active, "Cabin echoes repeat the tool contact")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
 		if mix._pool.is_empty():
 			# Test perspective automation without needing a sound device.
@@ -232,12 +240,18 @@ func _process(_dt: float) -> bool:
 			_check(mix._fan_pan.pan < -0.3, "Cooling racks should be on the left")
 			var size: float = mix._room.room_size
 			var wet: float = mix._room.wet
+			var far_return: float = mix._reflections.tap1_level_db
 			mix.set_compartment(box, Vector3(5, 0, 0), false, Vector3.LEFT)
 			mix._perspective(0.05)
 			_check(mix._fan_pan.pan < 0.0, "Fan jumped across the stereo field")
 			mix._perspective(1.0)
 			_check(mix._fan_pan.pan > 0.3, "Cooling racks should be on the right")
 			_check(mix._room.room_size < size and mix._room.wet < wet, "Wall proximity did not shorten the return")
+			_check(mix._reflections.tap1_level_db > far_return and mix._reflections.tap1_pan < -0.6,
+					"Near wall did not strengthen the left reflection")
+			mix.set_compartment(box, Vector3(5, 0, 0), false, Vector3.RIGHT)
+			mix._perspective(1.0)
+			_check(mix._reflections.tap1_pan > 0.6, "Wall did not follow camera turn")
 			mix.set_compartment(box, Vector3.ZERO, true)
 			mix._perspective(1.0)
 			_check(mix._room.predelay_msec < 4.0, "Shaft has no close reflection")
@@ -245,6 +259,13 @@ func _process(_dt: float) -> bool:
 			mix.set_crew_listener(true, false, 1.0, 0.0, true, 1.0, 0.0, 3.25)
 			mix._perspective(1.0)
 			_check(AudioServer.get_bus_volume_db(mix._suit_bus) < -7.0, "Wide cabin still sounds like a helmet closeup")
+			_check(mix._reflections.dry < 0.65, "Distant work still at arm's length")
+			mix.set_crew_listener(true, false, 0.0)
+			mix._perspective(1.0)
+			_check(mix._reflections.tap1_level_db < -70.0 and mix._reflections.tap2_level_db < -70.0
+					and is_equal_approx(mix._reflections.dry, 1.0), "Vented compartment lost structural isolation")
+			mix.set_crew_listener(true, false, 1.0, 0.0, true, 1.0, 0.0, 3.25)
+			mix._perspective(1.0)
 			mix.set_crew_listener(true, true, 0.0, 0.9, true, 1.0, 0.0, 3.25)
 			mix._perspective(0.05)
 			_check(mix._suit_db > -7.0 and mix._suit_db < -1.0, "Suit microphone did not fade in")
@@ -304,11 +325,11 @@ func _process(_dt: float) -> bool:
 			changing_rate = true
 	if frames == 53:
 		mix.play("tester_clip")
-		_check(mix._pool[mix._rr - 1].bus == mix.HULL_BUS, "Tester bypassed compartment acoustics")
+		_check(mix._pool[mix._rr - 1].bus == mix.TOOL_BUS, "Tester bypassed compartment acoustics")
 	if frames == 56:
 		mix.play("tester_draw", 0.0, 1.48)
 		var pull: AudioStreamPlayer = mix._pool[mix._rr - 1]
-		_check(pull.bus == mix.HULL_BUS, "Tool did not contact the hull")
+		_check(pull.bus == mix.TOOL_BUS, "Tool did not contact the hull")
 		_check(absf(pull.pitch_scale - 1.48) < 0.10, "Tester ignored the faster return stroke")
 		var cloth := false
 		for voice: AudioStreamPlayer in mix._pool:

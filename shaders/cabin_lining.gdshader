@@ -4,6 +4,13 @@ render_mode diffuse_burley, specular_schlick_ggx;
 // pressure skin UV measures length along and distance back from the tear.
 uniform sampler2D coating : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D grain : filter_linear_mipmap, repeat_enable;
+// The decks and the torn wall share the steel finish. Only the deck
+// material supplies the moving origin and the crash couch footprint.
+uniform bool walkway = false;
+uniform bool plant = false;
+uniform float pressure = 1.0;
+uniform vec2 deck_origin = vec2(0.0);
+uniform vec3 sled = vec3(0.0);
 varying vec3 part;
 varying vec3 facet;
 
@@ -23,6 +30,9 @@ float line(float d, float width) {
 void fragment() {
 	vec3 n = abs(facet);
 	vec2 p = n.z > 0.53 ? part.xy : vec2(n.x > n.y ? part.y : part.x, part.z);
+	if (walkway) {
+		p = part.xz + deck_origin;
+	}
 	vec3 scan = texture(coating,p*1.33).rgb;
 	float grainy = texture(grain,p*2.17).r;
 	float scuff = texture(grain,p.yx*vec2(5.61,0.94)).r;
@@ -36,7 +46,60 @@ void fragment() {
 	float shade = 1.0;
 	float height = grit * 0.00026;
 	float specular = 0.5;
-	if (id < 0.28) {
+	if (walkway) {
+		// Footfalls polish the routes between hatches and stations. The
+		// scuffs follow the traffic, even when the room changes origin.
+		vec2 bay = vec2(p.x/9.6,p.y/2.64);
+		float hatch = abs(fract(bay.x-0.33333+0.5)-0.5)*9.6;
+		float aisle = abs(fract(bay.y+0.5)-0.5)*2.64;
+		float across = min(hatch,abs(fract(bay.x+0.5)-0.5)*9.6);
+		float path = 1.0 - smoothstep(0.13,0.68,min(aisle,across)+grit*0.12);
+		vec3 lengthwise = texture(coating,p*vec2(0.44,2.47)).rgb;
+		vec3 transverse = texture(coating,p.yx*vec2(0.44,2.47)).rgb;
+		vec3 rub = mix(lengthwise,transverse,smoothstep(-0.14,0.14,aisle-across));
+		float worn = path*smoothstep(0.19,0.34,rub.g+0.027*grit);
+		float scuffed = smoothstep(0.176,0.324,scan.r+0.035*grit);
+		float lip = smoothstep(-0.041,0.002,part.y);
+		shade = mix(0.19,1.0,lip);
+		height = 0.00022*grit;
+		if (id < 0.15) {
+			metal = id < 0.05 ? 0.43 : 0.8;
+			rough = 0.52 - 0.19*worn + 0.12*grit;
+			paint = mix(paint,steel*age, (0.06 + 0.38*worn)*scuffed);
+		} else if (id < 0.25) {
+			metal = 0.0;
+			rough = 0.82;
+		} else if (id < 0.35) {
+			EMISSION = mix(vec3(1.0,0.065,0.012),COLOR.rgb,smoothstep(0.03,0.54,pressure)) * (OUTPUT_IS_SRGB ? 2.5 : 7.8);
+		} else if (id < 0.55) {
+			// Staggered short ridges pressed into the mat. Fade to the
+			// average at low angles before the pitch becomes sub-pixel.
+			vec2 pitch = p*vec2(24.0,38.0);
+			float px = max(fwidth(pitch.x),fwidth(pitch.y));
+			float side = mod(floor(pitch.y),2.0);
+			vec2 q = fract(pitch+vec2(0.5*side,0.0))-0.5;
+			q.y += (side-0.5)*0.94*q.x;
+			float d = length(vec2(max(abs(q.x)-(plant ? 0.184 : 0.065),0.0)*1.6,q.y));
+			float rib = 1.0 - smoothstep(0.097,0.24,d);
+			float relief = mix(rib,plant ? 0.19 : 0.10,smoothstep(0.18,0.76,px));
+			vec3 mat = plant ? vec3(0.16,0.137,0.104) : vec3(0.091,0.144,0.169);
+			float polish = worn*(0.43 + 0.81*scuffed);
+			paint = mix(paint*1.23,mat,0.019+0.28*polish+0.089*relief);
+			paint *= clamp(0.87+0.27*grit+0.11*path,0.59,1.24);
+			height += relief*(0.0018-0.0008*worn);
+			metal = 0.04;
+			rough = 0.65 + 0.13*grit - 0.22*polish;
+		} else {
+			float stripe = step(0.5,fract((UV.x+UV.y*0.05)*11.0));
+			paint = id < 0.7 ? paint*(0.09+0.91*stripe) : (plant ? vec3(0.46,0.21,0.05) : vec3(0.08,0.34,0.48));
+			paint = mix(paint,steel*0.58,scuffed*0.54);
+		}
+		// Contact beneath the sled's gasket follows the seat as it moves.
+		vec2 delta = abs(part.xz-sled.xy)-vec2(0.92,0.383);
+		float gap = length(max(delta,vec2(0.0))) + min(max(delta.x,delta.y),0.0)-0.09;
+		shade *= 1.0 - sled.z*(0.72*(1.0-smoothstep(-0.025,0.106,gap)) + 0.26*(1.0-smoothstep(-0.1,0.48,gap)));
+		shade *= mix(0.28,1.0,smoothstep(-3.05,-2.15,part.z));
+	} else if (id < 0.28) {
 		metal = id > 0.05 && id < 0.15 ? 0.77 : 0.18;
 		rough -= metal*0.25;
 	} else if (id < 0.40) {

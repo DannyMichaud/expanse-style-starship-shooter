@@ -22,6 +22,9 @@ func _run() -> void:
 			if not _fit_collar(helper, patient, side, hz):
 				push_error("Collar contact failed on side %d at %d Hz" % [side, hz])
 				failed = true
+			if not _support_patient(helper, patient, side, hz):
+				push_error("Patient support failed on side %d at %d Hz" % [side, hz])
+				failed = true
 		for item in ["triage", "transfer"]:
 			if not _draw_tool(patient, side, item):
 				push_error("Lost grip, belt attachment or contact cue during " + item)
@@ -308,6 +311,61 @@ func _walk(hz: int, g: float) -> bool:
 		and clearance > 0.055 and support > 0.04 and is_finite(support)
 
 
+func _support_patient(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
+	var offset := Vector3(0.15, -0.91 * side, 0.0)
+	helper.partner_offset = offset
+	var hand := helper._gloves[0 if side < 0.0 else 1]
+	var dt := 1.0 / hz
+	var feet := [Vector3.INF, Vector3.INF]
+	var gap := 0.0
+	var wobble := 0.0
+	var contacts := 0
+	var rest_height := 0.0
+	var lowest_hips := INF
+	var rest_head := Vector3.ZERO
+	var travel := 0.0
+	var rebound := 0.0
+	for frame in 7 * hz:
+		var t := frame * dt
+		var helping := t > 1.0 and t < 5.3
+		patient.aboard(offset, offset, "down", false, 0.75, t, dt, false)
+		helper.aboard(Vector3.ZERO, Vector3.ZERO, "triage" if helping else "station",
+			false, 0.75, t, dt, false, patient if helping else null)
+		var p := patient._palette
+		var hips := (_joint(p, 6) + _joint(p, 21)) * 0.5
+		for leg in 2:
+			var ankle := _joint(p, 12 + leg * 15)
+			if frame == 0:
+				feet[leg] = ankle
+			wobble = maxf(wobble, maxf(ankle.distance_to(feet[leg]), absf(ankle.y + 0.817)))
+		# The glove on the forward knee stays supported regardless
+		# of which shoulder the helper reaches.
+		var front := 0 if feet[0].z > feet[1].z else 1
+		var pad := _joint(p, 9 + front * 15) + Vector3(-0.033 if front == 0 else 0.033, 0.116, -0.011)
+		var glove := patient._gloves[front].transform * CrewRig.Glove.GRIP
+		gap = maxf(gap, glove.distance_to(pad))
+		if absf(patient._load) < 0.005 and contacts == 0:
+			rest_head = patient._helmet.position
+			rest_height = hips.y
+		if absf(patient._load) > 0.5:
+			lowest_hips = minf(lowest_hips, hips.y)
+			travel = maxf(travel, rest_head.distance_to(patient._helmet.position))
+		elif t > 6.0:
+			rebound = maxf(rebound, hips.y - lowest_hips)
+		if not helping or helper._job != "triage" or helper._duty.presenting < 0.999:
+			continue
+		contacts += 1
+		# Project the centre of the palm into the shoulder shell's frame.
+		var palm := (hand.transform * Vector3(0, -0.062, 0)) * Vector3(side, 1, 1)
+		var shell := helper._sleeve * Vector3(-0.037, 0.115 - 0.004 * helper._duty.pressure_on_suit, 0.007)
+		gap = maxf(gap, palm.distance_to(shell))
+	var drop := rest_height - lowest_hips
+	print("Triage %d at %d Hz, %d contacts, gap %.3f mm, boots %.3f mm, hips %.1f mm, head %.1f mm" %
+		[side, hz, contacts, 1000 * gap, 1000 * wobble, 1000 * drop, 1000 * travel])
+	return (contacts > hz / 4 and gap < 0.001 and wobble < 0.001 and absf(feet[1].z - feet[0].z) > 0.25
+		and rest_height < -0.16 and drop > 0.025 and rebound > 0.025 and travel > 0.043 and travel < 0.18)
+
+
 func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> bool:
 	var offset := Vector3(0.15, -0.91 * side, 0.0)
 	var dt := 1.0 / hz
@@ -317,6 +375,7 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 	var gap := 0.0
 	var lead := INF
 	var drop := 0.0
+	var rest_height := 0.0
 	var elbow_row := 15 * far + 3
 	helper.partner_offset = offset
 	for frame in 5 * hz:
@@ -328,14 +387,16 @@ func _fit_collar(helper: CrewRig, patient: CrewRig, side: float, hz: int) -> boo
 		var duty := helper._duty
 		if duty == null or helper._work < 1.0 or helper._job != "transfer":
 			continue
+		var hips := (_joint(patient._palette, 6) + _joint(patient._palette, 21)) * 0.5
+		if absf(patient._load) < 0.005 and contacts == 0:
+			rest_height = hips.y
 		var handle := duty.transform * (Vector3.UP * 0.157)
 		var grip := helper._gloves[far].transform * CrewRig.Glove.GRIP
 		gap = maxf(gap, handle.distance_to(grip))
 		if duty.presenting < 0.999:
 			continue
 		contacts += 1
-		var hips := (_joint(patient._palette, 6) + _joint(patient._palette, 21)) * 0.5
-		drop = maxf(drop, -0.106 - hips.y)
+		drop = maxf(drop, rest_height - hips.y)
 		# The back of the near glove rests on the patient's sleeve.
 		var sleeve := helper._sleeve * Vector3(-0.083, -0.148, 0)
 		sleeve.x *= side

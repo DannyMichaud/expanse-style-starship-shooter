@@ -19,7 +19,10 @@ const ATTITUDE := 0.418
 const MOTION := 0.438
 const WALL_BAYS := 6
 const BAY_WIDTH := 1.6
+const PITCH := 1.32
+const FIRST_PANEL := -3.43 + 0.793
 static var _room: ArrayMesh
+static var _plating: ArrayMesh
 static var _glazing: ArrayMesh
 static var _life_support: ArrayMesh
 static var _engineering: ArrayMesh
@@ -30,6 +33,8 @@ static var _shaft: ArrayMesh
 static var _stand: ArrayMesh
 var _origin_x := INF
 var _finish: ShaderMaterial
+var _floor := MeshInstance3D.new()
+var _lining := ShaderMaterial.new()
 var _mount := MeshInstance3D.new()
 var _equipment := MeshInstance3D.new()
 var _lockers := MeshInstance3D.new()
@@ -45,13 +50,15 @@ var _previous := -INF
 func _init(trim: Color) -> void:
 	if _room == null:
 		var room := Parts.new()
+		var floor_panels := Parts.new()
 		var air := Parts.new()
 		var glass := Parts.new()
 		for i in range(-WALL_BAYS, WALL_BAYS + 1):
-			_bay(room, air, glass, i)
+			_bay(room, air, glass, floor_panels, i)
 		for side: float in [-1.0,1.0]:
 			_end_wall(room, side)
 		_room = room.build()
+		_plating = floor_panels.build()
 		_glazing = glass.build()
 		var laminate := StandardMaterial3D.new()
 		laminate.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -88,6 +95,13 @@ func _init(trim: Color) -> void:
 	_finish = Parts.finish(trim)
 	_finish.set_shader_parameter(&"cabin", true)
 	material_override = _finish
+	_lining.shader = preload("res://shaders/cabin_lining.gdshader")
+	_lining.set_shader_parameter(&"walkway",true)
+	_lining.set_shader_parameter(&"coating",preload("res://assets/finishes/blue_metal_plate_diff_1k.jpg"))
+	_lining.set_shader_parameter(&"grain",preload("res://assets/finishes/blue_metal_plate_rough_1k.jpg"))
+	_floor.mesh = _plating
+	_floor.material_override = _lining
+	add_child(_floor)
 	_equipment.material_override = _finish
 	_equipment.mesh = _life_support
 	add_child(_equipment)
@@ -151,12 +165,13 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 	# Rebase on a whole repeat so the crew can pass down a long corridor.
 	mesh = _shaft if climbing else _room
 	_equipment.visible = not climbing
+	_floor.visible = not climbing
 	_lockers.visible = not climbing
 	_ports.visible = not climbing
 	# Allow for short crossings of a cell boundary without shifting the
 	# rear wall halfway through a stride.
 	if absf(_origin_x - p.x) > 2.46 or seated or climbing:
-		_origin_x = snappedf(p.x, 2.64)
+		_origin_x = snappedf(p.x, 2*PITCH)
 	var origin := Vector3(_origin_x, snappedf(p.y, WALL_BAYS * BAY_WIDTH), p.z + 0.94)
 	if climbing:
 		origin = Vector3(p.x, p.y, snappedf(p.z, 2.9))
@@ -167,7 +182,11 @@ func station(p: Vector3, seated: bool, pressure: float, climbing: bool) -> void:
 		lamp.visible = not climbing
 	_mount.visible = seated
 	_mount.position = DECK.inverse() * (p - position) - Vector3.UP * 0.94
-	_finish.set_shader_parameter(&"sled", Vector3(_mount.position.x, _mount.position.z, 1.0 if seated else 0.0))
+	var sled := Vector3(_mount.position.x, _mount.position.z, 1.0 if seated else 0.0)
+	_finish.set_shader_parameter(&"sled",sled)
+	_lining.set_shader_parameter(&"sled",sled)
+	_lining.set_shader_parameter(&"deck_origin",Vector2(-position.y,position.x))
+	_lining.set_shader_parameter(&"pressure",pressure)
 	_finish.set_shader_parameter(&"pressure", pressure)
 
 
@@ -196,6 +215,7 @@ func atmosphere(cs: CrewSystem, member: CrewMember, launch: CrewDrift, now: floa
 		else:
 			_equipment.mesh = _life_support
 		_locker_order()
+		_lining.set_shader_parameter(&"plant",plant)
 		# Shield the glass on the watch station from direct glare.
 		for lamp in _lamps:
 			lamp.light_specular = 0.18 if _equipment.mesh == _operations else 0.56
@@ -684,14 +704,14 @@ static func _manifold(m: Parts, at: Vector3) -> void:
 
 ## The floor cassettes already close the underside of the tread. Keep
 ## just the clipped contact face and a chamfer meeting the plate below.
-static func _tread(m: Parts, at: Vector3) -> void:
+static func _tread(m: Parts, at: Vector3, half_width: float) -> void:
 	var color := Color(INK,Parts.TREAD)
 	var corners := PackedVector3Array()
 	for side: float in [-1.0,1.0]:
-		corners.append(at+Vector3(-0.2335*side,0,-0.531*side))
-		corners.append(at+Vector3(-0.1865*side,0,-0.578*side))
-		corners.append(at+Vector3(0.1865*side,0,-0.578*side))
-		corners.append(at+Vector3(0.2335*side,0,-0.531*side))
+		corners.append(at+Vector3(-half_width*side,0,-0.531*side))
+		corners.append(at+Vector3(-(half_width-0.047)*side,0,-0.578*side))
+		corners.append(at+Vector3((half_width-0.047)*side,0,-0.578*side))
+		corners.append(at+Vector3(half_width*side,0,-0.531*side))
 	var top := PackedVector3Array()
 	for i in 8:
 		var p := corners[i]
@@ -704,22 +724,124 @@ static func _tread(m: Parts, at: Vector3) -> void:
 	m.quad(top[4],top[5],top[6],top[7],color,Vector3.UP)
 
 
-## A removable service plate replaces a tread by the rack connections.
-## The two folding pulls lie flush, with a painted witness line at the
-## locking end. Nothing stands proud of the tread beneath the boots.
-static func _access_plate(m: Parts, p: Vector3, flat: Basis) -> void:
-	m.box(p,Vector3(0.465,1.152,0.002),SEAL,Parts.RUBBER,0.051,flat)
-	m.box(p+Vector3.UP*0.001,Vector3(0.436,1.123,0.002),Color("56616b"),Parts.PAINT,0.049,flat)
+## The grating and lift-out covers have open throats in the cassette. The
+## continuous pressure sheet is 12 cm below the walking surface. All outer
+## lips are at or below the 3.5 mm tread, including the folded pull bars.
+static func _floor_panel(m: Parts, p: Vector3, slot: int, row: int) -> void:
+	var flat := Basis(Vector3.RIGHT,-PI*0.5)
+	var even := row%2 == 0
+	var hatch := slot == 0 and even
+	var vent := (slot == 1 and not even) or (slot == 4 and even)
+	var broad := slot in [2,3,5] and (slot%2 == row%2)
+	if hatch or vent:
+		var width := 0.952 if hatch else 0.464
+		var dx := 0.2445 if hatch else (-0.489 if slot==4 else 0.0)
+		var center := p + Vector3.RIGHT*dx
+		# The two long side pieces and the short returns at the ends
+		# stop at the hole rather than extending through the fittings.
+		for side: float in [-1.0,1.0]:
+			var w := 0.79 - width*0.5 - side*dx
+			m.box(p+Vector3(side*(0.79-w*0.5),-0.032,0),Vector3(w,1.301,0.063),FACE,Parts.PAINT,0,flat)
+			m.box(center+Vector3(0,-0.032,side*0.615),Vector3(width,0.071,0.063),FACE,Parts.PAINT,0,flat)
+		if vent:
+			_grating(m,center,flat)
+	else:
+		m.box(p-Vector3.UP*0.032,Vector3(1.58,1.301,0.063),FACE,Parts.PAINT,0.051,flat)
+	if broad:
+		for side: float in [-1.0,1.0]:
+			_tread(m,p+Vector3.RIGHT*0.366*side,0.354)
+	else:
+		for k in range(-1,2):
+			if (hatch and k>=0) or (vent and k==(-1 if slot==4 else 0)):
+				continue
+			_tread(m,p+Vector3.RIGHT*0.489*k,0.2335)
 	for side: float in [-1.0,1.0]:
-		var well := p+Vector3(0,0.002,side*0.422)
-		m.box(well,Vector3(0.238,0.112,0.001),INK,Parts.RUBBER,0.021,flat)
-		m.box(well+Vector3.UP*0.001,Vector3(0.202,0.026,0.001),EDGE,Parts.STEEL,0,flat)
+		var latch := p+Vector3(side*0.755,0,side*0.443)
+		m.box(latch,Vector3(0.047,0.131,0.004),SEAL,Parts.RUBBER,0,flat)
+		m.box(latch+Vector3.UP*0.002,Vector3(0.025,0.072,0.002),EDGE,Parts.STEEL,0,flat)
+		if slot == 2 and row < 2:
+			var lamp := p + Vector3(side*0.755,-0.0005,0)
+			m.box(lamp,Vector3(0.046,0.461,0.005),INK,Parts.RUBBER,0,flat)
+			m.box(lamp+Vector3.UP*0.003,Vector3(0.018,0.327,0.002),WARM,Parts.LIGHT,0,flat)
+	# Keep the sill clearance visible without striping the entire aisle.
+	if slot == 2 and row==0:
+		m.box(p+Vector3(0,0.001,0.614),Vector3(1.46,0.047,0.003),WARM,Parts.HAZARD,0,flat)
+
+
+## A pair of feeds below the foot grating. The bars bridge the opening;
+## their undersides are dark against the carrier and still pass light.
+static func _grating(m: Parts, p: Vector3, flat: Basis) -> void:
+	for side: float in [-1.0,1.0]:
+		var tube := p+Vector3(0.099*side,-0.084,0)
+		m.pipe(tube-Vector3.BACK*0.609,tube+Vector3.BACK*0.609,0.031,
+			Color("985335") if side < 0 else EDGE,Parts.STEEL,8)
+		m.box(p+Vector3(0.208*side,-0.021,0),Vector3(0.043,1.152,0.044),INK,Parts.PAINT,0,flat)
+		var end := p+Vector3(0,-0.018,0.542*side)
+		m.box(end,Vector3(0.407,0.062,0.041),FACE,Parts.PAINT,0,flat)
+		m.box(end+Vector3.UP*0.021,Vector3(0.213,0.019,0.001),WARM,Parts.TRIM,0,flat)
+	for j in 20:
+		var rung := p+Vector3(0,-0.012,(j-9.5)*0.051)
+		m.box(rung,Vector3(0.394,0.029,0.029),Color("66717a"),Parts.STEEL,0,flat)
+	m.box(p-Vector3.UP*0.024,Vector3(0.039,1.107,0.044),INK,Parts.PAINT,0,flat)
+
+
+## A bridge console has recessed restraint anchors instead of the pump
+## access panel. The spring-loaded bails are shown folded into their wells.
+static func _restraints(m: Parts, p: Vector3, flat: Basis) -> void:
+	var alloy := Color("495e70")
+	m.box(p-Vector3.UP*0.064,Vector3(0.951,1.154,0.037),SEAL,Parts.RUBBER,0,flat)
+	m.box(p-Vector3.UP*0.022,Vector3(0.933,0.733,0.044),alloy,Parts.PAINT,0,flat)
+	for side: float in [-1.0,1.0]:
+		var foot := p + Vector3.RIGHT*side*0.211
+		m.box(foot+Vector3.UP*0.001,Vector3(0.379,0.666,0.004),INK,Parts.TREAD,0.052,flat)
+		var well := p + Vector3.BACK*side*0.438
+		for dx: float in [-0.314,0.314]:
+			m.box(well+Vector3(dx,-0.022,0),Vector3(0.305,0.143,0.044),alloy,Parts.PAINT,0,flat)
+			m.box(well+Vector3(dx,0.001,0),Vector3(0.188,0.037,0.002),Color("6498ac"),Parts.PAINT,0,flat)
+		m.box(well+Vector3(0,-0.022,side*0.102),Vector3(0.933,0.062,0.044),alloy,Parts.PAINT,0,flat)
+		# The short ends pivot in cheeks bolted to the side of the recess.
+		var rod := well+Vector3(0,-0.016,-0.031*side)
+		m.pipe(rod-Vector3.RIGHT*0.106,rod+Vector3.RIGHT*0.106,0.016,EDGE,Parts.STEEL,8)
 		for end: float in [-1.0,1.0]:
-			var pin := well+Vector3(0.161*end,0,0.068*side)
-			m.pipe(pin,pin+Vector3.UP*0.001,0.022,INK,Parts.STEEL,8,true)
-			m.box(pin+Vector3.UP*0.001,Vector3(0.024,0.006,0.001),EDGE,Parts.STEEL,0,flat)
-		m.box(p+Vector3(0.147*side,0.002,0),Vector3(0.024,0.548,0.002),INK,Parts.RUBBER,0,flat)
-	m.box(p+Vector3(0,0.002,0.515),Vector3(0.227,0.031,0.001),WARM,Parts.HAZARD,0,flat)
+			var axle := well+Vector3(0.107*end,-0.017,0.038*side)
+			m.pipe(axle,rod+Vector3.RIGHT*0.102*end,0.015,EDGE,Parts.STEEL,8,true)
+			m.box(axle+Vector3.RIGHT*end*0.022,Vector3(0.069,0.052,0.037),FACE,Parts.STEEL,0.006,flat)
+
+
+## These inserts follow the equipment mesh on section changes. The
+## cutout is common to the two types and repeats on whole deck pitches.
+static func _station_floor(m: Parts, x: float, bridge: bool) -> void:
+	var flat := Basis(Vector3.RIGHT,-PI*0.5)
+	for row in range(0,7,2):
+		var p := Vector3(x+0.2445,0,FIRST_PANEL + row*PITCH)
+		if bridge:
+			_restraints(m,p,flat)
+		else:
+			_access_plate(m,p,flat)
+
+
+## A load-bearing panel with two recessed lifting wells, quarter-turn
+## fasteners and inset anti-slip pads clear of the moving parts.
+static func _access_plate(m: Parts, p: Vector3, flat: Basis) -> void:
+	var alloy := Color("6f7b80")
+	m.box(p-Vector3.UP*0.076,Vector3(0.952,1.154,0.051),SEAL,Parts.RUBBER,0,flat)
+	m.box(p-Vector3.UP*0.023,Vector3(0.927,0.73,0.048),alloy,Parts.PAINT,0,flat)
+	for side: float in [-1.0,1.0]:
+		var well := p+Vector3(0,0,0.422*side)
+		m.box(p+Vector3(0,-0.023,0.523*side),Vector3(0.927,0.088,0.048),alloy,Parts.PAINT,0,flat)
+		for end: float in [-1.0,1.0]:
+			var cheek := well + Vector3(0.311*end,-0.023,0)
+			m.box(cheek,Vector3(0.305,0.114,0.048),alloy,Parts.PAINT,0,flat)
+			var pin := cheek+Vector3(0.082*end,0.018,0)
+			m.pipe(pin,pin+Vector3.UP*0.007,0.031,INK,Parts.STEEL,10,true)
+			m.box(pin+Vector3.UP*0.008,Vector3(0.038,0.007,0.001),EDGE,Parts.STEEL,0,flat)
+			var hinge := well+Vector3.RIGHT*0.133*end
+			m.box(hinge-Vector3.UP*0.024,Vector3(0.058,0.076,0.043),FACE,Parts.STEEL,0,flat)
+		m.pipe(well+Vector3(-0.138,-0.015,0),well+Vector3(0.138,-0.015,0),0.017,SKIN,Parts.STEEL,10)
+		m.box(p+Vector3(0.353*side,0.002,0),Vector3(0.163,0.638,0.003),INK,Parts.TREAD,0.038,flat)
+		m.box(p+Vector3(0.133*side,0.002,0),Vector3(0.186,0.638,0.003),INK,Parts.TREAD,0.038,flat)
+	m.box(p+Vector3(0,0.002,0.523),Vector3(0.446,0.049,0.002),WARM,Parts.HAZARD,0,flat)
+	_legend(m,p+Vector3(0,0.002,-0.522),"SVC",0.052,INK,flat)
 
 
 ## Feed and return pass through a suspended tray above the terminal,
@@ -956,6 +1078,11 @@ static func _ops() -> ArrayMesh:
 		var slot := posmod(i, WALL_BAYS)
 		if slot in [5,0,1]:
 			_bridge_console(m,i)
+			if slot == 5:
+				_log_pocket(m,i*BAY_WIDTH)
+			if slot == 0:
+				_station_floor(m,i*BAY_WIDTH,true)
+				_overhead(m,i*BAY_WIDTH,false)
 		elif slot == 2:
 			_hatch_sign(m,i,"CIC",Color("478cb1"))
 		if slot != 4:
@@ -995,12 +1122,18 @@ static func _plant() -> ArrayMesh:
 	for i in range(-WALL_BAYS, WALL_BAYS + 1):
 		var at := Vector3(i * BAY_WIDTH, 0, -3.43)
 		if posmod(i,WALL_BAYS) in [5,0,1]:
-			_service_bay(m,i)
+			_service_bay(m,i,true)
 		match posmod(i, WALL_BAYS):
-			0: _coolant(m, at)
+			0:
+				_station_floor(m,at.x,false)
+				_coolant(m, at)
 			1: _circulator(m, at)
 			2: _hatch_sign(m,i,"ENG",Color("c27d38"))
-			4: _exchanger(m, at)
+			4:
+				_exchanger(m, at)
+				_step(m, at.x)
+		if posmod(i,WALL_BAYS) in [1,4]:
+			_overhead(m,at.x,true)
 	_jumper(m)
 	_engineering = m.build()
 	return _engineering
@@ -1421,9 +1554,135 @@ static func _jambs(m: Parts, x: float, mode: int) -> void:
 			m.box(jamb+Vector3(0,0.797,0.096),Vector3(0.064,0.197,0.025),WARM,Parts.TRIM,0)
 
 
+## The lower equipment locker in the machinery space is a removable
+## tool roll. The tools sit in shaped pockets behind two transverse straps.
+static func _tool_roll(m: Parts, at: Vector3) -> void:
+	var canvas := Color("cb9051")
+	var tape := Color("615042")
+	var body := at+Vector3(0,0.804,0.27)
+	m.box(body-Vector3.BACK*0.076,Vector3(1.111,0.812,0.182),INK,Parts.PAINT,0.029)
+	m.box(body,Vector3(0.984,0.745,0.112),canvas,WEBBING,0.061)
+	m.box(body+Vector3(0,0.358,0.094),Vector3(0.464,0.014,0.014),Color("cdbb9a"),Parts.LIGHT,0)
+	# The top rail captures the bag's folded lip. Spring clips grip the
+	# lamp and two screwdrivers, with their working ends in the pockets.
+	m.pipe(body+Vector3(-0.534,0.325,0.074),body+Vector3(0.534,0.325,0.074),0.021,EDGE)
+	for side: float in [-1.0,1.0]:
+		m.box(body+Vector3(side*0.503,0.326,0.036),Vector3(0.067,0.094,0.148),FACE,Parts.PAINT,0.014)
+		m.box(body+Vector3(side*0.355,0.304,0.081),Vector3(0.089,0.121,0.039),tape,WEBBING,0.008)
+	for i in 4:
+		var mid := body+Vector3(-0.327+0.217*i,0,0.114)
+		if i==0:
+			m.pipe(mid-Vector3.UP*0.16,mid+Vector3.UP*0.176,0.062,INK,Parts.RUBBER,14)
+			m.pipe(mid+Vector3.UP*0.134,mid+Vector3.UP*0.196,0.079,EDGE,Parts.STEEL,16,true)
+			m.pipe(mid+Vector3.UP*0.169,mid+Vector3.UP*0.224,0.084,INK,Parts.RUBBER,16,true)
+			m.pipe(mid+Vector3.UP*0.222,mid+Vector3.UP*0.228,0.069,SKIN,Parts.STEEL,16,true)
+			m.box(mid+Vector3(0,0.099,0.063),Vector3(0.027,0.041,0.013),WARM,Parts.TRIM)
+		elif i < 3:
+			var axis := Vector3(0.087 if i == 1 else -0.041,1,0).normalized()
+			var top := mid+axis*(0.245 if i==1 else 0.194)
+			m.pipe(mid-axis*0.126,mid+axis*0.10,0.019,EDGE)
+			m.pipe(mid+axis*0.064,top,0.041,INK,Parts.RUBBER,12,true)
+			m.pipe(top-axis*0.105,top-axis*0.024,0.044,WARM if i==1 else EDGE,Parts.PAINT,12)
+			m.pipe(mid+axis*0.043,mid+axis*0.074,0.049,FACE,Parts.STEEL,12,true)
+		else:
+			# Folds of a pair of short inspection cards under the flap.
+			for k in 3:
+				m.box(mid+Vector3(0,0.096-k*0.022,0.023*k),Vector3(0.159,0.251,0.029),
+					SKIN if k!=1 else WARM,Parts.PAINT,0.013,Basis(Vector3.BACK,0.062*k))
+			_tag(m,mid+Vector3(-0.02,0.136,0.063),"LOG")
+		m.box(mid+Vector3(0,0.055,0.044),Vector3(0.162,0.048,0.078),tape,WEBBING,0.016)
+		# Gather each pocket toward a stitched seam and sag the lip.
+		for row in 5:
+			var points := PackedVector3Array()
+			var normals := PackedVector3Array()
+			var t := row*0.25
+			for j in 11:
+				var u := j/10.0
+				var bow := sin(PI*u)
+				var v := -0.309+0.326*t-0.022*bow*t
+				var seam := 0.008*sin(4*PI*u+i)*sin(t*PI)
+				points.append(mid+Vector3(0.219*(u-0.5),v,-0.043+bow*(0.103+0.035*t)+seam))
+				normals.append(Vector3(-1.43*cos(PI*u),-0.15,1.0).normalized())
+			m.row(points,normals,Color(Color("e3bc7a") if row==4 else canvas,WEBBING),t,row==0)
+	for j in 2:
+		var strap := body+Vector3(0,-0.224+0.148*j,0.209)
+		m.box(strap,Vector3(0.923,0.044,0.014),tape,WEBBING,0.006)
+		for side: float in [-1.0,1.0]:
+			var anchor := strap+Vector3.RIGHT*side*0.461
+			m.box(anchor-Vector3.BACK*0.096,Vector3(0.017,0.044,0.207),tape,WEBBING,0)
+			m.box(anchor,Vector3(0.071,0.059,0.036),EDGE,Parts.STEEL,0.009)
+			m.box(anchor+Vector3.BACK*0.019,Vector3(0.038,0.032,0.011),INK,Parts.RUBBER,0)
+	# The retaining line returns to the panel at its lower edge.
+	var cable := PackedVector3Array()
+	for j in 19:
+		var t := j/18.0
+		cable.append(body+Vector3(-0.399-0.133*sin(PI*t),0.15-0.421*t-0.132*sin(PI*t),0.138+0.113*sin(PI*t)))
+	_hose(m,cable,0.01,Vector3.BACK,Color(INK,Parts.RUBBER))
+	m.box(cable[-1]-Vector3.BACK*0.041,Vector3(0.104,0.063,0.228),FACE,Parts.STEEL,0.009)
+
+
+## A hinged toe step below the exchanger stays within the footprint of
+## the pump rack. Struts take the load, with an open gap behind the lip.
+static func _step(m: Parts, x: float) -> void:
+	var step := Vector3(x,0.183,-2.832)
+	for side: float in [-1.0,1.0]:
+		var hinge := step+Vector3(0.458*side,0,-0.137)
+		m.box(hinge,Vector3(0.116,0.229,0.22),INK,Parts.PAINT,0.029)
+		m.pipe(hinge-Vector3.UP*0.099,hinge+Vector3(0,0,0.195),0.024,EDGE)
+		m.pipe(hinge-Vector3.BACK*0.043,hinge+Vector3.BACK*0.217,0.029,FACE,Parts.STEEL,8,true)
+		m.box(hinge+Vector3(0,0.011,0.204),Vector3(0.093,0.077,0.053),EDGE,Parts.PAINT,0.009)
+	for j in 4:
+		var bar := step+Vector3(0,0.032,0.046*(j-1.5))
+		m.box(bar,Vector3(0.93,0.037,0.035),EDGE,Parts.STEEL,0)
+	m.box(step+Vector3(0,0.009,0.096),Vector3(0.923,0.073,0.039),FACE,Parts.PAINT,0.008)
+	m.box(step+Vector3(0,0.01,0.117),Vector3(0.701,0.047,0.004),WARM,Parts.HAZARD,0)
+
+
+## Bridge reference cards in a sprung pocket under the outboard desk.
+## Tilted covers sit behind the foot rail and leave the key bank clear.
+static func _log_pocket(m: Parts, x: float) -> void:
+	var base := Vector3(x+0.194,0.619,-3.009)
+	m.box(base,Vector3(0.681,0.171,0.218),INK,Parts.RUBBER,0.025)
+	for i in 4:
+		var pos := base+Vector3((i-1.5)*0.149,0.062+0.017*(i%3),0.033)
+		var angle := Basis(Vector3.BACK,0.048 if i%2 else -0.033)
+		m.box(pos,Vector3(0.141,0.294,0.107),Color("cec5a8") if i%2 else Color("526676"),Parts.PAINT,0.011,angle)
+		m.box(pos+angle*Vector3(0,0.133,0.054),Vector3(0.141,0.025,0.009),
+			Color("be8042") if i<2 else Color("5a9098"),Parts.PAINT,0,angle)
+		_legend(m,pos+angle*Vector3(0,0.081,0.055),"0%d" % (i+1),0.041,INK,angle)
+	m.box(base+Vector3(0,0.057,0.117),Vector3(0.686,0.049,0.028),FACE,Parts.STEEL,0.004)
+	_tag(m,base+Vector3(0,-0.024,0.11),"LOG")
+
+
+## Open handholds over the work face, away from the central walking
+## route. The grips stop at the hangers and clear the downward lamps.
+static func _overhead(m: Parts, x: float, service: bool) -> void:
+	var center := Vector3(x,2.449,-2.179)
+	var length := 0.62 if service else 0.478
+	var path := PackedVector3Array()
+	for side: float in [-1.0,1.0]:
+		var anchor := center+Vector3(length*side,0.272,0)
+		m.box(anchor,Vector3(0.156,0.224,0.148),FACE,Parts.PAINT,0.018)
+		m.box(anchor-Vector3.UP*0.118,Vector3(0.091,0.067,0.096),INK,Parts.RUBBER,0.016)
+		m.pipe(anchor+Vector3.BACK*0.063,anchor+Vector3.BACK*0.081,0.029,EDGE,Parts.STEEL,6,true)
+		if side<0:
+			path.append(anchor-Vector3.UP*0.111)
+		for j in 8:
+			var a := PI*0.5*(j/7.0 if side>0 else 1.0-j/7.0)
+			path.append(center+Vector3(side*(length-0.087+0.087*sin(a)),0.087*(1-cos(a)),0))
+		if side>0:
+			path.append(anchor-Vector3.UP*0.111)
+	_hose(m,path,0.021,Vector3.BACK,Color(EDGE,Parts.STEEL))
+	m.pipe(center-Vector3.RIGHT*(length-0.131),center+Vector3.RIGHT*(length-0.131),0.028,
+		Color("c18a4a") if service else Color("507587"),Parts.RUBBER,12,true)
+	for side: float in [-1.0,1.0]:
+		var end := center+Vector3.RIGHT*side*(length-0.146)
+		m.pipe(end-Vector3.RIGHT*0.013,end+Vector3.RIGHT*0.013,0.032,INK,Parts.RUBBER,10,true)
+
+
 ## Open the two inner jambs for the bridge desk. Only the service and
 ## machinery compartments need the separate vertical frames and EVA bin.
-static func _service_bay(m: Parts, index: int) -> void:
+static func _service_bay(m: Parts, index: int, plant := false) -> void:
 	var x := index * BAY_WIDTH
 	var back := -3.43
 	var mode := posmod(index,WALL_BAYS)
@@ -1431,6 +1690,10 @@ static func _service_bay(m: Parts, index: int) -> void:
 	if mode != 1:
 		_riser(m,Vector3(x+0.751,0,back),mode)
 	if mode == 5:
+		_case(m,Vector3(x,1.995,back+0.236),true)
+		if plant:
+			_tool_roll(m,Vector3(x,0,back))
+			return
 		_drawer(m,Vector3(x,0.518,back+0.183))
 		# Deep pull-out bin below the strapped cases. A lip and twin
 		# recessed latches retain it in any direction of acceleration.
@@ -1449,10 +1712,9 @@ static func _service_bay(m: Parts, index: int) -> void:
 			m.box(latch,Vector3(0.156,0.113,0.027),INK,Parts.RUBBER,0.012)
 			m.box(latch+Vector3.BACK*0.016,Vector3(0.104,0.052,0.036),FACE,Parts.STEEL,0.008)
 			m.box(latch+Vector3.BACK*0.036,Vector3(0.065,0.012,0.006),WARM,Parts.TRIM,0)
-		_case(m,Vector3(x,1.995,back+0.236),true)
 
 
-static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
+static func _bay(m: Parts, air: Parts, glass: Parts, floor_panels: Parts, index: int) -> void:
 	var x := index * BAY_WIDTH
 	var back := -3.43
 	var mode := posmod(index, WALL_BAYS)
@@ -1464,6 +1726,7 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 	elif mode != 2:
 		_jambs(m,x,mode)
 	if mode == 0:
+		_station_floor(air,x,false)
 		_console(air,Vector3(x,0,back))
 	elif mode == 1:
 		_scrubbers(air,Vector3(x,0,back))
@@ -1511,32 +1774,13 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 		_riser(m,Vector3(x+0.751,0,back),mode)
 	# The backing sheets and beam are continuous below and above the
 	# cassettes. Avoid generating coincident end faces at every joint.
-	var spine := back+0.793+3*1.32
-	m.box(Vector3(x,-0.053,spine),Vector3(1.6,0.092,7*1.32),INK,Parts.RUBBER,0)
-	m.box(Vector3(x,2.88,spine),Vector3(1.6,0.121,7*1.32),FACE,Parts.PAINT,0)
-	m.box(Vector3(x+0.744,2.776,spine),Vector3(0.117,0.188,7*1.32),INK,Parts.PAINT,0.023)
+	var spine := FIRST_PANEL+3*PITCH
+	floor_panels.box(Vector3(x,-0.146,spine),Vector3(1.6,0.052,7*PITCH),INK,Parts.RUBBER,0)
+	m.box(Vector3(x,2.88,spine),Vector3(1.6,0.121,7*PITCH),FACE,Parts.PAINT,0)
+	m.box(Vector3(x+0.744,2.776,spine),Vector3(0.117,0.188,7*PITCH),INK,Parts.PAINT,0.023)
 	for j in 7:
-		var z := back + 0.793 + j * 1.32
-		var floor_rot := Basis(Vector3.RIGHT,-PI*0.5)
-		m.box(Vector3(x,-0.032,z), Vector3(1.58,1.301,0.063), FACE, Parts.PAINT, 0.073, floor_rot)
-		for k in 3:
-			var pad := Vector3(x+0.489*(k-1),0.0,z)
-			if (mode in [1,4] and j == 1 and k == 1) or (mode == 0 and j == 0 and k == 2):
-				_access_plate(m,pad,floor_rot)
-			else:
-				_tread(m,pad)
-		# Flush latches in the exposed ends of the floor cassettes. Keep
-		# below the tread so the boot soles can cross the tray seams.
-		for side: float in [-1.0,1.0]:
-			var latch := Vector3(x + side*0.755,0,z+side*0.443)
-			m.box(latch, Vector3(0.047,0.131,0.004), SEAL, Parts.RUBBER, 0, floor_rot)
-			m.box(latch+Vector3.UP*0.002, Vector3(0.025,0.072,0.002), EDGE, Parts.STEEL, 0, floor_rot)
-		if mode == 2 and j < 2:
-			# Recessed approach lights lead to the pressurised doorway.
-			for side: float in [-1.0,1.0]:
-				var lamp := Vector3(x+side*0.755,0.001,z)
-				m.box(lamp, Vector3(0.046,0.461,0.005), INK, Parts.RUBBER, 0, floor_rot)
-				m.box(lamp+Vector3.UP*0.003, Vector3(0.018,0.327,0.002), WARM, Parts.LIGHT, 0, floor_rot)
+		var z := FIRST_PANEL+j*PITCH
+		_floor_panel(floor_panels,Vector3(x,0,z),mode,j)
 		if j%2 == 0 and (j != 0 or mode == 2):
 			m.box(Vector3(x,2.783,z), Vector3(1.417,0.088,0.294), INK)
 			var lens := Vector3(x,2.734,z)
@@ -1547,5 +1791,3 @@ static func _bay(m: Parts, air: Parts, glass: Parts, index: int) -> void:
 				m.box(lens,Vector3(1.23,0.012,0.087),Color("bfccd6"),Parts.LIGHT,0)
 			for k in 4:
 				m.box(lens+Vector3(0.361*(k-1.5),-0.008,0),Vector3(0.021,0.021,0.182),FACE,Parts.STEEL,0)
-		if j == 1 or j == 3:
-			m.box(Vector3(x,0.003,z+0.616), Vector3(1.53,0.045,0.004), WARM, Parts.HAZARD, 0, floor_rot)

@@ -18,12 +18,27 @@ uniform vec4 helmet_stripe : source_color;
 uniform vec4 flash_filter : source_color;
 uniform bool reading = false;
 uniform mat4 helmet_to_tester;
+uniform vec3 roller = vec3(0.0);
+uniform vec2 bonded_to = vec2(0.21);
+uniform float cuff_travel = -1.0;
 varying vec3 part;
 varying vec3 face;
 
 void vertex() {
 	part = VERTEX;
 	face = NORMAL;
+	// The sleeve wrap is concertina-folded inside the rigid wrist seal.
+	// Feed the cloth toward the elbow, keeping the wrist end anchored.
+	if (cuff_travel >= 0.0 && cuff_travel < 1.0) {
+		float rise = smoothstep(0.0,0.22,cuff_travel);
+		float radius = mix(0.73,1.0,rise);
+		VERTEX.xz *= radius;
+		VERTEX.y = mix(-0.084 + VERTEX.y*0.06,VERTEX.y,cuff_travel);
+		// The buckle rises out of the recess as the web is let out.
+		if (COLOR.a < 0.153 || COLOR.a > 0.19) {
+			VERTEX.z -= (1.0-rise)*0.052;
+		}
+	}
 	if (!OUTPUT_IS_SRGB) {
 		COLOR.rgb = pow(COLOR.rgb, vec3(2.2));
 	}
@@ -251,7 +266,49 @@ void fragment() {
 	} else if (id < 0.25) {
 		METALLIC = 0.0;
 		ROUGHNESS += 0.21;
-		if (id > 0.218) {
+		if (roller.y > 0.0 && face.y > 0.99 && abs(part.y) < 0.0002) {
+			// The leak shows through the translucent scrim until the resin
+			// spreads. Each pass has a 98 mm footprint, with 16 mm overlap.
+			vec2 p = part.xz;
+			vec2 span = p.y + vec2(0.041,-0.041);
+			vec2 laid = smoothstep(bonded_to-0.004,bonded_to+0.005,vec2(p.x));
+			laid *= 1.0-smoothstep(vec2(0.044),vec2(0.050),abs(span));
+			float pressed = max(laid.x,laid.y)*(1.0-smoothstep(0.191,0.201,p.x));
+			float waviness = sin(p.x*59.0)+0.38*sin(p.x*181.0)+0.17*sin(p.x*438.0);
+			float gap = abs(p.y+0.007*waviness+0.013*smudge);
+			float tear = (1.0-smoothstep(0.001,0.004,gap))*(1.0-smoothstep(0.092,0.132,abs(p.x-0.049)));
+			float f = p.x*187.0+3.3*sin(34.0*p.y)+2.03*waviness+4.7*smudge;
+			float ruck = sin(f)*cos(p.x*48.0+p.y*71.0)*(1.0-smoothstep(1.1,2.8,fwidth(f)));
+			float rough = 1.0-pressed;
+			float selvage = line(abs(p.y)-0.081,0.002);
+			float weave = cos(785.0*(p.x+p.y))*cos(785.0*(p.x-p.y));
+			weave *= 1.0-smoothstep(0.001,0.003,length(fwidth(p)));
+			vec3 resin = mix(vec3(0.35,0.31,0.23),vec3(0.116,0.142,0.137),pressed);
+			ALBEDO = resin*(0.95+0.91*smudge+0.095*weave+0.12*ruck*rough);
+			ALBEDO *= 1.0-0.32*(1.0-smoothstep(0.003,0.027,gap))*rough;
+			ALBEDO *= 1.0-tear*(0.79-0.64*pressed);
+			ALBEDO = mix(ALBEDO,vec3(0.43,0.145,0.035),selvage*0.84);
+			// Printed registration corners mark the ends of the pressure run.
+			vec2 corner = abs(p-vec2(0.0465,0.0))-vec2(0.15,0.073);
+			float marks = line(min(abs(corner.x),abs(corner.y)),0.0013);
+			marks *= 1.0-smoothstep(0.009,0.013,max(abs(corner.x),abs(corner.y)));
+			ALBEDO *= 1.0-0.84*marks;
+			// Darken the contact line, including the roller's brief lift.
+			float clearance = max(0.0,roller.y-0.031);
+			vec2 pad = vec2(p.x-roller.x,max(0.0,abs(p.y-roller.z)-0.046));
+			float shadow = 1.0-smoothstep(0.001,0.037+clearance,length(pad));
+			ALBEDO *= 1.0-0.72*shadow/(1.0+clearance*110.0);
+			ROUGHNESS = 0.37+0.35*rough+0.4*smudge;
+			vec3 ripple = vec3(0.135*ruck,0.0,0.05*waviness)*rough;
+			NORMAL = normalize(NORMAL+mat3(VIEW_MATRIX)*mat3(MODEL_MATRIX)*ripple);
+		} else if (id < 0.188) {
+			// The bias-cut sleeve wrap has stitched edges and a lap joint.
+			float stitch = line(abs(part.y)-0.053,0.0008);
+			float web = UV.x*112.0;
+			float filaments = cos(web*TAU)*(1.0-smoothstep(0.22,0.52,fwidth(web)));
+			ALBEDO *= 0.94+0.08*filaments-stitch*(0.54+0.32*filaments);
+			ROUGHNESS = 0.73 + 0.17*smudge;
+		} else if (id > 0.218) {
 			// Sewn borders on the calf webbing. Resolve individual
 			// stitches only when their pitch spans at least two pixels.
 			float course = UV.y * 66.0;

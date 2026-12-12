@@ -43,6 +43,7 @@ const STRAIN := preload("res://assets/hull/strain.wav")
 const MIX_BUS := &"SfxMix"
 const SUIT_BUS := &"SfxSuit"
 const HULL_BUS := &"SfxHull"
+const TOOL_BUS := &"SfxTools"
 const FAN_BUS := &"SfxFan"
 const SPACE_BUS := &"SfxSpace"
 const TRACK_BUS := &"SfxTrack"
@@ -51,8 +52,8 @@ const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
 const KIND_DB := {
-	"tester_clip": -13.0, "tester_draw": -10.5, "tester_seat": -12.0, "sleeve": -22.0,
-	"brace_ratchet": -8.0, "seal_roller": -15.0, "slate_click": -14.0, "cuff_press": -14.5,
+	"tester_clip": -14.0, "tester_draw": -13.0, "tester_seat": -14.5, "sleeve": -22.0,
+	"brace_ratchet": -9.0, "seal_roller": -15.0, "slate_click": -15.0, "cuff_press": -14.5,
 	"glove_rub": -15.0,
 	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
 	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
@@ -115,6 +116,8 @@ var _suit_stress := 0.0
 var _pulse_time := 0.0
 var _pulse_shift := 0.0
 var _room: AudioEffectReverb
+var _reflections: AudioEffectDelay
+var _wall_pan := Vector2.ZERO
 var _fan_pan: AudioEffectPanner
 var _track_filter: AudioEffectLowPassFilter
 var _stern_pan: AudioEffectPanner
@@ -300,7 +303,8 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 
 
 func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
-	if _inside and not _detached and HANDLING.has(kind):
+	var handling := _inside and not _detached and HANDLING.has(kind)
+	if handling:
 		# Preserve the separate acoustic paths. A fold against a shoulder
 		# pad reaches the microphone directly, the tool rings in the cabin.
 		_play("sleeve", volume_db + float(HANDLING[kind]) + _variation.randf_range(-2.0, 2.0),
@@ -310,6 +314,13 @@ func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 	if kind == "cuff_press" or kind == "glove_rub":
 		_play(kind, volume_db, pitch, SUIT_BUS)
 		return
+	if handling:
+		_play(kind, volume_db, pitch, TOOL_BUS)
+		return
+	# The remote launch bay couples through the frame. Keep the knock
+	# behind the operator's much closer work, even during a salvo.
+	if _inside and kind == "torpedo_launch":
+		volume_db -= 13.0
 	var private := kind in UI_KINDS or kind in ["hit_confirm", "frame_shock"]
 	_play(kind, volume_db, pitch, MIX_BUS if private else HULL_BUS)
 
@@ -601,12 +612,29 @@ func set_compartment(bounds: AABB, pos: Vector3, climbing: bool, camera_right :=
 	# The cooling grilles line the back of the deck (-X in ship space).
 	# Air from the shaft sounds diffuse, as does a distant bank of racks.
 	_fan_bearing = 0.0 if climbing else camera_right.dot(Vector3.LEFT)
+	# Project the two adjoining walls onto the camera's stereo axis.
+	# The closer surface supplies the first, stronger reflection. Resolve
+	# equal distances consistently down the centreline of a deck.
+	var delta := pos - bounds.get_center()
+	var walls := Vector2(-camera_right.x if delta.x < 0.0 else camera_right.x,
+		-camera_right.y if delta.y < 0.0 else camera_right.y)
+	_wall_pan = walls if edge.x <= edge.y else Vector2(walls.y, walls.x)
 
 
 func _perspective(dt: float) -> void:
 	# In a wide shot let the room dominate. If the room vents, bring
 	# the suit microphone back up even while the lens pulls out.
 	var wide := smoothstep(1.1, 3.25, _camera_span)
+	if _inside or _reflections.tap1_level_db > -90.0 or _reflections.dry < 1.0:
+		# At arm's length the dry contact dominates. Pulling out leaves
+		# proportionally more of the reflections. A vented deck carries
+		# only the transmitted vibration through the hull filter.
+		var air := _pressure if _inside and not _detached else 0.0
+		_reflections.dry = move_toward(_reflections.dry, 1.0 - 0.45 * wide * air, 3.2 * dt)
+		_reflections.tap1_pan = move_toward(_reflections.tap1_pan, 0.85 * _wall_pan.x, 3.5 * dt)
+		_reflections.tap2_pan = move_toward(_reflections.tap2_pan, 0.85 * _wall_pan.y, 3.5 * dt)
+		_reflections.tap1_level_db = linear_to_db(maxf(0.00001, air * lerpf(0.38, 0.16, _bay)))
+		_reflections.tap2_level_db = linear_to_db(maxf(0.00001, air * lerpf(0.22, 0.13, _bay)))
 	var pan := 0.48 * _fan_bearing * (1.0 - wide) * _pressure if _inside else 0.0
 	if not is_equal_approx(_fan_pan.pan, pan):
 		_fan_pan.pan = move_toward(_fan_pan.pan, pan, 2.6 * dt)
@@ -675,6 +703,15 @@ func _setup_buses() -> void:
 	if AudioServer.get_bus_effect_count(fan) == 0:
 		AudioServer.add_bus_effect(fan, AudioEffectPanner.new())
 	_fan_pan = AudioServer.get_bus_effect(fan, 0)
+	var tools := _bus(TOOL_BUS, HULL_BUS)
+	if AudioServer.get_bus_effect_count(tools) == 0:
+		# Fixed paths of about 1.8 m and 5.6 m between the fittings.
+		# Moving delay heads during a camera pan would bend the pitch.
+		var early := AudioEffectDelay.new()
+		early.tap1_delay_ms = 5.3
+		early.tap2_delay_ms = 16.4
+		AudioServer.add_bus_effect(tools, early)
+	_reflections = AudioServer.get_bus_effect(tools, 0)
 	_space_bus = _bus(SPACE_BUS, HULL_BUS)
 	if AudioServer.get_bus_effect_count(_hull_bus) == 0:
 		AudioServer.add_bus_effect(_hull_bus, AudioEffectLowPassFilter.new())
@@ -726,8 +763,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"tester_draw", "tester_draw_b", "tester_draw_c": st = _to_stream(_pull(PULLS.find(kind)))
 		"sleeve", "sleeve_b", "sleeve_c": st = _to_stream(_gen_sleeve(FOLDS.find(kind)))
 		"glove_rub", "glove_rub_b", "glove_rub_c": st = _to_stream(_gen_glove(GLOVES.find(kind)))
-		"brace_ratchet": st = preload("res://assets/hull/ratchet_a.wav")
-		"brace_ratchet_b": st = preload("res://assets/hull/ratchet_b.wav")
+		"brace_ratchet", "brace_ratchet_b": st = _to_stream(_gen_jack(kind == "brace_ratchet_b"))
 		"seal_roller", "seal_roller_b", "seal_roller_c": st = _to_stream(_gen_roller(ROLLS.find(kind)))
 		"slate_click", "slate_click_b", "slate_click_c": st = _to_stream(_gen_key(KEYS.find(kind)))
 		"cuff_press", "cuff_press_b", "cuff_press_c": st = _to_stream(_gen_cuff(CUFFS.find(kind)))
@@ -1538,9 +1574,11 @@ static func _gen_key(take: int) -> PackedFloat32Array:
 		var v := pcm.decode_s16(2 * i) / 32768.0
 		low += 0.24 * (v - low)
 		b[i] = (v - low) * (0.94 - 0.14 * take)
-	_tap(b, 0.002, 827.0 + take * 33.0, 173.0, 0.22)
-	_tap(b, 0.010 + take * 0.002, 1340.0, 200.0, 0.14)
-	_tap(b, release, 1120.0, 193.0, 0.095 + take * 0.025)
+	# Brief flex in the slate under the pad of the finger. The spring
+	# resets with less weight as the finger comes clear.
+	_fragment(b, CONTACTS[1].data, 0.002, 0.016 * take, 0.086, 1.75, 0.32)
+	_tap(b, 0.004, 827.0 + take * 33.0, 173.0, 0.135)
+	_fragment(b, pcm, release, 0.011 * take, 0.051, 1.24, 0.52)
 	return b
 
 
@@ -1593,10 +1631,11 @@ static func _gen_cuff(take: int) -> PackedFloat32Array:
 	rng.seed = 4715 + take
 	var b := _buf(0.4)
 	var lock: float = [0.162, 0.233, 0.126][take]
-	_tap(b, 0.003, 152.0, 60.0, 0.17)
+	_tap(b, 0.003, 152.0, 60.0, 0.085)
 	_friction(b, rng, 0.0, lock, 0.0025, 0.33)
-	_tap(b, lock, 239.0, 84.0, 0.36)
-	_tap(b, lock + rng.randf_range(0.018, 0.045), 419.0, 120.0, 0.17)
+	_fragment(b, preload("res://assets/hull/ratchet_b.wav").data, lock - 0.044, 0.172, 0.135, 0.53, 0.77)
+	_fragment(b, preload("res://assets/hull/slate.wav").data, lock, 0.003, 0.097, 0.74, 0.88)
+	_tap(b, lock + rng.randf_range(0.018, 0.045), 289.0, 96.0, 0.12)
 	_friction(b, rng, lock, 0.104, 0.004, 0.16)
 	return b
 
@@ -1623,13 +1662,15 @@ static func _gen_roller(take: int) -> PackedFloat32Array:
 		# The patch bows under the wheel and rings through the cassette.
 		panel += resonance * velocity
 		velocity += resonance * (load * (rumble + 0.44 * surface) - panel - 0.24 * velocity)
-		b[i] = 1.8 * velocity + load * (0.96 * rumble + 0.08 * surface)
-	_friction(b, rng, 0.08, 0.84, 0.007, 0.13)
-	for peel in 11:
+		# Keep the hiss of rubber lifting off the backing distinct from
+		# the much lower vibration of the panel.
+		b[i] = 0.68 * velocity + load * (0.61 * rumble + 0.82 * (sample - rumble) + 0.19 * surface)
+	_friction(b, rng, 0.08, 0.84, 0.004, 0.16)
+	for peel in 17:
 		var at := rng.randf_range(0.27, 0.9)
 		_friction(b, rng, at, rng.randf_range(0.008, 0.025), 0.001, 0.26)
-	_tap(b, 0.006, 128.0 + 9.0 * take, 39.0, 0.28)
-	_tap(b, 0.927 + 0.012 * take, 288.0, 74.0, 0.25)
+	_tap(b, 0.006, 128.0 + 9.0 * take, 39.0, 0.115)
+	_tap(b, 0.927 + 0.012 * take, 288.0, 74.0, 0.13)
 	_tap(b, 0.966 + 0.007 * take, 638.0, 121.0, 0.08)
 	return b
 
@@ -1676,6 +1717,20 @@ static func _fragment(b: PackedFloat32Array, pcm: PackedByteArray, at: float, of
 		b[first + i] += sample * (gain / 32768.0) * minf(i * 0.044, 1.0) * decay * decay
 
 
+## Through the grip the operator hears the loaded post creak under
+## the teeth, then the casing settle as the handle reaches its stop.
+static func _gen_jack(short_throw: bool) -> PackedFloat32Array:
+	var b := _buf(0.64)
+	var steel := preload("res://assets/hull/ratchet_b.wav") if short_throw else preload("res://assets/hull/ratchet_a.wav")
+	_contact(b, steel, 0.82)
+	var stop := 0.365 if short_throw else 0.398
+	var load := 0.72 if short_throw else 1.0
+	_fragment(b, STRAIN.data, 0.012, 0.24 if short_throw else 0.05, stop, 1.19, 0.25 * load)
+	_fragment(b, CONTACTS[2].data, stop - 0.028, 0.073 if short_throw else 0.0, 0.218, 1.45, 0.32 * load)
+	_fragment(b, steel.data, stop, 0.171 if short_throw else 0.076, 0.082, 0.45, 1.35 * load)
+	return b
+
+
 ## The pawl crosses evenly spaced teeth on the moving jaw. The clicks
 ## bunch together at peak speed, then settle into the end stop.
 static func _pull(take: int) -> PackedFloat32Array:
@@ -1700,8 +1755,9 @@ static func _pull(take: int) -> PackedFloat32Array:
 		low += f * band
 		band += f * (air - low - 0.54 * band)
 		var bleed := exp(-28.0 * absf(t - 0.94 * drag))
-		b[i] = speed * (0.085 * band + 0.14 * turbulence) + 0.15 * (air - turbulence) * bleed
-	_tap(b, 0.004, 331.0, 76.0, 0.24)
+		b[i] = speed * (0.11 * band + 0.15 * turbulence) + 0.18 * (air - turbulence) * bleed
+	_tap(b, 0.004, 331.0, 76.0, 0.13)
+	_friction(b, rng, 0.023, drag * 0.56, 0.0028, 0.12)
 	# Short sections of individual steel clicks. Slow down only the
 	# recorded tooth to bring its edge into the cabin's pass band.
 	var steel := preload("res://assets/hull/ratchet_a.wav").data
@@ -1710,13 +1766,12 @@ static func _pull(take: int) -> PackedFloat32Array:
 		# Inverse smoothstep gives the time at each tooth position.
 		var distance := (tooth + 0.5) / teeth
 		var at := drag * (0.5 - sin(asin(1.0 - 2.0 * distance) / 3.0))
-		var force := rng.randf_range(0.76, 1.14) * (0.87 + 0.29 * distance)
+		var force := rng.randf_range(0.62, 1.18) * (0.94 + 0.13 * distance)
 		var offset := 0.044 + 0.0204 * ((tooth + 2 * take) % 6)
-		_fragment(b, steel, at, offset, 0.039, rng.randf_range(0.33, 0.41), force)
-		_tap(b, at + 0.008, 755.0 + 37.0 * take, 113.0, force * 0.073)
-		_tap(b, at + rng.randf_range(0.010, 0.015), 1677.0, 163.0, force * 0.073)
-	_tap(b, drag, 272.0, 55.0, 0.21)
-	_tap(b, drag + 0.018, 733.0, 115.0, 0.11)
+		_fragment(b, steel, at, offset, 0.043, rng.randf_range(0.33, 0.52), force)
+		_fragment(b, STRAIN.data, at + 0.003, rng.randf_range(0.17, 0.38), 0.073, 1.51, force * 0.18)
+	_fragment(b, CONTACTS[0].data, drag, 0.038 * take, 0.118, 1.64, 0.31)
+	_tap(b, drag + 0.018, 733.0, 115.0, 0.068)
 	# Limit only the sharpest steel peaks before normalisation so a hard
 	# contact doesn't bury all the quieter teeth in the hull vibration.
 	for i in b.size():
@@ -1741,8 +1796,8 @@ static func _gen_stop(take: int) -> PackedFloat32Array:
 	var b := _buf(0.23)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4732 + take
-	_tap(b, 0.002, 163.0 + 13.0 * take, 43.0, 0.32)
-	_tap(b, 0.017 + 0.005 * take, 367.0, 91.0, 0.16)
+	_fragment(b, CONTACTS[0].data, 0.001, 0.015 * take, 0.19, 1.54, 0.46)
+	_tap(b, 0.017 + 0.005 * take, 367.0, 91.0, 0.085)
 	var release := 0.064 + 0.016 * take
 	_friction(b, rng, 0.005, release * 1.4, 0.0009, 0.16)
 	# The catch closes after the last puff of air, above the low stop.

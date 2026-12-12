@@ -306,7 +306,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 		# Sides facing the deck camera can share its shoulder angle.
 		# Looking back through the hull would lose the suit in the armor.
 		var shoulder := body._rotation * _deck_direction(false, portrait)
-		_matched = axis == -body._rotation.z and shoulder.dot(out) > 0.04
+		_matched = _span < 4.0 and axis == -body._rotation.z and shoulder.dot(out) > 0.04
 	_drifter = body
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if body != null else SubViewport.UPDATE_ALWAYS
 	if body == null:
@@ -365,21 +365,7 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	var normal := body.outward()
 	var up := body.deck_up()
 	var clear := maxf(body.seconds_clear(), 0.0)
-	var sweep := smoothstep(0.0, 1.12, clear)
-	var turn := lerpf(0.17, clampf(1.12 + _angle, 0.3, 1.51), sweep)
-	# With the sun behind the breach the first swing leaves a silhouette.
-	# Wait until the whole camera orbit clears the local hull plane before
-	# turning farther into the sunlight. Keep the player's orbit offset.
-	var separation := (body.velocity - body._coast).length() * clear
-	var sun: Vector3 = _battle.SUN_DIR
-	var azimuth := atan2(absf(up.cross(normal).dot(sun)), normal.dot(sun))
-	var arc := smoothstep(0.63, 3.12, clear) * smoothstep(1.25, 2.1, separation / _span)
-	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
-	var dir := normal.rotated(up, _orbit_sign * turn)
-	# Let the chase camera settle toward the illuminated side after
-	# the first swing. Keep the deck axis as the horizon during the roll.
-	var rise := up.dot(sun) * 0.42 * smoothstep(0.48, 2.47, clear)
-	dir = (dir + up * rise).normalized()
+	var dir := _flight_direction(body, clear, portrait)
 	var pose := body.get_global_transform_interpolated()
 	_light_opening(body, pose)
 	preload("res://scripts/cabin_breach.gd").coast(body, pose)
@@ -388,25 +374,54 @@ func _follow(target: CrewDrift, portrait: float, crossing: bool) -> void:
 	# Once the lens has moved to the side, leave space ahead of the
 	# drifter. A short pan catches up as the initial burst subsides.
 	var lead := smoothstep(0.12, 0.83, clear) * (1.0 - 0.48 * smoothstep(0.88, 2.34, clear))
-	focus += normal.slide(dir.normalized()) * (lead * minf(0.31 * _span, 1.07))
+	focus += normal.slide(dir) * (lead * minf(0.31 * _span, 1.07))
 	# Carry the lens across a breach, then ease into the wider orbit.
 	var fov := 48.0
 	var dist := _span * 1.18
-	var shoulder := body._rotation * _deck_direction(false, portrait)
 	if _span < 4.0 and clear < 0.52:
 		var match_weight := 1.0 - smoothstep(0.0, 0.52, clear)
 		var deck_fov := _deck_fov()
 		dist = lerpf(dist, 0.5 * _span / tan(deg_to_rad(deck_fov * 0.5)), match_weight)
 		fov = lerpf(fov, deck_fov, match_weight)
 		focus += up * (0.052 * match_weight)
-		if _matched:
-			dir = dir.slerp(shoulder, match_weight)
 	_flight_cam.set_perspective(fov, 0.035, _battle.camera.far)
 	_flight_cam.look_at_from_position(focus + dir * dist, focus, up)
 	if _bridge_active:
 		_departure(body, pose, focus, dist)
 	_spray.visible = _bridge_active
 	_matte.render_target_update_mode = SubViewport.UPDATE_ALWAYS if _bridge_active and _matched else SubViewport.UPDATE_DISABLED
+
+
+func _flight_direction(body: CrewDrift, clear: float, portrait: float) -> Vector3:
+	var normal := body.outward()
+	var up := body.deck_up()
+	# Preserve the launch angle and ease into the first turn as the
+	# suit clears the debris. Compress positive mouse travel near the
+	# hull tangent so even the last few degrees remain controllable.
+	var sweep := smoothstep(0.0, 3.15, clear)
+	var tangent := 1.12 + (_angle * 0.48 if _angle > 0.0 else _angle)
+	var turn := lerpf(0.065 + _angle, tangent, sweep)
+	# With the sun behind the breach the first swing leaves a silhouette.
+	# Wait until the whole camera orbit clears the local hull plane before
+	# turning farther into the sunlight. Keep the player's orbit offset.
+	var separation := (body.velocity - body._coast).length() * clear
+	var sun: Vector3 = _battle.SUN_DIR
+	var azimuth := atan2(absf(up.cross(normal).dot(sun)), normal.dot(sun))
+	var arc := smoothstep(1.33, 5.93, clear) * smoothstep(1.25, 2.1, separation / _span)
+	turn += clampf(azimuth - 1.12, 0.0, 1.41) * arc
+	var dir := normal.rotated(up, _orbit_sign * turn)
+	# Let the chase camera settle toward the illuminated side after
+	# the first swing. Keep the deck axis as the horizon during the roll.
+	var rise := up.dot(sun) * 0.42 * smoothstep(0.44, 4.8, clear)
+	dir = (dir + up * rise).normalized()
+	if _matched and clear < 4.0:
+		var shoulder := body._rotation * _deck_direction(false, portrait)
+		# A breach near the edge of the deck view may need to swing
+		# across the wearer. Give a larger change of side more time.
+		var initial := normal.rotated(up, _orbit_sign * (0.065 + _angle))
+		var duration := maxf(0.96, shoulder.angle_to(initial) * 1.25)
+		dir = dir.slerp(shoulder, 1.0 - smoothstep(0.0, duration, clear))
+	return dir
 
 
 ## The lens initially stays with the compartment as the wearer accelerates.
@@ -523,7 +538,8 @@ func _deck_direction(seated: bool, portrait: float) -> Vector3:
 # Pan with the reach rather than changing the player's zoom. Use the two
 # solved wrist positions so the lens settles with the actual work, even
 # when a job is interrupted or pauses under heavy acceleration.
-func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float) -> void:
+func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float,
+		neighbor: CrewRig = null) -> void:
 	# The tool has left the hands. Follow the launch timing instead of
 	# chasing its new position or snapping straight back to the helmet.
 	if active and body != null and _listener == _focus:
@@ -564,8 +580,21 @@ func _compose_work(person: CrewRig, active: bool, body: CrewDrift, dt: float) ->
 		aim *= smoothstep(0.04, 0.9, person._work)
 	# A new crew selection is a cut. Do not slew there from another bay.
 	var reset := not active or _listener != _focus
-	_work_orbit = orbit if reset else _work_orbit.lerp(orbit, 1.0 - exp(-4.8 * dt))
-	_work_aim = aim if reset else _work_aim.lerp(aim, 1.0 - exp(-8.6 * dt))
+	# Hold the last sight line while stowing a tool. If another job
+	# starts, glide to the new shoulder without re-centring in between.
+	var follow := 1.0
+	if active and _focus.capable() and _focus.task not in ["transit", "brace"]:
+		follow = smoothstep(0.02, 0.82, person._work)
+		# Leave room on the working side as the hands lower. A nearby
+		# casualty stays in the shot while the operator changes tools.
+		var lead := _work_orbit.x * 0.47 if not reset else 0.0
+		if neighbor != null and neighbor.visible:
+			lead += clampf((neighbor.position.y - person.position.y) * 0.34, -0.33, 0.33)
+		aim.y += clampf(lead, -0.42, 0.42) * (1.0 - follow)
+	var turn_speed := lerpf(0.55, 3.4, follow)
+	var aim_speed := lerpf(2.25, 7.2, follow)
+	_work_orbit = orbit if reset else _work_orbit.lerp(orbit, 1.0 - exp(-turn_speed * dt))
+	_work_aim = aim if reset else _work_aim.lerp(aim, 1.0 - exp(-aim_speed * dt))
 
 
 func _process(dt: float) -> void:
@@ -707,7 +736,7 @@ func _process(dt: float) -> void:
 	if _listener == _focus and contact != "" and contact != _last_contact:
 		_battle.sfx.play(contact)
 	_last_contact = contact
-	_compose_work(person, close and not _focus.buckled, body, dt)
+	_compose_work(person, close and not _focus.buckled, body, dt, _suits.get(close_neighbor))
 	_listener = _focus
 	var portrait := 1.0 - smoothstep(0.78, 2.15, _span)
 	var focus := person.position + person.basis.y * (0.685 * portrait)
