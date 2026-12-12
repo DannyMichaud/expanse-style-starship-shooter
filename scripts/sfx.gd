@@ -130,6 +130,7 @@ var _suit_bus := -1
 var _suit_db := 0.0
 var _camera_span := 0.0
 var _filter: AudioEffectLowPassFilter
+var _hull_fader: AudioEffectAmplify
 var _hull_gain := -1.0
 var _space_gain := -1.0
 var _cutoff := 0.0
@@ -991,7 +992,7 @@ func _perspective(dt: float) -> void:
 	_hull_gain = move_toward(_hull_gain, hull_gain, dt * 9.0)
 	_space_gain = move_toward(_space_gain, space_gain, dt * 6.0)
 	_cutoff = move_toward(_cutoff, cutoff, dt * 145000.0)
-	AudioServer.set_bus_volume_db(_hull_bus, linear_to_db(maxf(_hull_gain, 0.00001)))
+	_hull_fader.volume_db = linear_to_db(maxf(_hull_gain, 0.00001))
 	AudioServer.set_bus_volume_db(_space_bus, linear_to_db(maxf(_space_gain, 0.00001)))
 	_filter.cutoff_hz = _cutoff
 	# Only pressurised spaces return sound off the bulkheads. The sealed
@@ -1074,6 +1075,12 @@ func _setup_buses() -> void:
 		AudioServer.add_bus_effect(_hull_bus, _room)
 	else:
 		_room = AudioServer.get_bus_effect(_hull_bus, 1)
+	# Bus volume changes step at block boundaries. Fade the filtered
+	# signal and its room return together over the next mixer block so
+	# detaching from a vibrating hull doesn't leave a tick in the suit.
+	if AudioServer.get_bus_effect_count(_hull_bus) < 3:
+		AudioServer.add_bus_effect(_hull_bus, AudioEffectAmplify.new())
+	_hull_fader = AudioServer.get_bus_effect(_hull_bus, 2)
 	_channels.clear()
 	_panners.clear()
 	_distance_filters.clear()

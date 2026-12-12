@@ -489,6 +489,8 @@ func _process(_dt: float) -> bool:
 		_check(mix._reflections.tap1_delay_ms < mix._reflections.tap2_delay_ms and mix._reflections.tap2_delay_ms < 25.0
 				and not mix._reflections.feedback_active, "Cabin echoes repeat the tool contact")
 		_check(AudioServer.get_bus_send(mix._hull_bus) == mix.MIX_BUS, "Hull bypassed limiter")
+		_check(AudioServer.get_bus_effect(mix._hull_bus, 2) is AudioEffectAmplify
+				and is_zero_approx(AudioServer.get_bus_volume_db(mix._hull_bus)), "Hull fade bypasses sample interpolation")
 		if mix._pool.is_empty():
 			# Test perspective automation without needing a sound device.
 			mix._loops["heartbeat_loop"] = AudioStreamPlayer.new()
@@ -539,7 +541,7 @@ func _process(_dt: float) -> bool:
 			_check(mix._suit_db > -7.0 and mix._suit_db < -1.0, "Suit microphone did not fade in")
 			mix._perspective(1.0)
 			_check(is_zero_approx(AudioServer.get_bus_volume_db(mix._suit_bus)), "Lost suit microphone on release")
-			_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
+			_check(mix._hull_gain == 0 and mix._hull_fader.volume_db < -90.0 and mix._breathing, "Lost suit isolation")
 			_check(mix._loop_target.heartbeat_loop > 0.5, "No pulse on pressure loss")
 			mix.set_crew_listener(true, true, 0.0, 0.9, false)
 			_check(mix._loop_target.heartbeat_loop == 0.0, "Pulse survived loss of crew member")
@@ -650,7 +652,7 @@ func _process(_dt: float) -> bool:
 		_check(fast_pulse - slow_pulse > 0.02, "Pulse stayed locked to a fixed interval")
 		_check(mix.chest_lift() < 0.0, "Suit did not relax with the exhale")
 		_check(mix._room.wet == 0.0 and mix._loop_target.cabin_loop == 0.0, "Cabin still audible in vacuum")
-		_check(mix._hull_gain == 0 and mix._breathing, "Lost suit isolation")
+		_check(mix._hull_gain == 0 and mix._hull_fader.volume_db < -90.0 and mix._breathing, "Lost suit isolation")
 		var state: int = mix._variation.state
 		mix.play_at("explosion_small", Vector3.LEFT * 45, Vector3.ZERO)
 		mix.play("rail_pen")
@@ -678,7 +680,8 @@ func _process(_dt: float) -> bool:
 		_check(not mix._loops.lining_loop.playing, "Fabric continued after leaving the suit")
 		_check(not mix._loops.flow_loop.playing, "Coolant did not run down")
 		_check(not mix._breath.playing and not mix._breathing, "Breathing outlived crew view")
-		_check(mix._hull_gain == 1 and mix._space_gain == 1, "Camera return failed to restore mix")
+		_check(mix._hull_gain == 1 and is_zero_approx(mix._hull_fader.volume_db)
+				and mix._space_gain == 1, "Camera return failed to restore mix")
 		mix.stop_all()
 		_check_tracking()
 		_check_overlap()
