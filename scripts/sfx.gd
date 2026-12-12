@@ -52,6 +52,7 @@ const FAN_BUS := &"SfxFan"
 const SPACE_BUS := &"SfxSpace"
 const TRACK_BUS := &"SfxTrack"
 const STERN_BUS := &"SfxStern"
+const MOUNT_BUS := &"SfxMount"
 const PEAK := 0.84  # -1.5 dBFS
 
 ## Mix level per sound (all samples are peak-normalized at synthesis).
@@ -75,21 +76,21 @@ const RATE_LIMIT := {
 	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
 	"rail_pen": 6, "rail_ricochet": 8, "pdc_hull_hit": 16,
 }
-const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop", "lining_loop"]
+const LOOP_NAMES := ["pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "mount_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop", "cabin_loop", "lining_loop"]
 const LOOP_DB := {
 	"cabin_loop": -25.5, "lining_loop": -20.5,
-	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -11.0, "flow_loop": -13.5,
+	"pdc_loop": -7.0, "alarm_loop": -13.0, "drive_loop": -11.0, "flow_loop": -13.5, "mount_loop": -10.0,
 	"rcs_loop": -28.5, "rail_charge_loop": -15.5, "vent_loop": -19.0, "heartbeat_loop": -9.0,
 }
 const LOOP_FADE := {
 	"cabin_loop": 6.0, "lining_loop": 3.6,
-	"pdc_loop": 14.0, "alarm_loop": 10.0, "drive_loop": 3.0, "flow_loop": 1.4,
+	"pdc_loop": 14.0, "alarm_loop": 10.0, "drive_loop": 3.0, "flow_loop": 1.4, "mount_loop": 3.6,
 	"rcs_loop": 8.0, "rail_charge_loop": 6.0, "vent_loop": 2.5, "heartbeat_loop": 3.5,
 }
 
 const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := SHORT_BREATHS + HALF_PULLS + PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
-	"lining_loop",
+	"lining_loop", "mount_loop",
 	"tester_clip", "brace_ratchet", "brace_ratchet_b",
 	"frame_shock", "cabin_loop", "joint_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
@@ -127,6 +128,12 @@ var _tool_tail := 0.0
 var _fan_pan: AudioEffectPanner
 var _track_filter: AudioEffectLowPassFilter
 var _stern_pan: AudioEffectPanner
+var _stern_filter: AudioEffectLowPassFilter
+var _mount_pan: AudioEffectPanner
+var _mount_bearing := 0.0
+var _exposure := 0.0
+var _hull_scale := 0.0
+var _thrust := 0.0
 var _tracking := false
 var _stand_off := 0.0
 var _stern_bearing := 0.0
@@ -199,6 +206,8 @@ func _ready() -> void:
 		lp.bus = HULL_BUS
 		if n == "heartbeat_loop":
 			lp.bus = MIX_BUS
+		elif n == "mount_loop":
+			lp.bus = MOUNT_BUS
 		elif n == "lining_loop":
 			lp.bus = SUIT_BUS
 		elif n == "cabin_loop":
@@ -231,8 +240,14 @@ func _process(dt: float) -> void:
 	_perspective(dt)
 	_breathe(dt)
 	if _tracking:
-		_track_filter.cutoff_hz = lerpf(4600.0, 820.0, _stand_off)
-		_stern_pan.pan = move_toward(_stern_pan.pan, _stern_bearing, 2.75 * dt)
+		# A near pass separates the frame vibration from the much
+		# narrower source at the exhaust. Let the casing occlude the
+		# high end as the camera crosses to the nose of the ship.
+		var near := 1.0 - _stand_off
+		_track_filter.cutoff_hz = 490.0 + 5200.0 * near * near
+		_stern_filter.cutoff_hz = 165.0 + _exposure * (840.0 + 3000.0 * _thrust)
+		_stern_pan.pan = move_toward(_stern_pan.pan, _stern_bearing, 3.8 * dt)
+		_mount_pan.pan = move_toward(_mount_pan.pan, _mount_bearing, 3.8 * dt)
 		_impact_load *= exp(-6.0 * dt)
 		_impact_duck = move_toward(_impact_duck, minf(_impact_load, 1.0), dt * 9.0)
 		_vent_onset *= exp(-1.85 * dt)
@@ -246,10 +261,18 @@ func _process(dt: float) -> void:
 			if n == "vent_loop":
 				if tg > 0.0 and g == 0.0:
 					_vent_onset = 1.0
-				tg *= 0.29 + 0.68 * _vent_onset
-			if n == "drive_loop" or n == "flow_loop":
-				tg *= _stern_gain
-			tg *= (1.0 - 0.79 * _stand_off) * (1.0 - 0.37 * _impact_duck)
+				tg *= 0.17 + 0.78 * _vent_onset
+			elif n == "rcs_loop":
+				tg *= 0.49
+			elif n == "pdc_loop":
+				tg *= 0.59 - 0.27 * _stand_off
+			elif n == "drive_loop":
+				tg *= (0.65 + 0.24 * _hull_scale) * (0.80 + 0.20 * _stern_gain)
+			elif n == "flow_loop":
+				tg *= _stern_gain * (0.32 + 0.31 * _exposure)
+			elif n == "mount_loop":
+				tg = _thrust * (0.57 + 0.30 * _hull_scale) * (0.71 + 0.50 * _exposure)
+			tg *= (1.0 - 0.89 * _stand_off) * (1.0 - 0.43 * _impact_duck)
 		if n == "vent_loop" and _inside:
 			tg *= sqrt(_pressure)
 		if n == "pdc_loop":
@@ -272,6 +295,8 @@ func _process(dt: float) -> void:
 		var pitch: float = _loop_pitch[n]
 		if _tracking and not _inside and n == "vent_loop":
 			pitch *= 0.64 + 0.19 * _vent_onset + 0.23 * tg
+		if n == "mount_loop":
+			pitch = lerpf(1.28, 0.68, _hull_scale) * (0.87 + 0.17 * _thrust)
 		if n == "heartbeat_loop" and _breathing:
 			pitch += _pulse_cadence(dt)
 		if not p.playing:
@@ -280,9 +305,14 @@ func _process(dt: float) -> void:
 			p.play(_lining_offset if n == "lining_loop" else 0.0)
 		elif absf(p.volume_db - target_db) > 0.15:
 			p.volume_db = target_db
-		if n == "flow_loop":
-			if p.pitch_scale != pitch:
-				p.pitch_scale = move_toward(p.pitch_scale, pitch, 0.43 * dt)
+		if n == "flow_loop" or n == "mount_loop" or (_tracking and n == "drive_loop"):
+			# Follow a throttle change smoothly. A change of hull scale
+			# is a cut to another ship, so avoid a long pitch bend.
+			var slew := 1.16 if n == "mount_loop" else 0.43
+			if _tracking and absf(p.pitch_scale - pitch) > 0.22:
+				p.pitch_scale = pitch
+			elif p.pitch_scale != pitch:
+				p.pitch_scale = move_toward(p.pitch_scale, pitch, slew * dt)
 		elif absf(p.pitch_scale - pitch) > 0.008:
 			p.pitch_scale = pitch
 
@@ -290,8 +320,9 @@ func _process(dt: float) -> void:
 # --- Public API --------------------------------------------------------------
 
 ## The observer hears a cinematic exterior mix. The drive sits aft, so
-## passing the stern moves the exhaust across the sound field and brings
-## its machinery forward. Approximate the near side by half the length.
+## passing the stern moves the exhaust ahead of the heavier frame.
+## Distance to the closest point along the keel keeps beam passes
+## distinct from looking down the axis of a long ship.
 func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTITY, length := 0.0) -> void:
 	if _loops.is_empty():
 		return
@@ -303,16 +334,20 @@ func set_observer_focus(eye := Transform3D.IDENTITY, hull := Transform3D.IDENTIT
 		_vent_onset = 0.0
 		for n in ["pdc_loop", "rcs_loop", "vent_loop", "rail_charge_loop"]:
 			_loops[n].bus = TRACK_BUS if active else HULL_BUS
-		for n in ["drive_loop", "flow_loop"]:
-			_loops[n].bus = STERN_BUS if active else HULL_BUS
+		_loops.drive_loop.bus = MOUNT_BUS if active else HULL_BUS
+		_loops.flow_loop.bus = STERN_BUS if active else HULL_BUS
 	if active:
 		var to_hull := hull.origin - eye.origin
 		var aft := hull.basis.z
 		var to_drive := to_hull + aft * (0.46 * length)
-		var range_m := maxf(0.0, to_hull.length() - 0.5 * length)
-		_stand_off = range_m / (range_m + 720.0 + 1.65 * length)
-		_stern_bearing = clampf(1.7 * eye.basis.x.dot(to_drive.normalized()), -0.65, 0.65)
-		_stern_gain = lerpf(0.58, 1.26, smoothstep(-0.68, 0.89, -aft.dot(to_drive.normalized())))
+		var along := clampf(-to_hull.dot(aft), -0.44 * length, 0.44 * length)
+		var range_m := maxf(0.0, (to_hull + along * aft).length() - 0.10 * length)
+		_hull_scale = smoothstep(log(36.0), log(760.0), log(length))
+		_stand_off = range_m / (range_m + 155.0 + 1.36 * length)
+		_mount_bearing = clampf(0.91 * eye.basis.x.dot(to_hull.normalized()), -0.48, 0.48)
+		_stern_bearing = clampf(1.7 * eye.basis.x.dot(to_drive.normalized()), -0.76, 0.76)
+		_exposure = smoothstep(-0.95, 0.72, -aft.dot(to_drive.normalized()))
+		_stern_gain = lerpf(0.46, 1.33, _exposure)
 
 
 func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
@@ -362,6 +397,7 @@ func set_alarm(active: bool) -> void:
 
 func set_drive(throttle: float, hull_length := 50.0) -> void:
 	var t := clampf(throttle, 0.0, 1.0)
+	_thrust = t
 	# Hull vibration reacts quickly to thrust. Flow in the machinery
 	# builds and subsides more slowly. Larger hulls carry a lower note.
 	var scale := smoothstep(35.0, 420.0, hull_length)
@@ -415,6 +451,7 @@ func _pulse_cadence(dt: float) -> float:
 
 
 func stop_all() -> void:
+	_thrust = 0.0
 	if _breath != null:
 		_breath.stop()
 	_breathing = false
@@ -497,6 +534,9 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		if _tracking and not _inside:
 			# Don't let simultaneous impacts hide the closest one.
 			# Weight the reduction toward quieter, more distant returns.
+			# Avoid a continuous low roll from dozens of very distant
+			# transients. Keep the foreground attack and its stereo tail.
+			volume_db -= 7.5 * smoothstep(1200.0, 8900.0, distance)
 			var level := db_to_linear(volume_db)
 			volume_db -= minf(_impact_load, 2.0) * (4.8 - 3.4 * level)
 			_impact_load = minf(2.0, _impact_load + level * level)
@@ -507,6 +547,10 @@ func _play(kind: String, volume_db: float, pitch: float, bus: StringName, bearin
 		_panners[slot].pan = pan
 		_distance_filters[slot].cutoff_hz = 610.0 + 11000.0 / (1.0 + pow(distance / 1500.0, 2.45))
 		p.bus = _channels[slot]
+	elif bus == HULL_BUS and _tracking and not _inside:
+		# Keep a short thruster puff at the same range as its steady flow.
+		p.bus = TRACK_BUS
+		volume_db += linear_to_db(1.0 - 0.89 * _stand_off)
 	else:
 		p.bus = bus
 	p.volume_db = volume_db + float(KIND_DB.get(kind, 0.0))
@@ -749,12 +793,19 @@ func _setup_buses() -> void:
 	_hull_bus = _bus(HULL_BUS, MIX_BUS)
 	var track := _bus(TRACK_BUS, HULL_BUS)
 	var stern := _bus(STERN_BUS, TRACK_BUS)
+	var mount := _bus(MOUNT_BUS, TRACK_BUS)
 	if AudioServer.get_bus_effect_count(track) == 0:
 		AudioServer.add_bus_effect(track, AudioEffectLowPassFilter.new())
 	if AudioServer.get_bus_effect_count(stern) == 0:
 		AudioServer.add_bus_effect(stern, AudioEffectPanner.new())
+	if AudioServer.get_bus_effect_count(stern) < 2:
+		AudioServer.add_bus_effect(stern, AudioEffectLowPassFilter.new())
+	if AudioServer.get_bus_effect_count(mount) == 0:
+		AudioServer.add_bus_effect(mount, AudioEffectPanner.new())
 	_track_filter = AudioServer.get_bus_effect(track, 0)
 	_stern_pan = AudioServer.get_bus_effect(stern, 0)
+	_stern_filter = AudioServer.get_bus_effect(stern, 1)
+	_mount_pan = AudioServer.get_bus_effect(mount, 0)
 	var fan := _bus(FAN_BUS, HULL_BUS)
 	if AudioServer.get_bus_effect_count(fan) == 0:
 		AudioServer.add_bus_effect(fan, AudioEffectPanner.new())
@@ -841,6 +892,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"ui_warn": st = _to_stream(_gen_ui_warn())
 		"alarm_loop": st = _to_stream(_gen_alarm(), true)
 		"drive_loop": st = _to_stream(_gen_drive(), true)
+		"mount_loop": st = _to_stream(_gen_mount(), true)
 		"flow_loop": st = preload("res://assets/hull/flow.wav")
 		"rcs_burst": st = _to_stream(_gen_rcs_burst())
 		"rcs_loop": st = _to_stream(_gen_rcs_loop(), true)
@@ -1300,6 +1352,41 @@ static func _gen_alarm() -> PackedFloat32Array:
 				env = float(seg - k) / rel
 			b[s * seg + k] = v * env
 	_lowpass_wrap(b, 2500.0)
+	return b
+
+
+## A load-bearing frame works at a different rate to the coolant pump.
+## Excite a broad structural mode with the recorded flow, then let the
+## shorter movements of the fittings carry above it. Generate once at
+## warm-up so a hundred hulls cost the same as a single flyby.
+static func _gen_mount() -> PackedFloat32Array:
+	var b := _buf(4.73)
+	var overlap := int(RATE * 0.26)
+	var source := preload("res://assets/hull/flow.wav").data
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 51788
+	var raw := PackedFloat32Array()
+	raw.resize(b.size() + overlap)
+	for i in 87:
+		var at := rng.randf_range(0.0, 4.9)
+		var plate: AudioStreamWAV = CONTACTS[i % CONTACTS.size()]
+		_fragment(raw, plate.data, at, rng.randf_range(0.052, 0.26),
+			rng.randf_range(0.066, 0.23), rng.randf_range(0.68, 1.59), rng.randf_range(0.036, 0.19))
+	var mode := 0.0
+	var flex := 0.0
+	var low := 0.0
+	var rate := TAU * 94.0 / RATE
+	for i in raw.size():
+		var flow := source.decode_s16(4 * i) / 32768.0
+		low += 0.052 * (flow - low)
+		mode += rate * flex
+		flex += rate * (low + 0.27 * raw[i] - mode - 0.55 * flex)
+		raw[i] = tanh(1.6 * flex + 0.46 * (flow - low) + 0.92 * raw[i])
+	for i in b.size():
+		b[i] = raw[i]
+		if i < overlap:
+			var u := float(i) / overlap
+			b[i] = b[i] * sqrt(u) + raw[i + b.size()] * sqrt(1.0 - u)
 	return b
 
 

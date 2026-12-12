@@ -113,6 +113,10 @@ func _check_tracking() -> void:
 	mix._process(0.25)
 	var initial: float = mix._loop_gain.vent_loop
 	_check(mix._stern_pan.pan > 0.4, "Stern on right is missing from stereo field")
+	_check(absf(mix._mount_pan.pan) < 0.01 and mix._loops.drive_loop.bus == mix.MOUNT_BUS,
+		"Frame vibration followed the off-axis exhaust")
+	_check(mix._loops.mount_loop.playing and mix._loops.mount_loop.bus == mix.MOUNT_BUS,
+		"Observer lost loaded frame")
 	_check(mix._loops.flow_loop.bus == mix.STERN_BUS and mix._loops.vent_loop.bus == mix.TRACK_BUS,
 		"Ship loops bypassed observer perspective")
 	mix._process(1.4)
@@ -121,20 +125,40 @@ func _check_tracking() -> void:
 	mix.set_observer_focus(eye, ship, 210.0)
 	mix._process(0.5)
 	_check(mix._stern_pan.pan < -0.4, "Stern on left is missing from stereo field")
+	ship.basis = Basis(Vector3.UP, PI)
+	mix.set_observer_focus(eye, ship, 210.0)
+	mix._process(0.5)
+	var bow_cutoff: float = mix._stern_filter.cutoff_hz
 	# Compare levels along the same exhaust axis. A broadside camera sees
 	# a different fraction of the stern as it moves closer to the ship.
 	ship.basis = Basis.IDENTITY
 	mix.set_observer_focus(eye, ship, 210.0)
 	mix._process(0.5)
 	var near_level: float = mix._loop_gain.drive_loop
+	_check(mix._stern_filter.cutoff_hz > 3.0 * bow_cutoff, "Hull did not screen the exhaust")
+	mix.play("rcs_burst")
+	var near_puff: float = mix._pool[mix._rr - 1].volume_db
 	ship.origin.z = -6000.0
 	mix.set_observer_focus(eye, ship, 210.0)
 	mix._process(0.5)
 	_check(mix._loop_gain.drive_loop < near_level * 0.4 and mix._track_filter.cutoff_hz < 1650.0,
 		"Drive did not recede with the hull")
+	mix.play("rcs_burst")
+	var puff: AudioStreamPlayer = mix._pool[mix._rr - 1]
+	_check(puff.bus == mix.TRACK_BUS and puff.volume_db < near_puff - 8.0,
+		"Thruster puff left behind at the camera")
 	mix.play_at("explosion_small", Vector3.BACK * 100, Vector3.ZERO)
 	mix._process(0.07)
 	_check(mix._impact_duck > 0.3, "Nearby burst did not clear space in the mix")
+	mix.set_observer_focus(eye, ship, 44.0)
+	mix._process(0.8)
+	var small: float = mix._loops.mount_loop.pitch_scale
+	mix.set_observer_focus(eye, ship, 485.0)
+	mix._process(0.8)
+	_check(mix._loops.mount_loop.pitch_scale < 0.75 * small, "Lost the lower modes of the large frame")
+	mix.stop_all()
+	mix._process(0.1)
+	_check(not mix._loops.mount_loop.playing, "Observer restarted the drive after silence")
 	mix.set_observer_focus()
 	_check(mix._loops.drive_loop.bus == mix.HULL_BUS and mix._impact_duck == 0.0,
 		"Tracking survived return to pilot")
@@ -157,7 +181,7 @@ func _process(_dt: float) -> bool:
 		mix.stop_all()
 		var kinds := ["frame_shock", "hull_hit", "drive_loop", "flow_loop", "pdc_loop", "joint_tear", "cabin_loop",
 				"tester_clip", "hull_hit_skin", "hull_hit_brace", "brace_ratchet", "brace_ratchet_b",
-				"rail_ricochet", "heartbeat_loop", "lining_loop"]
+				"rail_ricochet", "heartbeat_loop", "lining_loop", "mount_loop"]
 		kinds.append_array(mix.SHORT_BREATHS)
 		kinds.append_array(mix.HALF_PULLS)
 		for family in mix.VARIANTS.values():
@@ -237,6 +261,7 @@ func _process(_dt: float) -> bool:
 		_check(AudioServer.get_bus_send(mix._space_bus) == mix.HULL_BUS, "Exterior sound bypassed hull filter")
 		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.FAN_BUS)) == mix.HULL_BUS, "Fan bypassed hull filter")
 		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.TOOL_BUS)) == mix.HULL_BUS, "Work sounds bypassed hull filter")
+		_check(AudioServer.get_bus_send(AudioServer.get_bus_index(mix.MOUNT_BUS)) == mix.TRACK_BUS, "Frame bypassed observer filter")
 		for i in mix.SLEEVES.size():
 			var shoulder := AudioServer.get_bus_index(mix.SLEEVES[i])
 			_check(AudioServer.get_bus_send(shoulder) == mix.SUIT_BUS, "Sleeve bypassed helmet microphone")
