@@ -37,7 +37,7 @@ void sky() {
 	COLOR = limb_halo(col, d);
 	if (AT_CUBEMAP_PASS) {
 		// Recover the bright side of the disc for indirect illumination.
-		COLOR *= 2.35;
+		COLOR *= 3.12;
 	}
 	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	// The RGBM bake stores linear radiance in either backend. Only the

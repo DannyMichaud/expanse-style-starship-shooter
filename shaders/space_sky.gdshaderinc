@@ -135,7 +135,15 @@ float cover(vec3 n, float level) {
 	float lat = abs(uv.y - 0.5);
 	if (thermal_available && lat < 0.32) {
 		float ir = textureLod(thermal_map, uv, level).r;
+		// In a cold front the small cells run into each other. In a
+		// warm pocket the same brightness describes an isolated tower.
+		// Use the surrounding weather for the threshold, keeping holes
+		// in the low deck in register with the satellite image.
+		float regional = textureLod(thermal_map, uv, 5.4).r;
 		float base = 0.21 + 0.41 * smoothstep(0.055, 0.30, lat);
+		float bank = smoothstep(-0.08, 0.32, regional - base);
+		base += 0.093 - 0.164 * bank;
+		ir = mix(ir, max(ir, regional), 0.28 * bank);
 		float front = pow(clamp((ir - base) / (1.0 - base), 0.0, 1.0), 1.32);
 		if (lat < 0.21) {
 			return front;
@@ -155,7 +163,7 @@ vec3 through_air(vec3 behind, float path, float sun_height, float phase, float a
 	float daylight = smoothstep(-0.115, 0.29, sun_height);
 	float sunset = smoothstep(-0.16, -0.015, sun_height) * (1.0 - smoothstep(0.0, 0.19, sun_height));
 	float grazing = smoothstep(1.0, HORIZON_PATH, path);
-	vec3 source = mix(vec3(0.25, 0.47, 0.83), vec3(0.68, 0.88, 1.16), grazing);
+	vec3 source = mix(vec3(0.22, 0.45, 0.87), vec3(0.54, 0.83, 1.19), grazing);
 	source *= air_light * daylight * (0.21 + 0.77 * max(sun_height, 0.0)) * (0.96 + 0.13 * phase * phase);
 	source += vec3(0.75, 0.205, 0.047) * sunset * (0.085 + 0.24 * grazing);
 	// A thin, much dimmer night layer remains visible past sunset.
@@ -268,16 +276,26 @@ vec3 earth_surface(vec3 n, vec3 sd, vec3 view) {
 		skyglow = max(0.0, halo.r - 0.48 * halo.b - 0.049);
 		color += nocturnal * (vec3(1.0, 0.54, 0.19) * city * city * 1.76 + albedo * 0.013);
 	}
-	float crest_height = cell_height(upper);
+	// The wind stretches the upper layers over the more compact
+	// convective cells. Vary direction and shear over each weather
+	// system. Suppress fine billows over continuous cold cloud.
+	float front = cover(upper, 4.1);
+	float overcast = smoothstep(0.33, 0.78, front);
+	vec3 wind = cross(vec3(0.19, 1.0, 0.43), upper);
+	wind += (vnoise(upper * 19.0) - 0.5) * cross(upper, wind);
+	float ahead = cover(normalize(upper - 0.007 * wind), level + 1.0);
+	float cirrus = vnoise(upper * 282.0 - wind * (14.0 * vnoise(upper * 28.0)));
+	float overhang = smoothstep(0.31, 0.74, ahead) * (0.14 + 0.56 * cirrus);
+	float crest_height = cell_height(upper) * (1.0 - overcast * 0.61);
 	float windward = cell_height(cloud_point(lower, sd, 0.00031));
 	float wind_density = cover(normalize(lower + sd * 0.00084), level);
 	float fine_shadow = (micro - windward + 1.65 * (low - wind_density)) * detail;
-	micro *= mix(0.36, 1.0, detail);
+	micro *= mix(0.31, 1.0, detail) * (1.0 - 0.56 * overcast);
 	float thick = 1.0 / (nv * 0.72 + 0.28);
-	float base = clamp(low + micro * 3.23 * low * (1.0 - low), 0.0, 1.0);
+	float base = clamp(low + micro * 2.64 * low * (1.0 - low), 0.0, 1.0);
 	float top = smoothstep(0.43, 0.93, high + (0.08 + 0.29 * detail) * crest_height);
 	float veil = 1.0 - exp(-base * base * 2.35 * thick);
-	float canopy = 1.0 - exp(-top * 2.65 * thick);
+	float canopy = 1.0 - exp(-(top * 2.55 + overhang) * thick);
 	vec3 diffuse = skylight + vec3(0.0018, 0.0032, 0.0064);
 	// Trace sunlight down to the low bank and compare optical depths
 	// along the tangent. At low sun even a shallow bank has a bright
@@ -365,7 +383,26 @@ vec3 limb_halo(vec3 col, vec3 d) {
 	// A shallow upper-atmosphere tail softens the falloff beyond
 	// the optically dense layer, sharing its horizon boundary.
 	float path = HORIZON_PATH * (0.973 * exp(-above * 777.0) + 0.027 * exp(-above * 250.0));
-	return through_air(col, path, dot(limb_p, sd), dot(d, sd), 1.0);
+	float sun = dot(limb_p, sd);
+	vec3 air = through_air(col, path, sun, dot(d, sd), 1.0);
+	// Extend the twilight high above the unlit ground. The visible
+	// horizon of a high layer reaches further into the night side.
+	float lift = sqrt(2.0 * above);
+	float grazing = smoothstep(-0.075, 0.05, sun + lift) * (1.0 - smoothstep(-0.07, 0.12, sun));
+	air += vec3(0.126, 0.056, 0.019) * grazing * (1.0 - exp(-0.31 * path)) * smoothstep(0.0, 0.002, above);
+	// Approximate the tangent path through a thin emitting layer.
+	// A sharp outer falloff and a longer inner tail keep the faint
+	// night glow distinct from the blue daylight scattering below.
+	float night = 1.0 - smoothstep(-0.22, 0.06, sun);
+	if (night > 0.0 && above > 0.003 && above < 0.020) {
+		float wave = vnoise(36.0 * limb_p + 2.4 * vnoise(10.0 * limb_p));
+		float h = above - 0.0137 - 0.0015 * (wave - 0.5);
+		float distance_to_layer = h * (h > 0.0 ? 604.0 : 192.0);
+		float airglow = exp(-distance_to_layer * distance_to_layer);
+		airglow *= night * (0.12 + wave) * smoothstep(0.003, 0.008, above);
+		air += vec3(0.0015, 0.0039, 0.0033) * airglow;
+	}
+	return air;
 }
 
 vec3 sky_color(vec3 d) {

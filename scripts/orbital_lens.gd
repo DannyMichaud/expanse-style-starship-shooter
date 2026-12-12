@@ -134,8 +134,7 @@ float obstruction(ivec2 at, ivec2 delta, float z, float scale) {
 	return max(0.0, sine.x + sine.y - 0.05) * near;
 }
 
-float cavity(ivec2 at) {
-	float z = texelFetch(depth_map, at, 0).r;
+float cavity(ivec2 at, float z) {
 	if (z <= 0.0 || p.focal <= 0.0) return 0.0;
 	// Forward+ reverse depth is proportional to inverse view distance
 	// over this camera's 0.5 to 400,000 metre range.
@@ -181,7 +180,9 @@ vec3 develop(vec2 uv, vec3 center) {
 		vec3 b = textureLod(source, uv - extent, 0.0).rgb;
 		halo += (min(a, vec3(12.0)) + min(b, vec3(12.0))) * (i < 2 ? 0.17 : 0.08);
 	}
-	float shade = cavity(ivec2(uv*p.size));
+	ivec2 at = ivec2(uv*p.size);
+	float z = texelFetch(depth_map, at, 0).r;
+	float shade = cavity(at, z);
 	// Keep self-luminous exhaust and impact flashes bright where they
 	// cross a dark occluded patch of metal.
 	vec3 diffuse = min(center, vec3(1.6));
@@ -192,6 +193,11 @@ vec3 develop(vec2 uv, vec3 center) {
 	float r2 = dot(d,d) / dot(p.size,p.size);
 	float y = dot(light, vec3(0.2126, 0.7152, 0.0722));
 	float gain = 0.94 + 1.06 / (1.0 + 47.0 * y);
+	// Give dim material returns more room below middle grey. Keep
+	// this toe monotonic even below the glow threshold, and leave the
+	// sky and stars (zero reverse depth) at their original exposure.
+	float toe = 1.0 / (1.0 + 158.0 * y);
+	gain += z > 0.0 ? 4.30 * toe * toe : 0.0;
 	return light * gain / (1.0 + 1.40 * r2);
 }
 

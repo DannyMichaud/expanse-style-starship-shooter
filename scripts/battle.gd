@@ -313,12 +313,13 @@ func _build_environment() -> void:
 	sun.directional_shadow_blend_splits = true
 	add_child(sun)
 	sun.global_basis = Basis.looking_at(-SUN_DIR.normalized(), Vector3.UP)
-	# The planet subtends a broad patch of sky. Leave the narrow specular
-	# reflections to the sky map and the sun, including during a roll.
+	# The sunlit crescent fills a broad patch of sky. A wide, low energy
+	# return catches curved trim even when it faces away from the sun.
 	var earthshine := DirectionalLight3D.new()
-	earthshine.light_energy = 0.6
-	earthshine.light_specular = 0.0
-	earthshine.light_color = Color(0.66, 0.80, 1.0)
+	earthshine.light_energy = 0.78
+	earthshine.light_specular = 0.24
+	earthshine.light_angular_distance = 41.0
+	earthshine.light_color = Color(0.70, 0.84, 1.0)
 	earthshine.shadow_enabled = false
 	earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	add_child(earthshine)
