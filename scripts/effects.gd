@@ -1387,9 +1387,11 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 		drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
 	if battle != null and size >= 6.0:
 		battle.play_sound("explosion_large" if size > 60.0 else "explosion_small", pos)
-	# Bright core flash & pooled OmniLight3D (0 scene nodes!).
-	_spawn_flash(pos, drift, size * 2.74, size * 2.74, Color(1.0, 0.95, 0.88),
-		minf(duration * 0.2, 0.31), 3.32, 2.0, size * 0.24)
+	# A vented failure emits at the torn faces in ship_loss(). Keep
+	# the central flash for explosions without a traced aperture.
+	if outlet.is_zero_approx():
+		_spawn_flash(pos, drift, size * 2.74, size * 2.74, Color(1.0, 0.95, 0.88),
+			minf(duration * 0.2, 0.31), 3.32, 2.0, size * 0.24)
 	if light:
 		_add_light(pos, color, size * 12.0, clampf(size * size * 0.23, 8.0, 60000.0), duration, 2.0, null, Vector3.ZERO, drift)
 	# Large explosions shed broad jets of dust and incandescent particles.
@@ -1400,7 +1402,8 @@ func explosion(pos: Vector3, size: float, color: Color, light := true, duration 
 		_shockwave(pos, size * 0.12, size * 2.6, sw_col, sw_core,
 			minf(duration * 0.45, 1.15), 1.5, drift, outlet, secondary)
 		_spawn_flash(pos, drift, size * 5.0, size * 0.029, sw_col, minf(duration * 0.25, 0.42), 1.57, 1.6)
-		_spawn_flash(pos, drift, size * 3.1, size * 0.018, sw_core, minf(duration * 0.16, 0.25), 2.1, 1.6)
+		if secondary.is_zero_approx():
+			_spawn_flash(pos, drift, size * 3.1, size * 0.018, sw_core, minf(duration * 0.16, 0.25), 2.1, 1.6)
 	if _items.size() > MAX_ACTIVE:
 		return
 	_cloud(pos, size, color, duration, drift, outlet, secondary)
@@ -1687,6 +1690,8 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	var secondary := Vector3.ZERO
 	var nearest := INF
 	var second := INF
+	var primary_face := Vector3.ZERO
+	var secondary_face := Vector3.ZERO
 	for axis: Vector3 in [Vector3.LEFT, Vector3.RIGHT, Vector3.UP, Vector3.DOWN]:
 		var outside := origin + axis * reach
 		var wall := _mesh_hit(ship, outside, origin)
@@ -1698,11 +1703,23 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 		if distance < nearest:
 			second = nearest
 			secondary = outlet
+			secondary_face = primary_face
 			nearest = distance
 			outlet = direction
+			primary_face = wall[0]
 		elif distance < second:
 			second = distance
 			secondary = direction
+			secondary_face = wall[0]
+	# Light starts at the two closest openings and advances with the
+	# escaping material. A shallow depth range lets the hull mask the
+	# far side. Leave scar iteration order and fragment motion intact.
+	if nearest < INF:
+		_spawn_flash(ship.global_transform * primary_face, ship.velocity + outlet * reach * 0.87,
+			reach * 2.4, reach * 2.4, Color(1.0, 0.95, 0.88), 0.29, 3.9, 2.0, reach * 0.14)
+	if second < INF:
+		_spawn_flash(ship.global_transform * secondary_face, ship.velocity + secondary * reach * 0.58,
+			reach * 1.85, reach * 1.85, color, 0.21, 3.2, 1.65, reach * 0.105)
 	explosion(world, reach * (4.0 if reactor else 3.0), color, true, 3.0 if reactor else 2.6,
 		ship.velocity, outlet, secondary)
 	var damage_size := clampf(reach * 0.6, 2.0, 25.0)
