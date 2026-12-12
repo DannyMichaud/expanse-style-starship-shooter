@@ -47,6 +47,15 @@ void fragment() {
 	strata += (0.46 + 0.54 * aft) * (4.6 * pocket + 8.8 * (bed - 0.5));
 	float crystal = grain_at(flow * vec3(0.047, 0.039, 0.008) + vec3(0.19, 0.43, 0.63), w);
 	float pores = grain_at(point * 0.168, w);
+	// Between the large outcrops and individual flakes, bundles of
+	// fibres sweep aft for tens of metres. Deflect them around the
+	// older growth so a fault can fork and rejoin along the shell.
+	vec2 path = point.xy + 3.3 * drift + 1.4 * pocket + 2.2 * (bed - 0.5);
+	vec2 strips = vec2(texture(grain, vec2(flow.z * 0.0043, path.y * 0.033)).r,
+			texture(grain, vec2(path.x * 0.033, flow.z * 0.0043)).r);
+	float fibre = mix(strips.x, strips.y, w.y + 0.5 * w.z);
+	float split = fibre + 0.13 * (crystal - 0.5) + 0.054 * drift.x;
+	float peel = smoothstep(0.51, 0.66, split);
 	float weather = smoothstep(0.32, 0.71, bed + 0.28 * (crystal - 0.5));
 	// Fade fine threads first. Filter the edges over a pixel while
 	// retaining the broader layer undulations at middle distances.
@@ -70,7 +79,8 @@ void fragment() {
 	float deposit = sin(0.073 * strata + 0.052 * flow.z + 2.6 * bed + drift.y);
 	float front = 0.82 * (bed - 0.5) + 0.16 * deposit + 0.093 * pocket
 			+ 0.14 * (crystal - 0.5) + 0.06 * face.z;
-	float chalk = smoothstep(-0.11, 0.23, front);
+	front += 0.27 * (fibre - 0.5);
+	float chalk = smoothstep(-0.09, 0.22, front);
 	// A broken line of pale calcite separates the old graphite from a
 	// newly grown lobe. Filter the line independently of the relief.
 	float edge_width = max(fwidth(front), 0.014);
@@ -80,6 +90,11 @@ void fragment() {
 	// exposed mineral along the grain and let chips cross the boundary.
 	float scuff = smoothstep(0.46, 0.63, 0.54 * crystal + 0.35 * bed + 0.11 * pores
 			+ 0.095 * inclusion - 0.045 * face.z);
+	// Flaking enamel exposes a dark seam on one lip and fresh, pale
+	// mineral on the other. Attenuate both as they fall below a pixel.
+	float lip_width = max(fwidth(split), 0.018);
+	vec2 lips = 1.0 - smoothstep(vec2(0.0), vec2(lip_width), abs(split - vec2(0.51, 0.56)));
+	lips *= (0.018 / lip_width) * smoothstep(0.33, 0.72, crystal + 0.29 * pocket);
 
 	// Keep the physical scale of the seam as the camera pulls back.
 	// Filter its albedo separately from the height field so derivatives
@@ -91,7 +106,8 @@ void fragment() {
 	float relief = 0.038 * crystal + 0.006 * pores + 0.011 * flake
 			- 0.009 * pit - 0.011 * (1.0 - smoothstep(0.0, 0.054, abs(seam)))
 			+ 0.027 * band * (0.35 + 0.65 * weather) * (1.0 - 0.44 * aft)
-			+ 0.095 * smoothstep(0.052, 0.115, front);
+			+ 0.095 * smoothstep(0.052, 0.115, front)
+			+ (0.035 + 0.053 * enamel) * peel + 0.067 * fibre;
 
 	// The mobile shell grows out in two layers. The upper lip curls
 	// back into the thick end, leaving a graphite seam between layers.
@@ -150,6 +166,8 @@ void fragment() {
 			* (1.0 - aft * (0.31 - 0.21 * pocket));
 	mineral *= (0.74 + 0.29 * crystal + 0.23 * pores - 0.29 * pit - 0.37 * crack)
 			* (1.0 + striation * (0.04 + 0.24 * weather));
+	mineral *= 0.85 + 0.36 * peel - 0.57 * lips.x;
+	mineral += vec3(0.036, 0.055, 0.062) * (0.26 + 0.74 * glaze) * lips.y;
 	mineral *= 1.0 - root * 0.69 - bed_light * 0.59;
 	mineral *= 1.0 - 0.67 * underside;
 	mineral = mineral * (1.0 - 0.94 * cleft) + ridge * vec3(0.030, 0.056, 0.064);
@@ -184,7 +202,8 @@ void fragment() {
 	ROUGHNESS = clamp(0.79 - 0.37 * polish - 0.07 * glaze + 0.071 * (pores - 0.5) + 0.12 * pit
 			+ 0.10 * crack + 0.15 * root + 0.14 * rim + 0.032 * unresolved - 0.083 * striation + 0.07 * scuff
 			- 0.39 * bed_light + glaze * (0.17 * chalk - 0.14 * rind - 0.046)
-			+ 0.16 * underside + 0.21 * cleft - 0.15 * ridge + 0.09 * shelter, 0.26, 0.94);
+			+ 0.16 * underside + 0.21 * cleft - 0.15 * ridge + 0.09 * shelter
+			- 0.14 * peel + 0.11 * lips.x, 0.26, 0.94);
 	CLEARCOAT = (0.012 + 0.58 * polish * polish) * (1.0 - 0.82 * root) * (1.0 - 0.62 * rim) * (1.0 - 0.7 * chalk);
 	CLEARCOAT_ROUGHNESS = 0.54 + 0.14 * rim - 0.21 * polish;
 	AO = access;

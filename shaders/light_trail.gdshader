@@ -26,7 +26,10 @@ void fragment() {
 		light *= mist * 0.76 + fringe * 0.19 + 1.32 * exp2(-53.0 * r*r);
 		light += vec3(1.5, 1.84, 2.05) * core * (0.7 + energy * 3.0);
 		energy *= energy * (1.0 - smoothstep(0.72, 1.0, abs(x)));
-		energy *= smoothstep(0.0, 35.0 + t*t * 4200.0, z);
+		// Unlike the flash, the wake stays in world space. Let the
+		// oldest segment go dark first as the hull overtakes it.
+		float tail = 1100.0 * t * smoothstep(0.015, 0.225, t);
+		energy *= smoothstep(tail, tail + 35.0 + t * (940.0 + 2800.0 * t), z);
 	} else if (z < -1.5) {
 		float along = -2.0 - z;
 		float heat = smoothstep(0.0, 0.18, along) * (1.0 - smoothstep(0.66, 1.0, along));

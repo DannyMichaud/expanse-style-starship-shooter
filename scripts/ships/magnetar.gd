@@ -139,12 +139,34 @@ static func _inner_lip(d: Dictionary, jaw: Array, dir: float) -> void:
 		var z := lerpf(-395.0, -122.0, t)
 		var e := hull_extent(jaw, z)
 		var spread := pow(maxf(0.01, sin(PI * t)), 0.62)
-		var height := 10.7 * spread
+		var height := (11.9 + 2.6 * sin(t * 7.8 + dir * 0.61)) * spread
 		var x: float = e[1] * 0.5 - dir * e[2] - 1.9
 		rim.append(_sec(z, height, e[0] * 0.67 * spread, 0.0, x))
 	_loft(d, rim, "alien", xf, {"round": 14, "collide": false})
+	# Each leaf curls across the palate. Stagger the left and right
+	# fans and fold the ends into the rim, leaving a dark valley along
+	# the centre. The youngest leaves near the tip are short and thin.
+	var count := 10 if dir > 0.0 else 7
 	for side: float in [-1.0, 1.0]:
-		_lamellae(d, rim, xf, side, 1.52 * dir + side * 0.71, 10 if dir > 0.0 else 7)
+		for i in count:
+			var u := float(i) / (count - 1)
+			var curl := sin(1.41 * i + dir * 1.35 + side * 0.81)
+			var z0 := -373.0 + 162.0 * u - 8.0 * sin(PI * u) + 3.1 * curl + 2.7 * side
+			var length := 42.0 + 25.0 * u + 7.5 * curl
+			var leaf: Array = []
+			for j in 7:
+				var t := j / 6.0
+				var z := z0 + length * t
+				var e := hull_extent(rim, z)
+				var k := maxf(0.022, sin(PI * t))
+				var angle := 1.39 - 1.27 * t - 0.13 * k * curl
+				var height: float = e[0] * k * (0.48 + 0.11 * curl)
+				var width: float = minf(10.6, e[1] * 0.26) * k * (0.79 + 0.31 * t)
+				var y: float = side * e[1] * 0.5 * sin(angle)
+				var x: float = e[3] + e[0] * 0.5 * cos(angle) + 0.23 * height - 0.78
+				leaf.append(_sec(z, height, width, y, x))
+			_loft(d, leaf, "alien" if curl < -0.49 else "alien2", xf,
+					{"round": 5, "collide": false, "open": true})
 
 
 # The blue light at the bow sits inside a cupped rosette. Its round
