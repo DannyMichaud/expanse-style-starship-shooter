@@ -1045,7 +1045,7 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			_duty.left.origin.y -= settle
 			_duty.right.origin.y -= settle
 		if fixture:
-			# Reach across the mast while the lever swings into place.
+			# Reach for the grips while the mast comes up.
 			# Keep the base planted when the operator starts to walk away.
 			_duty.deploy(transform.affine_inverse() * _station, minf(1.0,_work/0.89))
 			engagement = smoothstep(0.36,0.98,_work)
@@ -1550,8 +1550,10 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 			touch = engagement
 			if _job == "brace_joint" or _job == "seal":
 				# The stabilizing hand goes on first and releases last.
-				var lift := 0.46 if _job == "brace_joint" else 0.27
-				touch = smoothstep(lift,0.90,_work) if side == fixture_side else smoothstep(0.50,0.98,_work)
+				if _job == "brace_joint":
+					touch = smoothstep(0.30,0.66,_work) if side == fixture_side else smoothstep(0.39,0.69,_work)
+				else:
+					touch = smoothstep(0.27,0.90,_work) if side == fixture_side else smoothstep(0.50,0.98,_work)
 				if is_finite(_leaving):
 					touch = 0.0
 			elif _job == "patch_suit":
@@ -1601,6 +1603,8 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				# a rotating grip alone would flip the elbow near full extension.
 				guide = Vector3(1.56*side,-0.85,-0.3)
 				if _job == "brace_joint":
+					# Leave room for the rising jack to pass the fingers.
+					target.z -= 0.36 * touch * (1.0-touch)
 					guide = _duty.elbow_l if side < 0.0 else _duty.elbow_r
 					if side > 0.0:
 						# Tuck the supporting elbow in line with the fixed
@@ -1701,6 +1705,11 @@ func pose(t: float, task: String, buckled: bool, walking := false, spin := Vecto
 				touch *= 1.0 - smoothstep(0.0,0.074 + 0.006*side,t)
 				grip = lerpf(0.08,grip,smoothstep(0.067,0.16,t))
 			grip = lerpf(grip, 0.33 if receiver > 0.0 else 1.02 + 0.065 * pull, touch*touch if dropping else touch)
+		if working and _job == "brace_joint" and _work < 0.72:
+			# Only curl the fingers once the bar has settled in the palm.
+			var wrap := smoothstep(0.56,0.72,_work + (0.035 if side == fixture_side else 0.0))
+			grip = lerpf(grip,0.23,touch*(1.0-wrap))
+			touch *= wrap
 		if _close:
 			if let_go > 0.0:
 				hand = hand.slerp(basis.transposed()*_last_arm[arm+2],let_go)

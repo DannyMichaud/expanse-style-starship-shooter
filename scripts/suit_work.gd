@@ -519,11 +519,19 @@ func present(task: String, elapsed: float, lift: float, id: float, shift: Vector
 				-0.008-0.046*drive+0.021*load+0.016*inspect)*lift
 			hip_turn = Vector2(0.084*drive-0.047*set_back,0.12*drive-0.044*return_arm)
 			transform = Transform3D.IDENTITY
-			_moving.transform = Transform3D(Basis(Vector3.BACK,-0.44+0.91*load),PIVOT)
+			# Present the handle at waist height. Pause until both hands
+			# have closed, then lift to the start of the first throw.
+			var lever := load
+			var roll_back := return_arm
+			if lift < 1.0:
+				var raised := smoothstep(0.66,1.0,lift)
+				lever = lerpf(0.68,load,raised)
+				roll_back *= raised
+			_moving.transform = Transform3D(Basis(Vector3.BACK,-0.44+0.91*lever),PIVOT)
 			# The wrist rolls around the bar as the elbow tucks in.
-			left = _grip(_moving.transform,LEVER,-1.0,-0.71-0.31*load-0.11*return_arm)
+			left = _grip(_moving.transform,LEVER,-1.0,-0.71-0.31*lever-0.11*roll_back)
 			right = _grip(transform,Vector3(0.266,0.354,0.402),1.0,-0.69+0.60*drive)
-			elbow_l = Vector3(-1.35,0.19-0.81*load+0.16*return_arm,-0.37+0.23*load)
+			elbow_l = Vector3(-1.35,0.19-0.81*lever+0.16*roll_back,-0.37+0.23*lever)
 			elbow_r = Vector3(1.56,-0.42+0.73*drive,-0.3)
 			shoulder_l = Vector2(0.036-0.055*load-0.009*catch+0.022*return_arm,0.033-0.044*drive)
 			shoulder_r = Vector2(-0.014+0.047*drive,0.013+0.028*drive-0.018*return_arm)
@@ -742,16 +750,14 @@ func deploy(deck: Transform3D, travel: float) -> void:
 		var second := clampf(seated+OUTER_STROKE+INNER_STROKE-jack,0.0,INNER_STROKE)
 		_ram[0].position.y = -first
 		_ram[1].position.y = -first-second
-		# Park the handle down alongside the barrel after both gloves
-		# are clear. Keep its target on the handle throughout the fold.
-		if travel < 0.91:
+		# The mast cams the grip out as it rises. Keep the hands aimed
+		# at the pickup stop above the socket during this part of the lift.
+		if travel < 0.64:
 			var angle := _moving.rotation.z
-			var fold := Basis(Vector3.BACK,(1.32-angle)*(1.0-smoothstep(0.52,0.91,travel)))
-			_moving.basis = fold*_moving.basis
-			var pivot := PIVOT-_shift
-			left = Transform3D(fold,pivot-fold*pivot)*left
+			_moving.basis = Basis(Vector3.BACK,lerpf(1.32,angle,smoothstep(0.445,0.64,travel)))
 	var seat := _raise_head(deck,transform,travel,jack)
-	var grips := seat.translated_local(_shift).translated(-_shift)
+	var target := deck if _kind == "brace_joint" else seat
+	var grips := target.translated_local(_shift).translated(-_shift)
 	left = grips * left
 	right = grips * right
 

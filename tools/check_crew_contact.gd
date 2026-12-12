@@ -259,13 +259,35 @@ func _ratchet(hz: int, g: float) -> bool:
 	var descending := Basis.IDENTITY
 	var recovery := 0.0
 	var last_y := INF
+	var pickup := INF
+	var lift := 0.0
 	for i in 6 * hz:
 		var t := float(i) / hz
 		rig.aboard(Vector3.ZERO, Vector3.ZERO, "station" if i == 0 else "brace_joint",
 			false, g, t, 1.0 / hz, false)
-		if rig._work < 1.0:
-			continue
 		var duty := rig._duty
+		if rig._work < 1.0:
+			if duty == null or not duty.visible or duty.position.y < -0.001:
+				continue
+			# Once the mast seats, both grips must be secured before
+			# the operator lifts the handle into the first stroke.
+			var handle := duty.transform * duty._moving.transform * CrewRig.Work.LEVER
+			var support := duty.transform * Vector3(0.266,0.354,0.402)
+			var hand := rig._gloves[0]
+			var error := maxf(handle.distance_to(hand.transform * CrewRig.Glove.GRIP),
+				support.distance_to(rig._gloves[1].transform * CrewRig.Glove.GRIP))
+			var fingers := hand.get_child(0) as Skeleton3D
+			var knuckle := CrewRig.Glove.knuckle(-1.0,0)
+			var lengths: Vector3 = CrewRig.Glove.LENGTHS[0]
+			var tip := fingers.get_bone_pose(3) * (knuckle + Vector3.DOWN*(lengths.x + lengths.y + lengths.z))
+			if error < 0.001 and knuckle.y - tip.y < 0.02:
+				pickup = minf(pickup, handle.y)
+				lift = maxf(lift, handle.y - pickup)
+			elif is_finite(pickup):
+				# A momentary touch during the approach is insufficient.
+				pickup = INF
+				lift = 0.0
+			continue
 		var p := rig._palette
 		# Look for the beginning of a squat before the first bar motion.
 		var hips := (_joint(p,6) + _joint(p,21)) * 0.5
@@ -302,7 +324,8 @@ func _ratchet(hz: int, g: float) -> bool:
 	print("Ratchet %.2f g at %d Hz, gap %.3f mm, wrist %.1f deg, chest travel %.1f mm, hip lead %.1f mm" %
 		[g,hz,gap * 1000,rad_to_deg(flex),(high - low) * 1000,lead * 1000])
 	print("  Lateral weight transfer %.1f mm, return angle %.1f deg" % [1000*(rightmost-leftmost), rad_to_deg(recovery)])
-	return (cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.165 and lead > 0.01
+	print("  Lever lift after grip %.1f mm" % [1000*lift])
+	return (lift > 0.18 and cycles >= 2 and gap < 0.001 and flex < deg_to_rad(32.0) and high - low > 0.165 and lead > 0.01
 		and rightmost - leftmost > 0.12 and recovery > deg_to_rad(8.0))
 
 
