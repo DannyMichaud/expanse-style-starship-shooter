@@ -97,6 +97,7 @@ Options after `--`:
 | `--ship=<id>` | Player ship. One of `corvette`, `morrigan`, `donnager`, `munroe`, `truman`. |
 | `--seconds=N` | Game time to run. |
 | `--bench-fleet` | With `--autotest`, report wall-clock FPS, slow frames and GPU timing after 90 warmup frames. |
+| `--bench-frames=<path.csv>` | With `--bench-fleet`, write simulation time, frame intervals and GPU times after the run. |
 | `--player-manual` | Uses a scripted input sequence instead of the AI. |
 | `--shots=<dir> --shot-times=a,b,c` | Saves screenshots at those times. Needs a display. |
 | `--shot-views=xray,tactical,help,pause,settings,side,side_r` | Also captures each of these at every shot time: the HUD overlays, the pause and settings menus, and `side` / `side_r`, three-quarter camera orbits onto either flank. With `--menu-shot`, `controls` and `settings` open those menu panels and `cutaway` captures the ship interior. |

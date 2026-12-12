@@ -10,6 +10,14 @@ var _gpu := PackedFloat64Array()
 var _windows := PackedInt32Array()
 var _start := 0.0
 var _end := 0.0
+var _csv_path := ""
+var _sample_times := PackedFloat64Array()
+
+
+func _init() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--bench-frames="):
+			_csv_path = arg.trim_prefix("--bench-frames=")
 
 
 func frame(battle: Node, interval_us: int) -> void:
@@ -24,6 +32,9 @@ func frame(battle: Node, interval_us: int) -> void:
 		print("FLEET ships=%d pixels=%dx%d scale=%.3f physics=%d warmup=%d" % [
 			battle.ships.size(), size.x, size.y, vp.scaling_3d_scale,
 			Engine.physics_ticks_per_second, WARMUP])
+		var accelerated: bool = "_native_scan" in battle.projectiles and battle.projectiles._native_scan
+		print("FLEET renderer=%s msaa_3d=%d screen_space_aa=%d native_scan=%s" % [
+			RenderingServer.get_current_rendering_method(), vp.msaa_3d, vp.screen_space_aa, accelerated])
 	if _frames <= WARMUP:
 		_start = battle.time
 		return
@@ -31,6 +42,8 @@ func frame(battle: Node, interval_us: int) -> void:
 	_gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp.get_viewport_rid()))
 	_end = battle.time
 	_windows.append(floori(_end / WINDOW))
+	if not _csv_path.is_empty():
+		_sample_times.append(_end)
 
 
 func report() -> void:
@@ -44,6 +57,15 @@ func report() -> void:
 			_print_range(str(int(_windows[first] * WINDOW)), first, i)
 			first = i
 	_print_range("total", 0, _wall.size())
+	if not _csv_path.is_empty():
+		var file := FileAccess.open(_csv_path, FileAccess.WRITE)
+		if file == null:
+			push_error("Cannot write frame timings to %s (%d)" % [_csv_path, FileAccess.get_open_error()])
+			return
+		file.store_line("simulation_s,frame_ms,gpu_ms")
+		for i in _wall.size():
+			file.store_line("%.6f,%.3f,%.3f" % [_sample_times[i], _wall[i], _gpu[i]])
+		file.close()
 
 
 func _print_range(label: String, first: int, end: int) -> void:
