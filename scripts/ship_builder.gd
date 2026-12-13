@@ -545,16 +545,79 @@ static func pump_fractures(budget_usec := 3000) -> void:
 		return   # one upload per frame
 
 
+## The intact mesh batches triangles by material. Translate each section
+## into (first face, face count) pairs in that mesh. _set_surfaces uses
+## identity indices at full resolution, including surfaces with fleet LOD.
+static func _section_face_ranges(g: Dictionary, livery: String) -> Array[PackedInt32Array]:
+	var sizes := {}
+	var pieces := []
+	for section: Dictionary in g.sec_surf:
+		var spans := []
+		for key: String in section:
+			var bucket: String = _merge_bucket(livery, key)[0]
+			var count: int = section[key][0].size() / 3
+			var start: int = sizes.get(bucket, 0)
+			sizes[bucket] = start + count
+			if count > 0:
+				spans.append([bucket, start, count])
+		pieces.append(spans)
+	var first := 0
+	var surface := 0
+	var mesh: ArrayMesh = g.mesh
+	for bucket: String in sizes:
+		var count: int = sizes[bucket]
+		if count == 0:
+			continue
+		if surface >= mesh.get_surface_count() or mesh.surface_get_array_len(surface) != 3 * count:
+			return []
+		sizes[bucket] = first
+		first += count
+		surface += 1
+	if surface != mesh.get_surface_count():
+		return []
+	var result: Array[PackedInt32Array] = []
+	for spans: Array in pieces:
+		var ranges := PackedInt32Array()
+		for span: Array in spans:
+			ranges.append(sizes[span[0]] + span[1])
+			ranges.append(span[2])
+		result.append(ranges)
+	return result
+
+
+## Web has no background worker. Reuse the exact leaf data but sort the
+## surviving faces in section order, just like a fresh collision tree.
+static func _retained_tri(g: Dictionary, livery: String, mask: int) -> TriangleMesh:
+	var src: TriangleMesh = g.tris.get((1 << g.sec_surf.size()) - 1)
+	if src == null or not src.has_method(&"subset_faces"):
+		return null
+	if not g.has("face_ranges"):
+		g.face_ranges = _section_face_ranges(g, livery)
+	var ranges := PackedInt32Array()
+	for i in g.face_ranges.size():
+		if mask & (1 << i):
+			ranges.append_array(g.face_ranges[i])
+	if ranges.is_empty():
+		return null
+	return src.call(&"subset_faces", ranges)
+
+
 ## Triangle BVH of section_mesh(def, mask). The first call starts building it
 ## on a worker thread; until a call with `wait` (which blocks until it is
 ## done) collects it, calls return null. Never "whenever the thread happens
 ## to finish": that would make battles play out differently run to run.
 static func section_tri(def: Dictionary, mask: int, wait := false) -> TriangleMesh:
 	var g := get_geometry(def)
+	if OS.has_feature("web") and mask == (1 << g.sec_surf.size()) - 1:
+		return triangle_mesh(def)  # The source uses the original material batch order.
 	var t: Variant = g.tris.get(mask)
 	if t is TriangleMesh:
 		return t
 	if OS.has_feature("web"):
+		var retained := _retained_tri(g, def.livery, mask)
+		if retained != null:
+			g.tris[mask] = retained
+			return retained
 		var faces := PackedVector3Array()
 		var sec_surf: Array = g.sec_surf
 		for si in sec_surf.size():
@@ -734,6 +797,22 @@ static func _merged(sec_surf: Array, livery: String, mask: int, frac: Dictionary
 ## interior diagonal, an open cut or a smooth tube needs no bevel.
 static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Array,
 		hardware := false, ceramic := false) -> PackedVector2Array:
+	var uv := PackedVector2Array()
+	if OS.has_feature("single") and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"edge_profile") and OS.get_environment("FLIP_NO_NATIVE") != "1":
+		var native: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"edge_profile", points, normals, int(hardware))
+		if native is PackedVector2Array and native.size() == points.size():
+			uv = native
+	if uv.size() != points.size():
+		uv = _edge_uv(points, normals, hardware)
+	if hardware:
+		_finish.stamp_fasteners(uv, points, normals)
+	elif ceramic:
+		_finish.stamp_ceramic(uv, points, normals)
+	return uv
+
+
+static func _edge_uv(points: PackedVector3Array, normals: PackedVector3Array, hardware: bool) -> PackedVector2Array:
 	var vertices: Dictionary[Vector3, int] = {}
 	var waiting: Dictionary[int, int] = {}
 	var folds := PackedInt32Array()
@@ -781,10 +860,6 @@ static func _edge_profile(points: PackedVector3Array, normals: PackedVector3Arra
 		uv[i] = Vector2(area / maxf((ac - ab).length(), 0.00001), folds[t])
 		uv[i + 1] = Vector2(area / maxf(ac.length(), 0.00001), folds[t])
 		uv[i + 2] = Vector2(area / maxf(ab.length(), 0.00001), folds[t])
-	if hardware:
-		_finish.stamp_fasteners(uv, points, normals)
-	elif ceramic:
-		_finish.stamp_ceramic(uv, points, normals)
 	return uv
 
 

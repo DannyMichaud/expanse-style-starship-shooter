@@ -14,7 +14,8 @@ func _run() -> void:
 	pool.setup(null)
 	var native: bool = pool._native_scan
 	pool.free()
-	if not native or not ClassDB.class_has_method(&"FleetBroadphase", &"pack_surface"):
+	if not native or not ClassDB.class_has_method(&"FleetBroadphase", &"pack_surface") \
+			or not ClassDB.class_has_method(&"FleetBroadphase", &"edge_profile"):
 		printerr("Build the optional extension with tools/build_broadphase.sh before running this test.")
 		quit(1)
 		return
@@ -33,7 +34,7 @@ func _run() -> void:
 			quit(1)
 			return
 		tested += 1
-	print("PASS native and engine hull and tear surfaces match for %d classes" % tested)
+	print("PASS native and engine hull and tear surfaces match for %d classes, including edge profiles" % tested)
 	quit(0 if tested > 0 else 1)
 
 
@@ -43,7 +44,7 @@ func _check(builder, spec: Dictionary, geo: Dictionary, mask: int) -> bool:
 		result[0] = builder._build_cut(spec, geo.sec_surf, geo.struct, mask, true))
 	WorkerThreadPool.wait_for_task_completion(job)
 	var ready: Dictionary = result[0]
-	if ready.surfaces.is_empty():
+	if ready.surfaces.is_empty() or not _check_profiles(builder, spec, geo, ready.cut):
 		return false
 	var reference := ArrayMesh.new()
 	var merged: Dictionary = builder._merged(geo.sec_surf, spec.livery, mask, ready.cut)
@@ -116,3 +117,19 @@ func _replace(builder, livery: String, live: ArrayMesh, packed: Array, expected:
 	ok = ok and instance.mesh == live and live.get_rid() == rid
 	instance.free()
 	return ok and expected.get("_surfaces") == live.get("_surfaces") and expected.get_aabb().is_equal_approx(live.get_aabb())
+
+
+## Compare raw bytes before applying the fastener and ceramic markings,
+## including vertices that belong to a newly exposed crease.
+func _check_profiles(builder, spec: Dictionary, geo: Dictionary, cut: Dictionary) -> bool:
+	for section: Dictionary in geo.sec_surf + cut.skin.values() + [cut.extra]:
+		for key: String in section:
+			if not builder._merge_bucket(spec.livery, key)[0] in ["metal", "_hull_panel"]:
+				continue
+			var data: Array = section[key]
+			var scripted: PackedVector2Array = builder._edge_uv(data[0], data[1], key == "metal")
+			var native: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"edge_profile", data[0], data[1], int(key == "metal"))
+			if not native is PackedVector2Array or native.to_byte_array() != scripted.to_byte_array():
+				printerr("Mismatched edge profile for ", spec.id, " / ", key)
+				return false
+	return true

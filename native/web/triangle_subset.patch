@@ -1,0 +1,75 @@
+--- a/core/math/triangle_mesh.h
++++ b/core/math/triangle_mesh.h
+@@ -99,4 +99,5 @@
+ 	// and user exposed script api that can't use more native types.
+ 	bool create_from_faces(const Vector<Vector3> &p_faces);
++	Ref<TriangleMesh> subset_faces(const Vector<int32_t> &p_ranges) const;
+ 	Dictionary intersect_segment_scriptwrap(const Vector3 &p_begin, const Vector3 &p_end) const;
+ 	Dictionary intersect_ray_scriptwrap(const Vector3 &p_begin, const Vector3 &p_dir) const;
+--- a/core/math/triangle_mesh.cpp
++++ b/core/math/triangle_mesh.cpp
+@@ -594,5 +594,64 @@
+ }
+ 
++// Copy the requested (first face, face count) spans in caller order.
++// Keep the original snapped vertices, normals and leaf bounds. Rebuild
++// the internal nodes in that order, just like create_from_faces, so
++// grazing queries and ties resolve exactly as they do in a cold build.
++Ref<TriangleMesh> TriangleMesh::subset_faces(const Vector<int32_t> &p_ranges) const {
++	if (!valid || p_ranges.is_empty() || (p_ranges.size() & 1)) {
++		return Ref<TriangleMesh>();
++	}
++	const int source_count = triangles.size();
++	const int32_t *ranges = p_ranges.ptr();
++	int count = 0;
++	for (int i = 0; i < p_ranges.size(); i += 2) {
++		const int first = ranges[i];
++		const int size = ranges[i + 1];
++		if (first < 0 || size <= 0 || size > source_count - count || first > source_count - size) {
++			return Ref<TriangleMesh>();
++		}
++		count += size;
++	}
++
++	Ref<TriangleMesh> result;
++	result.instantiate();
++	result->vertices = vertices;
++	Vector<uint8_t> seen;
++	Vector<BVH *> leaves;
++	if (result->triangles.resize(count) != OK || result->bvh.resize(2 * count - 1) != OK ||
++			seen.resize(source_count) != OK || leaves.resize(count) != OK) {
++		return Ref<TriangleMesh>();
++	}
++	seen.fill(0);
++	uint8_t *used = seen.ptrw();
++	BVH **ordered = leaves.ptrw();
++	const BVH *src = bvh.ptr();
++	const Triangle *faces = triangles.ptr();
++	BVH *dst = result->bvh.ptrw();
++	Triangle *out = result->triangles.ptrw();
++	int next = 0;
++	for (int i = 0; i < p_ranges.size(); i += 2) {
++		const int end = ranges[i] + ranges[i + 1];
++		for (int j = ranges[i]; j < end; j++) {
++			if (used[j]) {
++				return Ref<TriangleMesh>(); // Overlapping spans.
++			}
++			out[next] = faces[j];
++			dst[next] = src[j];
++			dst[next].face_index = next;
++			used[j] = 1;
++			ordered[next] = &dst[next];
++			next++;
++		}
++	}
++
++	int allocated = count;
++	result->_create_bvh(dst, ordered, 0, count, 1, result->max_depth, allocated);
++	result->valid = true;
++	return result;
++}
++
+ void TriangleMesh::_bind_methods() {
++	ClassDB::bind_method(D_METHOD("subset_faces", "ranges"), &TriangleMesh::subset_faces);
+ 	ClassDB::bind_method(D_METHOD("create_from_faces", "faces"), &TriangleMesh::create_from_faces);
+ 	ClassDB::bind_method(D_METHOD("get_faces"), &TriangleMesh::get_faces_scriptwrap);

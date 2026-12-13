@@ -406,11 +406,13 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 		register_method(library, &gd.class_name, &m);
 		gd.free_name(&method);
 	};
-	fracture::initialize(&size);
+	fracture::initialize(&size, &resize);
 	bind("scan", call);
 	bind("build_grid", build_grid);
 	bind("filter_motions", filter_motions);
 	bind("pack_surface", fracture::pack);
+	ret.type = fracture::UV;
+	bind("edge_profile", fracture::edge_profile);
 	for (void **s : {&parent, &size, &resize}) gd.free_name(s);
 }
 

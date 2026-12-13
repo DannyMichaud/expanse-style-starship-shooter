@@ -25,6 +25,7 @@ cd "$root"
 cp native/{broadphase.cpp,fracture_surface.h} native/web/{config.py,SCsub,register_types.h,register_types.cpp,gdextension_interface.h} "$work/modules/fleet/"
 cd "$work/engine"
 patch --batch --forward -F0 -p1 < "$root/native/web/webgl.patch"
+patch --batch --forward -F0 -p1 < "$root/native/web/triangle_subset.patch"
 modules=()
 for name in fleet gdscript navigation_2d navigation_3d multiplayer enet websocket mbedtls \
 		text_server_adv svg freetype jpg webp bcdec regex noise; do

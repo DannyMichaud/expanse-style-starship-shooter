@@ -311,6 +311,21 @@ func _init(def: Dictionary, sec_surf: Array, lay: Dictionary, mask: int, detail 
 					_tasks.append(_furnish.bind(g, k))
 			_tasks.append(_stubs.bind(si, cut))
 		_tasks.append(_machinery.bind(si))
+	if not _cuts.is_empty() and OS.has_feature("web"):
+		_tasks.append(_schedule_profiles)
+
+
+## Prepare the bevels during the same time-sliced job as the torn shell.
+## Wait for all cuts to finish first. A later cut can still add triangles.
+func _schedule_profiles() -> void:
+	for surfaces: Dictionary in result.skin.values() + [result.extra]:
+		for key: String in surfaces:
+			if ShipBuilder._merge_bucket(_livery, key)[0] in ["metal", "_hull_panel"]:
+				_tasks.append(_finish_profile.bind(surfaces[key], key))
+
+
+func _finish_profile(part: Array, key: String) -> void:
+	part.append(ShipBuilder._edge_profile(part[0], part[1], key == "metal", key == "hull2"))
 
 
 ## Nothing in the mask is torn.

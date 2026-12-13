@@ -243,6 +243,38 @@ func _check_second_break(spec: Dictionary, geo: Dictionary) -> bool:
 	return not _failed
 
 
+## A broken hull selects triangle ranges from the material batches that
+## produced the intact ship. Compare the actual full-resolution vertices
+## and the original, unmerged sections before any spatial quantization.
+func _check_face_ranges(builder: GDScript, spec: Dictionary, geo: Dictionary) -> bool:
+	var ranges: Array = builder._section_face_ranges(geo, spec.livery)
+	var mesh: ArrayMesh = geo.mesh
+	var vertices := PackedVector3Array()
+	for i in mesh.get_surface_count():
+		var arrays := mesh.surface_get_arrays(i)
+		if arrays[Mesh.ARRAY_INDEX] != null:
+			var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+			if indices.size() != mesh.surface_get_array_len(i) or indices != PackedInt32Array(range(indices.size())):
+				return false
+		vertices.append_array(arrays[Mesh.ARRAY_VERTEX])
+	if ranges.size() != geo.sec_surf.size():
+		return false
+	var total := 0
+	for i in ranges.size():
+		var spans: PackedInt32Array = ranges[i]
+		var expected := PackedVector3Array()
+		for part: Array in geo.sec_surf[i].values():
+			expected.append_array(part[0])
+		var selected := PackedVector3Array()
+		for j in range(0, spans.size(), 2):
+			var first := 3 * spans[j]
+			selected.append_array(vertices.slice(first, first + 3 * spans[j + 1]))
+		if selected != expected:
+			return false
+		total += selected.size()
+	return total == vertices.size() and total > 0
+
+
 func _check_classes() -> bool:
 	var defs := load("res://scripts/ship_defs.gd")
 	var builder := load("res://scripts/ship_builder.gd")
@@ -251,6 +283,7 @@ func _check_classes() -> bool:
 	for id: String in defs.all_ids():
 		var spec: Dictionary = defs.get_def(id)
 		var geo: Dictionary = builder.get_geometry(spec)
+		_check(_check_face_ranges(builder, spec, geo), id + " has mismatched section face ranges")
 		if id == "munroe" and not _check_second_break(spec, geo):
 			return false
 		if not _check_liners(spec, builder) or not _check_ports(spec, geo, builder):
