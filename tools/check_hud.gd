@@ -100,6 +100,18 @@ func _process(_dt: float) -> bool:
 	later.position = Vector2(early.end.x - 1.0, early.position.y)
 	check(hud.tactical.countdown_offset(later, early, Vector2.DOWN) == Vector2(4, 0), "nudge touching edge timers sideways")
 
+	# Logical canvases expand on one axis when the window is not 16:9.
+	for canvas in [Vector2(1600, 900), Vector2(1675, 900), Vector2(1600, 1200), Vector2(2240, 900)]:
+		var frame: Rect2 = hud._map_frame(canvas)
+		var roster_w: float = hud._map_roster_width(frame)
+		check(frame.get_center().is_equal_approx(canvas * 0.5), "center the tactical plot")
+		check(frame.size.x == frame.size.y, "retain equal tactical scales")
+		check(roster_w >= 320.0 and roster_w <= 432.0, "fit orders and contacts")
+		check(frame.position.x >= roster_w + 14.0 and frame.end.x + roster_w + 14.0 <= canvas.x,
+				"keep both rosters on screen")
+	check(hud._map_identity(pl, pl).begins_with("YOU"), "identify the pilot on the map")
+	check(hud._map_roster_width(hud._map_frame(Vector2(1080, 900))) < 320.0, "use inline orders on small canvases")
+
 	# A dense map reserves symbols first, including ships that have no
 	# label. A name can neither cover one nor escape into the header.
 	var plot := Rect2(12, 35, 500, 440)

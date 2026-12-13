@@ -1654,12 +1654,23 @@ func _draw_radar(pl: Ship) -> void:
 	_ci.draw_colored_polygon(_rad_self_tri, Color.WHITE)
 
 
+## Leave room on each side for the two rosters even in a 4:3 window.
+## The scale is always uniform. Very small canvases can use inline orders.
+static func _map_frame(canvas: Vector2) -> Rect2:
+	var side := minf(canvas.x * 0.55, canvas.y * 0.8)
+	return Rect2((canvas - Vector2.ONE * side) * 0.5, Vector2.ONE * side)
+
+
+static func _map_roster_width(frame: Rect2) -> float:
+	return minf(432.0, floorf(frame.position.x) - 36.0)
+
+
 func _draw_tactical(pl: Ship) -> void:
 	var pal: Dictionary = HudTactical.palette(pl)
 	# Full-screen dark backdrop scrim prevents underlying HUD panels/log from bleeding through.
 	_ci.draw_rect(Rect2(Vector2.ZERO, size), Color(0.008, 0.014, 0.024, 0.68))
-	var sz := minf(size.x, size.y) * 0.8
-	var r := Rect2((size.x - sz) * 0.5, (size.y - sz) * 0.5, sz, sz)
+	var r := _map_frame(size)
+	var sz := r.size.x
 	_occupy(r)
 	var fc: FleetCommander = battle.commanders[pl.faction_id]
 	var fr := fc.frame()
@@ -1668,6 +1679,7 @@ func _draw_tactical(pl: Ship) -> void:
 	# Fit the fighting ships; derelicts drifting off are pinned to the edge.
 	var ext := 8000.0
 	var pl_fac := pl.faction_id
+	var allied := 0
 	var game_obs := Game.observer
 	_tac_t0.clear()
 	_tac_t1.clear()
@@ -1677,6 +1689,8 @@ func _draw_tactical(pl: Ship) -> void:
 		var sh: Ship = s
 		if not sh.alive or _concealed(sh, pl):
 			continue
+		if sh.faction_id == pl_fac:
+			allied += 1
 		if not sh.is_out() or sh == pl:
 			var l: Vector3 = inv * (sh.position - ctr_w)
 			ext = maxf(ext, maxf(absf(l.x), absf(l.z)) * 1.15)
@@ -1711,11 +1725,15 @@ func _draw_tactical(pl: Ship) -> void:
 			break
 	# Deep 0.96 glass fill + unified CicTheme chamfered/double-bezel frame + scanline grid.
 	_ci.draw_rect(r.grow(-2.0), Color(pal.bg_deep, 0.96))
-	CicTheme.draw_cic_panel(_ci, r, pal, "TACTICAL // %s FLEET FRAME · GRID %d KM" % [pl.faction, int(grid_km)], pal.cyan)
+	CicTheme.draw_cic_panel(_ci, r, pal, "", pal.cyan)
+	_txt(r.position + Vector2(26, 16), "TACTICAL // %s FLEET FRAME · GRID %d KM" % [pl.faction, int(grid_km)], 15, pal.accent_hi)
 	# Exclude the 22 px header and the datalink legend at every scale.
 	var plot := r.grow_individual(-5.0, -25.0, -5.0, -23.0)
 	CicTheme.draw_scanline_grid(_ci, plot, pal, 0.035)
-	_txt(Vector2(r.position.x + 14.0, r.position.y + 15.0), "[M] CLOSE", 11, DIM, HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 52.0)
+	_txt(r.position + Vector2(14, 16), "[M] CLOSE", 14, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 52.0)
+	# A smaller logical canvas can still show orders beside the contacts.
+	var roster_w := _map_roster_width(r)
+	var inline_orders := roster_w < 320.0
 	var g := grid_km * 1000.0 * sc
 	var kmax := int(sz * 0.5 / g)
 	var k := -kmax
@@ -1754,7 +1772,7 @@ func _draw_tactical(pl: Ship) -> void:
 				continue
 			var cl_l := inv * (cmd_s.position - ctr_w)
 			var cmd_p := Vector2(clampf(ctr.x + cl_l.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + cl_l.z * sc, inner.position.y, inner.end.y))
-			var cmd_r := 10.5 + clampf(cmd_s.length / 80.0, 0.0, 4.0)
+			var cmd_r := (10.5 + clampf(cmd_s.length / 80.0, 0.0, 4.0)) * (1.0 - 0.18 * crowd)
 			for s in battle.ships:
 				var sh: Ship = s
 				if sh == cmd_s or not sh.alive or sh.pdc_net_node != cl:
@@ -1776,7 +1794,7 @@ func _draw_tactical(pl: Ship) -> void:
 			if vip_s != null and vip_s.alive and not _concealed(vip_s, pl):
 				var vl := inv * (vip_s.position - ctr_w)
 				var vp := Vector2(clampf(ctr.x + vl.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + vl.z * sc, inner.position.y, inner.end.y))
-				var vr := 13.0 + clampf(vip_s.length / 80.0, 0.0, 4.0)
+				var vr := (13.0 + clampf(vip_s.length / 80.0, 0.0, 4.0)) * (1.0 - 0.18 * crowd)
 				_ci.draw_arc(vp, vr, 0.0, TAU, 24, Color(1.0, 0.84, 0.30, 0.88), 1.3)
 				if vip_s != cmd_s:
 					_tac_vip.append(vp)
@@ -1795,7 +1813,7 @@ func _draw_tactical(pl: Ship) -> void:
 					var local := inv * ((beacon.pos as Vector3) - ctr_w)
 					var bp := (ctr + Vector2(local.x, local.z) * sc).clamp(inner.position, inner.end)
 					tactical.reserve_map_rect(Rect2(bp.x - 9.0, bp.y - 9.0, 172.0, 18.0))
-	_txt(Vector2(r.position.x + 14.0, r.end.y - 10.0), "--- PDC DATALINK   (o) CMD   (o) VIP", 10, Color(0.50, 0.86, 0.96, 0.78))
+	_txt(Vector2(r.position.x + 14.0, r.end.y - 8.0), "--- PDC DATALINK   (o) CMD   (o) VIP", 14, pal.cyan)
 
 	# Lay down every track before drawing ship symbols or text.
 	for i in count:
@@ -1868,7 +1886,7 @@ func _draw_tactical(pl: Ship) -> void:
 
 	# Give the viewpoint, target and command roles first choice of space.
 	for i in _tac_t0.size():
-		if _draw_map_ship_name(i, pl, true):
+		if _draw_map_ship_name(i, pl, true, inline_orders):
 			labels_placed += 1
 	for p in _tac_cmd:
 		_draw_map_label(p, "CMD", "", Color(0.38, 0.96, 1.0), false, true)
@@ -1877,32 +1895,90 @@ func _draw_tactical(pl: Ship) -> void:
 	for i in range(_tac_t0.size(), count):
 		if labels_placed >= MAX_TACTICAL_LABELS:
 			break
-		if _draw_map_ship_name(i, pl, false):
+		if _draw_map_ship_name(i, pl, false, inline_orders):
 			labels_placed += 1
+	if not inline_orders:
+		_draw_map_roster(r, roster_w, pal, pl, true, allied)
+		_draw_map_roster(r, roster_w, pal, pl, false, count - allied)
 
 
-func _draw_map_ship_name(i: int, pl: Ship, priority: bool) -> bool:
-	var sh := _tac_ships[i]
-	var lbl := sh.ship_name
+func _map_identity(sh: Ship, pl: Ship) -> String:
+	if sh == pl.target:
+		return "TARGET · " + sh.ship_name
 	if sh == battle.player:
-		lbl += " (YOU)"
+		return "YOU · " + sh.ship_name
+	return "VIEW · " + sh.ship_name if sh == pl else sh.ship_name
+
+
+# Reuse the filtered, priority-ordered plot list. No second sort or per-ship
+# text shaping beyond the ten displayed rows on each side.
+func _draw_map_roster(frame: Rect2, w: float, pal: Dictionary, pl: Ship, own: bool, total: int) -> void:
+	var rows := mini(mini(10, total), floori((frame.size.y - 34.0) / 68.0))
+	if rows <= 0:
+		return
+	var x := frame.position.x - w - 14.0 if own else frame.end.x + 14.0
+	var panel := Rect2(x, frame.position.y, w, 34.0 + rows * 68.0)
+	_occupy(panel)
+	_ci.draw_rect(panel.grow(-2.0), Color(pal.bg_deep, 0.96))
+	CicTheme.draw_cic_panel(_ci, panel, pal, "", pal.cyan)
+	var title := "FLEET ORDERS" if own else "CONTACTS"
+	var tally := str(total) if rows == total else "%d OF %d" % [rows, total]
+	_txt(panel.position + Vector2(26, 16), title, 15, pal.accent_hi)
+	_txt(panel.position + Vector2(0, 16), tally, 14, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, w - 30.0)
+	var row := 0
+	var iw := w - 32.0
+	for i in _tac_ships.size():
+		var sh := _tac_ships[i]
+		if (sh.faction_id == pl.faction_id) != own:
+			continue
+		var pos := panel.position + Vector2(16, 27 + row * 68)
+		var col := Color(_tac_color[i], 1.0)
+		if i < _tac_t0.size():
+			_ci.draw_rect(Rect2(pos - Vector2(9, 0), Vector2(w - 18, 66)), Color(col, 0.09))
+			_ci.draw_rect(Rect2(pos - Vector2(9, 0), Vector2(3, 66)), col)
+		elif row > 0:
+			_ci.draw_line(pos, pos + Vector2(iw, 0), pal.border)
+		var label_w := iw - 85.0 if sh != pl else iw
+		_txt(pos + Vector2(0, 21), _fit(_map_identity(sh, pl), label_w, 18), 18, col.lightened(0.18))
+		if sh != pl:
+			var km := sh.position.distance_to(pl.position) * 0.001
+			var distance := "%.1f km" % km if km < 10.0 else "%.0f km" % km
+			_txt(pos + Vector2(0, 21), distance, 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+		var detail: String = sh.get_meta("fleet_order", "") if own and not sh.is_out() else ""
+		if detail.is_empty():
+			detail = "DERELICT" if sh.derelict else sh.def.class_name
+		var line := _fit(detail, iw, 16)
+		if line != detail:
+			var cut := line.rfind(" ")
+			if cut > 0:
+				line = detail.left(cut)
+				_txt(pos + Vector2(0, 60), _fit(detail.substr(cut + 1), iw, 16), 16, TEXT)
+		_txt(pos + Vector2(0, 42), line, 16, TEXT)
+		row += 1
+		if row == rows:
+			break
+
+
+func _draw_map_ship_name(i: int, pl: Ship, priority: bool, inline_orders: bool) -> bool:
+	var sh := _tac_ships[i]
+	var lbl := _map_identity(sh, pl)
 	if sh.is_out():
 		lbl += "  [OUT]" if sh == pl else "  %.0f km [OUT]" % (sh.position.distance_to(pl.position) * 0.001)
-	var ord: String = sh.get_meta("fleet_order", "") if sh.faction_id == pl.faction_id and not sh.is_out() else ""
+	var ord: String = sh.get_meta("fleet_order", "") if inline_orders and sh.faction_id == pl.faction_id and not sh.is_out() else ""
 	return _draw_map_label(_tac_point[i], lbl, ord, _tac_color[i], priority)
 
 
 func _draw_map_label(p: Vector2, label: String, order: String, col: Color, priority: bool, tag := false) -> bool:
-	var fs := 10 if tag else 12
+	var fs := 14 if tag else (18 if priority else 17)
 	var w := _str_width(label, fs)
 	if order != "":
-		w = maxf(w, _str_width(order, 10))
-	var dims := Vector2(ceilf(w) + 8.0, 31.0 if order != "" else (15.0 if tag else 18.0))
+		w = maxf(w, _str_width(order, 14))
+	var dims := Vector2(ceilf(w) + 8.0, fs + (24.0 if order != "" else 6.0))
 	var box := tactical.map_label_box(p, dims, 21.0 if tag else 16.0, priority)
 	if box.size.x == 0.0 and order != "":
 		# Keep the identity if the longer order line cannot fit in formation.
 		order = ""
-		dims = Vector2(ceilf(_str_width(label, fs)) + 8.0, 18.0)
+		dims = Vector2(ceilf(_str_width(label, fs)) + 8.0, fs + 6.0)
 		box = tactical.map_label_box(p, dims, 16.0, priority)
 	if box.size.x == 0.0:
 		return false
@@ -1913,10 +1989,10 @@ func _draw_map_label(p: Vector2, label: String, order: String, col: Color, prior
 		if not tactical.map_leader_blocked(p, anchor):
 			_ci.draw_line(lead, anchor, Color(col, 0.82 if priority else 0.60), 1.0)
 	_ci.draw_rect(box, Color(0.012, 0.021, 0.033, 0.96))
-	var at := box.position + Vector2(4.0, 11.0 if tag else 13.0)
-	_txt(at, label, fs, col.lightened(0.08))
+	var at := box.position + Vector2(4.0, fs + 1.0)
+	_txt(at, label, fs, col.lightened(0.20))
 	if order != "":
-		_txt(at + Vector2(0.0, 13.0), order, 10, Color(col, 0.85))
+		_txt(at + Vector2(0.0, 18.0), order, 14, Color(col, 0.85))
 	return true
 
 
