@@ -36,6 +36,12 @@ func _process(_dt: float) -> bool:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		return false
 
+	check(hud._fleet_radar_scale(60, 45, 45, 45, 45) == 60, "retain normal range in small battles")
+	check(hud._fleet_radar_scale(60, 100, 65, 79, 98) == 12, "zoom in for a nearby fleet")
+	check(hud._fleet_radar_scale(12, 100, 55, 80, 89) == 12, "hold the scale as formations move")
+	check(hud._fleet_radar_scale(60, 100, 55, 80, 89) == 24, "start at the second ring")
+	check(hud._fleet_radar_scale(12, 100, 10, 29, 82) == 36, "follow a receding fleet")
+	check(hud._fleet_radar_scale(12, 100, 5, 20, 30) == 60, "return to wide range")
 	var report := "Battle stations. The MCRN fleet (100 ships) is burning for high orbit while the UNN fleet (100 ships) moves to intercept."
 	var lines: PackedStringArray = hud._wrap_report(report)
 	check(lines.size() == 2 and " ".join(lines) == report, "wrap long fleet reports at word boundaries")

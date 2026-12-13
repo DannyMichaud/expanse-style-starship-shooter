@@ -57,6 +57,7 @@ var _status: Control
 var _overlay: Control
 var _status_due := 0.0
 var _last_status_ship: Ship = null
+var _last_status_target: Ship = null
 # Screen areas (panels, text) each layer covered when it last drew; the
 # world-marker labels avoid them.
 var _occupied: Dictionary = {}   # CanvasItem -> Array[Rect2]
@@ -88,6 +89,7 @@ var _top_obs := false
 var _vis_ipos := PackedVector3Array()
 var _vis_screen := PackedVector2Array()
 var _vis_order: Array[Vector2] = []
+var _vis_support: Array[Vector2] = []
 var _label_rects: Array[Rect2] = []
 var _brk_0 := PackedVector2Array()
 var _brk_1 := PackedVector2Array()
@@ -103,6 +105,10 @@ var _rad_lines_n := PackedVector2Array()
 var _rad_trp_e := PackedVector2Array()
 var _rad_trp_f := PackedVector2Array()
 var _rad_self_tri := PackedVector2Array()
+var _rad_subject: Ship
+var _rad_sample_at := 0.0
+var _rad_range_km := 60
+var _rad_contacts := 0
 var _tac_t0: Array[Ship] = []
 var _tac_t1: Array[Ship] = []
 var _tac_t2: Array[Ship] = []
@@ -340,8 +346,12 @@ func _process(dt: float) -> void:
 	queue_redraw()
 	_overlay.queue_redraw()
 	var vs: Ship = battle.controller.view_ship()
-	if vs != _last_status_ship:
+	var current_target: Ship = vs.target if vs != null else null
+	if current_target != null and not current_target.alive:
+		current_target = null
+	if vs != _last_status_ship or current_target != _last_status_target:
 		_last_status_ship = vs
+		_last_status_target = current_target
 		_status_due = 0.0
 	_status_due -= dt
 	if _status_due <= 0.0:
@@ -629,6 +639,7 @@ func _draw_overlay(pl: Ship) -> void:
 		_draw_top(pl)
 		return
 	_draw_radar(pl)
+	_draw_target_motion(pl)
 	_draw_log()
 	_draw_top(pl)
 	_draw_hits()
@@ -691,6 +702,8 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 
 	# Frustum-cull & project visible ships BEFORE sorting so off-screen ships pay minimal work.
 	_vis_order.clear()
+	_vis_support.clear()
+	var split := not is_obs and n_ships > MAX_WORLD_LABEL_TRIES
 	for i in n_ships:
 		var sh: Ship = ships[i]
 		if sh == pl or not sh.alive:
@@ -712,10 +725,16 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			continue
 		_vis_ipos[i] = ip
 		_vis_screen[i] = p
-		_vis_order.append(Vector2(-1.0 if is_t else ip.distance_squared_to(cp), i))
-	if _vis_order.is_empty():
+		var order := Vector2(-1.0 if is_t else ip.distance_squared_to(cp), i)
+		if split and not is_t and (sh.faction_id == pl_fac or sh.derelict):
+			_vis_support.append(order)
+		else:
+			_vis_order.append(order)
+	var visible_count := _vis_order.size() + _vis_support.size()
+	if visible_count == 0:
 		return
 	_vis_order.sort()
+	_vis_support.sort()
 
 	var px_per_m := sy * 0.5 / tan(deg_to_rad(cam.fov) * 0.5)
 	var from := _ipos(pl)
@@ -756,8 +775,18 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var net_vip_ship: Ship = pl.pdc_net_node.primary_vip if show_net_tags else null
 	var pl_rg: Railgun = HudDock.primary_railgun(pl) if not pl.railguns.is_empty() else null
 
-	for k in _vis_order:
-		var idx := int(k.y)
+	# Alternate the nearest contacts from each fleet. Keep the tracked
+	# ship first and use every remaining slot when one list runs out.
+	var primary := 0
+	var support := 0
+	for i in visible_count:
+		var idx: int
+		if primary < _vis_order.size() and (primary <= support or support == _vis_support.size()):
+			idx = int(_vis_order[primary].y)
+			primary += 1
+		else:
+			idx = int(_vis_support[support].y)
+			support += 1
 		var sh: Ship = ships[idx]
 		var ip := _vis_ipos[idx]
 		var p := _vis_screen[idx]
@@ -848,7 +877,13 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 			lr.position.x = clampf(lx, 6.0, sx - lr.size.x - 6.0)
 			lx = lr.position.x
 		if not _claim_rect(_label_rects, lr):
-			continue
+			# Try above the brackets before dropping an identified contact.
+			if not split or is_t or y0 < fs + 10.0:
+				continue
+			ly_bot = y0 - 5.0
+			lr.position.y = ly_bot - fs
+			if not _claim_rect(_label_rects, lr):
+				continue
 		labels_drawn += 1
 		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
 		if not is_t and not is_obs and sh.faction_id == pl_fac:
@@ -1199,27 +1234,41 @@ func _draw_crew_panel(pl: Ship) -> void:
 	_crew_ui.draw_crew_panel(self, pl)
 
 
+func _target_rect() -> Rect2:
+	return Rect2(size.x - 340, 268, 324, 182)
+
+
+# The range and closing speed change with every frame. Draw them with
+# the sight, leaving the more expensive schematic at the status rate.
+func _draw_target_motion(pl: Ship) -> void:
+	var t := pl.target
+	if t == null or t != _last_status_target or not t.alive:
+		return
+	var r := _target_rect()
+	var x := r.position.x + 13.0
+	var iw := r.size.x - 26.0
+	var rel := t.position - pl.position
+	var d := rel.length()
+	var closing := -((t.velocity - pl.velocity).dot(rel) / d) if d > 1.0 else 0.0
+	var cls_col := Color(1.0, 0.72, 0.30) if closing > 150.0 else (Color(0.65, 0.85, 1.0) if closing >= -20.0 else DIM)
+	_txt_raw(Vector2(x, r.position.y + 21.0), "%.1f km" % (d * 0.001), 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	_txt_raw(Vector2(x, r.position.y + 38.0), "CLS %+d m/s" % int(closing), 13, cls_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+
+
 func _draw_target_panel(pl: Ship) -> void:
 	var t := pl.target
 	if t == null or not t.alive:
 		return
-	var r := Rect2(size.x - 340, 268, 324, 182)
+	var r := _target_rect()
 	_panel(r)
 	var col := _side_color(t.faction_id, pl)
 	var x := r.position.x + 13.0
-	var iw := 298.0
-	var rel := t.position - pl.position
-	var d := rel.length()
-	var closing := -((t.velocity - pl.velocity).dot(rel) / maxf(d, 1.0))
-
-	# Header Row 1: Target Name + Distance.
+	var iw := r.size.x - 26.0
 	_txt(Vector2(x, r.position.y + 21.0), _fit(t.ship_name.to_upper(), 218.0, 17), 17, col)
-	_txt_raw(Vector2(x, r.position.y + 21.0), "%.1f km" % (d * 0.001), 15, TEXT, HORIZONTAL_ALIGNMENT_RIGHT, iw)
-
-	# Header Row 2: Class + Closing Speed.
-	_txt(Vector2(x, r.position.y + 38.0), _fit(t.def.class_name, 178.0, 13), 13, DIM)
-	var cls_col := Color(1.0, 0.72, 0.30) if closing > 150.0 else (Color(0.65, 0.85, 1.0) if closing >= -20.0 else DIM)
-	_txt_raw(Vector2(x, r.position.y + 38.0), "CLS %+d m/s" % int(closing), 13, cls_col, HORIZONTAL_ALIGNMENT_RIGHT, iw)
+	var model: String = t.def.class_name
+	if _str_width(model, 13) > 178.0:
+		model = model.replace("-class ", " ")
+	_txt(Vector2(x, r.position.y + 38.0), _fit(model, 178.0, 13), 13, DIM)
 
 	# Condition Bar (segmented military bar).
 	var hf := t.condition()
@@ -1399,7 +1448,55 @@ func _draw_xray(pl: Ship) -> void:
 	_crew_ui.draw_xray(self, pl)
 
 
+## Use true distance for the scale decision so rolling the ship cannot
+## change zoom. Sample at 2 Hz and require a majority even to hold a zoom.
+func _update_radar_range(pl: Ship) -> void:
+	var now: float = battle.time
+	if _rad_subject == pl and now < _rad_sample_at:
+		return
+	if _rad_subject != pl:
+		_rad_subject = pl
+		_rad_range_km = 60
+	_rad_sample_at = now + 0.5
+	_rad_contacts = 0
+	var near12 := 0
+	var near24 := 0
+	var near36 := 0
+	var origin := pl.position
+	for s in battle.ships:
+		var sh: Ship = s
+		if sh == pl or not sh.alive or _concealed(sh, pl):
+			continue
+		_rad_contacts += 1
+		var d2 := origin.distance_squared_to(sh.position)
+		if d2 <= 36000.0 * 36000.0:
+			near36 += 1
+			if d2 <= 24000.0 * 24000.0:
+				near24 += 1
+				if d2 <= 12000.0 * 12000.0:
+					near12 += 1
+
+	_rad_range_km = _fleet_radar_scale(_rad_range_km, _rad_contacts, near12, near24, near36)
+
+
+static func _fleet_radar_scale(current: int, contacts: int, near12: int, near24: int, near36: int) -> int:
+	# Enter at 65%, leave below 53%. Use separate fleet-size thresholds too.
+	var enter := contacts * 0.65
+	var hold := contacts * 0.53
+	if contacts < (60 if current == 60 else 50):
+		return 60
+	elif near12 >= (hold if current == 12 else enter):
+		return 12
+	elif near24 >= (hold if current <= 24 else enter):
+		return 24
+	elif near36 >= (hold if current <= 36 else enter):
+		return 36
+	else:
+		return 60
+
+
 func _draw_radar(pl: Ship) -> void:
+	_update_radar_range(pl)
 	var R := 105.0
 	var r_sq := R * R
 	var ctr := Vector2(size.x - 130.0, 135.0)
@@ -1411,12 +1508,12 @@ func _draw_radar(pl: Ship) -> void:
 	_ci.draw_circle(ctr, R, Color(pal.bg, 0.72))
 	_ci.draw_arc(ctr, R, 0, TAU, 48, Color(acc, 0.65), 1.4)
 	if is_unn:
-		# UNN SolCom: sleek double-ring naval radar bezel + 20/40 km range rings.
+		# UNN SolCom: double bezel and thirds of the displayed range.
 		_ci.draw_arc(ctr, R - 4.0, 0, TAU, 48, Color(bd, 0.42), 1.0)
 		_ci.draw_arc(ctr, R * 0.66, 0, TAU, 48, Color(bd, 0.24), 1.0)
 		_ci.draw_arc(ctr, R * 0.33, 0, TAU, 36, Color(bd, 0.24), 1.0)
 	else:
-		# MCRN K-19: amber tactical bezel with bold cardinal notch ticks + 30 km ring.
+		# MCRN K-19: cardinal notches and a half-range ring.
 		_ci.draw_arc(ctr, R * 0.5, 0, TAU, 48, Color(bd, 0.32), 1.0)
 		for k in 4:
 			var a := float(k) * PI * 0.5
@@ -1424,13 +1521,15 @@ func _draw_radar(pl: Ship) -> void:
 			_ci.draw_line(ctr + u * (R - 7.0), ctr + u * (R + 2.0), Color(pal.corner, 0.85), 1.8)
 	_ci.draw_line(Vector2(ctr.x - R + 5.0, ctr.y), Vector2(ctr.x + R - 5.0, ctr.y), Color(bd, 0.22))
 	_ci.draw_line(Vector2(ctr.x, ctr.y - R + 5.0), Vector2(ctr.x, ctr.y + R - 5.0), Color(bd, 0.22))
-	var rng := 60000.0
+	var rng := _rad_range_km * 1000.0
+	var fleet_scope := _rad_range_km < 60 or _rad_contacts >= 60
+	var beyond := 0
 	var rng_sq := rng * rng
 	var sc := R / rng
 	var rlbl := Rect2(ctr.x - R, ctr.y + R + 4.0, 96.0, 18.0)
 	_ci.draw_rect(rlbl, Color(pal.bg_deep, 0.84))
 	_ci.draw_rect(rlbl, Color(bd, 0.60), false, 1.0)
-	_txt_sh(Vector2(ctr.x - R + 6.0, ctr.y + R + 17.0), "RADAR 60 km", 12, pal.text)
+	_txt_sh(Vector2(ctr.x - R + 6.0, ctr.y + R + 17.0), "RADAR %d km" % _rad_range_km, 12, pal.text)
 
 	var vs_pos := pl.position
 	var b := pl.global_basis
@@ -1448,7 +1547,7 @@ func _draw_radar(pl: Ship) -> void:
 	_rad_lines_1.clear()
 	_rad_lines_n.clear()
 	# Smaller marks keep neighboring ships distinct at fleet scale.
-	var density := clampf((battle.ships.size() - 30.0) / 90.0, 0.0, 1.0)
+	var density := clampf((_rad_contacts + 1.0 - 30.0) / 90.0, 0.0, 1.0)
 	var target_marker := Vector2.INF
 	for s in battle.ships:
 		var sh: Ship = s
@@ -1462,14 +1561,26 @@ func _draw_radar(pl: Ship) -> void:
 		var px := bx.dot(rel) * sc
 		var pz := bz.dot(rel) * sc
 		var p2 := px * px + pz * pz
+		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
 		if p2 > r_sq:
+			if fleet_scope:
+				# Bearing only. An altitude stem here would suggest a false position.
+				var u := Vector2(px, pz) / sqrt(p2)
+				var rim := ctr + u * R
+				_ci.draw_line(rim - u * 3.0, rim + u * 2.0, col, 1.6)
+				if sh == tgt:
+					target_marker = rim
+				beyond += 1
+				continue
 			var k := R / sqrt(p2)
 			px *= k
 			pz *= k
 		var h := clampf(-by.dot(rel) * sc, -30.0, 30.0)
+		if fleet_scope and px * px + (pz + h) * (pz + h) > r_sq:
+			var limit := sqrt(maxf(0.0, r_sq - px * px))
+			h = clampf(pz + h, -limit, limit) - pz
 		var base_p := Vector2(ctr.x + px, ctr.y + pz)
 		var top_p := Vector2(base_p.x, base_p.y + h)
-		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
 		if sh.derelict:
 			_rad_lines_n.append(base_p); _rad_lines_n.append(top_p)
 		elif sh.faction_id == 0:
@@ -1488,7 +1599,14 @@ func _draw_radar(pl: Ship) -> void:
 	if not _rad_lines_n.is_empty():
 		_ci.draw_multiline(_rad_lines_n, Color(NEUTRAL, 0.5 - 0.22 * density), 1.0)
 
-	# Batch all in-range torpedo blips into 2 draw_multiline calls (zero sqrt).
+	if beyond > 0:
+		var key := Rect2(rlbl.end.x + 4.0, rlbl.position.y, 110.0, rlbl.size.y)
+		_ci.draw_rect(key, Color(pal.bg_deep, 0.84))
+		_ci.draw_rect(key, Color(bd, 0.60), false, 1.0)
+		_txt_sh(key.position + Vector2(0.0, 13.0), "RIM: %d SHIPS" % beyond, 11, pal.text, HORIZONTAL_ALIGNMENT_CENTER, key.size.x)
+
+	# Preserve the full 60 km torpedo horizon. Clip distant blips to
+	# the bezel without a jump when they cross into the linear region.
 	_rad_trp_e.clear()
 	_rad_trp_f.clear()
 	for t in battle.torpedoes:
@@ -1498,10 +1616,12 @@ func _draw_radar(pl: Ship) -> void:
 		var rel := tp.position - vs_pos
 		var lx := bx.dot(rel)
 		var lz := bz.dot(rel)
-		if lx * lx + lz * lz > rng_sq:
+		var d2 := lx * lx + lz * lz
+		if d2 > 60000.0 * 60000.0:
 			continue
-		var tx := ctr.x + lx * sc
-		var ty := ctr.y + lz * sc
+		var scale_px := R / sqrt(d2) if d2 > rng_sq else sc
+		var tx := ctr.x + lx * scale_px
+		var ty := ctr.y + lz * scale_px
 		if tp.faction_id != pl_fac:
 			_rad_trp_e.append(Vector2(tx - 1.3, ty))
 			_rad_trp_e.append(Vector2(tx + 1.3, ty))
@@ -1921,7 +2041,9 @@ func _draw_intro() -> void:
 	var pl: Ship = battle.player
 	var cx := size.x * 0.5
 	var y := size.y * 0.2
-	_ci.draw_rect(Rect2(cx - 380, y - 44, 760, 132), Color(0, 0, 0, 0.5 * a))
+	var card := Rect2(cx - 380, y - 44, 760, 132)
+	_occupy(card.grow(3.0))
+	_ci.draw_rect(card, Color(0, 0, 0, 0.74 * a))
 	_txt(Vector2(cx - 380, y), "BATTLE ABOVE EARTH", 30, Color(TEXT, a), HORIZONTAL_ALIGNMENT_CENTER, 760)
 	if pl == null:
 		var n: int = battle.ships.size() / 2

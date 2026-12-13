@@ -598,12 +598,17 @@ func _draw_velocity_vectors(hud: Control, ci: CanvasItem, cam: Camera3D, _pl: Sh
 		ci.draw_line(p + Vector2(0, -7.5), p + Vector2(0, -14.0), pc, 1.5)
 		ci.draw_line(p + Vector2(7.5, 0), p + Vector2(14.5, 0), pc, 1.5)
 		ci.draw_line(p + Vector2(-7.5, 0), p + Vector2(-14.5, 0), pc, 1.5)
-		var lbl_off := Vector2(-18.0, 20.0)
-		if near_tgt_hdr:
-			lbl_off = Vector2(16.0, 4.0) if p.x >= aim_p.x else Vector2(-62.0, 4.0)
-		elif near_ret:
-			lbl_off = Vector2(-18.0, -18.0)
-		hud._txt_sh_raw(p + lbl_off, "PRO %d" % int(vspeed), 10, Color(pro_col.r, pro_col.g, pro_col.b, p_alpha * 0.92))
+		var caption := "PRO %d" % int(vspeed)
+		var text_pos := p + Vector2(-18.0, 20.0)
+		if near_ret:
+			# The vector can coincide with the sight. Keep the marker at
+			# its measured position and park only the readout above the ring.
+			text_pos = aim_p + Vector2(-30.0, -34.0)
+			hud._txt_sh_raw(text_pos, caption, 11, Color(pro_col, 0.92), HORIZONTAL_ALIGNMENT_CENTER, 60.0)
+		else:
+			if near_tgt_hdr:
+				text_pos = p + (Vector2(16.0, 4.0) if p.x >= aim_p.x else Vector2(-62.0, 4.0))
+			hud._txt_sh_raw(text_pos, caption, 11, Color(pro_col, p_alpha * 0.92))
 
 	# Retrograde marker (-vrel) — critical for Expanse flip-and-burn.
 	var retro_w := ship_pos - vdir * FAR_PROJ
