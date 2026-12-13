@@ -75,8 +75,10 @@ func _process(_dt):
 	return false
 PROBE
 
-common=(godot --headless -s "$work/probe.gd" -- "--port=$port" --seed=3 --mp-test-seconds=6)
-timeout 55s "${common[@]}" --server --mp-auto-start=1 >"$work/server.log" 2>&1 &
+common=(godot --headless -s "$work/probe.gd" -- "--port=$port" --seed=3)
+# Each peer starts its simulation clock independently. Keep
+# the server alive past the client deadline even if startup is slower.
+timeout 55s "${common[@]}" --server --mp-auto-start=1 --mp-test-seconds=9 >"$work/server.log" 2>&1 &
 server=$!
 for ((i=0; i<100; i++)); do
     if grep -q 'dedicated server listening' "$work/server.log"; then break; fi
@@ -84,7 +86,7 @@ for ((i=0; i<100; i++)); do
     sleep 0.1
 done
 grep -q 'dedicated server listening' "$work/server.log"
-timeout 42s "${common[@]}" --connect=127.0.0.1 --name=BreachCheck --mp-auto-ready \
+timeout 42s "${common[@]}" --connect=127.0.0.1 --name=BreachCheck --mp-auto-ready --mp-test-seconds=6 \
     --mp-team=MCRN --mp-ship=donnager >"$work/client.log" 2>&1
 wait "$server"
 server=
