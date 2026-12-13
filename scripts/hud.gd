@@ -888,6 +888,9 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
 		if not is_t and not is_obs and sh.faction_id == pl_fac:
 			col = Color(col.r, col.g, col.b, 0.68)
+		if split:
+			# Keep the text legible against a sunlit hull or a crossing trail.
+			_ci.draw_rect(lr.grow(1.0), Color(0.005, 0.012, 0.022, 0.66))
 		var asc := name_tl.get_line_ascent()
 		var sh_col := Color(0.0, 0.0, 0.0, col.a * 0.80)
 		name_tl.draw(_ci_rid, Vector2(lx + 1.0, ly_bot - asc + 1.0), sh_col)
@@ -1593,11 +1596,11 @@ func _draw_radar(pl: Ship) -> void:
 			target_marker = top_p
 
 	if not _rad_lines_0.is_empty():
-		_ci.draw_multiline(_rad_lines_0, Color(col0, 0.5 - 0.22 * density), 1.0)
+		_ci.draw_multiline(_rad_lines_0, Color(col0, 0.5 - 0.34 * density), 1.0)
 	if not _rad_lines_1.is_empty():
-		_ci.draw_multiline(_rad_lines_1, Color(col1, 0.5 - 0.22 * density), 1.0)
+		_ci.draw_multiline(_rad_lines_1, Color(col1, 0.5 - 0.34 * density), 1.0)
 	if not _rad_lines_n.is_empty():
-		_ci.draw_multiline(_rad_lines_n, Color(NEUTRAL, 0.5 - 0.22 * density), 1.0)
+		_ci.draw_multiline(_rad_lines_n, Color(NEUTRAL, 0.5 - 0.34 * density), 1.0)
 
 	if beyond > 0:
 		var key := Rect2(rlbl.end.x + 4.0, rlbl.position.y, 110.0, rlbl.size.y)
@@ -1607,6 +1610,7 @@ func _draw_radar(pl: Ship) -> void:
 
 	# Preserve the full 60 km torpedo horizon. Clip distant blips to
 	# the bezel without a jump when they cross into the linear region.
+	var half_mark := 1.3 - 0.45 * density
 	_rad_trp_e.clear()
 	_rad_trp_f.clear()
 	for t in battle.torpedoes:
@@ -1623,15 +1627,15 @@ func _draw_radar(pl: Ship) -> void:
 		var tx := ctr.x + lx * scale_px
 		var ty := ctr.y + lz * scale_px
 		if tp.faction_id != pl_fac:
-			_rad_trp_e.append(Vector2(tx - 1.3, ty))
-			_rad_trp_e.append(Vector2(tx + 1.3, ty))
+			_rad_trp_e.append(Vector2(tx - half_mark, ty))
+			_rad_trp_e.append(Vector2(tx + half_mark, ty))
 		else:
-			_rad_trp_f.append(Vector2(tx - 1.3, ty))
-			_rad_trp_f.append(Vector2(tx + 1.3, ty))
+			_rad_trp_f.append(Vector2(tx - half_mark, ty))
+			_rad_trp_f.append(Vector2(tx + half_mark, ty))
 	if not _rad_trp_e.is_empty():
-		_ci.draw_multiline(_rad_trp_e, Color(1.0, 0.4, 0.3), 2.6)
+		_ci.draw_multiline(_rad_trp_e, Color(1.0, 0.4, 0.3), 2.0 * half_mark)
 	if not _rad_trp_f.is_empty():
-		_ci.draw_multiline(_rad_trp_f, Color(0.4, 0.8, 1.0), 2.6)
+		_ci.draw_multiline(_rad_trp_f, Color(0.4, 0.8, 1.0), 2.0 * half_mark)
 
 	# Always paint the focus ring and own-ship marker over the fleet.
 	if target_marker != Vector2.INF:

@@ -582,25 +582,27 @@ func _draw_corner_ticks(ci: CanvasItem, r: Rect2, col: Color) -> void:
 func draw_xray(hud: Hud, pl: Ship) -> void:
 	var ci: CanvasItem = hud._ci
 	var pal: Dictionary = HudTactical.palette(pl)
-	var w := minf(760.0, maxf(460.0, hud.size.x - 736.0))
-	var h := 276.0
-	var r := Rect2((hud.size.x - w) * 0.5, hud.size.y - 388.0, w, h)
-	hud._panel(r, "X-RAY // %s  [TAB]" % pl.ship_name, pal.cyan)
+	# Leave the pilot's sight and both side panels visible.
+	var w := minf(940.0, maxf(640.0, hud.size.x - 752.0))
+	var h := 320.0
+	var r := Rect2((hud.size.x - w) * 0.5, hud.size.y - 400.0, w, h)
+	hud._panel(r, "", pal.cyan)
 	CicTheme.draw_scanline_grid(ci, Rect2(r.position.x + 2.0, r.position.y + 20.0, r.size.x - 4.0, r.size.y - 22.0), pal, 0.03)
 
-	var y := r.position.y + 13.5
-	# Compact tactical legend on top-right of X-Ray header
-	var lx := r.end.x - 324.0
-	ci.draw_circle(Vector2(lx, y - 3.5), 3.0, COL_OK)
-	hud._txt(Vector2(lx + 6.0, y), "BUCKLED", 9, Hud.DIM)
-	ci.draw_arc(Vector2(lx + 60.0, y - 3.5), 4.0, 0, TAU, 10, COL_WARN, 1.2)
-	hud._txt(Vector2(lx + 68.0, y), "ON DECK", 9, Hud.DIM)
-	ci.draw_line(Vector2(lx + 120.0, y - 3.5), Vector2(lx + 134.0, y - 3.5), COL_TRANSIT, 1.4)
-	hud._txt(Vector2(lx + 138.0, y), "TRANSIT", 9, Hud.DIM)
-	var vr := Rect2(lx + 188.0, y - 8.0, 11.0, 8.0)
-	ci.draw_rect(vr, Color(COL_BLEED, 0.25))
-	ci.draw_line(vr.position, vr.end, Color(COL_SUIT, 0.8), 1.0)
-	hud._txt(Vector2(lx + 203.0, y), "VAC / BREACH", 9, Hud.DIM)
+	var y := r.position.y + 15.0
+	var lx := r.end.x - 432.0
+	var title := "X-RAY  //  %s  [TAB]" % pl.ship_name.to_upper()
+	hud._txt(Vector2(r.position.x + 26.0, y), hud._fit(title, w - 480.0, 13), 13, pal.accent_hi)
+	ci.draw_circle(Vector2(lx, y - 4.5), 3.8, COL_OK)
+	hud._txt(Vector2(lx + 9.0, y), "BUCKLED", 13, Hud.TEXT)
+	ci.draw_arc(Vector2(lx + 94.0, y - 4.5), 4.5, 0, TAU, 14, COL_WARN, 1.6)
+	hud._txt(Vector2(lx + 104.0, y), "ON DECK", 13, Hud.TEXT)
+	ci.draw_line(Vector2(lx + 184.0, y - 4.5), Vector2(lx + 200.0, y - 4.5), COL_TRANSIT, 2.0)
+	hud._txt(Vector2(lx + 206.0, y), "TRANSIT", 13, Hud.TEXT)
+	var vr := Rect2(lx + 286.0, y - 10.0, 13.0, 10.0)
+	ci.draw_rect(vr, Color(COL_BLEED, 0.45))
+	ci.draw_line(vr.position, vr.end, COL_SUIT, 1.4)
+	hud._txt(Vector2(lx + 306.0, y), "VAC / BREACH", 13, Hud.TEXT)
 
 	var view_h := (h - 34.0) * 0.5
 	var side_r := Rect2(r.position.x + 12.0, r.position.y + 24.0, w - 24.0, view_h)
@@ -617,7 +619,7 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 	var btime: float = hud.battle.time
 	var pulse := 0.5 + 0.5 * sin(now * 6.5)
 
-	hud._txt(r.position + Vector2(2.0, 11.0), "SIDE" if is_side else "TOP", 10, Color(Hud.DIM, 0.7))
+	hud._txt(r.position + Vector2(2.0, 14.0), "SIDE" if is_side else "TOP", 13, Hud.TEXT)
 
 	var L := s.length * 1.15
 	var hmax := 1.0
@@ -724,6 +726,12 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 
 	# 4. Section atmospheric labels (on SIDE view, only for breached/depressurized sections).
 	_xray_placed.clear()
+	_xray_placed.append(Rect2(r.position, Vector2(42.0, 18.0)))
+	# Reserve all markers first, including seats drawn later in the loop.
+	for c in s.crew:
+		var cp := c.pos
+		var mark := Vector2(cx + cp.z * sc, cy - (cp.y if is_side else cp.x) * sc)
+		_xray_placed.append(Rect2(mark, Vector2.ZERO).grow(5.5))
 	if show_sec_labels:
 		for si in _sec_rects:
 			var srect: Rect2 = _sec_rects[si]
@@ -734,18 +742,14 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 			var sn := _short_section_name(_section_name(s, cs, si))
 			var txt := "%s VAC" % sn if pr < 0.08 else ("%s %d%%" % [sn, int(round(pr * 100.0))])
 			var lcol := COL_BLEED if br > 0 else (COL_SUIT if pr < 0.15 else COL_WARN)
-			var tw := hud._str_width(txt, 9)
-			var lp := Vector2(clampf(srect.get_center().x - tw * 0.5, r.position.x + 28.0, r.end.x - tw - 4.0), maxf(r.position.y + 11.0, srect.position.y - 3.0))
-			var lr := Rect2(lp.x - 2.0, lp.y - 9.0, tw + 4.0, 11.0)
+			var tw := hud._str_width(txt, 12)
+			var lp := Vector2(clampf(srect.get_center().x - tw * 0.5, r.position.x + 44.0, r.end.x - tw - 4.0), maxf(r.position.y + 14.0, srect.position.y - 4.0))
+			var lr := Rect2(lp.x - 3.0, lp.y - 12.0, tw + 6.0, 16.0)
 			if hud._claim_rect(_xray_placed, lr):
 				ci.draw_rect(lr, Color(0.02, 0.04, 0.07, 0.82))
-				hud._txt(lp, txt, 9, lcol)
+				hud._txt(lp, txt, 12, lcol)
 
 	# 5. Live crew transit vectors, status pulses, and decluttered role/task labels.
-	var r_x0 := r.position.x + 2.0
-	var r_x1 := r.end.x - 2.0
-	var r_y0 := r.position.y + 10.0
-	var r_y1 := r.end.y - 2.0
 	for c in s.crew:
 		var cp := c.pos
 		var p := Vector2(cx + cp.z * sc, cy - (cp.y if is_side else cp.x) * sc)
@@ -788,13 +792,13 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 		if csince < 2.5:
 			ci.draw_arc(p, 6.5, 0, TAU, 10, Color(1, 1, 1, 1.0 - csince * 0.4), 1.5)
 
-		# Tiny role / active-task label (prioritized on SIDE view; distressed/moving on both)
+		# Role and task labels (prioritized on SIDE view; distressed/moving on both)
 		var task := c.task
 		var urgent := st == "BLEED" or st == "HYPOXIA" or st == "BLACKOUT" or st == "CRIT"
 		if show_sec_labels or (not dead and (task != "station" or urgent)):
 			var tag: String = ROLE_TAG.get(c.base_role, "CRW")
 			var ltxt := tag
-			var lcol := Color(Hud.TEXT, 0.72)
+			var lcol := Hud.TEXT
 			if dead:
 				ltxt = "%s KIA" % tag
 				lcol = Color(COL_KIA, 0.8)
@@ -807,27 +811,31 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 			elif c.role != c.base_role and Ship.STATIONS.has(c.role):
 				ltxt = "%s>%s" % [tag, ROLE_TAG.get(c.role, c.role.to_upper())]
 				lcol = COL_TRANSIT
-			ltxt = hud._fit(ltxt, 92.0, 9)
-			var tw := hud._str_width(ltxt, 9)
-			for oi in 6:
-				var ox: float
-				var oy: float
-				match oi:
-					0: ox = 7.0; oy = -5.0
-					1: ox = 7.0; oy = 10.0
-					2: ox = -tw - 7.0; oy = -5.0
-					3: ox = -tw - 7.0; oy = 10.0
-					4: ox = -tw * 0.5; oy = -9.0
-					_: ox = -tw * 0.5; oy = 14.0
-				var lpx := p.x + ox
-				var lpy := p.y + oy
-				if lpx < r_x0 or lpx + tw > r_x1 or lpy < r_y0 or lpy > r_y1:
-					continue
-				var lr := Rect2(lpx - 1.0, lpy - 8.0, tw + 2.0, 10.0)
-				if hud._claim_rect(_xray_placed, lr):
-					ci.draw_rect(lr, Color(0.02, 0.04, 0.07, 0.65))
-					hud._txt(Vector2(lpx, lpy), ltxt, 9, lcol)
-					break
+			_draw_xray_callout(hud, ci, r, p, ltxt, lcol)
+
+
+# Prefer a nearby label, then move out a row when seats overlap in projection.
+const CALLOUT_OFFSETS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(0, 1),
+	Vector2i(1, -1), Vector2i(-1, -1), Vector2i(1, 1), Vector2i(-1, 1),
+	Vector2i(0, -2), Vector2i(0, 2), Vector2i(1, -2), Vector2i(-1, -2),
+	Vector2i(1, 2), Vector2i(-1, 2)
+]
+
+
+func _draw_xray_callout(hud: Hud, ci: CanvasItem, bounds: Rect2, p: Vector2, text: String, col: Color) -> void:
+	var tag := hud._fit(text, 136.0, 13)
+	var width := hud._str_width(tag, 13) + 10.0
+	for offset: Vector2i in CALLOUT_OFFSETS:
+		var center := p + Vector2(offset.x * (width * 0.5 + 10.0), offset.y * 22.0)
+		var box := Rect2(center.x - width * 0.5, center.y - 9.0, width, 18.0)
+		if not bounds.encloses(box) or not hud._claim_rect(_xray_placed, box.grow(1.5)):
+			continue
+		var edge := p.clamp(box.position, box.end)
+		ci.draw_line(p + p.direction_to(edge) * 4.0, edge, Color(col, 0.76), 1.3)
+		ci.draw_rect(box, Color(0.012, 0.025, 0.045, 0.94))
+		hud._txt(box.position + Vector2(5.0, 14.0), tag, 13, col)
+		return
 
 
 ## Diagonal vacuum hatching clipped cleanly to `rect` (single batched draw_multiline).
