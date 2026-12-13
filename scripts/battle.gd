@@ -174,6 +174,7 @@ var _rake_rr := 0
 var _rake_tick := 0
 var _warmup_vp: SubViewport = null
 var _reveal_frames := 0
+var _start_ambience_on_reveal := false
 var _sfx_warm_done := false
 
 
@@ -255,6 +256,11 @@ func _ready() -> void:
 	if not Net.is_dedicated_server() and (not Game.autotest or "--bench-fleet" in OS.get_cmdline_user_args()):
 		_warmup_vp = Warmup.create_battle_shader_burst(self)
 		_reveal_frames = 2
+		# Let WebGL finish the first scene draw before the machinery
+		# and breathing loops fade in. Input and one-shot cues stay live.
+		if OS.has_feature("web") and sfx.is_processing():
+			_start_ambience_on_reveal = true
+			sfx.set_process(false)
 	var n := ships.size() / 2
 	if Game.tutorial:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
@@ -539,6 +545,9 @@ func _process(_dt: float) -> void:
 				_warmup_vp.queue_free()
 				_warmup_vp = null
 			Game.hide_loading_curtain()
+			if _start_ambience_on_reveal:
+				sfx.set_process(true)
+				_start_ambience_on_reveal = false
 	if not _sfx_warm_done:
 		_sfx_warm_done = Sfx.warm_step(2500)
 
