@@ -27,7 +27,7 @@ The editor and `./run.sh` use the local build in `.godot/broadphase/` automatica
 
 ### Building the browser game
 
-The stock export uses the installed Godot Web template. Run `./tools/build_release.sh web` with the matching export templates installed. For the Slopporium build, use the single-threaded WebAssembly template below. It links the same fleet and torn-surface routines as the Linux build into the engine. A static HTTPS host can serve it without cross-origin isolation headers.
+The stock export uses the installed Godot Web template. Run `./tools/build_release.sh web` with the matching export templates installed. For the Slopporium build, use the single-threaded WebAssembly template below. It links the Linux build’s fleet, fracture and bevel routines into the engine. Its triangle mesh patch reuses the original faces when a hull splits. The unmodified Web template falls back to rebuilding the collision tree from the surviving sections. A static HTTPS host can serve it without cross-origin isolation headers.
 
 Use the Godot 4.7.2 stable Linux editor and a matching clean Godot source tree. The template build also needs SCons, Emscripten, Python 3, tar and GNU patch. These commands were tested with SCons 4.10 and Emscripten 4.0.12. Run the last check with Node.js.
 
@@ -78,24 +78,36 @@ The cutaway brings the occupied aisle forward to the open face so people remain 
 | W / S | Main drive burn / flip-and-burn to kill relative velocity |
 | A D R F | RCS translate |
 | Q / E | Roll |
-| Shift / Ctrl | Burn g-limit up / down |
-| LMB / RMB | Fire railgun / zoom |
-| Space | Launch torpedo at target |
-| G | Torpedo salvo: one bird from every tube |
+| 1–4 / Shift / Ctrl | Choose a g-limit preset / raise the limit / lower it |
+| 5 / N | Toggle cruise / toggle evasive movement |
+| X | Cancel cruise and evasive movement and select the 1 g preset. Release W to stop a manual burn. |
+| LMB / RMB | Fire railgun, plus PDCs in Manual mode / zoom |
+| Space / G / K | Launch one torpedo / launch the selected salvo / change salvo size |
 | T / Y / MMB | Cycle target / nearest enemy / target under crosshair |
-| V | PDC mode |
-| J | Juice |
+| V | Cycle Net, Free Fire, Defense and Manual modes |
+| J / B | Toggle Juice / brace the crew |
+| F4 | Open the multiplayer command roster |
 | F6 / ← / → | Crew camera / previous crew member / next crew member |
 | F7 | Toggle the HUD while observing. Pause, crew, help and tactical views remain available. |
 | Tab / M / C | X-ray / tactical map / free look |
-| P | Fleet autopilot |
-| F1 / Esc / F11 | Help / pause / fullscreen |
+| P / O | Fleet autopilot / observer camera |
+| F1 / Esc / F11 | Help / release the pointer or pause / fullscreen |
 
-Volume, mouse sensitivity, invert-Y and fullscreen are under Settings in the main and pause menus, and are saved to `user://settings.cfg` (autotest runs ignore it).
+In a crowded battle, the radar can switch between 12, 24, 36 and 60 km. The caption shows the current radius. Colored ticks on the rim indicate the direction of ships beyond the displayed range. In pilot view with more than 20 ships, the HUD tries to label your target first. It then alternates between nearby contacts from each fleet where there is room.
+
+Press **M** to open the tactical map. The side panels list allied orders and visible contacts. Each shows up to ten ships, starting with the viewed ship or selected target. The numbers above each list show how many ships are displayed. The central plot still shows all detected ships.
+
+Settings in the main and pause menus control volume, mouse sensitivity, invert-Y and fullscreen. The game saves preferences to `user://settings.cfg`. On the Web, choose fullscreen again each session. Automated tests ignore saved preferences.
 
 ## Automated testing
 
-After the initial project import, check fleet geometry, cutaways, impact resolution and joint failures with
+After importing the project, check HUD message wrapping, alert priorities and radar range changes. Run the same command without `--headless` to check clickable controls and hit areas.
+
+```sh
+godot --headless --fixed-fps 60 -s tools/check_hud.gd -- --autotest --seed=3 --ship=corvette --seconds=7
+```
+
+Check fleet geometry, cutaways, impact resolution and joint failures with
 
 ```sh
 godot --headless --fixed-fps 60 -s tools/check_hulls.gd -- --autotest --seed=3 --ship=corvette
@@ -111,7 +123,7 @@ Options after `--`:
 
 | Option | Effect |
 | --- | --- |
-| `--ship=<id>` | Player ship. One of `corvette`, `morrigan`, `donnager`, `munroe`, `truman`. |
+| `--ship=<id>` | Player ship. Examples include `corvette`, `morrigan`, `donnager`, `munroe`, `truman` and `magnetar`. |
 | `--seconds=N` | Game time to run. |
 | `--bench-fleet` | With `--autotest`, report wall-clock FPS, slow frames and GPU timing after 90 warmup frames. |
 | `--bench-frames=<path.csv>` | With `--bench-fleet`, write simulation time, frame intervals and GPU times after the run. |
@@ -122,12 +134,14 @@ Options after `--`:
 | `--seed=N` | Seeds the RNG. With `--fixed-fps 60`, headless runs are reproducible, which makes A/B checks possible. Runs with a display draw effects from the same RNG, so they diverge from headless runs on the same seed. |
 | `--kill-player=T` | Destroys the player's ship at time T, to check the spectator camera and end-of-battle flow. |
 | `--restarts=N` | Runs N more battles back to back, going through the menu each time. Checks scene teardown and reload. |
-| `--menu-shot` | Screenshots the main menu. |
+| `--menu-shot` | Run with `--shots=<dir>` to capture the main menu. Omit `--autotest`, which starts a battle immediately. |
 | `--observer --cinematic` | Follow the battle automatically with the HUD hidden. Press F7 to bring it back. |
 
 The automated run prints the battle log, then a status line every 10 s: fleet state, object counts and per-stage physics tick timings. Per-ship stats come at the end. A 30-minute watchdog stops runs that hang.
 
 ## Measuring 100v100
+
+See the [4K fleet measurements, browser checks and visual review](docs/performance.md) for results and limitations.
 
 Run a 72-second battle through the close pass, with the director camera and HUD.
 
@@ -144,6 +158,8 @@ python3 tools/report_fleet.py before.csv after.csv --start 30 --end 70 --bucket 
 ```
 
 Intervals include the start time and exclude the end time. Use `--pool` to combine repeated runs of the same build and settings.
+
+Append `--slowest 1 --slowest 10` to find the lowest one- and ten-second FPS in each capture. These windows use wall time and can straddle bucket boundaries. The offset starts at the beginning of the selected sample. The tool counts frames that finish inside each complete window, including the right boundary. It never joins two captures to form a window.
 
 ## Fleet demo
 
