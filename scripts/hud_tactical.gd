@@ -27,6 +27,11 @@ var _b_eta := PackedFloat32Array()
 var _b_dir := PackedVector2Array()
 var _b_off := PackedByteArray()
 var _b_order: Array[Vector2] = []
+# A name usually spans only one or two strips. Check those instead of
+# testing every candidate against 200 ship marks on every frame.
+const MAP_STRIP := 28.0
+var _map_rows: Array[Array] = []
+var _map_bounds: Rect2
 var _flip_info: Dictionary = {
 	"has_tgt": false,
 	"vrel": Vector3.ZERO,
@@ -888,3 +893,58 @@ func _draw_dashed_line(ci: CanvasItem, a: Vector2, b: Vector2, col: Color, width
 		s += dash + gap
 	if _dash_pts.size() >= 2:
 		ci.draw_multiline(_dash_pts, col, width)
+
+
+func begin_map_labels(bounds: Rect2) -> void:
+	_map_bounds = bounds
+	while _map_rows.size() <= int(bounds.end.y / MAP_STRIP):
+		_map_rows.append([])
+	for row in _map_rows:
+		row.clear()
+
+
+func reserve_map_rect(box: Rect2) -> void:
+	for i in range(int(box.position.y / MAP_STRIP), int(box.end.y / MAP_STRIP) + 1):
+		_map_rows[i].append(box)
+
+
+func _map_claim(box: Rect2) -> bool:
+	var padded := box.grow(1.5)
+	if not _map_bounds.encloses(padded):
+		return false
+	for i in range(int(padded.position.y / MAP_STRIP), int(padded.end.y / MAP_STRIP) + 1):
+		for other: Rect2 in _map_rows[i]:
+			if other.intersects(padded):
+				return false
+	reserve_map_rect(padded)
+	return true
+
+
+## Prefer a close label to either side. Only the viewed ship and its target
+## may reach further into free space.
+func map_label_box(p: Vector2, dims: Vector2, gap: float, priority := false) -> Rect2:
+	for i in (48 if priority else 8):
+		var d := gap + float(i >> 3) * 25.0
+		var a := p + Vector2(d, -0.5 * dims.y)
+		match i & 7:
+			1: a = p + Vector2(-d - dims.x, -0.5 * dims.y)
+			2: a = p + Vector2(-0.5 * dims.x, -d - dims.y)
+			3: a = p + Vector2(-0.5 * dims.x, d)
+			4: a = p + Vector2(d, -d - dims.y)
+			5: a = p + Vector2(-d - dims.x, -d - dims.y)
+			6: a = p + Vector2(d, d)
+			7: a = p + Vector2(-d - dims.x, d)
+		var box := Rect2(a.round(), dims)
+		if _map_claim(box):
+			return box
+	return Rect2()
+
+
+func map_leader_blocked(start: Vector2, anchor: Vector2) -> bool:
+	# Ignore the ship and its own nameplate at the two endpoints.
+	var span := Rect2(start, anchor - start).abs().grow(0.5)
+	for i in range(int(span.position.y / MAP_STRIP), int(span.end.y / MAP_STRIP) + 1):
+		for mark: Rect2 in _map_rows[i]:
+			if mark.intersects(span) and not mark.has_point(start) and not mark.has_point(anchor):
+				return true
+	return false

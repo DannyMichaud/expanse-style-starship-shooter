@@ -31,8 +31,10 @@ var _blackout_row: Array = []
 var _blackout_ship := 0
 var _flash_text := ""
 var _flash_time := -100.0
+const INTRO_HOLD := 6.0
+const INTRO_FADE := 1.5
 var _down_text := ""
-var _down_at := 0.0   # battle time the player's ship went down
+var _down_at := -INF   # battle time the player's ship went down
 var _fit_cache: Dictionary = {}      # int((width << 6) | fsize) -> Dictionary[text, fitted]
 var _fit_cache_count := 0
 var _tl_cur: Dictionary = {}         # active generation: int(fsize) -> Dictionary[text, TextLine]
@@ -113,7 +115,11 @@ var _tac_t0: Array[Ship] = []
 var _tac_t1: Array[Ship] = []
 var _tac_t2: Array[Ship] = []
 var _tac_t3: Array[Ship] = []
-var _tac_placed: Array[Rect2] = []
+var _tac_ships: Array[Ship] = []
+var _tac_point := PackedVector2Array()
+var _tac_color := PackedColorArray()
+var _tac_cmd := PackedVector2Array()
+var _tac_vip := PackedVector2Array()
 var _tac_tri := PackedVector2Array()
 var _tac_vel_0 := PackedVector2Array()
 var _tac_vel_1 := PackedVector2Array()
@@ -1669,15 +1675,15 @@ func _draw_tactical(pl: Ship) -> void:
 	_tac_t3.clear()
 	for s in battle.ships:
 		var sh: Ship = s
+		if not sh.alive or _concealed(sh, pl):
+			continue
 		if not sh.is_out() or sh == pl:
 			var l: Vector3 = inv * (sh.position - ctr_w)
 			ext = maxf(ext, maxf(absf(l.x), absf(l.z)) * 1.15)
-		if not sh.alive:
-			continue
-		if sh.hidden and sh.faction_id != pl_fac and not game_obs:
-			continue
-		# O(N) priority bucketing: viewed ship, capitals, escorts, out/derelict (no sort/closures).
+		# O(N) priority bucketing: viewed ship/target, capitals, escorts, out/derelict (no sort/closures).
 		if sh == pl:
+			_tac_t0.push_front(sh)
+		elif sh == pl.target:
 			_tac_t0.append(sh)
 		elif sh.is_out():
 			_tac_t3.append(sh)
@@ -1686,6 +1692,16 @@ func _draw_tactical(pl: Ship) -> void:
 		else:
 			_tac_t2.append(sh)
 
+	_tac_ships.clear()
+	_tac_ships.append_array(_tac_t0)
+	_tac_ships.append_array(_tac_t1)
+	_tac_ships.append_array(_tac_t2)
+	_tac_ships.append_array(_tac_t3)
+	var count := _tac_ships.size()
+	if _tac_point.size() < count:
+		_tac_point.resize(count)
+		_tac_color.resize(count)
+	var crowd := clampf((count - 36.0) / 110.0, 0.0, 1.0)
 	var sc := sz * 0.5 / ext
 	var ctr := r.get_center()
 	var grid_km := 1.0
@@ -1696,7 +1712,9 @@ func _draw_tactical(pl: Ship) -> void:
 	# Deep 0.96 glass fill + unified CicTheme chamfered/double-bezel frame + scanline grid.
 	_ci.draw_rect(r.grow(-2.0), Color(pal.bg_deep, 0.96))
 	CicTheme.draw_cic_panel(_ci, r, pal, "TACTICAL // %s FLEET FRAME · GRID %d KM" % [pl.faction, int(grid_km)], pal.cyan)
-	CicTheme.draw_scanline_grid(_ci, Rect2(r.position.x + 2.0, r.position.y + 20.0, r.size.x - 4.0, r.size.y - 22.0), pal, 0.035)
+	# Exclude the 22 px header and the datalink legend at every scale.
+	var plot := r.grow_individual(-5.0, -25.0, -5.0, -23.0)
+	CicTheme.draw_scanline_grid(_ci, plot, pal, 0.035)
 	_txt(Vector2(r.position.x + 14.0, r.position.y + 15.0), "[M] CLOSE", 11, DIM, HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 52.0)
 	var g := grid_km * 1000.0 * sc
 	var kmax := int(sz * 0.5 / g)
@@ -1704,16 +1722,19 @@ func _draw_tactical(pl: Ship) -> void:
 	while k <= kmax:
 		var gx := ctr.x + k * g
 		var gy := ctr.y + k * g
-		_ci.draw_line(Vector2(gx, r.position.y + 20.0), Vector2(gx, r.end.y - 2.0), Color(1, 1, 1, 0.055))
-		if gy > r.position.y + 20.0:
-			_ci.draw_line(Vector2(r.position.x + 2.0, gy), Vector2(r.end.x - 2.0, gy), Color(1, 1, 1, 0.055))
+		if gx > plot.position.x and gx < plot.end.x:
+			_ci.draw_line(Vector2(gx, plot.position.y), Vector2(gx, plot.end.y), Color(1, 1, 1, 0.055))
+		if gy > plot.position.y and gy < plot.end.y:
+			_ci.draw_line(Vector2(plot.position.x, gy), Vector2(plot.end.x, gy), Color(1, 1, 1, 0.055))
 		k += 1
 
-	_tac_placed.clear()
+	tactical.begin_map_labels(plot)
+	_tac_cmd.clear()
+	_tac_vip.clear()
 	_tac_vel_0.clear()
 	_tac_vel_1.clear()
 	_tac_vel_n.clear()
-	var inner := r.grow(-14.0)
+	var inner := plot.grow(-18.0)
 	var is_obs: bool = battle.observer
 	var col0 := _fac_colors[0] if is_obs else (FRIEND if pl_fac == 0 else ENEMY)
 	var col1 := _fac_colors[1] if is_obs else (FRIEND if pl_fac == 1 else ENEMY)
@@ -1729,10 +1750,11 @@ func _draw_tactical(pl: Ship) -> void:
 			continue
 		for cl: PdcNetwork.Cluster in nfc.pdc_net.clusters:
 			var cmd_s := cl.cmd_ship
-			if cmd_s == null or not cmd_s.alive:
+			if cmd_s == null or not cmd_s.alive or _concealed(cmd_s, pl):
 				continue
 			var cl_l := inv * (cmd_s.position - ctr_w)
 			var cmd_p := Vector2(clampf(ctr.x + cl_l.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + cl_l.z * sc, inner.position.y, inner.end.y))
+			var cmd_r := 10.5 + clampf(cmd_s.length / 80.0, 0.0, 4.0)
 			for s in battle.ships:
 				var sh: Ship = s
 				if sh == cmd_s or not sh.alive or sh.pdc_net_node != cl:
@@ -1741,99 +1763,75 @@ func _draw_tactical(pl: Ship) -> void:
 					continue
 				var ml := inv * (sh.position - ctr_w)
 				var mp := Vector2(clampf(ctr.x + ml.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + ml.z * sc, inner.position.y, inner.end.y))
-				_append_dashed(_tac_net_lines, cmd_p, mp, 6.0, 5.0)
+				# Start outside the command ring. At fleet scale dozens of
+				# overlapping ends otherwise hide the command triangle.
+				if cmd_p.distance_squared_to(mp) > (cmd_r + 10.0) * (cmd_r + 10.0):
+					_append_dashed(_tac_net_lines, cmd_p.move_toward(mp, cmd_r + 3.0), mp.move_toward(cmd_p, 5.0), 6.0, 5.0)
 			# Small CMD ring + tag.
-			var cmd_r := 10.5 + clampf(cmd_s.length / 80.0, 0.0, 4.0)
 			_ci.draw_arc(cmd_p, cmd_r, 0.0, TAU, 20, Color(0.34, 0.94, 1.0, 0.85), 1.3)
-			_txt(Vector2(cmd_p.x - 14.0, cmd_p.y - cmd_r - 3.0), "CMD", 9, Color(0.38, 0.96, 1.0, 0.92))
+			_tac_cmd.append(cmd_p)
+			tactical.reserve_map_rect(Rect2(cmd_p, Vector2.ZERO).grow(cmd_r + 1.0))
 			# Small VIP ring + tag.
 			var vip_s := cl.primary_vip
-			if vip_s != null and vip_s.alive:
+			if vip_s != null and vip_s.alive and not _concealed(vip_s, pl):
 				var vl := inv * (vip_s.position - ctr_w)
 				var vp := Vector2(clampf(ctr.x + vl.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + vl.z * sc, inner.position.y, inner.end.y))
 				var vr := 13.0 + clampf(vip_s.length / 80.0, 0.0, 4.0)
 				_ci.draw_arc(vp, vr, 0.0, TAU, 24, Color(1.0, 0.84, 0.30, 0.88), 1.3)
 				if vip_s != cmd_s:
-					_txt(Vector2(vp.x - 10.0, vp.y - vr - 3.0), "VIP", 9, Color(1.0, 0.86, 0.34, 0.95))
+					_tac_vip.append(vp)
+				tactical.reserve_map_rect(Rect2(vp, Vector2.ZERO).grow(vr + 1.0))
 	if not _tac_net_lines.is_empty():
-		_ci.draw_multiline(_tac_net_lines, Color(0.32, 0.90, 1.0, 0.34), 1.1)
+		_ci.draw_multiline(_tac_net_lines, Color(0.32, 0.90, 1.0, 0.34 - 0.21 * crowd), 1.1)
 	if mp_hud != null and Net.is_multiplayer():
-		mp_hud.draw_tactical_beacons(self, _ci, r, ctr, sc, inv, ctr_w, pl_fac)
+		mp_hud.draw_tactical_beacons(self, _ci, plot, ctr, sc, inv, ctr_w, pl_fac)
+		# The network HUD draws these fixed captions outside the name placer.
+		var sync: NetBattleSync = battle.net_sync
+		if sync != null and sync.is_fleet_mode():
+			for fid in 2:
+				if sync.reserves_left[fid] <= 0:
+					continue
+				for beacon in MpConfig.RESERVE_BEACONS[fid]:
+					var local := inv * ((beacon.pos as Vector3) - ctr_w)
+					var bp := (ctr + Vector2(local.x, local.z) * sc).clamp(inner.position, inner.end)
+					tactical.reserve_map_rect(Rect2(bp.x - 9.0, bp.y - 9.0, 172.0, 18.0))
 	_txt(Vector2(r.position.x + 14.0, r.end.y - 10.0), "--- PDC DATALINK   (o) CMD   (o) VIP", 10, Color(0.50, 0.86, 0.96, 0.78))
 
-	for tier in [_tac_t0, _tac_t1, _tac_t2, _tac_t3]:
-		for sh: Ship in tier:
-			var l := inv * (sh.position - ctr_w)
-			var p := Vector2(ctr.x + l.x * sc, ctr.y + l.z * sc)
-			var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
-			var pinned := not inner.has_point(p)
-			if pinned:
-				p = Vector2(clampf(p.x, inner.position.x, inner.end.x), clampf(p.y, inner.position.y, inner.end.y))
-				col = Color(col, 0.6)
+	# Lay down every track before drawing ship symbols or text.
+	for i in count:
+		var sh := _tac_ships[i]
+		var l := inv * (sh.position - ctr_w)
+		var p := Vector2(ctr.x + l.x * sc, ctr.y + l.z * sc)
+		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
+		var pinned := not inner.has_point(p)
+		if pinned:
+			p = Vector2(clampf(p.x, inner.position.x, inner.end.x), clampf(p.y, inner.position.y, inner.end.y))
+			col = Color(col, 0.6)
+		else:
+			var v := inv * (sh.velocity - own_vel)
+			var vend := _clip_end(p, Vector2(p.x + v.x * sc * 20.0, p.y + v.z * sc * 20.0), plot)
+			if sh.derelict:
+				_tac_vel_n.append(p); _tac_vel_n.append(vend)
+			elif sh.faction_id == 0:
+				_tac_vel_0.append(p); _tac_vel_0.append(vend)
 			else:
-				var v := inv * (sh.velocity - own_vel)
-				var vend := _clip_end(p, Vector2(p.x + v.x * sc * 20.0, p.y + v.z * sc * 20.0), r)
-				if sh.derelict:
-					_tac_vel_n.append(p); _tac_vel_n.append(vend)
-				elif sh.faction_id == 0:
-					_tac_vel_0.append(p); _tac_vel_0.append(vend)
-				else:
-					_tac_vel_1.append(p); _tac_vel_1.append(vend)
-			var fw := inv * sh.forward()
-			var fd := Vector2(fw.x, fw.z).normalized()
-			var pp := Vector2(-fd.y, fd.x)
-			var s2 := 5.0 + clampf(sh.length / 80.0, 0.0, 5.0)
-			_tac_tri[0] = p + fd * (s2 * 1.4)
-			_tac_tri[1] = p + pp * (s2 * 0.7) - fd * s2
-			_tac_tri[2] = p - pp * (s2 * 0.7) - fd * s2
-			_ci.draw_colored_polygon(_tac_tri, col)
-
-			if labels_placed >= MAX_TACTICAL_LABELS and sh != pl:
-				continue
-			var lbl := sh.ship_name
-			if sh == battle.player:
-				lbl += " (YOU)"
-			if sh.is_out():
-				lbl += "  %.0f km [OUT]" % (sh.position.distance_to(pl.position) * 0.001)
-			var ord: String = sh.get_meta("fleet_order", "") if sh.faction_id == pl_fac and not sh.is_out() else ""
-			var bw := _str_width(lbl, 12)
-			if ord != "":
-				bw = maxf(bw, _str_width(ord, 10))
-			var bh := 29.0 if ord != "" else 16.0
-			for oi in 8:
-				var ox: float
-				var oy: float
-				match oi:
-					0: ox = 9.0; oy = -4.0
-					1: ox = 9.0; oy = 14.0
-					2: ox = -9.0 - bw; oy = -4.0
-					3: ox = -9.0 - bw; oy = 14.0
-					4: ox = 9.0; oy = 34.0
-					5: ox = 9.0; oy = -24.0
-					6: ox = -9.0 - bw; oy = 34.0
-					_: ox = -9.0 - bw; oy = -24.0
-				var at := Vector2(p.x + ox, p.y + oy)
-				var box := Rect2(at.x, at.y - 12.0, bw, bh)
-				if _claim_rect(_tac_placed, box):
-					_txt(at, lbl, 12, col)
-					if ord != "":
-						_txt(Vector2(at.x, at.y + 13.0), ord, 10, Color(col, 0.7))
-					labels_placed += 1
-					break
-
+				_tac_vel_1.append(p); _tac_vel_1.append(vend)
+		_tac_point[i] = p
+		_tac_color[i] = col
+	var track_alpha := 0.46 - 0.28 * crowd
 	if not _tac_vel_0.is_empty():
-		_ci.draw_multiline(_tac_vel_0, Color(col0, 0.5), 1.0)
+		_ci.draw_multiline(_tac_vel_0, Color(col0, track_alpha), 1.0)
 	if not _tac_vel_1.is_empty():
-		_ci.draw_multiline(_tac_vel_1, Color(col1, 0.5), 1.0)
+		_ci.draw_multiline(_tac_vel_1, Color(col1, track_alpha), 1.0)
 	if not _tac_vel_n.is_empty():
-		_ci.draw_multiline(_tac_vel_n, Color(NEUTRAL, 0.5), 1.0)
+		_ci.draw_multiline(_tac_vel_n, Color(NEUTRAL, track_alpha), 1.0)
 
 	_rad_trp_e.clear()
 	_rad_trp_f.clear()
-	var rx0 := r.position.x
-	var ry0 := r.position.y
-	var rx1 := r.end.x
-	var ry1 := r.end.y
+	var rx0 := plot.position.x + 2.0
+	var ry0 := plot.position.y + 2.0
+	var rx1 := plot.end.x - 2.0
+	var ry1 := plot.end.y - 2.0
 	for t in battle.torpedoes:
 		var tp: Torpedo = t
 		if tp.alive:
@@ -1852,10 +1850,78 @@ func _draw_tactical(pl: Ship) -> void:
 	if not _rad_trp_f.is_empty():
 		_ci.draw_multiline(_rad_trp_f, Color(0.4, 0.8, 1.0), 3.0)
 
+	# Paint the viewed ship and focus last, with all triangles protected
+	# from nameplates even if the labels hit the display limit.
+	for i in range(count - 1, -1, -1):
+		var sh := _tac_ships[i]
+		var p := _tac_point[i]
+		var col := _tac_color[i]
+		var fw := inv * sh.forward()
+		var fd := Vector2(fw.x, fw.z).normalized()
+		var pp := Vector2(-fd.y, fd.x)
+		var s2 := (5.0 + clampf(sh.length / 80.0, 0.0, 5.0)) * (1.0 - 0.22 * crowd)
+		tactical.reserve_map_rect(Rect2(p, Vector2.ZERO).grow(s2 * 1.4))
+		_tac_tri[0] = p + fd * (s2 * 1.4)
+		_tac_tri[1] = p + pp * (s2 * 0.7) - fd * s2
+		_tac_tri[2] = p - pp * (s2 * 0.7) - fd * s2
+		_ci.draw_colored_polygon(_tac_tri, col)
+
+	# Give the viewpoint, target and command roles first choice of space.
+	for i in _tac_t0.size():
+		if _draw_map_ship_name(i, pl, true):
+			labels_placed += 1
+	for p in _tac_cmd:
+		_draw_map_label(p, "CMD", "", Color(0.38, 0.96, 1.0), false, true)
+	for p in _tac_vip:
+		_draw_map_label(p, "VIP", "", Color(1.0, 0.86, 0.34), false, true)
+	for i in range(_tac_t0.size(), count):
+		if labels_placed >= MAX_TACTICAL_LABELS:
+			break
+		if _draw_map_ship_name(i, pl, false):
+			labels_placed += 1
+
+
+func _draw_map_ship_name(i: int, pl: Ship, priority: bool) -> bool:
+	var sh := _tac_ships[i]
+	var lbl := sh.ship_name
+	if sh == battle.player:
+		lbl += " (YOU)"
+	if sh.is_out():
+		lbl += "  [OUT]" if sh == pl else "  %.0f km [OUT]" % (sh.position.distance_to(pl.position) * 0.001)
+	var ord: String = sh.get_meta("fleet_order", "") if sh.faction_id == pl.faction_id and not sh.is_out() else ""
+	return _draw_map_label(_tac_point[i], lbl, ord, _tac_color[i], priority)
+
+
+func _draw_map_label(p: Vector2, label: String, order: String, col: Color, priority: bool, tag := false) -> bool:
+	var fs := 10 if tag else 12
+	var w := _str_width(label, fs)
+	if order != "":
+		w = maxf(w, _str_width(order, 10))
+	var dims := Vector2(ceilf(w) + 8.0, 31.0 if order != "" else (15.0 if tag else 18.0))
+	var box := tactical.map_label_box(p, dims, 21.0 if tag else 16.0, priority)
+	if box.size.x == 0.0 and order != "":
+		# Keep the identity if the longer order line cannot fit in formation.
+		order = ""
+		dims = Vector2(ceilf(_str_width(label, fs)) + 8.0, 18.0)
+		box = tactical.map_label_box(p, dims, 16.0, priority)
+	if box.size.x == 0.0:
+		return false
+	# A short stem identifies the contact even for diagonal labels.
+	if not tag:
+		var anchor := p.clamp(box.position, box.end)
+		var lead := p.move_toward(anchor, 8.0 if priority else 7.0)
+		if not tactical.map_leader_blocked(p, anchor):
+			_ci.draw_line(lead, anchor, Color(col, 0.82 if priority else 0.60), 1.0)
+	_ci.draw_rect(box, Color(0.012, 0.021, 0.033, 0.96))
+	var at := box.position + Vector2(4.0, 11.0 if tag else 13.0)
+	_txt(at, label, fs, col.lightened(0.08))
+	if order != "":
+		_txt(at + Vector2(0.0, 13.0), order, 10, Color(col, 0.85))
+	return true
+
 
 # Fixed in logical canvas units so cached lines stay valid on resize.
 const REPORT_WIDTH := 560.0
-
 
 func _wrap_report(text: String) -> PackedStringArray:
 	var first := _fit(text, REPORT_WIDTH, 14)
@@ -2012,12 +2078,9 @@ func _draw_top(pl: Ship) -> void:
 		_txt_sh(Vector2(cx - 275.0, fy + 16.5), _fit(_flash_text, 540.0, 14), 14, Color(0.80, 0.96, 1.0, fa), HORIZONTAL_ALIGNMENT_CENTER, 550.0)
 
 	if _down_text != "" and not menus.end_panel.visible:
-		# Big banner for a few seconds, then just a spectator hint at the bottom.
-		var a := clampf(1.0 - (battle.time - _down_at - 6.0) * 0.5, 0.0, 1.0)
-		if a > 0.0:
-			_txt_sh(Vector2(cx - 400.0, size.y * 0.3), _down_text, 30, Color(1.0, 0.35, 0.3, a), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
-		_txt_sh(Vector2(cx - 400.0, lerpf(size.y - 24.0, size.y * 0.3 + 30.0, a)), "T: cycle camera between surviving ships   •   Esc: menu", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 800.0)
-	_draw_intro()
+		_draw_ship_loss(cx)
+	elif _intro_visible():
+		_draw_intro()
 	if OS.has_feature("web") and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not get_tree().paused and not battle.ended and not Game.autotest and not show_help and not show_tactical and (menus == null or not menus.is_any_open()) and not (battle.tutorial != null and battle.tutorial.demo_ai_active):
 		var ctxt := "CLICK VIEWPORT TO CAPTURE MOUSE ORBIT  •  ESC: PAUSE" if is_obs else "CLICK VIEWPORT TO CAPTURE MOUSE AIM  •  ESC: RELEASE / PAUSE"
 		var cw := minf(_str_width(ctxt, 14) + 28.0, 640.0)
@@ -2030,18 +2093,58 @@ func _draw_top(pl: Ship) -> void:
 	if is_obs and not Game.autotest:
 		var back := "   •   O: back to your ship" if battle.player != null else ""
 		_txt_sh(Vector2(cx - 450.0, size.y - 12.0), "Mouse: orbit   •   Wheel: zoom   •   T: lock on next ship   •   Y: follow the action" + back + "   •   M: tactical map", 13, DIM, HORIZONTAL_ALIGNMENT_CENTER, 900.0)
-	elif battle.time < 14.0 and not Game.autotest and (dock == null or not dock.should_draw(self, pl)):
+	elif _down_text.is_empty() and battle.time < 14.0 and not Game.autotest and (dock == null or not dock.should_draw(self, pl)):
 		_txt_sh(Vector2(cx - 300.0, size.y - 30.0), "F1: controls   •   Mouse: aim   •   W: burn   •   LMB: railgun   •   Space: torpedo   •   P: fleet autopilot", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600.0)
+
+
+## Once the player loses a ship, the opening orders are obsolete, even
+## if they take over another ship before the card would have faded out.
+func _intro_visible() -> bool:
+	if battle.time >= INTRO_HOLD + INTRO_FADE or _down_at >= 0.0 or battle.ended or menus.end_panel.visible:
+		return false
+	var pl: Ship = battle.player
+	return pl == null or (pl.alive and not pl.derelict)
+
+
+func _loss_hint() -> String:
+	if battle.observer:
+		return ""  # The observer footer already explains its own controls.
+	if battle.player != null and battle.player.alive:
+		return "O: observer camera   •   Esc: menu"
+	return "T: cycle camera between surviving ships   •   Esc: menu"
+
+
+func _draw_ship_loss(cx: float) -> void:
+	var a := clampf(1.0 - (battle.time - _down_at - 6.0) * 0.5, 0.0, 1.0)
+	var y := size.y * 0.3
+	if a > 0.0:
+		# Leave the longer multiplayer takeover prompt intact.
+		var fs := 30
+		while fs > 16 and _str_width(_down_text, fs) > 800.0:
+			fs -= 1
+		var width := _str_width(_down_text, fs) + 32.0
+		var banner := Rect2(cx - width * 0.5, y - 33.0, width, 46.0)
+		_occupy(banner)
+		_ci.draw_rect(banner, Color(0.045, 0.012, 0.015, 0.82 * a))
+		_txt_sh(Vector2(cx - 400.0, y), _down_text, fs, Color(1.0, 0.42, 0.35, a), HORIZONTAL_ALIGNMENT_CENTER, 800.0)
+	var hint := _loss_hint()
+	if hint.is_empty():
+		return
+	var resting_y := size.y - 24.0
+	if dock != null and dock.should_draw(self, battle.player):
+		resting_y = dock.dock_rect(self).position.y - 46.0
+	var hint_y := lerpf(resting_y, y + 36.0, a)
+	var hw := _str_width(hint, 15) + 24.0
+	var strip := Rect2(cx - hw * 0.5, hint_y - 18.0, hw, 25.0)
+	_occupy(strip)
+	_ci.draw_rect(strip, Color(0.015, 0.024, 0.038, 0.82))
+	_txt_sh(Vector2(cx - 400.0, hint_y), hint, 15, TEXT, HORIZONTAL_ALIGNMENT_CENTER, 800.0)
 
 
 ## Opening title card: who you are, what the fleet expects of you.
 func _draw_intro() -> void:
-	const HOLD := 6.0
-	const FADE := 1.5
 	var t: float = battle.time
-	if t > HOLD + FADE:
-		return
-	var a := clampf(minf(t / 0.6, (HOLD + FADE - t) / FADE), 0.0, 1.0)
+	var a := clampf(minf(t / 0.6, (INTRO_HOLD + INTRO_FADE - t) / INTRO_FADE), 0.0, 1.0)
 	var pl: Ship = battle.player
 	var cx := size.x * 0.5
 	var y := size.y * 0.2

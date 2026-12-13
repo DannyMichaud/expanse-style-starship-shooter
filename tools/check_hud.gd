@@ -89,7 +89,38 @@ func _process(_dt: float) -> bool:
 			check(action in actions, "missing hit area for " + action)
 		print("Dock ", hud.dock.dock_rect(hud), " ", actions)
 
+	# A dense map reserves symbols first, including ships that have no
+	# label. A name can neither cover one nor escape into the header.
+	var plot := Rect2(12, 35, 500, 440)
+	var symbol := Rect2(263, 206, 26, 26)
+	hud.tactical.begin_map_labels(plot)
+	hud.tactical.reserve_map_rect(symbol)
+	var names: Array[Rect2] = []
+	for anchor in [Vector2(247, 219), Vector2(250, 219), Vector2(13, 36), Vector2(511, 474)]:
+		var label: Rect2 = hud.tactical.map_label_box(anchor, Vector2(108, 18), 16.0, names.is_empty())
+		check(label.has_area() and plot.encloses(label), "fit tactical label within plot")
+		check(not symbol.intersects(label), "keep tactical symbols visible")
+		for prior in names:
+			check(not prior.intersects(label), "separate tactical labels")
+		names.append(label)
+	hud.tactical.begin_map_labels(plot)
+	var reset: Rect2 = hud.tactical.map_label_box(Vector2(247, 219), Vector2(108, 18), 16.0)
+	check(reset.intersects(symbol), "clear map reservations between frames")
+
+	check(hud._intro_visible(), "show opening orders to an active pilot")
+	hud.player_down("REACTOR LOST — SHIP DEAD IN SPACE")
+	check(not hud._intro_visible(), "do not cover the loss banner with opening orders")
+	check(hud._loss_hint().begins_with("O:"), "offer observer camera while the hull survives")
+	pl.alive = false
+	check(hud._loss_hint().begins_with("T:"), "offer camera cycling after destruction")
+	battle.observer = true
+	check(hud._loss_hint().is_empty(), "keep only the observer footer while watching")
+	battle.observer = false
+	pl.alive = true
+	hud._down_text = ""
+	check(not hud._intro_visible(), "do not restore stale orders after changing ships")
+
 	if not failed:
-		print("PASS HUD event grouping and radio priority")
+		print("PASS HUD notifications, alert grouping and radio priority")
 	quit(1 if failed else 0)
 	return false
