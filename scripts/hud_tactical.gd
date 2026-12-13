@@ -347,6 +347,8 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 	var tri := _tri_pts
 	var n_show := mini(_b_order.size(), 4)
 	var off_shown := 0
+	var first_ring := Rect2()
+	var first_edge := Rect2()
 	for i in n_show:
 		var bi := int(_b_order[i].y)
 		var dir2 := _b_dir[bi]
@@ -373,6 +375,11 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 		if eta < 18.0 and i < 2:
 			var tag := ("x%d %.0fs" % [cnt, eta]) if (cnt > 1 and eta >= 10.0) else (("x%d %.1fs" % [cnt, eta]) if cnt > 1 else ("%.1fs" % eta))
 			var lp := ctr + dir2 * (ring_r + 20.0) + Vector2(-18.0, 4.0)
+			var ring_box: Rect2 = hud._text_rect(lp, tag, 10)
+			if i == 0:
+				first_ring = ring_box
+			else:
+				lp += countdown_offset(ring_box, first_ring, dir2)
 			hud._txt_sh(lp, tag, 10, col)
 
 		# 2. Screen-edge chevron for off-screen incoming salvos (max 3, minimal label only when imminent).
@@ -390,7 +397,28 @@ func draw_torpedo_threats(hud: Control, ci: CanvasItem, cam: Camera3D, pl: Ship)
 				var ep_lbl := Vector2(
 					clampf(ep.x - dir2.x * 22.0 - 16.0, 20.0, sx - 72.0),
 					clampf(ep.y - dir2.y * 22.0 + 4.0, 26.0, sy - 18.0))
+				var edge_box: Rect2 = hud._text_rect(ep_lbl, etag, 10)
+				if off_shown == 1:
+					first_edge = edge_box
+				else:
+					ep_lbl += countdown_offset(edge_box, first_edge, -dir2)
 				hud._txt_sh(ep_lbl, etag, 10, col)
+
+
+# Keep the earlier ETA anchored. Slide only the other label away from
+# its arrow, outward on the ring and inward at the edge of the screen.
+func countdown_offset(box: Rect2, first: Rect2, away: Vector2) -> Vector2:
+	var margin := first.grow(3.0)
+	if not margin.intersects(box):
+		return Vector2.ZERO
+	# Along the transverse axis preserve the labels' existing order.
+	if absf(away.x) < absf(away.y):
+		away.x = box.get_center().x - first.get_center().x
+	else:
+		away.y = box.get_center().y - first.get_center().y
+	var dx := margin.position.x - box.end.x if away.x < 0.0 else margin.end.x - box.position.x
+	var dy := margin.position.y - box.end.y if away.y < 0.0 else margin.end.y - box.position.y
+	return Vector2(dx, 0) if absf(dx) < absf(dy) else Vector2(0, dy)
 
 
 # --- Internals -----------------------------------------------------------------

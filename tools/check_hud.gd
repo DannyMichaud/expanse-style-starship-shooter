@@ -89,6 +89,17 @@ func _process(_dt: float) -> bool:
 			check(action in actions, "missing hit area for " + action)
 		print("Dock ", hud.dock.dock_rect(hud), " ", actions)
 
+	var early: Rect2 = hud._text_rect(Vector2(749, 375), "x5 0.8s", 10)
+	var later: Rect2 = hud._text_rect(Vector2(755, 376), "x2 0.9s", 10)
+	var ring_shift: Vector2 = hud.tactical.countdown_offset(later, early, Vector2.UP)
+	var edge_shift: Vector2 = hud.tactical.countdown_offset(later, early, Vector2.DOWN)
+	check(ring_shift.y < 0 and edge_shift.y > 0, "move overlapping timers away from arrows")
+	later.position += ring_shift
+	check(not early.grow(2).intersects(later), "separate nearby countdowns")
+	check(hud.tactical.countdown_offset(later, early, Vector2.UP) == Vector2.ZERO, "keep clear timers anchored")
+	later.position = Vector2(early.end.x - 1.0, early.position.y)
+	check(hud.tactical.countdown_offset(later, early, Vector2.DOWN) == Vector2(4, 0), "nudge touching edge timers sideways")
+
 	# A dense map reserves symbols first, including ships that have no
 	# label. A name can neither cover one nor escape into the header.
 	var plot := Rect2(12, 35, 500, 440)
