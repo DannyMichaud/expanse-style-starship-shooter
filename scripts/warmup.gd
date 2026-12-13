@@ -204,6 +204,10 @@ func _step_shader_stage(host: Node) -> void:
 			cleanup(), CONNECT_ONE_SHOT)
 
 
+static func _lazy_web() -> bool:
+	return OS.has_feature("web") and ClassDB.class_exists(&"FleetBroadphase")
+
+
 static func _make_warmup_viewport(host: Node) -> SubViewport:
 	var vp := SubViewport.new()
 	vp.name = "ShaderWarmupVP"
@@ -216,13 +220,27 @@ static func _make_warmup_viewport(host: Node) -> SubViewport:
 	env.background_color = Color.BLACK
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.glow_enabled = true
+	var lazy := _lazy_web()
+	if lazy:
+		# GLES3 specializes scene programs for radiance, directional
+		# shadows and the presence of a second, unshadowed light.
+		env.sky = Sky.new()
+		env.sky.radiance_size = Sky.RADIANCE_SIZE_32
+		SpaceSky.apply_lighting(env)
 	var we := WorldEnvironment.new()
 	we.environment = env
 	vp.add_child(we)
 	var sun := DirectionalLight3D.new()
-	sun.shadow_enabled = false
+	sun.shadow_enabled = lazy
 	vp.add_child(sun)
 	var omni := OmniLight3D.new()
+	if lazy:
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_blend_splits = true
+		var earthshine := DirectionalLight3D.new()
+		earthshine.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+		vp.add_child(earthshine)
+		omni.light_cull_mask = 2
 	omni.position = Vector3(1, 1, -2)
 	omni.omni_range = 12.0
 	vp.add_child(omni)
@@ -267,6 +285,16 @@ static func _vc_tri_mesh() -> ArrayMesh:
 	return m
 
 
+# A passing flash toggles DISABLE_LIGHT_OMNI even on unshaded programs.
+# Only the combat effects that cross this boundary need a second draw.
+static func _flash_pair(root: Node3D, sample: GeometryInstance3D) -> void:
+	if _lazy_web():
+		var lit := sample.duplicate(0) as GeometryInstance3D
+		lit.layers = 2
+		root.add_child(lit)
+	root.add_child(sample)
+
+
 static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 	match stage:
 		0:
@@ -285,7 +313,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var tsm := ShaderMaterial.new()
 			tsm.shader = ShipBuilder.TEAR_SHADER
 			tm.material_override = tsm
-			root.add_child(tm)
+			_flash_pair(root, tm)
 			for key in ["metal", "engine", "dark", "window", "windows", "hull", "hull2"]:
 				var mi := MeshInstance3D.new()
 				mi.mesh = bm
@@ -313,7 +341,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var mi := MeshInstance3D.new()
 			mi.mesh = pm
 			mi.material_override = sm
-			root.add_child(mi)
+			_flash_pair(root, mi)
 			var wm := QuadMesh.new()
 			wm.size = Vector2.ONE
 			var ws := ShaderMaterial.new()
@@ -323,7 +351,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			whi.mesh = wm
 			ShipBuilder.set_effect_parameter(whi, &"drift", Vector3.ZERO)
 			ShipBuilder.set_effect_parameter(whi, &"tail", Vector4(0.0, 0.0, -4.0, 0.0))
-			root.add_child(whi)
+			_flash_pair(root, whi)
 		3:
 			# RCS cold-gas plume MultiMesh shader.
 			var rm := ShaderMaterial.new()
@@ -331,13 +359,26 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			root.add_child(_mm_node(qm, rm, true))
+			if _lazy_web():
+				# The shearing skin first appears inside a flash.
+				var cover := MeshInstance3D.new()
+				var mat := ShaderMaterial.new()
+				mat.shader = preload("res://shaders/shearing_skin.gdshader")
+				mat.set_shader_parameter(&"duration", 1.0)
+				mat.set_shader_parameter(&"depth", 1.0)
+				mat.set_shader_parameter(&"extent", Vector2.ONE)
+				cover.mesh = _vc_tri_mesh()
+				cover.material_override = mat
+				cover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				cover.layers = 2
+				root.add_child(cover)
 		4:
 			# PDC tracer MultiMesh shader.
 			var tm := ShaderMaterial.new()
 			tm.shader = preload("res://shaders/tracer.gdshader")
 			var quad := QuadMesh.new()
 			quad.size = Vector2.ONE
-			root.add_child(_mm_node(quad, tm, true))
+			_flash_pair(root, _mm_node(quad, tm, true))
 		5:
 			# Railgun slug MultiMesh shader.
 			var sm := ShaderMaterial.new()
@@ -345,7 +386,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = sm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
 		6:
 			# Glow burst MultiMesh shader (sparks, glitter, cold puffs, ignitions).
 			var gm := ShaderMaterial.new()
@@ -354,7 +395,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = gm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
 		7:
 			# Spark streak MultiMesh shader (ricochets, slag, warhead ejecta).
 			var sm := ShaderMaterial.new()
@@ -362,7 +403,9 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = sm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
+			if _lazy_web():
+				_flash_pair(root, _mm_node(Effects._spray_mesh()))
 		8:
 			# Flash pool MultiMesh shader (explosions, muzzle flashes, anamorphic streaks).
 			var fm := ShaderMaterial.new()
@@ -371,7 +414,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = fm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
 		9:
 			# Torpedo wake MultiMesh shader.
 			var wm := ShaderMaterial.new()
@@ -379,7 +422,15 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = wm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
+			if _lazy_web():
+				# Draw with shadow casting enabled for the discard mask.
+				var armor := MeshInstance3D.new()
+				armor.mesh = _vc_tri_mesh()
+				var pierced := ShipBuilder.material("MCRN", "_hull_panel").duplicate() as ShaderMaterial
+				pierced.shader = Effects.pierced_hull_shader()
+				armor.material_override = pierced
+				_flash_pair(root, armor)
 		10:
 			# Hull scar MultiMesh shader.
 			var sm := ShaderMaterial.new()
@@ -387,7 +438,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			qm.material = sm
-			root.add_child(_mm_node(qm, null, true))
+			_flash_pair(root, _mm_node(qm, null, true))
 		11:
 			# Shockwave shell + DriveGlowPool MultiMesh shaders.
 			var sw := ShaderMaterial.new()
@@ -397,7 +448,7 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var mi := MeshInstance3D.new()
 			mi.mesh = sph
 			mi.material_override = sw
-			root.add_child(mi)
+			_flash_pair(root, mi)
 			var dg := ShaderMaterial.new()
 			dg.shader = preload("res://shaders/drive_glow_pool.gdshader")
 			dg.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
@@ -429,14 +480,14 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			cloud.shader = Effects.EJECTA_SHADER
 			cloud.set_shader_parameter(&"turbulence", Effects.NOISE.noise_map())
 			mi_ex.material_override = cloud
-			root.add_child(mi_ex)
+			_flash_pair(root, mi_ex)
 			# The live vents are instanced quads. Creating a CPU particle
 			# emitter here also consumed random values in seeded replays.
-			root.add_child(_mm_node(Effects.vent_quad()))
+			_flash_pair(root, _mm_node(Effects.vent_quad()))
 			var dm := BoxMesh.new()
 			dm.size = Vector3(0.3, 0.3, 0.3)
 			dm.material = ShipBuilder.material("MCRN", "hull")
-			root.add_child(_mm_node(dm, null, false))
+			_flash_pair(root, _mm_node(dm, null, false))
 			# 2D vignette shader warmup inside the offscreen viewport.
 			var vr := ColorRect.new()
 			vr.size = Vector2(32, 32)

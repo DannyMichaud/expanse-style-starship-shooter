@@ -94,6 +94,7 @@ var _vapor: GpuPool
 var _vapor_left := 0.0
 var _mist_rng := RandomNumberGenerator.new()
 var _pierced_shader: Shader
+static var _web_pierced_shader: Shader
 var _scar_mesh: ArrayMesh
 var _scars: Dictionary = {}        # Ship -> mark ring and active aperture materials
 var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
@@ -173,6 +174,18 @@ static func vent_quad() -> QuadMesh:
 	return vent_mesh
 
 
+# The custom Web renderer links each lighting variant on first draw.
+# Keep the *same* Shader that the offscreen viewport drew in the menu.
+static func pierced_hull_shader() -> Shader:
+	if _web_pierced_shader != null:
+		return _web_pierced_shader
+	var shader := Shader.new()
+	shader.code = "#define PIERCED_HULL\n" + NOISE.SHADER.code
+	if OS.has_feature("web") and ClassDB.class_exists(&"FleetBroadphase"):
+		_web_pierced_shader = shader
+	return shader
+
+
 func _ready() -> void:
 	_vfx_rng.seed = 0x5F3759DF
 	_sphere = SphereMesh.new()
@@ -197,9 +210,8 @@ func _ready() -> void:
 	_scar_mesh = _scar_disc()
 	if DisplayServer.get_name() != "headless":
 		CrewRig.prepare_mesh()
-		_pierced_shader = Shader.new()
-		_pierced_shader.code = "#define PIERCED_HULL\n" + NOISE.SHADER.code
-		# Compile the variant during load so the first hit does not stall.
+		_pierced_shader = pierced_hull_shader()
+		# Eager renderers can prepare this variant during load.
 		_pierced_shader.get_rid()
 		# These are otherwise first requested during a hit, a breakup or
 		# an ignition. Resolve the shaders before the simulation starts.
