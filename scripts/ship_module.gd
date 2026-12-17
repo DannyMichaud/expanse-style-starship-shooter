@@ -41,6 +41,8 @@ var wrecked := false     # beyond repair
 var offline := false     # destroyed and not yet restored by repair crews
 var detached := false    # on a section torn away from the ship: gone for good
 var last_hit := -100.0
+var _hole_factor := 1.0
+var _is_wpn := false
 
 
 func _init(d: Dictionary) -> void:
@@ -48,6 +50,8 @@ func _init(d: Dictionary) -> void:
 	type = d.type
 	display_name = d.name
 	aabb = AABB(d.center - d.size * 0.5, d.size)
+	_hole_factor = clampf(12.0 / maxf(aabb.size.length(), 1e-4), 0.25, 1.0)
+	_is_wpn = (type == "pdc" or type == "railgun")
 	max_hp = d.hp
 	hp = max_hp
 	external = d.external
@@ -114,10 +118,10 @@ func repair(amount: float) -> bool:
 
 
 func repair_limit() -> float:
-	if losses == 0:
-		return max_hp
 	if wrecked or detached:
 		return 0.0
+	if losses == 0:
+		return max_hp
 	return max_hp * float(REPAIR.get(type, REPAIR.compartment)[1]) / float(1 << (losses - 1))
 
 

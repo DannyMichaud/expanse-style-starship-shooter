@@ -93,8 +93,65 @@ var armor_wear := PackedFloat32Array()   # six independent faces per box, +X, +Y
 var armor_mesh: TriangleMesh
 var _wear_per_dmg := PackedFloat32Array()  # per hull box: mm worn per unit hit damage
 var hull_tri: TriangleMesh  # drawn hull (plating, greebles): our own guns' line of fire (null for a tick after a breakup)
+var _hull_sec_tris: Array = []          # per-section TriangleMesh (rebuilds only cut sections on chunk damage)
+var _hull_sec_boxes: Array[AABB] = []   # per-section visual AABB for fast segment rejection
+var _hull_tri_ver := 0                  # monotonic version bumped whenever visual BVH changes
 var structure: ShipStructure  # hull sections and the joints holding them together
 var _box_sec := PackedInt32Array()   # per hull box: its structural section
+var _box_orig_i := PackedInt32Array() # per hull box: original layout box index
+var _chunk_rev := 0                  # monotonic revision for per-instance chunk fracture jobs
+var _uploaded_chunk_rev := 0         # highest chunk_rev whose worker mesh has uploaded on current mask
+var _uploaded_chunk_stage := 0       # 1 = Stage-1 fast skin, 2 = Stage-2 full interior
+var _uploaded_mask := -1             # section mask corresponding to _uploaded_extra / _uploaded_tear
+var _uploaded_skin := {}             # latest uploaded cut.skin dictionary (preserves open wounds in ~2-4ms)
+var _uploaded_extra := {}            # latest uploaded Stage-2 extra interiors (prevents hollow flashes)
+var _uploaded_tear: Array = []       # latest uploaded Stage-2 tear rims
+var _sec_frac_cache := {}            # section -> immutable per-section Stage-2 fracture cache entry
+var _visible_holes := {}             # chunk_id -> true once that wound has been rendered on hull_mesh
+var _prov_skin := {}                 # incremental provisional skin cache for O(1) successive chunk cuts
+var _prov_skin_chunks := {}          # chunk IDs already cut into _prov_skin
+var _lod_promo_pending := false      # true only when promoted off-screen with unseen pre-promotion wounds
+
+
+## Pulls authoritative kinematics & Node3D transform from C++ g_fleet_pose when
+## this ship was skipped by sparse unpack (O(1) integer check when already current).
+func sync_node_pose() -> void:
+	if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+		if _proc_interp_hold or _xf_stale or _prev_stale or _pose_tick != battle._batch._kin_tick:
+			battle._batch.sync_ship_pose(self, true)
+
+
+## Returns exact interpolated world Transform3D even for distant MultiMesh ships,
+## without calling reset_physics_interpolation() during _process.
+func get_interpolated_pose() -> Transform3D:
+	if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+		return battle._batch.get_ship_interpolated_pose(self)
+	return get_global_transform_interpolated() if is_physics_interpolated_and_enabled() else global_transform
+
+
+## True when this ship is close enough (accounting for telephoto zoom), is the
+## player's ship, or is the observer camera's current subject — so it gets
+## immediate Frame-0 ragged cuts and priority fracture workers with zero pop-in.
+func is_hero_visible(range_m := 4600.0) -> bool:
+	if is_player:
+		return true
+	var p := sim_pos
+	if battle != null and battle.observer and battle.director != null:
+		var subj: Variant = battle.director.subject
+		if subj == self:
+			return true
+		if subj is Ship and is_instance_valid(subj) and p.distance_squared_to((subj as Ship).sim_pos) < 900.0 * 900.0:
+			return true
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam == null:
+		return true
+	var d2 := cam.global_position.distance_squared_to(p)
+	if not cam.is_position_in_frustum(p):
+		var near_r := minf(range_m, 1800.0)
+		return d2 < near_r * near_r
+	var zoom_scale := clampf(45.0 / maxf(cam.fov, 16.0), 1.0, 2.5)
+	var eff_r := range_m * zoom_scale
+	return d2 < eff_r * eff_r
 var thrust_left := 1.0     # drive thrust left for the mass left, once sections are lost
 var _aim_offset := Vector3.ZERO   # ship space: the centre of what is left of the hull, once broken up
 
@@ -118,7 +175,63 @@ var railguns: Array[Railgun] = []
 var pdcs: Array[PDC] = []
 var tubes: Array = []
 var tube_cd: PackedFloat32Array = PackedFloat32Array()
+var _tubes_cooling := false
+var _kin_cache_tick := -100
+var _kin_ang_a := 0.0
+var _kin_amax := 0.0
+var _kin_rcs_a := 0.0
+var _kin_has_pwr := 0.0
+var _kin_power := 1.0
+var _sim_synced := false
+var _pose_tick := -1
+var _crew_ray_ver := -1
+var _ecm_cached := 0.0
+var _sensor_qual_cached := 1.0
+var _mod_lo := PackedVector3Array()
+var _mod_hi := PackedVector3Array()
+var _mod_skip := PackedInt32Array()
+var _jnt_lo := PackedVector3Array()
+var _jnt_hi := PackedVector3Array()
+var _jnt_ver := -1
+var _mod_detach_ver := 0
+var _surf_sync_ver := -1
+var _chunk_sync_ver := -1
+var _mesh_sync_ver := -1
+var _pre_ready_tick := -1
+var _pm_wear_dirty_gen := -1
+var _pm_batch_gen := -1
+var _pm_batch_u := -1
+var _pm_seq_cur := 0
+static var _EMPTY_F64 := PackedFloat64Array()
+var _drive_light_fade := 0.0
+var _surf_batch_id := 0
+var _ray_sync_jnt_ver := -1
+var _ray_sync_crew_ver := -1
+var _ray_sync_batch_id := 0
+var _pdc_eff_ver := 0
+var _wpn_eff_ver := 0
+var _cmd_cache_dmg_t := -999.0
+var _cmd_cache_pdc_v := -1
+var _cmd_cache_wpn_v := -1
+var _cmd_jnt_ver := 0
+var _cmd_crit_dmg_t := -999.0
+var _cmd_crit_jnt_v := -1
+var _cmd_crit_jnt := false
+var _idx_mz_dmg_t := -999.0
+var _idx_mz_ver := -1
+var _idx_mz_cached := 0.0
+var _cmd_w_base := 0.0
+var _cmd_pdc_c := 0
+var _cmd_has_gun := false
+var _cmd_rail_ranges := PackedFloat32Array()
+var _cmd_rail_dps := PackedFloat32Array()
+var prev_basis := Basis.IDENTITY
+var _crew_pos_buf := PackedVector3Array()
+var _crew_dead_buf := PackedInt32Array()
 var _tube_sec := PackedInt32Array()   # per tube: its structural section
+var _tube_chunk := PackedInt32Array() # per tube: supporting chunk_id (-1 = core)
+var _pdc_chunk := PackedInt32Array()  # per pdc: supporting chunk_id (-1 = core)
+var _rail_chunk := PackedInt32Array() # per railgun: supporting chunk_id (-1 = core/keel)
 var _mag_share := 0                   # torpedoes each magazine holds
 var torpedoes_max := 0
 var torpedoes_left := 0
@@ -186,11 +299,22 @@ var _lod_rail := true
 var _lod_rcs := true
 var _lod_shadow := true
 var _lod_plume_lo := false
+var _lod_in_view := true
+var _lod_mm_active := false
+var _has_hull_mod := false
+var _xf_stale := false
+var _prev_stale := false
+var _proc_interp_hold := false
+var _last_pdc_scar_t := -10.0
+var _max_wear_mm := 0.0
+var _ext_bounds := AABB()
+var _has_ext_bounds := false
 var _vis_throttle := -1.0         # _throttle_vis the drive visuals last showed
 var _vis_drive_dmg := -1.0        # drive damage last shown on the plume shader
 var _vis_lit := true              # plumes, glows and drive light shown
 var _vis_flare := false           # anamorphic flares currently visible
 var _instanced_plumes := false    # shared drive shaders, with private uniforms on GLES
+var _pooled_drives := false       # GLES / Compatibility: RenderLod batches all drive visuals into MultiMesh pools
 var _plume_seed := 0.0
 var _prev_face := Vector3.ZERO
 var _ang_accel_local := Vector3.ZERO
@@ -200,6 +324,8 @@ var _ortho_tick := 0
 var _pdcs_idle := false
 var _rails_idle := false
 var _pending_tri_mask := -1
+var _full_mask := 0
+static var _any_box_ver := 1
 var _boxes_ver := 1
 var _ecm_base := 0.5
 var lod_near := true              # visual LOD flag (managed by RenderLod): skips RCS/turret-pose/flash churn when false
@@ -251,7 +377,8 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	hull_boxes = geo.hull_boxes
 	hull_bounds = geo.hull_bounds
 	armor_wear.resize(hull_boxes.size() * 6)
-	armor_mesh = ShipBuilder.armor_mesh(def, (1 << geo.struct.sections.size()) - 1)
+	_full_mask = (1 << geo.struct.sections.size()) - 1
+	armor_mesh = ShipBuilder.armor_mesh(def, _full_mask)
 	armor_wear.fill(0.0)
 	_wear_per_dmg.resize(hull_boxes.size())
 	for i in hull_boxes.size():
@@ -263,13 +390,18 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	_drawn_aabb = geo.mesh.get_aabb().grow(0.5)
 	hull_tri = ShipBuilder.triangle_mesh(def)
 	add_child(hull_mesh)
-	_box_sec = geo.struct.box_section
+	_box_sec = geo.struct.box_section.duplicate()
+	_box_orig_i.resize(hull_boxes.size())
+	for bi in hull_boxes.size():
+		_box_orig_i[bi] = bi
 
 	for md in def.modules:
 		var m := ShipModule.new(md)
 		modules.append(m)
 		if m.external:
 			external_modules.append(m)
+			_ext_bounds = m.aabb if not _has_ext_bounds else _ext_bounds.merge(m.aabb)
+			_has_ext_bounds = true
 		mod[m.id] = m
 		_cond_total += CONDITION_WEIGHT.get(m.type, 0.0)
 		if m.type == "magazine":
@@ -282,6 +414,7 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	_mod_cic = mod.get("cic")
 	_mag_share = int(ceil(float(torpedoes_max) / maxf(1.0, magazines.size())))
 	structure = ShipStructure.new(self, geo.struct)
+	_full_mask = structure.attached
 
 	var names: Array = ShipDefs.surnames_for(faction).duplicate()
 	names.shuffle()
@@ -298,17 +431,22 @@ func setup(p_def: Dictionary, p_name: String, p_battle: Node, p_team_id := -1) -
 	_crew_total = crew.size()
 	crew_sys = CrewSystem.new(self)
 
-	for rd in def.railguns:
+	for ri in def.railguns.size():
 		var r := Railgun.new()
-		r.setup(self, rd)
+		r.setup(self, def.railguns[ri])
+		r.mount_section = int(geo.struct.rail_section[ri]) if ri < geo.struct.rail_section.size() else -1
 		railguns.append(r)
-	for pd in def.pdcs:
+	for pi in def.pdcs.size():
 		var p := PDC.new()
-		p.setup(self, pd)
+		p.setup(self, def.pdcs[pi])
+		p.mount_section = int(geo.struct.pdc_section[pi]) if pi < geo.struct.pdc_section.size() else -1
 		pdcs.append(p)
-	tubes = def.tubes
+	tubes = def.tubes.duplicate()
 	tube_cd.resize(tubes.size())
-	_tube_sec = geo.struct.tube_section
+	_tube_sec = geo.struct.tube_section.duplicate()
+	_tube_chunk = geo.struct.tube_chunk.duplicate()
+	_pdc_chunk = geo.struct.pdc_chunk.duplicate()
+	_rail_chunk = geo.struct.rail_chunk.duplicate()
 	_rake_until.resize(6)
 	_rake_until.fill(-10.0)
 	DamageModel.prepare_rake_geometry(self, _RAKE_FACE_DIRS)
@@ -333,9 +471,26 @@ func _build_drive_visuals(cores: Dictionary[Vector3, Vector3]) -> void:
 	# On WebGL 2 the same shaders use ordinary uniforms. ShipBuilder gives
 	# each bell its own parameters while sharing the meshes and textures.
 	_instanced_plumes = sb.has_method(&"epstein_plume_material")
+	_pooled_drives = _instanced_plumes and (ShipBuilder.compatibility_effects or (battle != null and Game.squadrons >= 10))
 	var inst_plume_mat: Material = null
 	var inst_flare_mat: Material = null
 	var inst_quad: Mesh = null
+	if _pooled_drives:
+		for di in def.drives.size():
+			var d: Dictionary = def.drives[di]
+			var r: float = d.radius
+			var spill := OmniLight3D.new()
+			spill.light_color = Color(0.41, 0.68, 1.0)
+			spill.omni_attenuation = 2.0
+			spill.omni_range = r * 4.4
+			spill.position = d.pos + Vector3.BACK * (0.72 * r)
+			spill.light_energy = 0.0
+			spill.visible = false
+			RenderLod.track_parent(spill, false)
+			spill.shadow_enabled = false
+			add_child(spill)
+			_plumes.append([null, null, r, d.pos, structure.layout.drive_section[di], null, null, spill, cores[d.pos]])
+		return
 	if _instanced_plumes:
 		inst_plume_mat = sb.call(&"epstein_plume_material")
 		inst_flare_mat = sb.call(&"drive_flare_material")
@@ -543,7 +698,7 @@ func aim_point_for(subsys: String, sensor_qual: float = 1.0, custom_local := Vec
 		if (optical and sensor_qual > 0.05) or (not optical and sensor_qual > 0.35):
 			var lp := area_aim_local(subsys, custom_local, has_custom)
 			if lp != Vector3.INF:
-				return position + global_basis * lp
+				return sim_pos + sim_basis * lp
 	return aim_point()
 
 
@@ -552,9 +707,19 @@ func is_out() -> bool:
 
 
 func power() -> float:
-	if not alive or reactor_scrammed or _mod_reactor == null:
+	if not alive or reactor_scrammed or _mod_reactor == null or _mod_reactor.detached:
 		return 0.0
 	return _mod_reactor.efficiency()
+
+
+## True when the ship's reactor is generating power AND (if section_idx >= 0)
+## that hull section still has an intact structural/power-bus path to the reactor.
+func has_reactor_power(section_idx := -1) -> bool:
+	if power() <= 0.0:
+		return false
+	if section_idx >= 0 and structure != null:
+		return structure.is_connected_to_core(section_idx)
+	return true
 
 
 func module_eff(id: String) -> float:
@@ -659,13 +824,23 @@ func crew_capable_count() -> int:
 
 
 func has_weapons() -> bool:
+	if power() <= 0.0:
+		return false
 	for r in railguns:
-		if r.module.functional():
+		if r.operational():
 			return true
 	if torpedoes_left > 0 and not tubes.is_empty():
-		return true
+		var has_mag := false
+		for m in magazines:
+			if m.functional() and has_reactor_power(int(structure.layout.module_section.get(m.id, -1))):
+				has_mag = true
+				break
+		if has_mag:
+			for i in tubes.size():
+				if i < _tube_sec.size() and has_reactor_power(_tube_sec[i]):
+					return true
 	for p in pdcs:
-		if p.module.functional() and p.ammo > 0:
+		if p.module.functional() and p.ammo > 0 and has_reactor_power(p.mount_section):
 			return true
 	return false
 
@@ -676,13 +851,116 @@ static func _plate_index(i: int, n: Vector3) -> int:
 	return i * 6 + axis + (3 if n[axis] < 0.0 else 0)
 
 
-func plate(i: int, n: Vector3) -> float:
-	return maxf(0.0, armor - armor_wear[_plate_index(i, n)])
+func get_chunk_rev() -> int:
+	return _chunk_rev
 
 
-func wear_armor(i: int, n: Vector3, dmg: float) -> void:
+func chunk_at_hit(box_i: int, p: Vector3, n: Vector3) -> int:
+	if structure == null or box_i < 0 or box_i >= _box_orig_i.size():
+		return -1
+	var orig_i := _box_orig_i[box_i]
+	if p == Vector3.INF:
+		var app_c: int = structure.layout.box_appendage_chunk[orig_i]
+		if app_c >= 0:
+			return app_c
+		var b := hull_boxes[box_i]
+		p = b.get_center() + n * (b.size * 0.5)
+	return structure.chunk_at(orig_i, p, n)
+
+
+func plate(i: int, n: Vector3, p := Vector3.INF) -> float:
+	var base := maxf(0.0, armor - armor_wear[_plate_index(i, n)])
+	if structure != null and i >= 0 and i < _box_orig_i.size():
+		if p != Vector3.INF:
+			if structure.is_point_in_lost_chunk(p, _box_orig_i[i], n):
+				return 0.0
+			var ci := chunk_at_hit(i, p, n)
+			if ci >= 0 and structure.has_chunk(ci):
+				return minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+		else:
+			var ci := chunk_at_hit(i, p, n)
+			if ci >= 0:
+				if not structure.has_chunk(ci):
+					return 0.0
+				return minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+	return base
+
+
+func plate_for_chunk(i: int, n: Vector3, ci: int, p := Vector3.INF) -> float:
+	var base := maxf(0.0, armor - armor_wear[_plate_index(i, n)])
+	if structure != null and i >= 0 and i < _box_orig_i.size():
+		if p != Vector3.INF:
+			if structure.is_point_in_lost_chunk(p, _box_orig_i[i], n):
+				return 0.0
+			if ci >= 0 and structure.has_chunk(ci):
+				return minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+		else:
+			if ci >= 0:
+				if not structure.has_chunk(ci):
+					return 0.0
+				return minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+	return base
+
+
+func wear_armor_for_chunk(i: int, n: Vector3, dmg: float, ci: int) -> void:
 	var face := _plate_index(i, n)
-	armor_wear[face] = minf(armor, armor_wear[face] + dmg * _wear_per_dmg[i])
+	var delta := dmg * _wear_per_dmg[i]
+	var nw := minf(armor, armor_wear[face] + delta)
+	armor_wear[face] = nw
+	if nw > _max_wear_mm:
+		_max_wear_mm = nw
+	if structure != null and ci >= 0:
+		structure.wear_chunk(ci, delta * 1.4)
+		var cw := structure.chunk_wear[ci]
+		if cw > _max_wear_mm:
+			_max_wear_mm = cw
+
+
+## Fused plate_for_chunk + wear_armor_for_chunk computing _plate_index once.
+func plate_and_wear_chunk(i: int, n: Vector3, ci: int, p: Vector3, dmg: float) -> float:
+	var face := _plate_index(i, n)
+	var cur_w := armor_wear[face]
+	var base := maxf(0.0, armor - cur_w)
+	var pl := base
+	var has_st := structure != null
+	if has_st and i >= 0 and i < _box_orig_i.size():
+		if p != Vector3.INF:
+			if structure.is_point_in_lost_chunk(p, _box_orig_i[i], n):
+				pl = 0.0
+			elif ci >= 0 and structure.has_chunk(ci):
+				pl = minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+		elif ci >= 0:
+			if not structure.has_chunk(ci):
+				pl = 0.0
+			else:
+				pl = minf(base, maxf(0.0, armor - structure.chunk_wear[ci]))
+	var delta := dmg * _wear_per_dmg[i]
+	var nw := minf(armor, cur_w + delta)
+	armor_wear[face] = nw
+	if nw > _max_wear_mm:
+		_max_wear_mm = nw
+	if has_st and ci >= 0:
+		structure.wear_chunk(ci, delta * 1.4)
+		var cw := structure.chunk_wear[ci]
+		if cw > _max_wear_mm:
+			_max_wear_mm = cw
+	return pl
+
+
+func wear_armor(i: int, n: Vector3, dmg: float, p := Vector3.INF) -> void:
+	var face := _plate_index(i, n)
+	var delta := dmg * _wear_per_dmg[i]
+	var nw := minf(armor, armor_wear[face] + delta)
+	armor_wear[face] = nw
+	if nw > _max_wear_mm:
+		_max_wear_mm = nw
+	if structure != null and i >= 0 and i < _box_orig_i.size():
+		var ci := chunk_at_hit(i, p, n)
+		if ci >= 0:
+			structure.wear_chunk(ci, delta * 1.4)
+			var cw := structure.chunk_wear[ci]
+			if cw > _max_wear_mm:
+				_max_wear_mm = cw
 
 
 ## Fleet strength / threat estimate used by the AI.
@@ -868,9 +1146,7 @@ func time() -> float:
 # --- Simulation step --------------------------------------------------------
 
 func _exit_tree() -> void:
-	if _pending_tri_mask >= 0:
-		ShipBuilder.section_tri(def, _pending_tri_mask, true)
-		_pending_tri_mask = -1
+	_pending_tri_mask = -1
 
 
 func step(dt: float) -> void:
@@ -881,9 +1157,13 @@ func step(dt: float) -> void:
 
 ## Phase 1a (main thread): pending breakup tri-mesh, crew & breach timer.
 func step_body_serial(dt: float) -> void:
-	if hull_tri == null:   # rebuilt on a worker since the breakup
-		hull_tri = ShipBuilder.section_tri(def, structure.attached, true)
-		_pending_tri_mask = -1
+	if hull_tri == null and _hull_sec_tris.is_empty():   # collect asynchronously once the worker finishes (never stall!)
+		var ready := ShipBuilder.section_tri_ready(def, structure.attached)
+		if ready != null:
+			hull_tri = ready
+			_hull_sec_tris.clear()
+			_hull_tri_ver += 1
+			_pending_tri_mask = -1
 	if not alive:
 		if crew_sys._any_breach:
 			crew_sys._update_atmosphere(dt)
@@ -903,6 +1183,7 @@ func step_kinematics_parallel(dt: float) -> void:
 	var cur_pos := sim_pos
 	var cur_basis := sim_basis
 	prev_position = cur_pos
+	prev_basis = cur_basis
 	if not alive:
 		var new_pos_f := cur_pos + velocity * dt
 		var w_sq := ang_vel.length_squared()
@@ -988,8 +1269,12 @@ func commit_weapons_and_visuals(dt: float, from_parallel := true) -> void:
 			for p in pdcs:
 				if p._pose_dirty_vis or p.firing:
 					p.commit_visuals()
-	# Request 6-face rake caches on main thread for targets our PDCs are engaging/approaching.
-	if pdc_offensive and not pdcs.is_empty():
+	# Request 6-face rake caches on main thread only for ships using GDScript PDC targeting
+	# (C++ pdc_step_fleet uses analytical hull-axis sweep and never reads rake faces).
+	var need_rake: bool = pdc_offensive and not pdcs.is_empty() and (
+		battle == null or battle._batch == null or not battle._batch.pdc_fleet_ready
+		or is_player or owner_peer_id > 0 or pdc_mode == PdcMode.MANUAL or pdc_manual_override)
+	if need_rake:
 		# Idle means every mount is parked. The ship-level list below
 		# still requests caches before any mount has acquired a target.
 		if not _pdcs_idle:
@@ -1007,10 +1292,16 @@ func commit_weapons_and_visuals(dt: float, from_parallel := true) -> void:
 				if ce.alive:
 					var lf := ce.sim_inv_basis * (sim_pos - ce.sim_pos)
 					ce._rake_want_mask |= (1 << _rake_face_index(lf))
-	for i in tube_cd.size():
-		var cd := tube_cd[i]
-		if cd > 0.0:
-			tube_cd[i] = maxf(0.0, cd - dt)
+	if _tubes_cooling:
+		var any_cd := false
+		for i in tube_cd.size():
+			var cd := tube_cd[i]
+			if cd > 0.0:
+				cd = maxf(0.0, cd - dt)
+				tube_cd[i] = cd
+				if cd > 0.0:
+					any_cd = true
+		_tubes_cooling = any_cd
 	if not torp_queue.is_empty():
 		var t: float = battle.time
 		var i := 0
@@ -1245,12 +1536,19 @@ func _compute_threats(pos := Vector3.ZERO, vel := Vector3.ZERO) -> void:
 
 ## Whether this ship can launch at all right now (ignoring tube reload).
 func can_launch_torpedo() -> bool:
-	if is_out() or torpedoes_left <= 0 or tubes.is_empty():
+	if is_out() or torpedoes_left <= 0 or tubes.is_empty() or power() <= 0.0:
 		return false
 	if weapons_station_factor() <= 0.0:
 		return false
+	var has_mag := false
 	for m in magazines:
-		if m.functional():
+		if m.functional() and has_reactor_power(int(structure.layout.module_section.get(m.id, -1))):
+			has_mag = true
+			break
+	if not has_mag:
+		return false
+	for i in tubes.size():
+		if i < _tube_sec.size() and has_reactor_power(_tube_sec[i]):
 			return true
 	return false
 
@@ -1259,28 +1557,42 @@ func can_launch_torpedo() -> bool:
 func torpedo_block_reason() -> String:
 	if is_out():
 		return "Ship disabled"
+	if power() <= 0.0:
+		return "Reactor offline — no launch power"
 	if tubes.is_empty():
 		return "No torpedo tubes intact"
 	if torpedoes_left <= 0:
 		return "Torpedo magazine empty"
 	if weapons_station_factor() <= 0.0:
 		return "Bridge crew down — no one at helm or tactical"
+	var has_mag := false
 	for m in magazines:
-		if m.functional():
+		if m.functional() and has_reactor_power(int(structure.layout.module_section.get(m.id, -1))):
+			has_mag = true
+			break
+	if not has_mag:
+		return "Torpedo magazines destroyed or cut off from reactor"
+	for i in tubes.size():
+		if i < _tube_sec.size() and has_reactor_power(_tube_sec[i]):
 			return ""
-	return "Torpedo magazines destroyed"
+	return "Torpedo tubes cut off from reactor"
 
 
 func launch_torpedo(tgt: Ship) -> bool:
 	if tgt == null or tgt.is_out() or not can_launch_torpedo():
 		return false
 	for i in tubes.size():
-		if tube_cd[i] <= 0.0:
+		if tube_cd[i] <= 0.0 and i < _tube_sec.size() and has_reactor_power(_tube_sec[i]):
 			tube_cd[i] = 2.5
+			_tubes_cooling = true
+			if battle != null:
+				battle.register_torp_active(self)
 			torpedoes_left -= 1
+			if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+				battle._batch.sync_ship_pose(self)
 			var tb: Dictionary = tubes[i]
-			var wp: Vector3 = global_transform * tb.pos
-			var wd: Vector3 = global_basis * tb.dir
+			var wp: Vector3 = sim_pos + sim_basis * (tb.pos as Vector3)
+			var wd: Vector3 = sim_basis * (tb.dir as Vector3)
 			battle.spawn_torpedo(self, tgt, wp, velocity + wd * 60.0)
 			reveal()
 			return true
@@ -1293,7 +1605,7 @@ func min_impact_eta() -> float:
 	for th in threats:
 		var tp: Torpedo = th[1]
 		if tp.target == self and tp.alive:
-			var rel := tp.position - position
+			var rel := tp.position - sim_pos
 			var rv := tp.velocity - velocity
 			tmin = minf(tmin, rel.length() / maxf(-rv.dot(rel.normalized()), 1.0))
 	return tmin
@@ -1303,6 +1615,8 @@ func queue_torpedoes(tgt: Ship, count: int, at_time: float) -> int:
 	var n := mini(count, torpedoes_left - torp_queue.size())
 	for k in n:
 		torp_queue.append({"target": tgt, "at": at_time + k * 0.4})
+	if n > 0 and battle != null:
+		battle.register_torp_active(self)
 	return maxi(n, 0)
 
 
@@ -1318,20 +1632,49 @@ func _update_stations(dt: float) -> void:
 
 func _update_repairs(dt: float) -> void:
 	crew_sys.update_repairs(dt)
+	if hull_regen > 0.0:
+		_apply_hull_regen(dt)
+
+
+func _apply_hull_regen(dt: float) -> void:
 	# Laconian carbon-silicate self-healing hulls actively mend plating & attached modules.
-	if hull_regen > 0.0 and alive and not derelict:
-		var wear_heal := hull_regen * 3.5 * dt
-		for i in armor_wear.size():
-			if armor_wear[i] > 0.0:
-				armor_wear[i] = maxf(0.0, armor_wear[i] - wear_heal)
-		var mod_heal := hull_regen * 5.0 * dt
-		for m in modules:
-			if not m.detached and m.hp > 0.0 and m.hp < m.max_hp:
-				m.hp = minf(m.max_hp, m.hp + mod_heal)
-		if structure != null:
-			for j in structure.joints:
-				if j.hp > 0.0 and j.hp < j.max_hp:
-					j.hp = minf(j.max_hp, j.hp + hull_regen * 18.0 * dt)
+	if hull_regen <= 0.0 or not alive or derelict or dt <= 0.0:
+		return
+	var wear_heal := hull_regen * 3.5 * dt
+	for i in armor_wear.size():
+		if armor_wear[i] > 0.0:
+			armor_wear[i] = maxf(0.0, armor_wear[i] - wear_heal)
+	var mod_heal := hull_regen * 5.0 * dt
+	var any_mod_healed := false
+	for m in modules:
+		if not m.detached and m.hp > 0.0 and m.hp < m.max_hp:
+			m.hp = minf(m.max_hp, m.hp + mod_heal)
+			any_mod_healed = true
+			if m.type == "pdc":
+				_pdc_eff_ver += 1
+				_wpn_eff_ver += 1
+			elif m.type == "railgun":
+				_wpn_eff_ver += 1
+				if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+					for r in railguns:
+						if r.module == m:
+							r._rg_dirty_mask |= 4
+							battle._batch.mark_rail_dirty(r)
+	if any_mod_healed:
+		_update_condition()
+	if structure != null:
+		for j in structure.joints:
+			var j_cap := j.max_hp * j.structural_cap_frac
+			if j.hp > 0.0 and j.hp < j_cap:
+				j.hp = minf(j_cap, j.hp + hull_regen * 18.0 * dt)
+				_cmd_jnt_ver += 1
+		# Carbon-silicate hulls mend attached plating wear/bonds, never regrowing detached chunks.
+		for ci in structure.chunk_state.size():
+			if structure.chunk_state[ci] == ShipStructure.CHUNK_ATTACHED:
+				if structure.chunk_wear[ci] > 0.0:
+					structure.chunk_wear[ci] = maxf(0.0, structure.chunk_wear[ci] - wear_heal)
+				if structure.chunk_bond[ci] < structure.chunk_bond_max[ci]:
+					structure.chunk_bond[ci] = minf(structure.chunk_bond_max[ci], structure.chunk_bond[ci] + hull_regen * 12.0 * dt)
 
 
 ## A ship with crew aboard is out of the fight for good once it has no power
@@ -1352,18 +1695,32 @@ func _check_out_of_action() -> void:
 
 func _can_fight(fixers: bool) -> bool:
 	if torpedoes_left > 0 and not tubes.is_empty():
-		return true
+		var has_mag := false
+		for m in magazines:
+			if not m.detached and (m.functional() or (fixers and m.recoverable())):
+				if structure == null or structure.is_connected_to_core(int(structure.layout.module_section.get(m.id, -1))):
+					has_mag = true
+					break
+		if has_mag:
+			for i in tubes.size():
+				if i < _tube_sec.size() and (structure == null or structure.is_connected_to_core(_tube_sec[i])):
+					return true
 	for r in railguns:
-		if r.module.functional() or fixers and r.module.recoverable():
+		if r.superweapon and structure != null and (not structure.is_connected_to_core(1) or not structure.is_connected_to_core(2)):
+			continue
+		if (r.module.functional() or (fixers and r.module.recoverable())) and (structure == null or structure.is_connected_to_core(r.mount_section)):
 			return true
 	for p in pdcs:
-		if p.ammo > 0 and (p.module.functional() or fixers and p.module.recoverable()):
+		if p.ammo > 0 and (p.module.functional() or (fixers and p.module.recoverable())) and (structure == null or structure.is_connected_to_core(p.mount_section)):
 			return true
 	return false
 
 
 func _put_out_of_action(reason: String, text: String) -> void:
 	derelict = true
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self, false)
+		battle._batch.push_ship_pose(self)
 	release_pdc_claims()
 	pdc_net_node = null
 	pdc_manual_fire = false
@@ -1378,6 +1735,8 @@ func _start_breach(m: ShipModule, secs: float, load_fraction := 1.0) -> void:
 		breach_timer = secs
 		_breach_module = m
 		_breach_load = load_fraction
+		if m != null and m.type == "reactor" and battle != null and battle.effects != null:
+			battle.effects.register_reactor_breach(self)
 
 
 func _update_breach(dt: float) -> void:
@@ -1403,26 +1762,173 @@ func hit_test(p0: Vector3, p1: Vector3) -> Dictionary:
 
 
 ## Ship-space plating contact, also used to check the exit side from outside.
-func armor_hit(la: Vector3, lb: Vector3) -> Dictionary:
-	return Ballistics.sweep_plating(la, lb, hull_boxes, hull_bounds, armor_mesh)
+## Two-tier open-breach ballistics: when a CHUNK_PLATING slab is missing, rays
+## advance straight into exposed modules/crew/joints with zero outer armor, hit
+## the far inner wall, or pass cleanly through empty space.
+func armor_hit(la: Vector3, lb: Vector3, raw_envelope := false) -> Dictionary:
+	if armor_mesh == null:
+		return {}
+	var seg := lb - la
+	var seg_len := seg.length()
+	if seg_len < 1e-6:
+		return {}
+	var dir := seg / seg_len
+	var hit := {}
+	if armor_mesh != null:
+		var contact := armor_mesh.intersect_segment(la, lb)
+		if not contact.is_empty():
+			var p: Vector3 = contact.position
+			var n: Vector3 = contact.normal
+			var best_i := -1
+			var used_nat_box := false
+			if battle_idx >= 0 and battle != null and battle._batch != null and battle._batch.pdc_fleet_ready \
+					and battle_idx < battle._batch._pf_box_ver.size() and _boxes_ver == battle._batch._pf_box_ver[battle_idx] \
+					and battle._batch._has_hit_box_idx:
+				var hres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"hit_box_index", battle_idx, p, la, lb)
+				if hres is PackedInt32Array and (hres as PackedInt32Array).size() == 1:
+					best_i = hres[0]
+					used_nat_box = true
+			if not used_nat_box:
+				var px := p.x; var py := p.y; var pz := p.z
+				for i in hull_boxes.size():
+					var hb := hull_boxes[i]
+					var lo := hb.position
+					var hi := hb.end
+					if px >= lo.x - 0.001 and px <= hi.x + 0.001 \
+							and py >= lo.y - 0.001 and py <= hi.y + 0.001 \
+							and pz >= lo.z - 0.001 and pz <= hi.z + 0.001:
+						best_i = i
+						break
+				if best_i < 0 and battle_idx >= 0 and hull_boxes.size() > 8 and battle != null and battle._batch.has_sweep_box and battle._batch.pdc_fleet_ready:
+					var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"sweep_ship_box", battle_idx, la, lb)
+					if res is PackedFloat32Array and res.size() == 2:
+						best_i = int(res[0])
+				if best_i < 0:
+					var best_d2 := INF
+					for i in hull_boxes.size():
+						var d2 := p.distance_squared_to(p.clamp(hull_boxes[i].position, hull_boxes[i].end))
+						if d2 < best_d2:
+							best_d2 = d2
+							best_i = i
+			if best_i >= 0 and best_i < hull_boxes.size():
+				hit = {"point": p, "dir": dir, "normal": -n if n.dot(dir) > 0.0 else n,
+					"face_normal": n, "frac": la.distance_to(p) / seg_len, "box": hull_boxes[best_i], "box_i": best_i}
+	if raw_envelope or structure == null or not structure.has_lost_chunks():
+		return hit
+	# Independent analytic interior check (never relying on TriangleMesh normal
+	# flipping, which Godot always orients against the incoming ray): handles
+	# multi-tick projectiles already inside an open breach cavity (even 1 mm past
+	# the outer skin) while NEVER bypassing intact armor even when starting directly
+	# ON an intact exterior surface (where Godot's intersect_segment skips t=0).
+	# Fast O(1) AABB reject: 99.9% of projectiles start well outside hull_bounds
+	# and never need the analytic interior / exact-surface boundary checks.
+	var la_inside := false
+	if hull_bounds.grow(0.05).has_point(la):
+		la_inside = ShipBuilder.point_inside_hull(def, structure.attached, la, 0.0005)
+		if not la_inside:
+			var on_analytic := ShipBuilder.point_inside_hull(def, structure.attached, la, 0.0)
+			if on_analytic and structure.is_point_in_lost_chunk(la, -1, -dir):
+				la_inside = true
+			elif (hit.is_empty() or la.distance_to(hit.point) > 0.005) \
+					and (on_analytic or ShipBuilder.point_inside_hull(def, structure.attached, la, -0.02)) \
+					and not ShipBuilder.point_inside_hull(def, structure.attached, la - dir * 0.01, 0.0):
+				# Starting directly on a flat, sloped, or chamfered outer skin face
+				# (where float rounding can place `la` ~1e-6 outside the analytic
+				# envelope and Godot's intersect_segment skips t=0 faces): nudge 10 mm
+				# backward along `-dir` so the plating sweep catches the exact outer face.
+				var nudged := Ballistics.sweep_plating(la - dir * 0.01, lb, hull_boxes, hull_bounds, armor_mesh)
+				if not nudged.is_empty() and la.distance_to(nudged.point) < 0.005:
+					var n_orig_i := _box_orig_i[nudged.box_i] if nudged.box_i >= 0 and nudged.box_i < _box_orig_i.size() else -1
+					if structure.is_point_in_lost_chunk(nudged.point, n_orig_i, nudged.normal):
+						la_inside = true
+					else:
+						nudged.frac = clampf(la.distance_to(nudged.point) / seg_len, 0.0, 1.0)
+						return nudged
+	if la_inside and not hit.is_empty() and la.distance_to(hit.point) < 0.002:
+		var touch_orig_i := _box_orig_i[hit.box_i] if hit.box_i >= 0 and hit.box_i < _box_orig_i.size() else -1
+		if not structure.is_point_in_lost_chunk(hit.point, touch_orig_i, hit.normal):
+			la_inside = false
+	if la_inside:
+		var max_d := seg_len if hit.is_empty() else minf(seg_len, la.distance_to(hit.point))
+		var d0 := DamageModel.first_path_dist(self, la, dir)
+		if d0 >= 0.0 and d0 <= max_d:
+			var ip := la + dir * d0
+			var bi := 0
+			for i in hull_boxes.size():
+				if hull_boxes[i].grow(0.05).has_point(ip):
+					bi = i
+					break
+			return {"point": ip, "entry_origin": la, "dir": dir, "normal": -dir,
+				"face_normal": -dir, "frac": d0 / seg_len,
+				"box": hull_boxes[bi], "box_i": bi, "open_breach": true}
+		if hit.is_empty():
+			return {}
+		# Reached the inner side of the far hull wall: pass out cleanly if that
+		# far point is also inside a missing chunk wound, else hit the far wall!
+		var far_orig_i := _box_orig_i[hit.box_i] if hit.box_i >= 0 and hit.box_i < _box_orig_i.size() else -1
+		if structure.is_point_in_lost_chunk(hit.point, far_orig_i, -hit.normal):
+			return {}
+		return hit
+	if hit.is_empty():
+		return {}
+	var hit_orig_i := _box_orig_i[hit.box_i] if hit.box_i >= 0 and hit.box_i < _box_orig_i.size() else -1
+	if not structure.is_point_in_lost_chunk(hit.point, hit_orig_i, hit.normal):
+		return hit
+	var orig_p: Vector3 = hit.point
+	var rem_len := maxf(orig_p.distance_to(lb), 0.0)
+	var d_hit := DamageModel.first_path_dist(self, orig_p, dir)
+	if d_hit <= rem_len:
+		var ip := orig_p + dir * d_hit
+		hit.point = ip
+		hit["entry_origin"] = orig_p
+		hit["open_breach"] = true
+		hit.frac = clampf(la.distance_to(ip) / seg_len, 0.0, 1.0)
+		return hit
+	# Empty bay behind missing chunk: bound far-wall check strictly to `[orig_p, lb]`!
+	if rem_len > 0.02:
+		var far_side := armor_hit(lb, orig_p + dir * 0.01, true)
+		if not far_side.is_empty():
+			var far_orig_i := _box_orig_i[far_side.box_i] if far_side.box_i >= 0 and far_side.box_i < _box_orig_i.size() else -1
+			if not structure.is_point_in_lost_chunk(far_side.point, far_orig_i, far_side.normal):
+				var far_face_n: Vector3 = far_side.normal
+				far_side["face_normal"] = far_face_n
+				far_side.normal = -far_face_n if far_face_n.dot(dir) > 0.0 else far_face_n
+				far_side.dir = dir
+				far_side.frac = clampf(la.distance_to(far_side.point) / seg_len, 0.0, 1.0)
+				return far_side
+	# Nothing struck within `[la, lb]`: let the projectile continue cleanly next tick!
+	return {}
 
 
 ## Closest approach of a world segment to the hull, returns [distance, local_point].
 func proximity(p0: Vector3, p1: Vector3) -> Array:
-	var a := p0 + (position - prev_position)
-	var inv := global_transform.affine_inverse()
-	var la := inv * a
-	var lb := inv * p1
-	var best := INF
-	var best_p := Vector3.ZERO
-	for k in 5:
-		var p := la.lerp(lb, k / 4.0)
-		for b in hull_boxes:
-			var d := aabb_distance(b, p)
-			if d < best:
-				best = d
-				best_p = p
-	return [best, best_p]
+	var a := p0 + (sim_pos - prev_position)
+	var la := sim_inv_basis * (a - sim_pos)
+	var lb := sim_inv_basis * (p1 - sim_pos)
+	var seg := lb - la
+	var seg_len2 := seg.length_squared()
+	var inv_seg := (1.0 / seg_len2) if seg_len2 > 1e-8 else 0.0
+	var best2 := INF
+	var best_p := la
+	for b in hull_boxes:
+		var blo := b.position
+		var bhi := b.end
+		var t := clampf(((blo + bhi) * 0.5 - la).dot(seg) * inv_seg, 0.0, 1.0) if seg_len2 > 1e-8 else 0.0
+		var p := la + seg * t
+		for _it in 3:
+			var c := p.clamp(blo, bhi)
+			if seg_len2 <= 1e-8:
+				break
+			var nt := clampf((c - la).dot(seg) * inv_seg, 0.0, 1.0)
+			if absf(nt - t) < 1e-5:
+				break
+			t = nt
+			p = la + seg * t
+		var d2 := p.distance_squared_to(p.clamp(blo, bhi))
+		if d2 < best2:
+			best2 = d2
+			best_p = p
+	return [sqrt(best2) if best2 < INF else INF, best_p]
 
 
 ## Nothing for the enemy to aim at: out of the fight or hidden from them.
@@ -1435,22 +1941,935 @@ func reveal(secs := REVEAL_TIME) -> void:
 	revealed_until = maxf(revealed_until, battle.time + secs)
 
 
-func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship) -> Array:
+func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship, need_report := true, hits := 1) -> Array:
 	if alive:
 		last_damage_time = battle.time
 		last_attacker = source
 		reveal()
-	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source)
-	structure.flush()
+	var rep := DamageModel.kinetic(self, hit, pen, dmg, spall, spall_len, spall_dmg, source, need_report, hits)
+	if structure != null and (not structure._failed.is_empty() or not structure._detached_chunks.is_empty()):
+		structure.flush()
 	return rep
 
 
-func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship) -> Array:
+## Fused C++17 fast path for 1x AI PDC hits (no report, alive non-player ship).
+## Returns 0 on miss, 1 on resolved hit (writing world impact point to pm._hit_wp),
+## or -1 to fall back to the full hit_test() + take_kinetic() path (open breach / unsynced).
+func pdc_hit_fast(p0: Vector3, p1: Vector3, p_pen: float, p_dmg: float, shooter: Ship,
+		pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int) -> int:
+	if armor_mesh == null:
+		return 0
+	if structure == null or battle_idx < 0 or battle == null:
+		return -1
+	var batch: FleetBatch = battle._batch
+	if batch == null or not batch._has_kinetic_eval or battle_idx >= batch._pf_box_ver.size():
+		return -1
+	if _boxes_ver != batch._pf_box_ver[battle_idx]:
+		batch.sync_ship_boxes(self)
+	var bid := batch.get_instance_id()
+	if _surf_batch_id != bid or _surf_sync_ver != (_mod_detach_ver ^ (_boxes_ver << 16)):
+		if not batch.ensure_ship_surface(self):
+			return -1
+	var cs_r := crew_sys
+	var cver_r := cs_r._crew_ver if cs_r != null else -2
+	var rkey_r: int = structure.attached ^ (_mod_detach_ver << 16)
+	if _ray_sync_batch_id != bid or _ray_sync_jnt_ver != rkey_r or _jnt_ver != rkey_r \
+			or cs_r == null or _ray_sync_crew_ver != cver_r or _crew_ray_ver != cver_r \
+			or _mod_lo.size() != modules.size() or _crew_pos_buf.size() != crew.size():
+		if not batch.ensure_ship_ray(self):
+			return -1
+	var sp := sim_pos
+	var inv_b := sim_inv_basis
+	var la := inv_b * (p0 - prev_position)
+	var lb := inv_b * (p1 - sp)
+	var seg := lb - la
+	var seg_len := seg.length()
+	if seg_len < 1e-6:
+		return 0
+	var has_lost := structure.has_lost_chunks()
+	if has_lost and hull_bounds.grow(0.05).has_point(la):
+		for hb in hull_boxes:
+			if hb.grow(0.025).has_point(la):
+				if ShipBuilder.point_inside_hull(def, structure.attached, la, -0.02):
+					return -1
+				break
+	var contact := armor_mesh.intersect_segment(la, lb)
+	if contact.is_empty():
+		return 0
+	var p: Vector3 = contact.position
+	var face_n: Vector3 = contact.normal
+	var dir := seg / seg_len
+	var surf_r_bounce := maxf(2.0, length * 0.02)
+	var surf_r_pen := 1.5 + length * 0.005
+	var surf_r_max := maxf(surf_r_bounce, surf_r_pen)
+	var eres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_eval_entry",
+		battle_idx, p, la, lb, dir, face_n, structure.chunk_mask, armor_wear, structure.chunk_wear,
+		p_pen, p_dmg, surf_r_max, crew_radius, 1, 2 if has_lost else 1)
+	if not (eres is PackedFloat32Array) or (eres as PackedFloat32Array).size() < 12:
+		return -1
+	var arr: PackedFloat32Array = eres
+	var orig_bi := int(arr[2])
+	var open_breach := false
+	var trace_origin := p
+	var n_ext := int(arr[10])
+	var n_path := int(arr[11])
+	if has_lost and structure.is_point_in_lost_chunk(p, orig_bi, face_n):
+		var rem_len := maxf(p.distance_to(lb), 0.0)
+		if n_path > 0 and arr[12 + n_ext] <= rem_len:
+			open_breach = true
+			p = p + dir * arr[12 + n_ext]
+		else:
+			if rem_len > 0.02 and not armor_mesh.intersect_segment(lb, p + dir * 0.01).is_empty():
+				return -1
+			return 0
+	# Commit entry hit & wear (100% parity with Ship.take_kinetic + DamageModel.kinetic).
+	var was_alive := alive
+	var eff_shooter: Ship = shooter if was_alive else null
+	if was_alive:
+		last_damage_time = battle.time
+		last_attacker = eff_shooter
+		reveal()
+	else:
+		pm.stats.wreck_hits += 1
+	var status := 2 if open_breach else int(arr[0])
+	var box_i := int(arr[1])
+	var hit_box := hull_boxes[box_i] if (box_i >= 0 and box_i < hull_boxes.size()) else hull_bounds
+	var ci := int(arr[3])
+	var face := int(arr[4])
+	var eff_armor := 0.0
+	var entry_sec := structure.section_at(p) if open_breach else int(arr[8])
+	var need_kchunk := false
+	if not open_breach:
+		var cur_w := armor_wear[face]
+		var base_pl := maxf(0.0, armor - cur_w)
+		var ci_up := ci >= 0 and structure.has_chunk(ci)
+		var pl := minf(base_pl, maxf(0.0, armor - structure.chunk_wear[ci])) if ci_up else base_pl
+		var cos_i_d := absf(dir.dot(face_n))
+		eff_armor = pl / maxf(cos_i_d, 0.25)
+		if cos_i_d < 0.17 and p_pen < pl * 6.0:
+			status = 0
+		elif p_pen <= eff_armor:
+			status = 1
+		else:
+			status = 2
+		var delta_w := p_dmg * _wear_per_dmg[box_i]
+		var new_w := minf(armor, cur_w + delta_w)
+		armor_wear[face] = new_w
+		if new_w > _max_wear_mm:
+			_max_wear_mm = new_w
+		if ci_up:
+			structure.chunk_wear[ci] = minf(armor, structure.chunk_wear[ci] + delta_w * 1.4)
+			var cw_now := structure.chunk_wear[ci]
+			if cw_now > _max_wear_mm:
+				_max_wear_mm = cw_now
+			if status >= 1:
+				var ck: int = structure._ch_kind[ci]
+				if ck != ShipBuilder.CHUNK_PLATING or p_dmg >= 130.0 or (cw_now / maxf(armor, 1.0)) > 0.65:
+					need_kchunk = true
+	var n := -face_n if face_n.dot(dir) > 0.0 else face_n
+	var bounced := false
+	var penetrated := false
+	var through := false
+	var leak := false
+	var exit_leak := false
+	var exit_p := Vector3.ZERO
+	var exit_n := Vector3.ZERO
+	var empty_rep := DamageModel._EMPTY_REPORT
+	if status == 0:
+		bounced = true
+	elif status == 1:
+		bounced = true
+		if n_ext > 0:
+			var r2b := surf_r_bounce * surf_r_bounce
+			var exts := external_modules
+			var sdmg := p_dmg * 0.5
+			for k in n_ext:
+				var ei := int(arr[12 + k])
+				if ei >= 0 and ei < exts.size():
+					var m := exts[ei]
+					if not m.detached:
+						var ma := m.aabb
+						var dx := ma.position.x - p.x if p.x < ma.position.x else (p.x - ma.end.x if p.x > ma.end.x else 0.0)
+						var dy := ma.position.y - p.y if p.y < ma.position.y else (p.y - ma.end.y if p.y > ma.end.y else 0.0)
+						var dz := ma.position.z - p.z if p.z < ma.position.z else (p.z - ma.end.z if p.z > ma.end.z else 0.0)
+						var d2 := dx * dx + dy * dy + dz * dz
+						if d2 <= r2b:
+							damage_module(m, sdmg, eff_shooter, empty_rep)
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, absf(dir.dot(n)), empty_rep, dir, false, 1)
+	else:
+		penetrated = true
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, absf(dir.dot(n)), empty_rep, dir, false, 1)
+		var remaining := p_pen - eff_armor
+		var entered_rem := remaining
+		if not open_breach and crew_sys != null and entry_sec >= 0 and entry_sec < crew_sys.section_breaches.size() \
+				and crew_sys.section_breaches[entry_sec] < 2 and structure.has_section(entry_sec):
+			if crew_sys.on_penetration(p, p_dmg):
+				leak = true
+		if open_breach:
+			DamageModel._surface(self, p, surf_r_pen, p_dmg * 0.4, eff_shooter, empty_rep)
+		elif n_ext > 0:
+			var r2p := surf_r_pen * surf_r_pen
+			var exts := external_modules
+			var sdmg := p_dmg * 0.4
+			for k in n_ext:
+				var ei := int(arr[12 + k])
+				if ei >= 0 and ei < exts.size():
+					var m := exts[ei]
+					if not m.detached:
+						var ma := m.aabb
+						var dx := ma.position.x - p.x if p.x < ma.position.x else (p.x - ma.end.x if p.x > ma.end.x else 0.0)
+						var dy := ma.position.y - p.y if p.y < ma.position.y else (p.y - ma.end.y if p.y > ma.end.y else 0.0)
+						var dz := ma.position.z - p.z if p.z < ma.position.z else (p.z - ma.end.z if p.z > ma.end.z else 0.0)
+						var d2 := dx * dx + dy * dy + dz * dz
+						if d2 <= r2p:
+							damage_module(m, sdmg, eff_shooter, empty_rep)
+		var sp_buf: PackedVector3Array
+		if was_alive:
+			sp_buf = DamageModel._spall1_buf
+			sp_buf[0] = DamageModel._cone_dir(dir, 0.5)
+		else:
+			sp_buf = DamageModel._EMPTY_SPALL
+		var mods := modules
+		var crw := crew
+		var jnts := structure.joints
+		var off := 12 + n_ext
+		for _pi in n_path:
+			if remaining <= 0.0:
+				break
+			var t_ent := arr[off]
+			var typ := int(arr[off + 1])
+			var idx := int(arr[off + 2])
+			var span := arr[off + 3]
+			off += 4
+			if typ == 0:
+				var m: ShipModule = mods[idx]
+				if remaining < m.shielding:
+					remaining = 0.0
+					var sh_amt := p_dmg * ShipModule.SHIELDED_DAMAGE
+					if not m._is_wpn and not m.offline and m.hp > sh_amt:
+						m.last_hit = battle.time
+						m.hp -= sh_amt
+					else:
+						damage_module(m, sh_amt, eff_shooter, empty_rep)
+					break
+				remaining -= m.shielding
+				var p_amt := p_dmg * DamageModel.PATH_DAMAGE * m._hole_factor * (1.0 + minf(span, 6.0) * 0.08)
+				if not m._is_wpn and not m.offline and m.hp > p_amt:
+					m.last_hit = battle.time
+					m.hp -= p_amt
+				else:
+					damage_module(m, p_amt, eff_shooter, empty_rep)
+				remaining -= m.shielding + m.density * span * (0.25 + 0.75 * m.frac())
+			elif typ == 2:
+				if idx < jnts.size():
+					structure.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
+			else:
+				if idx < crw.size():
+					damage_crew(crw[idx], p_dmg * 0.6 + 45.0, eff_shooter, empty_rep)
+				remaining -= DamageModel.CREW_STOP
+		var has_far := 0
+		var far_p := Vector3.ZERO
+		var far_n := Vector3.ZERO
+		var far_la := Vector3.ZERO
+		var far_lb := Vector3.ZERO
+		if remaining > 0.0:
+			far_la = trace_origin + dir * (radius * 2.2)
+			far_lb = trace_origin + dir * 0.01
+			var fc := armor_mesh.intersect_segment(far_la, far_lb)
+			if not fc.is_empty():
+				has_far = 1
+				far_p = fc.position
+				var fc_n: Vector3 = fc.normal
+				far_n = -fc_n if fc_n.dot(dir) < 0.0 else fc_n
+		if has_far != 0 or was_alive:
+			if was_alive and crew_sys != null and _ray_sync_crew_ver != crew_sys._crew_ver:
+				batch.ensure_ship_ray(self)
+			var dmg_far := (p_dmg * remaining / p_pen) if has_far != 0 else 0.0
+			var fres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_far_and_spall",
+				battle_idx, has_far, far_p, far_la, far_lb, far_n,
+				structure.chunk_mask, armor_wear, structure.chunk_wear, dmg_far,
+				p + dir * 0.3, sp_buf, 4.0, crew_radius)
+			if fres is PackedFloat32Array and (fres as PackedFloat32Array).size() >= 8:
+				var farr: PackedFloat32Array = fres
+				if has_far != 0 and int(farr[0]) >= 0:
+					var f_orig := int(farr[1])
+					var f_ci := int(farr[2])
+					var f_face := int(farr[3])
+					var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, f_orig, far_n)
+					var incidence := maxf(0.25, absf(dir.dot(far_n)))
+					var far_plate := 0.0
+					var far_sec := int(farr[7])
+					if not far_open:
+						var f_box := int(farr[0])
+						var f_cur_w := armor_wear[f_face] if f_face >= 0 else 0.0
+						var f_base := maxf(0.0, armor - f_cur_w)
+						var f_ci_up := f_ci >= 0 and structure.has_chunk(f_ci)
+						far_plate = minf(f_base, maxf(0.0, armor - structure.chunk_wear[f_ci])) if f_ci_up else f_base
+						var f_delta := dmg_far * _wear_per_dmg[f_box]
+						if f_face >= 0:
+							var fnw := minf(armor, f_cur_w + f_delta)
+							armor_wear[f_face] = fnw
+							if fnw > _max_wear_mm:
+								_max_wear_mm = fnw
+						if f_ci_up:
+							structure.chunk_wear[f_ci] = minf(armor, structure.chunk_wear[f_ci] + f_delta * 1.4)
+							var fcw_now := structure.chunk_wear[f_ci]
+							if fcw_now > _max_wear_mm:
+								_max_wear_mm = fcw_now
+						var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
+						if spent_frac >= 0.12:
+							var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+							structure.exit_blowout_chunk(f_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+					through = far_open or remaining * incidence > far_plate
+					if through:
+						exit_p = far_p
+						exit_n = far_n
+						if far_open:
+							exit_leak = false
+						elif entry_sec == far_sec:
+							exit_leak = leak
+						elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
+								and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
+							exit_leak = crew_sys.on_penetration(far_p, p_dmg)
+				if was_alive and farr.size() >= 10:
+					var stype := int(farr[8])
+					var sidx := int(farr[9])
+					if stype == 1 and sidx >= 0 and sidx < crw.size():
+						var cm: CrewMember = crw[sidx]
+						if not cm.dead():
+							damage_crew(cm, 6.0 * 1.6, eff_shooter, empty_rep, true)
+					elif stype == 0 and sidx >= 0 and sidx < mods.size():
+						var sm: ShipModule = mods[sidx]
+						if not sm._is_wpn and not sm.offline and sm.hp > 6.0:
+							sm.last_hit = battle.time
+							sm.hp -= 6.0
+						else:
+							damage_module(sm, 6.0, eff_shooter, empty_rep)
+	if not structure._failed.is_empty() or not structure._detached_chunks.is_empty():
+		structure.flush()
+	var sb := sim_basis
+	var wp := sp + sb * p
+	pm._hit_wp = wp
+	var cam_d2 := wp.distance_squared_to(cam_pos) if have_cam else 0.0
+	if not was_alive:
+		if not have_cam or cam_d2 < 484000000.0:
+			battle.effects.spark(wp)
+		return 1
+	var spark_lim := 16000000.0 if n_ships >= 600 else (64000000.0 if n_ships >= 120 else 484000000.0)
+	if not have_cam or cam_d2 < spark_lim:
+		battle.effects.spark(wp)
+	if alive and have_cam and cam_d2 < 6250000.0:
+		var close_cam := cam_d2 < 810000.0
+		var scar_cd := 0.025 if close_cam else 0.06
+		if n_ships < 120 or battle.time - _last_pdc_scar_t >= scar_cd:
+			_last_pdc_scar_t = battle.time
+			var h_vis := {"point": p, "dir": dir, "normal": n, "face_normal": face_n,
+				"box": hit_box, "box_i": box_i, "penetrated": penetrated, "bounced": bounced,
+				"through": through, "leak": leak, "exit_leak": exit_leak}
+			if through:
+				h_vis["exit_point"] = exit_p
+				h_vis["exit_normal"] = exit_n
+			battle.effects.small_impact(self, h_vis, close_cam)
+	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
+	if bounced and (not have_cam or cam_d2 <= ric_lim):
+		var wn := sb * n
+		var refl := (sb * dir).bounce(wn)
+		battle.effects.ricochet(wp, refl, wn, velocity, false)
+	return 1
+
+
+## Ultra-fast v2 resolver using resident C++ g_pre_cands[pc_i] + exact float64
+## pdc_eval_pre_entry & pdc_eval_pre_far_spall (zero float32 unpacking, exact double parity).
+func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
+		shooter: Ship, pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int,
+		batch_e: PackedFloat64Array = _EMPTY_F64, batch_off := -1) -> int:
+	var has_lost := structure.has_lost_chunks()
+	var e: PackedFloat64Array
+	var bo := 0
+	if batch_off >= 0 and not has_lost and batch_off + 25 <= batch_e.size():
+		e = batch_e
+		bo = batch_off
+	else:
+		var eres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_entry",
+			pc_i, battle_idx, armor_wear, structure.chunk_wear, p_pen, p_dmg, 0)
+		if not (eres is PackedFloat64Array) or (eres as PackedFloat64Array).size() < 25:
+			return -1
+		e = eres
+	var status := int(e[bo])
+	var box_i := int(e[bo + 11])
+	var orig_bi := int(e[bo + 12])
+	var ci := int(e[bo + 13])
+	var p := Vector3(e[bo + 14], e[bo + 15], e[bo + 16])
+	var dir := Vector3(e[bo + 17], e[bo + 18], e[bo + 19])
+	var face_n := Vector3(e[bo + 20], e[bo + 21], e[bo + 22])
+	var entry_sec := int(e[bo + 9])
+	var has_far_bits := int(e[bo + 10])
+	var has_far := has_far_bits & 1
+	var near_spall := (has_far_bits & 2) != 0
+	var n_hext := int(e[bo + 23])
+	var n_path := int(e[bo + 24])
+	var open_breach := false
+	var trace_origin := p
+	if has_lost and structure.is_point_in_lost_chunk(p, orig_bi, face_n):
+		if status < 2:
+			var eres2: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_entry",
+				pc_i, battle_idx, armor_wear, structure.chunk_wear, p_pen, p_dmg, 1)
+			if not (eres2 is PackedFloat64Array) or (eres2 as PackedFloat64Array).size() < 25:
+				return -1
+			e = eres2
+			bo = 0
+			has_far_bits = int(e[10])
+			has_far = has_far_bits & 1
+			near_spall = (has_far_bits & 2) != 0
+			status = 2
+			n_hext = int(e[23])
+			n_path = int(e[24])
+		var lb := sim_inv_basis * (p1 - sim_pos)
+		var rem_len := maxf(p.distance_to(lb), 0.0)
+		if n_path > 0 and e[bo + 25 + n_hext] <= rem_len:
+			open_breach = true
+			status = 2
+			p = p + dir * float(e[bo + 25 + n_hext])
+			entry_sec = structure.section_at(p)
+		else:
+			if rem_len > 0.02 and not armor_mesh.intersect_segment(lb, p + dir * 0.01).is_empty():
+				return -1
+			return 0
+	var was_alive := alive
+	var eff_shooter: Ship = shooter if was_alive else null
+	if was_alive:
+		last_damage_time = battle.time
+		last_attacker = eff_shooter
+		reveal()
+	else:
+		pm.stats.wreck_hits += 1
+	var hit_box := hull_boxes[box_i] if (box_i >= 0 and box_i < hull_boxes.size()) else hull_bounds
+	var eff_armor := 0.0
+	var need_kchunk := false
+	var cos_i_d: float = e[bo + 8]
+	if not open_breach:
+		eff_armor = e[bo + 7]
+		var face := int(e[bo + 1])
+		armor_wear[face] = e[bo + 2]
+		var ci_w := int(e[bo + 3])
+		if ci_w >= 0:
+			structure.chunk_wear[ci_w] = e[bo + 4]
+		if e[bo + 5] > _max_wear_mm:
+			_max_wear_mm = e[bo + 5]
+		need_kchunk = int(e[bo + 6]) != 0
+	var n := -face_n if face_n.dot(dir) > 0.0 else face_n
+	var bounced := false
+	var penetrated := false
+	var through := false
+	var leak := false
+	var exit_leak := false
+	var exit_p := Vector3.ZERO
+	var exit_n := Vector3.ZERO
+	var empty_rep := DamageModel._EMPTY_REPORT
+	if status == 0:
+		bounced = true
+	elif status == 1:
+		bounced = true
+		if n_hext > 0:
+			var exts := external_modules
+			var sdmg := p_dmg * 0.5
+			for k in n_hext:
+				var m := exts[int(e[bo + 25 + k])]
+				if not m.detached:
+					damage_module(m, sdmg, eff_shooter, empty_rep)
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+	else:
+		penetrated = true
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+		var remaining := p_pen - eff_armor
+		var entered_rem := remaining
+		if not open_breach and crew_sys != null and entry_sec >= 0 and entry_sec < crew_sys.section_breaches.size() \
+				and crew_sys.section_breaches[entry_sec] < 2 and structure.has_section(entry_sec):
+			if crew_sys.on_penetration(p, p_dmg):
+				leak = true
+		if open_breach:
+			DamageModel._surface(self, p, 1.5 + length * 0.005, p_dmg * 0.4, eff_shooter, empty_rep)
+		elif n_hext > 0:
+			var exts := external_modules
+			var sdmg := p_dmg * 0.4
+			for k in n_hext:
+				var m := exts[int(e[bo + 25 + k])]
+				if not m.detached:
+					damage_module(m, sdmg, eff_shooter, empty_rep)
+		var sp_dir := DamageModel._cone_dir(dir, 0.5) if was_alive else Vector3.ZERO
+		var mods := modules
+		var crw := crew
+		var jnts := structure.joints
+		var poff := bo + 25 + n_hext
+		for _pi in n_path:
+			if remaining <= 0.0:
+				break
+			var t_ent: float = e[poff]
+			var typ := int(e[poff + 1])
+			var idx := int(e[poff + 2])
+			var span: float = e[poff + 3]
+			poff += 4
+			if typ == 0:
+				var m: ShipModule = mods[idx]
+				if remaining < m.shielding:
+					remaining = 0.0
+					var sh_amt := p_dmg * ShipModule.SHIELDED_DAMAGE
+					if not m._is_wpn and not m.offline and m.hp > sh_amt:
+						m.last_hit = battle.time
+						m.hp -= sh_amt
+					else:
+						damage_module(m, sh_amt, eff_shooter, empty_rep)
+					break
+				remaining -= m.shielding
+				var p_amt := p_dmg * DamageModel.PATH_DAMAGE * m._hole_factor * (1.0 + minf(span, 6.0) * 0.08)
+				if not m._is_wpn and not m.offline and m.hp > p_amt:
+					m.last_hit = battle.time
+					m.hp -= p_amt
+				else:
+					damage_module(m, p_amt, eff_shooter, empty_rep)
+				remaining -= m.shielding + m.density * span * (0.25 + 0.75 * m.frac())
+			elif typ == 2:
+				if idx < jnts.size():
+					structure.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
+			else:
+				if idx < crw.size():
+					damage_crew(crw[idx], p_dmg * 0.6 + 45.0, eff_shooter, empty_rep)
+				remaining -= DamageModel.CREW_STOP
+		var far_unc := (has_far_bits & 4) != 0
+		var do_far := 1 if (remaining > 0.0 and has_far != 0 and not far_unc) else 0
+		var do_spall := 1 if (was_alive and (near_spall or open_breach)) else 0
+		if remaining > 0.0 and far_unc:
+			var far_side := armor_hit(trace_origin + dir * (radius * 2.2), trace_origin + dir * 0.01, true)
+			if not far_side.is_empty():
+				var far_orig := _box_orig_i[far_side.box_i] if (far_side.box_i >= 0 and far_side.box_i < _box_orig_i.size()) else -1
+				var far_ci := chunk_at_hit(far_side.box_i, far_side.point, far_side.normal)
+				var far_open := has_lost and structure.is_point_in_lost_chunk(far_side.point, far_orig, far_side.normal)
+				var incidence := maxf(0.25, absf(dir.dot(far_side.normal)))
+				var far_plate := 0.0
+				var far_sec := -1
+				if not far_open:
+					far_plate = plate_and_wear_chunk(far_side.box_i, far_side.normal, far_ci, far_side.point, p_dmg * remaining / p_pen)
+					var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
+					far_sec = structure.section_at(far_side.point)
+					var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+					if spent_frac >= 0.12:
+						structure.exit_blowout_chunk(far_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+				if far_open or remaining * incidence > far_plate:
+					through = true
+					exit_p = far_side.point
+					exit_n = far_side.normal
+					if far_open:
+						exit_leak = false
+					elif entry_sec == far_sec:
+						exit_leak = leak
+					elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
+							and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
+						exit_leak = crew_sys.on_penetration(far_side.point, p_dmg)
+		if do_far != 0 and do_spall == 0 and (has_far_bits & 8) != 0:
+			var foff := bo + 25 + n_hext + n_path * 4
+			var f_face := int(e[foff])
+			var f_ci_w := int(e[foff + 1])
+			var f_ci := int(e[foff + 2])
+			var far_sec := int(e[foff + 3])
+			var far_orig := int(e[foff + 4])
+			var f_inc: float = e[foff + 5]
+			var f_wpd: float = e[foff + 6]
+			var f_arm: float = e[foff + 7]
+			var far_p := Vector3(e[foff + 8], e[foff + 9], e[foff + 10])
+			var far_n := Vector3(e[foff + 11], e[foff + 12], e[foff + 13])
+			var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, far_orig, far_n)
+			var far_plate := 0.0
+			if not far_open:
+				var f_cur_w := armor_wear[f_face] if (f_face >= 0 and f_face < armor_wear.size()) else 0.0
+				var f_base := maxf(0.0, f_arm - f_cur_w)
+				far_plate = minf(f_base, maxf(0.0, f_arm - structure.chunk_wear[f_ci_w])) if f_ci_w >= 0 else f_base
+				var f_delta := (p_dmg * remaining / p_pen) * f_wpd
+				if f_face >= 0:
+					var fnw := minf(f_arm, f_cur_w + f_delta)
+					armor_wear[f_face] = fnw
+					if fnw > _max_wear_mm:
+						_max_wear_mm = fnw
+				if f_ci_w >= 0:
+					var fcw := minf(f_arm, structure.chunk_wear[f_ci_w] + f_delta * 1.4)
+					structure.chunk_wear[f_ci_w] = fcw
+					var fcw_f := structure.chunk_wear[f_ci_w]
+					if fcw_f > _max_wear_mm:
+						_max_wear_mm = fcw_f
+				var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
+				if spent_frac >= 0.12:
+					var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+					structure.exit_blowout_chunk(f_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+			through = far_open or (remaining * f_inc > far_plate)
+			if through:
+				exit_p = far_p
+				exit_n = far_n
+				if far_open:
+					exit_leak = false
+				elif entry_sec == far_sec:
+					exit_leak = leak
+				elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
+						and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
+					exit_leak = crew_sys.on_penetration(far_p, p_dmg)
+		elif do_far != 0 or do_spall != 0:
+			if do_spall != 0 and crew_sys != null and _ray_sync_crew_ver != crew_sys._crew_ver:
+				battle._batch.ensure_ship_ray(self)
+			var fres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_far_spall",
+				pc_i, battle_idx, armor_wear, structure.chunk_wear, remaining, entered_rem, p_pen, p_dmg,
+				do_far, 0, do_spall, p + dir * 0.3, sp_dir)
+			if fres is PackedFloat64Array and (fres as PackedFloat64Array).size() >= 18:
+				var f: PackedFloat64Array = fres
+				if do_far != 0:
+					var far_p := Vector3(f[9], f[10], f[11])
+					var far_n := Vector3(f[12], f[13], f[14])
+					var far_orig := int(f[17])
+					var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, far_orig, far_n)
+					var far_sec := int(f[7])
+					if not far_open:
+						var f_face := int(f[1])
+						if f_face >= 0 and f[2] >= 0.0:
+							armor_wear[f_face] = f[2]
+						var f_ci_w := int(f[3])
+						if f_ci_w >= 0 and f[4] >= 0.0:
+							structure.chunk_wear[f_ci_w] = f[4]
+						if f[5] > _max_wear_mm:
+							_max_wear_mm = f[5]
+						if f[6] >= 0.12:
+							var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+							structure.exit_blowout_chunk(int(f[8]), p_dmg, f[6], far_pr, empty_rep, dir)
+					through = far_open or (int(f[0]) != 0)
+					if through:
+						exit_p = far_p
+						exit_n = far_n
+						if far_open:
+							exit_leak = false
+						elif entry_sec == far_sec:
+							exit_leak = leak
+						elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
+								and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
+							exit_leak = crew_sys.on_penetration(far_p, p_dmg)
+				if do_spall != 0:
+					var stype := int(f[15])
+					var sidx := int(f[16])
+					if stype == 1 and sidx >= 0 and sidx < crw.size():
+						var cm: CrewMember = crw[sidx]
+						if not cm.dead():
+							damage_crew(cm, 6.0 * 1.6, eff_shooter, empty_rep, true)
+					elif stype == 0 and sidx >= 0 and sidx < mods.size():
+						var sm: ShipModule = mods[sidx]
+						if not sm._is_wpn and not sm.offline and sm.hp > 6.0:
+							sm.last_hit = battle.time
+							sm.hp -= 6.0
+						else:
+							damage_module(sm, 6.0, eff_shooter, empty_rep)
+	if not structure._failed.is_empty() or not structure._detached_chunks.is_empty():
+		structure.flush()
+	var sb := sim_basis
+	var wp := sim_pos + sb * p
+	pm._hit_wp = wp
+	var cam_d2 := wp.distance_squared_to(cam_pos) if have_cam else 0.0
+	if not was_alive:
+		if not have_cam or cam_d2 < 484000000.0:
+			battle.effects.spark(wp)
+		return 1
+	var spark_lim := 16000000.0 if n_ships >= 600 else (64000000.0 if n_ships >= 120 else 484000000.0)
+	if not have_cam or cam_d2 < spark_lim:
+		battle.effects.spark(wp)
+	if alive and have_cam and cam_d2 < 6250000.0:
+		var close_cam := cam_d2 < 810000.0
+		var scar_cd := 0.025 if close_cam else 0.06
+		if n_ships < 120 or battle.time - _last_pdc_scar_t >= scar_cd:
+			_last_pdc_scar_t = battle.time
+			var h_vis := {"point": p, "dir": dir, "normal": n, "face_normal": face_n,
+				"box": hit_box, "box_i": box_i, "penetrated": penetrated, "bounced": bounced,
+				"through": through, "leak": leak, "exit_leak": exit_leak}
+			if through:
+				h_vis["exit_point"] = exit_p
+				h_vis["exit_normal"] = exit_n
+			battle.effects.small_impact(self, h_vis, close_cam)
+	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
+	if bounced and (not have_cam or cam_d2 <= ric_lim):
+		var wn := sb * n
+		var refl := (sb * dir).bounce(wn)
+		battle.effects.ricochet(wp, refl, wn, velocity, false)
+	return 1
+
+
+## Resolves a 1x AI PDC hit whose entry/far BVH raycasts, box/chunk/section,
+## external-module candidates, and path hits were pre-computed in batch_pdc_prepass().
+## Uses exact GDScript float64 wear/plate math (zero precision drift).
+func pdc_hit_prepassed(pre: PackedFloat32Array, off: int, p1: Vector3, p_pen: float, p_dmg: float,
+		shooter: Ship, pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int) -> int:
+	var p := Vector3(pre[off], pre[off + 1], pre[off + 2])
+	var dir := Vector3(pre[off + 3], pre[off + 4], pre[off + 5])
+	var face_n := Vector3(pre[off + 6], pre[off + 7], pre[off + 8])
+	var box_i := int(pre[off + 9])
+	var orig_bi := int(pre[off + 10])
+	var ci := int(pre[off + 11])
+	var face := int(pre[off + 12])
+	var entry_sec := int(pre[off + 13])
+	var has_far_bits := int(pre[off + 14])
+	var has_far := has_far_bits & 1
+	var near_spall := (has_far_bits & 2) != 0
+	var n_ext := int(pre[off + 26])
+	var n_path := int(pre[off + 27])
+	var has_lost := structure.has_lost_chunks()
+	var open_breach := false
+	var trace_origin := p
+	if has_lost and structure.is_point_in_lost_chunk(p, orig_bi, face_n):
+		var lb := sim_inv_basis * (p1 - sim_pos)
+		var rem_len := maxf(p.distance_to(lb), 0.0)
+		if n_path > 0 and pre[off + 28 + n_ext] <= rem_len:
+			open_breach = true
+			p = p + dir * pre[off + 28 + n_ext]
+			entry_sec = structure.section_at(p)
+		else:
+			if rem_len > 0.02 and not armor_mesh.intersect_segment(lb, p + dir * 0.01).is_empty():
+				return -1
+			return 0
+	var was_alive := alive
+	var eff_shooter: Ship = shooter if was_alive else null
+	if was_alive:
+		last_damage_time = battle.time
+		last_attacker = eff_shooter
+		reveal()
+	else:
+		pm.stats.wreck_hits += 1
+	var hit_box := hull_boxes[box_i] if (box_i >= 0 and box_i < hull_boxes.size()) else hull_bounds
+	var status := 2
+	var eff_armor := 0.0
+	var need_kchunk := false
+	var cos_i_d := absf(dir.dot(face_n))
+	if not open_breach:
+		var cur_w := armor_wear[face]
+		var base_pl := maxf(0.0, armor - cur_w)
+		var ci_up := ci >= 0 and structure.has_chunk(ci)
+		var pl := minf(base_pl, maxf(0.0, armor - structure.chunk_wear[ci])) if ci_up else base_pl
+		eff_armor = pl / maxf(cos_i_d, 0.25)
+		if cos_i_d < 0.17 and p_pen < pl * 6.0:
+			status = 0
+		elif p_pen <= eff_armor:
+			status = 1
+		else:
+			status = 2
+		var delta_w := p_dmg * _wear_per_dmg[box_i]
+		var new_w := minf(armor, cur_w + delta_w)
+		armor_wear[face] = new_w
+		if new_w > _max_wear_mm:
+			_max_wear_mm = new_w
+		if ci_up:
+			structure.chunk_wear[ci] = minf(armor, structure.chunk_wear[ci] + delta_w * 1.4)
+			var cw_now := structure.chunk_wear[ci]
+			if cw_now > _max_wear_mm:
+				_max_wear_mm = cw_now
+			if status >= 1:
+				var ck: int = structure._ch_kind[ci]
+				if ck != ShipBuilder.CHUNK_PLATING or p_dmg >= 130.0 or (cw_now / maxf(armor, 1.0)) > 0.65:
+					need_kchunk = true
+	var n := -face_n if face_n.dot(dir) > 0.0 else face_n
+	var bounced := false
+	var penetrated := false
+	var through := false
+	var leak := false
+	var exit_leak := false
+	var exit_p := Vector3.ZERO
+	var exit_n := Vector3.ZERO
+	var empty_rep := DamageModel._EMPTY_REPORT
+	if status == 0:
+		bounced = true
+	elif status == 1:
+		bounced = true
+		if n_ext > 0:
+			var surf_r_bounce := maxf(2.0, length * 0.02)
+			var r2b := surf_r_bounce * surf_r_bounce
+			var exts := external_modules
+			var sdmg := p_dmg * 0.5
+			var eoff := off + 28
+			for k in n_ext:
+				var ei := int(pre[eoff + k])
+				if ei >= 0 and ei < exts.size():
+					var m := exts[ei]
+					if not m.detached:
+						var ma := m.aabb
+						var dx := ma.position.x - p.x if p.x < ma.position.x else (p.x - ma.end.x if p.x > ma.end.x else 0.0)
+						var dy := ma.position.y - p.y if p.y < ma.position.y else (p.y - ma.end.y if p.y > ma.end.y else 0.0)
+						var dz := ma.position.z - p.z if p.z < ma.position.z else (p.z - ma.end.z if p.z > ma.end.z else 0.0)
+						if dx * dx + dy * dy + dz * dz <= r2b:
+							damage_module(m, sdmg, eff_shooter, empty_rep)
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+	else:
+		penetrated = true
+		if need_kchunk:
+			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+		var remaining := p_pen - eff_armor
+		var entered_rem := remaining
+		if not open_breach and crew_sys != null and entry_sec >= 0 and entry_sec < crew_sys.section_breaches.size() \
+				and crew_sys.section_breaches[entry_sec] < 2 and structure.has_section(entry_sec):
+			if crew_sys.on_penetration(p, p_dmg):
+				leak = true
+		var surf_r_pen := 1.5 + length * 0.005
+		if open_breach:
+			DamageModel._surface(self, p, surf_r_pen, p_dmg * 0.4, eff_shooter, empty_rep)
+		elif n_ext > 0:
+			var r2p := surf_r_pen * surf_r_pen
+			var exts := external_modules
+			var sdmg := p_dmg * 0.4
+			var eoff := off + 28
+			for k in n_ext:
+				var ei := int(pre[eoff + k])
+				if ei >= 0 and ei < exts.size():
+					var m := exts[ei]
+					if not m.detached:
+						var ma := m.aabb
+						var dx := ma.position.x - p.x if p.x < ma.position.x else (p.x - ma.end.x if p.x > ma.end.x else 0.0)
+						var dy := ma.position.y - p.y if p.y < ma.position.y else (p.y - ma.end.y if p.y > ma.end.y else 0.0)
+						var dz := ma.position.z - p.z if p.z < ma.position.z else (p.z - ma.end.z if p.z > ma.end.z else 0.0)
+						if dx * dx + dy * dy + dz * dz <= r2p:
+							damage_module(m, sdmg, eff_shooter, empty_rep)
+		var sp_dir := DamageModel._cone_dir(dir, 0.5) if was_alive else Vector3.ZERO
+		var mods := modules
+		var crw := crew
+		var jnts := structure.joints
+		var poff := off + 28 + n_ext
+		for _pi in n_path:
+			if remaining <= 0.0:
+				break
+			var t_ent := pre[poff]
+			var typ := int(pre[poff + 1])
+			var idx := int(pre[poff + 2])
+			var span := pre[poff + 3]
+			poff += 4
+			if typ == 0:
+				var m: ShipModule = mods[idx]
+				if remaining < m.shielding:
+					remaining = 0.0
+					var sh_amt := p_dmg * ShipModule.SHIELDED_DAMAGE
+					if not m._is_wpn and not m.offline and m.hp > sh_amt:
+						m.last_hit = battle.time
+						m.hp -= sh_amt
+					else:
+						damage_module(m, sh_amt, eff_shooter, empty_rep)
+					break
+				remaining -= m.shielding
+				var p_amt := p_dmg * DamageModel.PATH_DAMAGE * m._hole_factor * (1.0 + minf(span, 6.0) * 0.08)
+				if not m._is_wpn and not m.offline and m.hp > p_amt:
+					m.last_hit = battle.time
+					m.hp -= p_amt
+				else:
+					damage_module(m, p_amt, eff_shooter, empty_rep)
+				remaining -= m.shielding + m.density * span * (0.25 + 0.75 * m.frac())
+			elif typ == 2:
+				if idx < jnts.size():
+					structure.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
+			else:
+				if idx < crw.size():
+					damage_crew(crw[idx], p_dmg * 0.6 + 45.0, eff_shooter, empty_rep)
+				remaining -= DamageModel.CREW_STOP
+		if remaining > 0.0 and has_far != 0:
+			var far_p := Vector3(pre[off + 15], pre[off + 16], pre[off + 17])
+			var far_n := Vector3(pre[off + 18], pre[off + 19], pre[off + 20])
+			var f_box := int(pre[off + 21])
+			var f_orig := int(pre[off + 22])
+			var f_ci := int(pre[off + 23])
+			var f_face := int(pre[off + 24])
+			var far_sec := int(pre[off + 25])
+			var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, f_orig, far_n)
+			var incidence := maxf(0.25, absf(dir.dot(far_n)))
+			var far_plate := 0.0
+			if not far_open:
+				var f_cur_w := armor_wear[f_face] if f_face >= 0 else 0.0
+				var f_base := maxf(0.0, armor - f_cur_w)
+				var f_ci_up := f_ci >= 0 and structure.has_chunk(f_ci)
+				far_plate = minf(f_base, maxf(0.0, armor - structure.chunk_wear[f_ci])) if f_ci_up else f_base
+				var f_delta := (p_dmg * remaining / p_pen) * _wear_per_dmg[f_box]
+				if f_face >= 0:
+					var fnw := minf(armor, f_cur_w + f_delta)
+					armor_wear[f_face] = fnw
+					if fnw > _max_wear_mm:
+						_max_wear_mm = fnw
+				if f_ci_up:
+					structure.chunk_wear[f_ci] = minf(armor, structure.chunk_wear[f_ci] + f_delta * 1.4)
+					var fcw_now := structure.chunk_wear[f_ci]
+					if fcw_now > _max_wear_mm:
+						_max_wear_mm = fcw_now
+				var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
+				if spent_frac >= 0.12:
+					var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+					structure.exit_blowout_chunk(f_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+			through = far_open or remaining * incidence > far_plate
+			if through:
+				exit_p = far_p
+				exit_n = far_n
+				if far_open:
+					exit_leak = false
+				elif entry_sec == far_sec:
+					exit_leak = leak
+				elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
+						and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
+					exit_leak = crew_sys.on_penetration(far_p, p_dmg)
+		if was_alive and (near_spall or open_breach):
+			if crew_sys != null and _ray_sync_crew_ver != crew_sys._crew_ver:
+				battle._batch.ensure_ship_ray(self)
+			var sres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_spall_one",
+				battle_idx, p + dir * 0.3, sp_dir, 4.0, crew_radius)
+			if sres is PackedInt32Array and (sres as PackedInt32Array).size() >= 2:
+				var sarr: PackedInt32Array = sres
+				var stype := sarr[0]
+				var sidx := sarr[1]
+				if stype == 1 and sidx >= 0 and sidx < crw.size():
+					var cm: CrewMember = crw[sidx]
+					if not cm.dead():
+						damage_crew(cm, 6.0 * 1.6, eff_shooter, empty_rep, true)
+				elif stype == 0 and sidx >= 0 and sidx < mods.size():
+					var sm: ShipModule = mods[sidx]
+					if not sm._is_wpn and not sm.offline and sm.hp > 6.0:
+						sm.last_hit = battle.time
+						sm.hp -= 6.0
+					else:
+						damage_module(sm, 6.0, eff_shooter, empty_rep)
+	if not structure._failed.is_empty() or not structure._detached_chunks.is_empty():
+		structure.flush()
+	var sb := sim_basis
+	var wp := sim_pos + sb * p
+	pm._hit_wp = wp
+	var cam_d2 := wp.distance_squared_to(cam_pos) if have_cam else 0.0
+	if not was_alive:
+		if not have_cam or cam_d2 < 484000000.0:
+			battle.effects.spark(wp)
+		return 1
+	var spark_lim := 16000000.0 if n_ships >= 600 else (64000000.0 if n_ships >= 120 else 484000000.0)
+	if not have_cam or cam_d2 < spark_lim:
+		battle.effects.spark(wp)
+	if alive and have_cam and cam_d2 < 6250000.0:
+		var close_cam := cam_d2 < 810000.0
+		var scar_cd := 0.025 if close_cam else 0.06
+		if n_ships < 120 or battle.time - _last_pdc_scar_t >= scar_cd:
+			_last_pdc_scar_t = battle.time
+			var h_vis := {"point": p, "dir": dir, "normal": n, "face_normal": face_n,
+				"box": hit_box, "box_i": box_i, "penetrated": penetrated, "bounced": bounced,
+				"through": through, "leak": leak, "exit_leak": exit_leak}
+			if through:
+				h_vis["exit_point"] = exit_p
+				h_vis["exit_normal"] = exit_n
+			battle.effects.small_impact(self, h_vis, close_cam)
+	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
+	if bounced and (not have_cam or cam_d2 <= ric_lim):
+		var wn := sb * n
+		var refl := (sb * dir).bounce(wn)
+		battle.effects.ricochet(wp, refl, wn, velocity, false)
+	return 1
+
+
+func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship, open_breach := false) -> Array:
 	if alive:
 		last_damage_time = battle.time
 		last_attacker = source
 		reveal()
-	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source)
+	var rep := DamageModel.blast(self, local_point, blast_radius, dmg, source, open_breach)
 	structure.flush()
 	return rep
 
@@ -1458,17 +2877,29 @@ func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: S
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
 	if is_player and battle.tutorial != null and battle.tutorial.chapter_idx < 11:
 		amount = minf(amount, maxf(0.0, m.hp - m.max_hp * 0.45))
-	var was := m.state()
+	var want_rep := not is_same(report, DamageModel._EMPTY_REPORT)
+	var was := m.state() if want_rep else 0
 	m.last_hit = battle.time
+	if m.type == "pdc":
+		_pdc_eff_ver += 1
+		_wpn_eff_ver += 1
+	elif m.type == "railgun":
+		_wpn_eff_ver += 1
+		if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+			for r in railguns:
+				if r.module == m:
+					r._rg_dirty_mask |= 4
+					battle._batch.mark_rail_dirty(r)
 	if m.take_damage(amount):
-		report.append("%s destroyed" % m.display_name)
+		if want_rep:
+			report.append("%s destroyed" % m.display_name)
 		# During a terminal blast, record the damage without scheduling
 		# another countdown on a dead ship.
 		if alive:
 			_on_module_destroyed(m, source)
 		elif m.type == "magazine":
 			_lose_magazine_load()
-	elif m.state() > was and m.state() >= 2:
+	elif want_rep and m.state() > was and m.state() >= 2:
 		report.append("%s heavily damaged" % m.display_name)
 
 
@@ -1500,7 +2931,10 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 					_start_breach(m, randf_range(0.5, 2.0), fraction)
 				else:
 					var reach := DamageModel.internal_blast(self, m, fraction, source)
-					battle.effects.explosion(global_transform * m.aabb.get_center(), reach * 2.0, Color(1.0, 0.6, 0.3), true, 1.2, velocity)
+					sync_node_pose()
+					var cook_pos := global_transform * m.aabb.get_center()
+					battle.effects.cook_off(self, cook_pos, reach)
+					battle.effects.debris(cook_pos, velocity, 14, clampf(reach * 0.08, 0.8, 2.8), def.livery)
 			else:
 				_log("%s: %s destroyed" % [ship_name, m.display_name], sev)
 		"drive":
@@ -1521,6 +2955,8 @@ func destroy(kind: String, source: Ship) -> void:
 	if not alive:
 		return
 	alive = false
+	if battle != null:
+		battle._alive_ver += 1
 	release_pdc_claims()
 	pdc_net_node = null
 	pdc_manual_fire = false
@@ -1543,11 +2979,429 @@ func destroy(kind: String, source: Ship) -> void:
 	if crew_sys != null:
 		crew_sys.on_destroy()
 	torp_queue.clear()
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self, true)
 	ang_vel += Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * (4.0 / length)
+	if battle != null and battle._batch != null:
+		battle._batch.push_ship_pose(self)
+	_has_hull_mod = true
+	RenderLod.mark_ship_dirty(self)
 	# Place the scars before separation so they travel with the torn section.
 	battle.on_ship_destroyed(self, source, kind, origin, reach)
 	structure.flush()
 	power_down_wreck()
+
+
+## Farthest corner distance of an AABB from `origin_local` (guarantees a section
+## or chunk never vanishes while part of its mesh still protrudes outside the fireball).
+static func _aabb_far_dist(box: AABB, origin: Vector3) -> float:
+	var best2 := 0.0
+	for k in 8:
+		var d2 := box.get_endpoint(k).distance_squared_to(origin)
+		if d2 > best2:
+			best2 = d2
+	return sqrt(best2)
+
+
+## Sweeping wavefront obliteration for fusion reactor breaches:
+## - Sections whose ENTIRE bounding volume (`d_far <= min(vap_core_r, wave_r)`)
+##   lies inside the blinding plasma core vaporize cleanly (0 m protrusion!).
+## - Sections whose ENTIRE bounding volume (`d_far <= min(shatter_r, wave_r)`)
+##   lies inside the outer fireball shatter into compact charred 3D plates.
+## - Partially engulfed sections (`d_near < wave_r < d_far`) NEVER disappear in
+##   empty space: only their individual chunks engulfed inside `wave_r` strip/vaporize!
+func vaporize_hull_sections(origin_local: Vector3, vap_core_r: float, shatter_r: float,
+		wave_r: float) -> Dictionary:
+	var out := {
+		"vap_centers": PackedVector3Array(),
+		"shatter_chunks": [] as Array[Dictionary],
+		"partial_chunks": PackedInt32Array(),
+		"oblit_mask": 0,
+		"surviving": structure.attached if structure != null else 0,
+	}
+	if structure == null or wave_r <= 0.0:
+		return out
+	var lay := structure.layout
+	var sec_boxes: Array = lay.sec_boxes
+	var prev_mask := structure.attached
+	var vap_limit := minf(vap_core_r, wave_r)
+	var shat_limit := minf(shatter_r, wave_r)
+	var oblit_mask := 0
+	var shatter_mask := 0
+	var partial_mask := 0
+	for si in sec_boxes.size():
+		if (prev_mask & (1 << si)) == 0:
+			continue
+		var sb: AABB = sec_boxes[si]
+		var d_far := _aabb_far_dist(sb, origin_local)
+		var d_near := Ship.aabb_distance(sb, origin_local)
+		if d_far <= vap_limit:
+			oblit_mask |= 1 << si
+			(out.vap_centers as PackedVector3Array).append(global_transform * sb.get_center())
+		elif d_far <= shat_limit:
+			oblit_mask |= 1 << si
+			shatter_mask |= 1 << si
+			(out.vap_centers as PackedVector3Array).append(global_transform * sb.get_center())
+		elif d_near < wave_r and d_far > shatter_r:
+			partial_mask |= 1 << si
+	var chunks: Array = lay.get("chunks", [])
+	# On partially engulfed sections, strip/vaporize ONLY individual chunks whose
+	# own farthest extent is inside the expanding plasma front (never popping an
+	# entire forward hull section out of existence in clear dark space!).
+	if partial_mask != 0:
+		var part_ids := PackedInt32Array()
+		var part_shat := 0
+		for ci in chunks.size():
+			if not structure.has_chunk(ci):
+				continue
+			var ch: Dictionary = chunks[ci]
+			var csec: int = int(ch.section)
+			if (partial_mask & (1 << csec)) == 0:
+				continue
+			var cb: AABB = ch.aabb
+			var c_far := _aabb_far_dist(cb, origin_local)
+			if c_far > wave_r:
+				continue
+			var c_near := Ship.aabb_distance(cb, origin_local)
+			var is_vap := c_far <= vap_limit
+			if is_vap or (c_near <= shat_limit and cb.size.length() <= 32.0 and part_shat < 4):
+				structure.chunk_state[ci] = ShipStructure.CHUNK_DISINTEGRATED if is_vap else ShipStructure.CHUNK_DETACHED
+				structure.chunk_bond[ci] = 0.0
+				structure.chunk_mask[ci >> 3] = structure.chunk_mask[ci >> 3] & ~(1 << (ci & 7))
+				structure.chunk_ver += 1
+				structure._apply_chunk_joint_weakening(ci, [], not net_remote)
+				part_ids.append(ci)
+				if not is_vap:
+					part_shat += 1
+		if not part_ids.is_empty():
+			out.partial_chunks = part_ids
+	if oblit_mask == 0:
+		if not net_remote and not structure._failed.is_empty():
+			structure.flush()
+		out.surviving = structure.attached
+		return out
+	# Select compact charred surviving hull plates (`span <= 26 m`) from shattered
+	# sections — never giant 120 m full-length hull strips!
+	if shatter_mask != 0:
+		var shat_cands: Array[int] = []
+		var max_span := 38.0 if length >= 300.0 else 28.0
+		var fb_span := 65.0 if length >= 300.0 else 44.0
+		for ci in chunks.size():
+			var csec: int = int(chunks[ci].section)
+			if (shatter_mask & (1 << csec)) != 0 and structure.has_chunk(ci):
+				var span := (chunks[ci].aabb as AABB).size.length()
+				if span <= max_span and span >= 2.2:
+					shat_cands.append(ci)
+		if shat_cands.is_empty():
+			for ci in chunks.size():
+				var csec: int = int(chunks[ci].section)
+				if (shatter_mask & (1 << csec)) != 0 and structure.has_chunk(ci):
+					if (chunks[ci].aabb as AABB).size.length() <= fb_span:
+						shat_cands.append(ci)
+		# Prefer compact medium-area plates (~20-55 m²) over huge strips or tiny slivers.
+		shat_cands.sort_custom(func(a: int, b: int) -> bool:
+			return absf(float(chunks[a].area) - 32.0) < absf(float(chunks[b].area) - 32.0))
+		var max_rem := mini(shat_cands.size(), 6 if length >= 150.0 else 4)
+		for k in max_rem:
+			var ci := shat_cands[k]
+			var ch: Dictionary = chunks[ci]
+			var out_local := ((ch.center as Vector3) - origin_local)
+			var out_n := out_local.normalized() if out_local.length_squared() > 1e-4 else (ch.normal as Vector3)
+			(out.shatter_chunks as Array[Dictionary]).append({
+				"ci": ci, "ch": ch, "csec": int(ch.section), "out_w": (global_basis * out_n).normalized(),
+			})
+	var surviving_mask := prev_mask & ~oblit_mask
+	_apply_vaporized_mask_state(surviving_mask, oblit_mask, prev_mask, origin_local, false)
+	if surviving_mask != 0 and not net_remote:
+		var parts := structure.connected_components(surviving_mask)
+		if parts.size() > 1:
+			var keep := parts[0]
+			var groups: Array[int] = parts.slice(1)
+			var prior_lost := structure.all_lost_chunks()
+			structure.attached = keep
+			structure._powered_dirty = true
+			var left_j: Array[ShipStructure.Joint] = []
+			for j in structure.joints:
+				if structure.has_section(j.a) and structure.has_section(j.b):
+					left_j.append(j)
+			structure.joints = left_j
+			var kept_failed: Array[ShipStructure.Joint] = []
+			for fj in structure._failed:
+				if structure.has_section(fj.a) and structure.has_section(fj.b):
+					kept_failed.append(fj)
+			structure._failed = kept_failed
+			break_away(groups, [], {}, {}, {}, PackedInt32Array(),
+				hash([ship_name, keep, oblit_mask]) & 0xFFFF, prior_lost, {})
+			surviving_mask = keep
+			if not structure._failed.is_empty():
+				structure.flush()
+				surviving_mask = structure.attached
+		elif not structure._failed.is_empty():
+			structure.flush()
+			surviving_mask = structure.attached
+	out.oblit_mask = oblit_mask
+	out.surviving = surviving_mask
+	return out
+
+
+## Applies the final deterministic blast recoil & tumble to surviving outer hull
+## sections once the expanding reactor plasma wave finishes (keeping the hull and
+## fireball co-located during consumption so nothing ever vanishes in clear space).
+func apply_vaporize_recoil(origin_local: Vector3, prev_oblit: int) -> void:
+	if net_remote or structure == null or structure.attached == 0 or prev_oblit == 0:
+		return
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self)
+	var rem_c := hull_bounds.get_center()
+	var kick_d := sim_basis * (rem_c - origin_local)
+	kick_d = kick_d.normalized() if kick_d.length_squared() > 1e-4 else sim_basis.z
+	velocity += kick_d * (14.0 if length < 100.0 else 32.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([ship_name, structure.attached, prev_oblit])
+	var ax := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
+	if ax.length_squared() > 1e-4:
+		ang_vel += ax.normalized() * clampf(12.0 / maxf(length, 40.0), 0.08, 0.45)
+	if battle != null and battle._batch != null:
+		battle._batch.push_ship_pose(self)
+
+
+## Shared authoritative & remote cleanup when sections are vaporized by a reactor breach.
+func apply_remote_vaporized_mask(keep: int) -> void:
+	if structure == null:
+		return
+	var prev_mask := structure.attached
+	var oblit_mask := prev_mask & ~keep
+	if oblit_mask == 0:
+		return
+	_apply_vaporized_mask_state(keep, oblit_mask, prev_mask, Vector3.ZERO, false)
+
+
+func _apply_vaporized_mask_state(surviving_mask: int, oblit_mask: int, prev_mask: int,
+		origin_local: Vector3, apply_impulse: bool) -> void:
+	var lay := structure.layout
+	var chunks: Array = lay.get("chunks", [])
+	structure.attached = surviving_mask
+	structure._powered_dirty = true
+	for ci in chunks.size():
+		if (oblit_mask & (1 << int(chunks[ci].section))) != 0 and structure.has_chunk(ci):
+			structure.chunk_state[ci] = ShipStructure.CHUNK_DISINTEGRATED
+			structure.chunk_bond[ci] = 0.0
+			structure.chunk_mask[ci >> 3] = structure.chunk_mask[ci >> 3] & ~(1 << (ci & 7))
+			structure.chunk_ver += 1
+	# Prune joints touching obliterated sections (and any stale pending failures).
+	var kept_joints: Array[ShipStructure.Joint] = []
+	for j in structure.joints:
+		if (surviving_mask & (1 << j.a)) != 0 and (surviving_mask & (1 << j.b)) != 0:
+			kept_joints.append(j)
+	structure.joints = kept_joints
+	var kept_f: Array[ShipStructure.Joint] = []
+	for fj in structure._failed:
+		if (surviving_mask & (1 << fj.a)) != 0 and (surviving_mask & (1 << fj.b)) != 0:
+			kept_f.append(fj)
+	structure._failed = kept_f
+	# Kill crew inside vaporized sections (keep roster slots intact for MP sync!).
+	for c in crew:
+		var csec := structure.section_at(c.pos)
+		if (oblit_mask & (1 << csec)) != 0:
+			c.hp = 0.0
+	# Detach and disable all modules inside vaporized sections.
+	var kept_ext: Array[ShipModule] = []
+	var kept_mags: Array[ShipModule] = []
+	for m in modules:
+		var msi: int = int(lay.module_section.get(m.id, 0))
+		if (oblit_mask & (1 << msi)) != 0:
+			m.detached = true
+			m.hp = 0.0
+			m.offline = true
+		else:
+			if m.external and not m.detached:
+				kept_ext.append(m)
+			if m.type == "magazine" and not m.detached:
+				kept_mags.append(m)
+	external_modules = kept_ext
+	_mod_detach_ver += 1
+	magazines = kept_mags
+	# Prune torpedo tubes on vaporized sections.
+	var kept_tubes: Array = []
+	var kept_tcd := PackedFloat32Array()
+	var kept_tsec := PackedInt32Array()
+	var kept_tchk := PackedInt32Array()
+	for i in tubes.size():
+		var tsi: int = _tube_sec[i] if i < _tube_sec.size() else 0
+		if (oblit_mask & (1 << tsi)) == 0:
+			kept_tubes.append(tubes[i])
+			kept_tcd.append(tube_cd[i])
+			kept_tsec.append(tsi)
+			kept_tchk.append(_tube_chunk[i] if i < _tube_chunk.size() else -1)
+	tubes = kept_tubes
+	tube_cd = kept_tcd
+	_tube_sec = kept_tsec
+	_tube_chunk = kept_tchk
+	# Remove mounts and drive plumes sitting on vaporized sections.
+	var kept_pdcs: Array[PDC] = []
+	var kept_pdc_ch := PackedInt32Array()
+	for i in pdcs.size():
+		var p := pdcs[i]
+		var psi: int = p.mount_section if p.mount_section >= 0 else int(lay.module_section.get(p.module.id, 0))
+		if (oblit_mask & (1 << psi)) != 0:
+			p.module.detached = true
+			p.module.hp = 0.0
+			p.module.offline = true
+			var pn := p.detach()
+			if is_instance_valid(pn):
+				pn.queue_free()
+		else:
+			kept_pdcs.append(p)
+			kept_pdc_ch.append(_pdc_chunk[i] if i < _pdc_chunk.size() else -1)
+	pdcs = kept_pdcs
+	_pdc_chunk = kept_pdc_ch
+	var kept_rails: Array[Railgun] = []
+	var kept_rail_ch := PackedInt32Array()
+	for i in railguns.size():
+		var r := railguns[i]
+		var rsi: int = r.mount_section if r.mount_section >= 0 else int(lay.module_section.get(r.module.id, 0))
+		if (oblit_mask & (1 << rsi)) != 0:
+			r.module.detached = true
+			r.module.hp = 0.0
+			r.module.offline = true
+			r.charge = 0.0
+			if r.rig() != null:
+				var rn := r.rig().release_pose(r.aim_local)
+				if is_instance_valid(rn):
+					rn.queue_free()
+		else:
+			kept_rails.append(r)
+			kept_rail_ch.append(_rail_chunk[i] if i < _rail_chunk.size() else -1)
+	railguns = kept_rails
+	_rail_chunk = kept_rail_ch
+	var kept_plumes: Array = []
+	for pl in _plumes:
+		if (oblit_mask & (1 << int(pl[4]))) != 0:
+			for idx in [0, 1, 5, 7]:
+				if pl[idx] != null and is_instance_valid(pl[idx]):
+					pl[idx].queue_free()
+		else:
+			kept_plumes.append(pl)
+	_plumes = kept_plumes
+	RenderLod.update_ship_plumes(self)
+	sync_node_pose()
+	_chunk_rev += 1
+	_uploaded_chunk_stage = 0
+	var saved_vap_skin: Dictionary = _uploaded_skin if not _uploaded_skin.is_empty() else _prov_skin
+	_prov_skin = {}
+	_prov_skin_chunks = {}
+	if surviving_mask == 0:
+		_uploaded_chunk_rev = _chunk_rev
+		_uploaded_chunk_stage = 2
+		_uploaded_mask = -1
+		_uploaded_skin = {}
+		_uploaded_extra = {}
+		_uploaded_tear = []
+		_sec_frac_cache.clear()
+		hull_boxes.clear()
+		_boxes_ver += 1
+		_any_box_ver += 1
+		armor_wear.clear()
+		_wear_per_dmg.clear()
+		_box_sec.clear()
+		_box_orig_i.clear()
+		armor_mesh = null
+		hull_tri = null
+		_hull_sec_tris.clear()
+		_hull_tri_ver += 1
+		radius = 0.0
+		if is_instance_valid(hull_mesh):
+			hull_mesh.hide()
+		if _tear_glow != null and is_instance_valid(_tear_glow):
+			_tear_glow.queue_free()
+			_tear_glow = null
+	else:
+		var hb: Array[AABB] = []
+		var aw := PackedFloat32Array()
+		var wpd := PackedFloat32Array()
+		var bs := PackedInt32Array()
+		var bo := PackedInt32Array()
+		for i in hull_boxes.size():
+			if (oblit_mask & (1 << _box_sec[i])) == 0:
+				hb.append(hull_boxes[i])
+				aw.append_array(armor_wear.slice(i * 6, i * 6 + 6))
+				wpd.append(_wear_per_dmg[i])
+				bs.append(_box_sec[i])
+				bo.append(_box_orig_i[i])
+		hull_boxes = hb
+		_boxes_ver += 1
+		_any_box_ver += 1
+		armor_wear = aw
+		_wear_per_dmg = wpd
+		_box_sec = bs
+		_box_orig_i = bo
+		armor_mesh = ShipBuilder.armor_mesh_filtered(def, surviving_mask, _excluded_appendage_boxes(surviving_mask))
+		hull_tri = ShipBuilder.section_tri(def, surviving_mask, false)
+		_hull_sec_tris.clear()
+		_hull_tri_ver += 1
+		_pending_tri_mask = surviving_mask if hull_tri == null else -1
+		hull_bounds = hull_boxes[0] if not hull_boxes.is_empty() else AABB()
+		radius = 0.0
+		for b in hull_boxes:
+			hull_bounds = hull_bounds.merge(b)
+			for k in 8:
+				radius = maxf(radius, b.get_endpoint(k).length())
+		if is_instance_valid(hull_mesh):
+			var kept_lost := structure.attached_lost_chunks()
+			if kept_lost.is_empty():
+				hull_mesh.mesh = ShipBuilder.section_mesh(def, surviving_mask, prev_mask, false, true, self)
+				ShipBuilder._ORBITAL_LENS.suppress_shutter()
+				ShipBuilder.darken_hull(def, surviving_mask, hull_mesh)
+				if _tear_glow != null and is_instance_valid(_tear_glow):
+					_tear_glow.queue_free()
+				# Start seam glow cooled down (-4.5s) and skip sync first_folds
+				# so reactor waves never stall the main thread.
+				_tear_glow = ShipBuilder.tear_glow(def, surviving_mask, battle.time - 4.5, false)
+				_tear_glow.visible = not _lod_mm_active
+				add_child(_tear_glow)
+				_uploaded_chunk_rev = _chunk_rev
+				_uploaded_chunk_stage = 2
+				_uploaded_mask = surviving_mask
+				_uploaded_extra = {}
+				_uploaded_tear = []
+				_uploaded_skin = {}
+			else:
+				if not saved_vap_skin.is_empty():
+					var kept_vap_extra := ShipBuilder.merge_sec_cache_extra(_sec_frac_cache, surviving_mask)
+					ShipBuilder.publish_existing_skin(def, surviving_mask, saved_vap_skin, hull_mesh, true, kept_vap_extra)
+				else:
+					hull_mesh.mesh = ShipBuilder.section_mesh(def, surviving_mask, prev_mask, false, false)
+					ShipBuilder._ORBITAL_LENS.suppress_shutter()
+					ShipBuilder.darken_hull(def, surviving_mask, hull_mesh)
+				if _tear_glow != null and is_instance_valid(_tear_glow):
+					_tear_glow.queue_free()
+				_tear_glow = ShipBuilder.HullLayer.new()
+				_tear_glow.mesh = ArrayMesh.new()
+				var tm := ShaderMaterial.new()
+				tm.shader = ShipBuilder.TEAR_SHADER
+				tm.set_shader_parameter(&"break_time", battle.time - 2.5)
+				_tear_glow.material_override = tm
+				_tear_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				_tear_glow.visibility_range_end = 22000.0
+				_tear_glow.visible = not _lod_mm_active
+				add_child(_tear_glow)
+				ShipBuilder.request_instance_fracture(def, surviving_mask, kept_lost,
+					hull_mesh, _tear_glow, self, _chunk_rev, true)
+		if apply_impulse and not net_remote:
+			if battle != null and battle._batch != null:
+				battle._batch.sync_ship_pose(self)
+			var rem_c := hull_bounds.get_center()
+			var kick_d := (sim_basis * (rem_c - origin_local))
+			kick_d = kick_d.normalized() if kick_d.length_squared() > 1e-4 else sim_basis.z
+			velocity += kick_d * (10.0 if length < 100.0 else 28.0)
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash([ship_name, surviving_mask, oblit_mask])
+			var ax := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
+			if ax.length_squared() > 1e-4:
+				ang_vel += ax.normalized() * clampf(12.0 / maxf(length, 40.0), 0.08, 0.45)
+	if battle != null and battle._batch != null:
+		battle._batch.push_ship_pose(self)
+		battle._batch.sync_ship_boxes(self)
 
 
 ## A destroyed hull keeps drifting with its surviving geometry and joints.
@@ -1562,26 +3416,635 @@ func power_down_wreck() -> void:
 		_rcs_fx._mmi.visible = false
 		_rcs_fx._intensity.fill(0.0)
 	_update_visuals(0.0)
-	darken_hull(hull_mesh)
-
-
-func darken_hull(mi: MeshInstance3D) -> void:
-	var lights := ShipBuilder.material(def.livery, "_nav_light")
-	var windows := ShipBuilder.material(def.livery, "windows")
-	var dark := ShipBuilder.material(def.livery, "dark")
-	for i in mi.mesh.get_surface_count():
-		var mat := mi.mesh.surface_get_material(i)
-		mi.set_surface_override_material(i, dark if mat == lights or mat == windows else null)
+	ShipBuilder.darken_hull(def, structure.attached, hull_mesh)
 
 
 # --- Structure --------------------------------------------------------------
+
+## Single authoritative path for chunk loss consequences (mounts, tubes,
+## modules, appendage hitboxes, crew open-vacuum blowdown). Shared by standalone
+## break_chunks(), simultaneous break_away() seam cascades, remote and late-join.
+func _apply_chunk_consequences(detached: PackedInt32Array, hit_dirs := {}, silent := false) -> Dictionary:
+	var lay := structure.layout
+	var chunks: Array = lay.chunks
+	var det_set := {}
+	var riders_by_chunk := {}
+	var removed_app_boxes: Array[AABB] = []
+	for ci in detached:
+		if ci < 0 or ci >= chunks.size():
+			continue
+		var ch: Dictionary = chunks[ci]
+		if not structure.has_section(int(ch.section)):
+			continue
+		det_set[ci] = true
+		riders_by_chunk[ci] = [] as Array[Node3D]
+		if int(ch.kind) == ShipBuilder.CHUNK_APPENDAGE:
+			for ab: AABB in ch.appendage_boxes:
+				removed_app_boxes.append(ab)
+	if det_set.is_empty():
+		return {}
+	# Detach external PDCs, turret railguns, and torpedo tubes sitting on lost chunks.
+	var kept_pdcs: Array[PDC] = []
+	var kept_pdc_ch := PackedInt32Array()
+	for i in pdcs.size():
+		var p := pdcs[i]
+		var pci: int = _pdc_chunk[i] if i < _pdc_chunk.size() else -1
+		if det_set.has(pci):
+			_mod_detach_ver += 1
+			_pdc_eff_ver += 1
+			p.module.detached = true
+			p.module.hp = 0.0
+			p.module.offline = true
+			var detached_node := p.detach()
+			if silent or structure.is_chunk_disintegrated(pci):
+				if is_instance_valid(detached_node):
+					detached_node.queue_free()
+			else:
+				(riders_by_chunk[pci] as Array[Node3D]).append(detached_node)
+		else:
+			kept_pdcs.append(p)
+			kept_pdc_ch.append(pci)
+	pdcs = kept_pdcs
+	_pdc_chunk = kept_pdc_ch
+	var kept_rails: Array[Railgun] = []
+	var kept_rail_ch := PackedInt32Array()
+	for i in railguns.size():
+		var r := railguns[i]
+		var rci: int = _rail_chunk[i] if i < _rail_chunk.size() else -1
+		if det_set.has(rci):
+			_mod_detach_ver += 1
+			r.module.detached = true
+			r.module.hp = 0.0
+			r.module.offline = true
+			r.charge = 0.0
+			if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+				r._rg_dirty_mask |= 6
+				battle._batch.mark_rail_dirty(r)
+			if r.rig() != null:
+				var rnode := r.rig().release_pose(r.aim_local)
+				if silent or structure.is_chunk_disintegrated(rci):
+					if is_instance_valid(rnode):
+						rnode.queue_free()
+				else:
+					(riders_by_chunk[rci] as Array[Node3D]).append(rnode)
+		else:
+			kept_rails.append(r)
+			kept_rail_ch.append(rci)
+	railguns = kept_rails
+	_rail_chunk = kept_rail_ch
+	var kept_tubes: Array = []
+	var kept_cd := PackedFloat32Array()
+	var kept_tsec := PackedInt32Array()
+	var kept_tch := PackedInt32Array()
+	for i in tubes.size():
+		var tci: int = _tube_chunk[i] if i < _tube_chunk.size() else -1
+		if not det_set.has(tci):
+			kept_tubes.append(tubes[i])
+			kept_cd.append(tube_cd[i])
+			kept_tsec.append(_tube_sec[i])
+			kept_tch.append(tci)
+	tubes = kept_tubes
+	tube_cd = kept_cd
+	_tube_sec = kept_tsec
+	_tube_chunk = kept_tch
+	# Check modules whose volume is largely removed or external mounts on detached chunks.
+	for m in modules:
+		if m.detached:
+			continue
+		var m_vol := maxf(m.aabb.get_volume(), 1e-3)
+		for ci: int in det_set:
+			var ch: Dictionary = chunks[ci]
+			var inter: AABB = m.aabb.intersection(ch.aabb)
+			if not inter.has_volume():
+				continue
+			var overlap := inter.get_volume() / m_vol
+			if (m.external and overlap > 0.35) or (overlap > 0.55 and m.type not in ["reactor", "drive", "cic"]):
+				m.detached = true
+				_mod_detach_ver += 1
+				if m.type == "pdc":
+					_pdc_eff_ver += 1
+					_wpn_eff_ver += 1
+				elif m.type == "railgun":
+					_wpn_eff_ver += 1
+					if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+						for r in railguns:
+							if r.module == m:
+								r._rg_dirty_mask |= 4
+								battle._batch.mark_rail_dirty(r)
+				m.hp = 0.0
+				m.offline = true
+				if m.type == "magazine" and m.losses == 0:
+					_lose_magazine_load()
+				break
+			elif int(ch.kind) == ShipBuilder.CHUNK_STRUCTURE and overlap > 0.25 and m.hp > 0.0 and not silent:
+				m.hp = maxf(0.0, m.hp - m.max_hp * 0.48)
+				if m.type == "pdc":
+					_pdc_eff_ver += 1
+					_wpn_eff_ver += 1
+				elif m.type == "railgun":
+					_wpn_eff_ver += 1
+					if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+						for r in railguns:
+							if r.module == m:
+								r._rg_dirty_mask |= 4
+								battle._batch.mark_rail_dirty(r)
+				if m.hp <= 0.0:
+					m.offline = true
+					if alive:
+						_on_module_destroyed(m, last_attacker)
+			elif m.hp > 0.0 and m.aabb.grow(0.4).intersects(ch.aabb) and not silent:
+				m.hp = maxf(1.0, m.hp - m.max_hp * 0.12)
+				if m.type == "pdc":
+					_pdc_eff_ver += 1
+					_wpn_eff_ver += 1
+				elif m.type == "railgun":
+					_wpn_eff_ver += 1
+					if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+						for r in railguns:
+							if r.module == m:
+								r._rg_dirty_mask |= 4
+								battle._batch.mark_rail_dirty(r)
+	# Tier-1 hitbox removal for detached CHUNK_APPENDAGE boxes.
+	if not removed_app_boxes.is_empty():
+		var hb: Array[AABB] = []
+		var aw := PackedFloat32Array()
+		var wpd := PackedFloat32Array()
+		var bs := PackedInt32Array()
+		var bo := PackedInt32Array()
+		for i in hull_boxes.size():
+			var orig_i := _box_orig_i[i]
+			var app_c: int = lay.box_appendage_chunk[orig_i]
+			if app_c >= 0 and not structure.has_chunk(app_c):
+				continue
+			hb.append(hull_boxes[i])
+			aw.append_array(armor_wear.slice(i * 6, i * 6 + 6))
+			wpd.append(_wear_per_dmg[i])
+			bs.append(_box_sec[i])
+			bo.append(orig_i)
+		if not hb.is_empty():
+			hull_boxes = hb
+			armor_wear = aw
+			_wear_per_dmg = wpd
+			_box_sec = bs
+			_box_orig_i = bo
+			hull_bounds = hull_boxes[0]
+			radius = 0.0
+			for b in hull_boxes:
+				hull_bounds = hull_bounds.merge(b)
+				for k in 8:
+					radius = maxf(radius, b.get_endpoint(k).length())
+		armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes())
+	_boxes_ver += 1
+	_any_box_ver += 1
+	_rake_until.fill(-10.0)
+	_pdcs_idle = false
+	_rails_idle = false
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self)
+		battle._batch.push_ship_pose(self)
+		battle._batch.sync_ship_boxes(self)
+	_has_hull_mod = true
+	RenderLod.mark_ship_dirty(self)
+	if crew_sys != null:
+		var surviving_det := PackedInt32Array()
+		for ci: int in det_set:
+			surviving_det.append(ci)
+		crew_sys.on_chunks_torn(surviving_det, hit_dirs, silent)
+	return riders_by_chunk
+
+
+## Emergent jointless structural breakup: detaches one or more cohesive
+## multi-chunk clusters (severed anywhere along the 3D structural chunk graph,
+## including mid-section splits) as solid tumbling ShipFragments with matching
+## complementary HullFracture geometry, transferred turrets, modules & crew!
+func break_clusters(clusters: Array, hit_dirs := {}, break_seed := 0) -> void:
+	if clusters.is_empty():
+		return
+	var lay := structure.layout
+	var chunks: Array = lay.chunks
+	if break_seed == 0:
+		break_seed = hash([ship_name, structure.chunk_ver, int(battle.time * 60.0)]) & 0xFFFF
+	var mod_struct: Dictionary = lay.get("module_struct", {})
+	var c_struct: PackedInt32Array = lay.get("chunk_struct", PackedInt32Array())
+	var pdc_struct: PackedInt32Array = lay.get("pdc_struct", PackedInt32Array())
+	var rng := RandomNumberGenerator.new()
+	rng.seed = break_seed
+	var cur_mass := maxf(mass_of(structure.attached) - structure.lost_chunk_mass_attached(), 1.0)
+	var cur_i := maxf(cur_mass * length * length / 12.0, 100.0)
+	var ship_cen := hull_bounds.get_center()
+	var total_whole_lost := 0
+	var lost_struct_boxes: Array[AABB] = []
+	for cl_v in clusters:
+		var cl: Dictionary = cl_v
+		var s_ids: PackedInt32Array = cl.struct_ids
+		var s_set := {}
+		for scid in s_ids:
+			s_set[scid] = true
+			lost_struct_boxes.append(chunks[scid].aabb)
+		var whole_lost: int = int(cl.whole_lost_secs)
+		total_whole_lost |= whole_lost
+		var cl_bb: AABB = (cl.bounds as AABB).grow(1.5)
+		var riders: Array[Node3D] = []
+		# 1. Detach modules inside the severed cluster.
+		var mod_sec: Dictionary = lay.get("module_section", {})
+		var kept_ext: Array[ShipModule] = []
+		for m in modules:
+			if m.detached:
+				continue
+			var m_sc: int = int(mod_struct.get(m.id, -1))
+			var m_si: int = int(mod_sec.get(m.id, -1))
+			if s_set.has(m_sc) or (m_si >= 0 and (whole_lost & (1 << m_si)) != 0):
+				m.detached = true
+				_mod_detach_ver += 1
+				m.hp = 0.0
+				m.offline = true
+				if m == _breach_module:
+					breach_timer = -1.0
+					_breach_module = null
+				if m.type == "magazine" and m.losses == 0:
+					_lose_magazine_load()
+			elif m.external:
+				kept_ext.append(m)
+		external_modules = kept_ext
+		_mod_detach_ver += 1
+		var kept_mags: Array[ShipModule] = []
+		for m in magazines:
+			if not m.detached:
+				kept_mags.append(m)
+		magazines = kept_mags
+		# 2. Detach railguns inside the severed cluster -> ride away on the ShipFragment.
+		var kept_rails: Array[Railgun] = []
+		var kept_rail_ch := PackedInt32Array()
+		for i in railguns.size():
+			var r := railguns[i]
+			var rch := _rail_chunk[i] if i < _rail_chunk.size() else -1
+			var r_sc := c_struct[rch] if (rch >= 0 and rch < c_struct.size()) else -1
+			var r_mod_sc := int(mod_struct.get(r.module.id, -1))
+			var in_r := s_set.has(r_sc) or s_set.has(r_mod_sc) \
+				or (r.mount_section >= 0 and (whole_lost & (1 << r.mount_section)) != 0) \
+				or cl_bb.has_point(r.mount_pos)
+			if in_r:
+				r.module.detached = true
+				r.module.hp = 0.0
+				r.module.offline = true
+				r.charge = 0.0
+				if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+					r._rg_dirty_mask |= 6
+					battle._batch.mark_rail_dirty(r)
+				if r.rig() != null:
+					var rn := r.rig().release_pose(r.aim_local)
+					if is_instance_valid(rn):
+						riders.append(rn)
+			else:
+				kept_rails.append(r)
+				kept_rail_ch.append(rch)
+		railguns = kept_rails
+		_rail_chunk = kept_rail_ch
+		# 3. Detach PDCs inside the severed cluster -> ride away on the ShipFragment.
+		var kept_pdcs: Array[PDC] = []
+		var kept_pdc_ch := PackedInt32Array()
+		for i in pdcs.size():
+			var p := pdcs[i]
+			var pch := _pdc_chunk[i] if i < _pdc_chunk.size() else -1
+			var p_sc := c_struct[pch] if (pch >= 0 and pch < c_struct.size()) else -1
+			var p_idx_sc := pdc_struct[p.mount_idx] if (p.mount_idx >= 0 and p.mount_idx < pdc_struct.size()) else -1
+			var p_mod_sc := int(mod_struct.get(p.module.id, -1))
+			var in_p := s_set.has(p_sc) or s_set.has(p_idx_sc) or s_set.has(p_mod_sc) \
+				or (p.mount_section >= 0 and (whole_lost & (1 << p.mount_section)) != 0) \
+				or cl_bb.has_point(p.mount_pos)
+			if in_p:
+				p.module.detached = true
+				p.module.hp = 0.0
+				p.module.offline = true
+				var pn := p.detach()
+				if is_instance_valid(pn):
+					riders.append(pn)
+			else:
+				kept_pdcs.append(p)
+				kept_pdc_ch.append(pch)
+		pdcs = kept_pdcs
+		_pdc_chunk = kept_pdc_ch
+		# 4. Detach torpedo tubes inside the severed cluster.
+		var kept_tubes: Array = []
+		var kept_cd := PackedFloat32Array()
+		var kept_tsec := PackedInt32Array()
+		var kept_tch := PackedInt32Array()
+		for i in tubes.size():
+			var tch := _tube_chunk[i] if i < _tube_chunk.size() else -1
+			var t_sc := c_struct[tch] if (tch >= 0 and tch < c_struct.size()) else -1
+			var in_t := s_set.has(t_sc) or (whole_lost & (1 << _tube_sec[i])) != 0 \
+				or cl_bb.has_point(tubes[i].pos)
+			if not in_t:
+				kept_tubes.append(tubes[i])
+				kept_cd.append(tube_cd[i])
+				kept_tsec.append(_tube_sec[i])
+				kept_tch.append(tch)
+		tubes = kept_tubes
+		tube_cd = kept_cd
+		_tube_sec = kept_tsec
+		_tube_chunk = kept_tch
+		# 5. Remove drive plumes on wholly lost sections or inside cluster bounds.
+		var kept_plumes: Array = []
+		for pl in _plumes:
+			var pl_sec: int = pl[4]
+			var pl_pos: Vector3 = (pl[1] as Node3D).position if is_instance_valid(pl[1]) else (pl[3] as Vector3)
+			if (whole_lost & (1 << pl_sec)) != 0 or cl_bb.has_point(pl_pos):
+				if pl[0] != null: pl[0].queue_free()
+				if pl[1] != null: pl[1].queue_free()
+				if pl[5] != null: pl[5].queue_free()
+				if pl[7] != null:
+					pl[7].hide()
+					pl[7].queue_free()
+			else:
+				kept_plumes.append(pl)
+		_plumes = kept_plumes
+		RenderLod.update_ship_plumes(self)
+		_vis_throttle = -1.0
+		# 6. Crew physically inside the severed cluster are carried away with the torn hull.
+		var lost_crew := 0
+		if crew_sys != null:
+			if battle != null and battle._batch != null and battle._batch.crew_fleet_ready:
+				battle._batch.pull_crew_ship(self)
+			for c in crew:
+				if c.dead():
+					continue
+				var in_cl := false
+				for scid in s_ids:
+					if (chunks[scid].aabb as AABB).grow(0.45).has_point(c.pos):
+						in_cl = true
+						break
+				if in_cl:
+					c.hp = 0.0
+					c.task = "kia"
+					c.task_label = "LOST"
+					c.buckled = false
+					lost_crew += 1
+			if lost_crew > 0:
+				crew_sys._c_dirty = true
+				crew_sys._crew_ver += 1
+				crew_sys._refresh_cache()
+		# 7. Compute realistic separation velocity & tumble + opposite recoil on surviving ship.
+		var com: Vector3 = cl.com
+		var out_loc := com - ship_cen
+		if out_loc.length_squared() < 0.25:
+			out_loc = Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
+		var sep_dir := (global_basis * out_loc).normalized()
+		var sep_spd := clampf(9.0 + sqrt(float(cl.mass_t)) * 0.14, 9.0, 26.0)
+		var r_w := global_basis * com
+		var vel_f := velocity + ang_vel.cross(r_w) + sep_dir * sep_spd
+		var w_ax := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-1.0, 1.0))
+		if w_ax.length_squared() < 1e-4:
+			w_ax = Vector3.UP
+		var w_f := ang_vel + w_ax.normalized() * clampf(14.0 / maxf((cl.bounds as AABB).size.length(), 10.0), 0.08, 0.55)
+		if not net_remote:
+			var imp := sep_dir * (float(cl.mass_t) * sep_spd * 0.45)
+			velocity -= imp / cur_mass
+			ang_vel -= r_w.cross(imp) / cur_i
+		var crew_note := " with %d crew" % lost_crew if lost_crew > 0 else ""
+		_log("%s hull shears apart — structural section torn away%s" % [ship_name, crew_note], 2 if is_player else 1)
+		battle.effects.break_off_cluster(self, cl, riders, vel_f, w_f, break_seed)
+	# Update section mask for any wholly severed non-core sections & prune hull_boxes.
+	if total_whole_lost != 0:
+		structure.attached &= ~total_whole_lost
+		structure._powered_dirty = true
+		var left_j: Array[ShipStructure.Joint] = []
+		for j in structure.joints:
+			if structure.has_section(j.a) and structure.has_section(j.b):
+				left_j.append(j)
+		structure.joints = left_j
+	var hb: Array[AABB] = []
+	var aw := PackedFloat32Array()
+	var wpd := PackedFloat32Array()
+	var bs := PackedInt32Array()
+	var bo := PackedInt32Array()
+	for i in hull_boxes.size():
+		if (total_whole_lost & (1 << _box_sec[i])) != 0:
+			continue
+		var bcen := hull_boxes[i].get_center()
+		var swallowed := false
+		for lsb in lost_struct_boxes:
+			if lsb.grow(0.35).encloses(hull_boxes[i]) or (lsb.has_point(bcen) and hull_boxes[i].size.length() <= lsb.size.length() * 1.1):
+				swallowed = true
+				break
+		if swallowed:
+			continue
+		hb.append(hull_boxes[i])
+		aw.append_array(armor_wear.slice(i * 6, i * 6 + 6))
+		wpd.append(_wear_per_dmg[i])
+		bs.append(_box_sec[i])
+		bo.append(_box_orig_i[i])
+	if not hb.is_empty():
+		hull_boxes = hb
+		armor_wear = aw
+		_wear_per_dmg = wpd
+		_box_sec = bs
+		_box_orig_i = bo
+		hull_bounds = hull_boxes[0]
+		radius = 0.0
+		for b in hull_boxes:
+			hull_bounds = hull_bounds.merge(b)
+			for k in 8:
+				radius = maxf(radius, b.get_endpoint(k).length())
+	armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes(structure.attached))
+	_boxes_ver += 1
+	_any_box_ver += 1
+	_rake_until.fill(-10.0)
+	_pdcs_idle = false
+	_rails_idle = false
+	sync_node_pose()
+	_chunk_rev += 1
+	_uploaded_chunk_stage = 0
+	if _tear_glow == null:
+		_tear_glow = ShipBuilder.HullLayer.new()
+		_tear_glow.mesh = ArrayMesh.new()
+		var tm := ShaderMaterial.new()
+		tm.shader = ShipBuilder.TEAR_SHADER
+		tm.set_shader_parameter(&"break_time", battle.time)
+		_tear_glow.material_override = tm
+		_tear_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tear_glow.visibility_range_end = 22000.0
+		_tear_glow.visible = not _lod_mm_active
+		add_child(_tear_glow)
+	elif _tear_glow.material_override is ShaderMaterial:
+		(_tear_glow.material_override as ShaderMaterial).set_shader_parameter(&"break_time", battle.time)
+	var lost_now := structure.attached_lost_chunks()
+	if lost_now.is_empty():
+		_prov_skin = {}
+		_prov_skin_chunks = {}
+		if is_instance_valid(hull_mesh):
+			hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, structure.attached | total_whole_lost, false, true, self)
+			ShipBuilder._ORBITAL_LENS.suppress_shutter()
+			if not alive:
+				ShipBuilder.darken_hull(def, structure.attached, hull_mesh)
+		_uploaded_chunk_rev = _chunk_rev
+		_uploaded_chunk_stage = 2
+		_uploaded_mask = structure.attached
+		_uploaded_extra = {}
+		_uploaded_tear = []
+		_uploaded_skin = {}
+	elif not _lod_mm_active or is_hero_visible(16000.0) or battle == null or battle.ships.size() < 600:
+		ShipBuilder.request_instance_fracture(def, structure.attached, lost_now,
+			hull_mesh, _tear_glow, self, _chunk_rev, not alive)
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self)
+		battle._batch.push_ship_pose(self)
+		battle._batch.sync_ship_boxes(self)
+	_has_hull_mod = true
+	RenderLod.mark_ship_dirty(self)
+	if alive and not net_remote:
+		_update_condition()
+		_check_out_of_action()
+
+
+## Standalone hull chunk breakoffs (without a full structural section failing).
+func break_chunks(detached: PackedInt32Array, hit_dirs := {}, release := {}, break_seed := 0, silent := false) -> void:
+	if detached.is_empty():
+		return
+	var chunks: Array = structure.layout.chunks
+	if break_seed == 0:
+		break_seed = hash([ship_name, structure.chunk_ver, int(battle.time * 60.0)]) & 0xFFFF
+	var riders_by_chunk := _apply_chunk_consequences(detached, hit_dirs, silent)
+	if riders_by_chunk.is_empty():
+		return
+	# Unconditionally increment revision, publish an immediate Frame-0 provisional
+	# skin cut (eliminating duplicated plating while flying chunks leave), and
+	# enqueue the full interior HullFracture worker upgrade.
+	sync_node_pose()
+	_chunk_rev += 1
+	_uploaded_chunk_stage = 0
+	if _tear_glow == null:
+		_tear_glow = ShipBuilder.HullLayer.new()
+		_tear_glow.mesh = ArrayMesh.new()
+		var tm := ShaderMaterial.new()
+		tm.shader = ShipBuilder.TEAR_SHADER
+		tm.set_shader_parameter(&"break_time", battle.time)
+		_tear_glow.material_override = tm
+		_tear_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tear_glow.visibility_range_end = 22000.0
+		_tear_glow.visible = not _lod_mm_active
+		add_child(_tear_glow)
+	elif _tear_glow.material_override is ShaderMaterial:
+		(_tear_glow.material_override as ShaderMaterial).set_shader_parameter(&"break_time", battle.time)
+	var lost_now := structure.attached_lost_chunks()
+	# Distance-aware & incremental Frame-0 provisional skin cut:
+	# - Distant ships (> 4.6 km from camera) or massive capital-ship multi-chunk
+	#   salvos defer to WorkerThreadPool (zero main-thread freeze; Effects gates
+	#   detached visuals until the worker uploads).
+	# - Close-up hits incrementally cut ONLY newly detached chunks onto `_prov_skin`
+	#   (O(1) per hit instead of re-cutting all N accumulated wounds!).
+	var close_vis := is_hero_visible(7500.0)
+	# Zero-stall, zero-gap lockstep:
+	# - Only run a synchronous Frame-0 provisional cut for a single small-ship,
+	#   non-rider chunk whose plate is ALREADY cached (or disintegrated) and when
+	#   no fracture worker is in flight (< 3 ms, instant response with 0 gap).
+	# - All multi-chunk salvos, capital ships, cold uncached plates, and rider-bearing
+	#   chunks keep their panels cleanly attached on `hull_mesh` while both the full
+	#   interior fracture AND async plate extractions finish in parallel (~2-5 frames),
+	#   then publish hole + interior + detached 3D plates ATOMICALLY in one frame!
+	var can_instant_single := false
+	if close_vis and detached.size() == 1 and float(def.length) < 100.0 and not ShipBuilder.has_pending_instance_fracture(self):
+		var ci0_chk := detached[0]
+		if ci0_chk >= 0 and ci0_chk < chunks.size():
+			var prior_for_chk := PackedInt32Array()
+			for lci in lost_now:
+				if lci != ci0_chk:
+					prior_for_chk.append(lci)
+			can_instant_single = ShipBuilder.has_cached_chunk(def, ci0_chk, prior_for_chk) or float(chunks[ci0_chk].area) <= 40.0
+	if can_instant_single:
+		var use_inc := not _prov_skin.is_empty()
+		var ci0 := detached[0]
+		var cut_list := PackedInt32Array()
+		if use_inc:
+			if not _prov_skin_chunks.has(ci0):
+				cut_list.append(ci0)
+		else:
+			for ci in lost_now:
+				if _visible_holes.has(ci) or ci == ci0:
+					cut_list.append(ci)
+		if not cut_list.is_empty():
+			var base_ex: Dictionary = _uploaded_extra if _uploaded_mask == structure.attached else ShipBuilder.merge_sec_cache_extra(_sec_frac_cache, structure.attached)
+			var base_tr: Array = _uploaded_tear if _uploaded_mask == structure.attached else ShipBuilder.merge_sec_cache_tear(_sec_frac_cache, structure.attached)
+			var res_skin := ShipBuilder.apply_provisional_chunk_cut(def, structure.attached, cut_list,
+				hull_mesh, _tear_glow, not alive, {}, _prov_skin if use_inc else {},
+				PackedInt32Array(), base_ex, base_tr)
+			if not res_skin.is_empty():
+				_prov_skin = res_skin
+			for ci in cut_list:
+				_prov_skin_chunks[ci] = true
+				_visible_holes[ci] = true
+	elif not close_vis:
+		_prov_skin.clear()
+		_prov_skin_chunks.clear()
+	# Build async Stage-2 fracture immediately for visible/Node3D ships; in 1000v1000
+	# battles, distant MultiMesh ships cut synchronously on Frame 0 of MM->Node promotion
+	# in RenderLod.update() and stream Stage-2 interiors immediately on promotion.
+	if not _lod_mm_active or close_vis or is_hero_visible(16000.0) or battle == null or battle.ships.size() < 600:
+		ShipBuilder.request_instance_fracture(def, structure.attached, lost_now,
+			hull_mesh, _tear_glow, self, _chunk_rev, not alive)
+	if not silent:
+		var cur_mass := maxf(mass_of(structure.attached) - structure.lost_chunk_mass_attached(), 1.0)
+		var cur_i := maxf(cur_mass * length * length / 12.0, 100.0)
+		if not net_remote:
+			for ci in detached:
+				if ci < 0 or ci >= chunks.size():
+					continue
+				var ch: Dictionary = chunks[ci]
+				var cmass: float = float(ch.mass_t)
+				var kick_dir: Vector3 = global_basis * (ch.normal as Vector3)
+				var impulse_vec := kick_dir * (cmass * 7.5)
+				velocity -= impulse_vec / cur_mass
+				ang_vel -= (global_basis * (ch.center as Vector3)).cross(impulse_vec) / cur_i
+		battle.effects.break_off_chunks(self, detached, riders_by_chunk, hit_dirs, release, break_seed)
+		if not net_remote and net_id > 0 and battle.net_sync != null:
+			battle.net_sync.server_on_chunk_break(self, detached, break_seed, hit_dirs)
+	if alive and not net_remote:
+		_update_condition()
+		_check_out_of_action()
+
+
+## Upgrades a previously distant Stage-1 damaged hull to full Stage-2 furnished
+## interior + exact hull_tri BVH when it enters close-up view or becomes subject.
+func request_stage2_upgrade() -> void:
+	if structure == null or not is_instance_valid(hull_mesh):
+		return
+	var lost_now := structure.attached_lost_chunks()
+	if lost_now.is_empty():
+		return
+	ShipBuilder.request_stage2_upgrade(def, structure.attached, lost_now,
+		hull_mesh, _tear_glow, self, _chunk_rev, not alive)
+
+
+func _excluded_appendage_boxes(sec_mask := -1) -> Array[AABB]:
+	var out: Array[AABB] = []
+	var chunks: Array = structure.layout.get("chunks", [])
+	for ci in structure.chunk_state.size():
+		if structure.chunk_state[ci] != ShipStructure.CHUNK_ATTACHED:
+			var ch: Dictionary = chunks[ci]
+			if sec_mask >= 0 and (sec_mask & (1 << int(ch.section))) == 0:
+				continue
+			if int(ch.kind) == ShipBuilder.CHUNK_APPENDAGE:
+				for ab: AABB in ch.appendage_boxes:
+					out.append(ab)
+	return out
+
 
 ## ShipStructure.flush separated the pieces in `groups` (section masks) at
 ## the joints in `torn`. Everything on them leaves the ship: components, crew,
 ## guns, tubes, drive nozzles and hull. Each piece tumbles off as wreckage;
 ## what stays fights on with the remaining systems.
-func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}, release := {}) -> void:
+func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}, release := {},
+		seam_chunks := PackedInt32Array(), break_seed := 0,
+		prior_lost: PackedInt32Array = PackedInt32Array(), hit_dirs := {}) -> void:
+	sync_node_pose()
 	var lay := structure.layout
+	if break_seed == 0:
+		break_seed = hash([ship_name, structure.attached, structure.chunk_ver, int(battle.time * 60.0)]) & 0xFFFF
+	# Unconditionally invalidate ANY in-flight instance fracture job from the old mask!
+	_chunk_rev += 1
+	_uploaded_chunk_rev = _chunk_rev - 1
+	_uploaded_chunk_stage = 0
+	var saved_prov_skin: Dictionary = _uploaded_skin if not _uploaded_skin.is_empty() else _prov_skin
+	var saved_prov_chunks: Dictionary = _visible_holes.duplicate() if not _uploaded_skin.is_empty() else _prov_skin_chunks
 	var piece := PackedInt32Array()   # per section: index into groups, -1 = still attached
 	piece.resize(lay.sections.size())
 	piece.fill(-1)
@@ -1592,19 +4055,20 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 	var riders: Array = []            # per piece: nodes of ours that go with it
 	for g in groups:
 		riders.append([] as Array[Node3D])
-	var kept_mods: Array[ShipModule] = []
 	var kept_ext: Array[ShipModule] = []
+	# Keep `modules` fixed-length for the ship's lifetime so UDP telemetry indices never shift!
 	for m in modules:
+		if m.detached:
+			continue
 		var group := piece[lay.module_section[m.id]]
 		if group < 0:
-			kept_mods.append(m)
 			if m.external:
 				kept_ext.append(m)
 			continue
 		m.detached = true
+		m.hp = 0.0
+		m.offline = true
 		if m == _breach_module:
-			# Only a still-running countdown goes with the piece. An actual
-			# ship loss already consumed its event before resolving the tear.
 			if alive and not net_remote and breach_timer > 0.0 and _breach_load > 0.0:
 				flare = {"piece": groups[group], "origin": m.aabb.get_center(),
 					"at": battle.time + breach_timer,
@@ -1613,57 +4077,115 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 			_breach_module = null
 		if m.type == "magazine" and m.losses == 0:
 			_lose_magazine_load()
-	modules = kept_mods
 	external_modules = kept_ext
+	_mod_detach_ver += 1
 	var kept_mags: Array[ShipModule] = []
 	for m in magazines:
 		if not m.detached:
 			kept_mags.append(m)
 	magazines = kept_mags
 	var crew_lost := crew_sys.on_break_away(piece, groups.size(), torn)
+	var silent_seam := net_remote and motion.is_empty()
+	var dep_seam_riders := {}
+	var dep_seam_set := {}
+	var lay_chunks: Array = lay.get("chunks", [])
+	for ci in seam_chunks:
+		if ci >= 0 and ci < lay_chunks.size() and piece[int(lay_chunks[ci].section)] >= 0:
+			dep_seam_set[ci] = true
+			dep_seam_riders[ci] = [] as Array[Node3D]
 	var kept_rails: Array[Railgun] = []
-	for r in railguns:
-		var gi := piece[lay.module_section[r.module.id]]
+	var kept_rail_ch := PackedInt32Array()
+	for i in railguns.size():
+		var r := railguns[i]
+		var rci: int = _rail_chunk[i] if i < _rail_chunk.size() else -1
+		var gi_mod := piece[lay.module_section[r.module.id]]
+		var gi_pos := piece[r.mount_section] if (r.mount_section >= 0 and r.mount_section < piece.size()) else -1
+		var gi := gi_pos if gi_pos >= 0 else gi_mod
 		if gi < 0:
 			kept_rails.append(r)
-		elif r.rig() != null:
-			riders[gi].append(r.rig().release_pose(r.aim_local))
+			kept_rail_ch.append(rci)
+		else:
+			# Either the weapon's module or its barrel/mount section tore away from the reactor core.
+			r.module.detached = true
+			r.module.hp = 0.0
+			r.module.offline = true
+			r.charge = 0.0
+			if battle != null and battle._batch != null and battle._batch.rail_fleet_ready:
+				r._rg_dirty_mask |= 6
+				battle._batch.mark_rail_dirty(r)
+			if r.rig() != null:
+				var rnode := r.rig().release_pose(r.aim_local)
+				if dep_seam_set.has(rci):
+					if silent_seam:
+						if is_instance_valid(rnode):
+							rnode.queue_free()
+					else:
+						(dep_seam_riders[rci] as Array[Node3D]).append(rnode)
+				else:
+					riders[gi].append(rnode)
 	railguns = kept_rails
+	_rail_chunk = kept_rail_ch
 	var kept_pdcs: Array[PDC] = []
-	for p in pdcs:
-		var gi := piece[lay.module_section[p.module.id]]
+	var kept_pdc_ch := PackedInt32Array()
+	for i in pdcs.size():
+		var p := pdcs[i]
+		var pci: int = _pdc_chunk[i] if i < _pdc_chunk.size() else -1
+		var gi_mod := piece[lay.module_section[p.module.id]]
+		var gi_pos := piece[p.mount_section] if (p.mount_section >= 0 and p.mount_section < piece.size()) else -1
+		var gi := gi_pos if gi_pos >= 0 else gi_mod
 		if gi < 0:
 			kept_pdcs.append(p)
+			kept_pdc_ch.append(pci)
 		else:
-			riders[gi].append(p.detach())
+			p.module.detached = true
+			p.module.hp = 0.0
+			p.module.offline = true
+			var pnode := p.detach()
+			if dep_seam_set.has(pci):
+				if silent_seam:
+					if is_instance_valid(pnode):
+						pnode.queue_free()
+				else:
+					(dep_seam_riders[pci] as Array[Node3D]).append(pnode)
+			else:
+				riders[gi].append(pnode)
 	pdcs = kept_pdcs
+	_pdc_chunk = kept_pdc_ch
 	var kept_tubes: Array = []
 	var kept_cd := PackedFloat32Array()
 	var kept_tsec := PackedInt32Array()
+	var kept_tch := PackedInt32Array()
 	for i in tubes.size():
 		if piece[_tube_sec[i]] < 0:
 			kept_tubes.append(tubes[i])
 			kept_cd.append(tube_cd[i])
 			kept_tsec.append(_tube_sec[i])
+			kept_tch.append(_tube_chunk[i] if i < _tube_chunk.size() else -1)
 	tubes = kept_tubes
 	tube_cd = kept_cd
 	_tube_sec = kept_tsec
+	_tube_chunk = kept_tch
 	var kept_plumes: Array = []
 	for pl in _plumes:
 		if piece[pl[4]] < 0:
 			kept_plumes.append(pl)
 		else:
-			pl[0].queue_free()
-			pl[1].queue_free()
-			pl[5].queue_free()
+			if pl[0] != null:
+				pl[0].queue_free()
+			if pl[1] != null:
+				pl[1].queue_free()
+			if pl[5] != null:
+				pl[5].queue_free()
 			pl[7].hide()
 			pl[7].queue_free()
 	_plumes = kept_plumes
+	RenderLod.update_ship_plumes(self)
 	_vis_throttle = -1.0
 	var hb: Array[AABB] = []
 	var aw := PackedFloat32Array()
 	var wpd := PackedFloat32Array()
 	var bs := PackedInt32Array()
+	var bo := PackedInt32Array()
 	var piece_boxes: Array = []       # per piece: its hit boxes, which go with it
 	for g in groups:
 		piece_boxes.append([] as Array[AABB])
@@ -1676,34 +4198,138 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 			aw.append_array(armor_wear.slice(i * 6, i * 6 + 6))
 			wpd.append(_wear_per_dmg[i])
 			bs.append(_box_sec[i])
+			bo.append(_box_orig_i[i])
 	hull_boxes = hb
 	_boxes_ver += 1
+	_any_box_ver += 1
 	armor_wear = aw
-	armor_mesh = ShipBuilder.armor_mesh(def, structure.attached)
+	armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes(structure.attached))
 	_wear_per_dmg = wpd
 	_box_sec = bs
+	_box_orig_i = bo
 	hull_bounds = hull_boxes[0]
 	radius = 0.0
 	for b in hull_boxes:
 		hull_bounds = hull_bounds.merge(b)
 		for i in 8:
 			radius = maxf(radius, b.get_endpoint(i).length())
+	if battle != null and battle._batch != null:
+		battle._batch.sync_ship_pose(self)
+		battle._batch.push_ship_pose(self)
+		battle._batch.sync_ship_boxes(self)
+	_has_hull_mod = true
+	RenderLod.mark_ship_dirty(self)
+	# Apply authoritative consequences (PDCs, tubes, modules, open-vacuum blowdown)
+	# for any surviving-section chunks that detached simultaneously with this joint break!
+	var seam_riders := {}
+	if not seam_chunks.is_empty():
+		seam_riders = _apply_chunk_consequences(seam_chunks, hit_dirs, silent_seam)
+		for ci: int in dep_seam_riders:
+			seam_riders[ci] = dep_seam_riders[ci]
 	var previous := structure.attached
 	for group in groups:
 		previous |= group
-	hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, previous)
-	if not alive:
-		darken_hull(hull_mesh)
-	# Keep the original broad bounds. The collision triangles are a
-	# subset of that hull, while the visual mesh may already have a
-	# recessed cut depending on when the worker finished.
+	battle.effects.release_skin(hull_mesh)
 	if _tear_glow != null:
 		_tear_glow.queue_free()
-	_tear_glow = ShipBuilder.tear_glow(def, structure.attached, battle.time)
-	add_child(_tear_glow)
-	if _pending_tri_mask >= 0:
-		ShipBuilder.section_tri(def, _pending_tri_mask, true)
+	var all_lost := structure.all_lost_chunks()
+	var prior_set := {}
+	for ci in prior_lost:
+		if _visible_holes.has(ci):
+			prior_set[ci] = true
+	var chunks_arr: Array = lay.get("chunks", [])
+	var group_losts: Array[PackedInt32Array] = []
+	var group_priors: Array[PackedInt32Array] = []
+	var group_excls: Array = []
+	for gi in groups.size():
+		var g := groups[gi]
+		var gl := PackedInt32Array()
+		var gp := PackedInt32Array()
+		for ci in all_lost:
+			if ci >= 0 and ci < chunks_arr.size() and (g & (1 << int(chunks_arr[ci].section))) != 0:
+				gl.append(ci)
+				if prior_set.has(ci):
+					gp.append(ci)
+		group_losts.append(gl)
+		group_priors.append(gp)
+		group_excls.append(_excluded_appendage_boxes(g))
+	# Never block the main thread on WorkerThreadPool.wait_for_group_task_completion()!
+	# Newly detached chunks on this tick are gated in Effects._pending_chunks until
+	# request_instance_fracture() finishes, so deferring provisional cuts is safe when
+	# no prior holes exist; if previously opened wounds exist on a piece, preserve them
+	# immediately via apply_provisional_chunk_cut() so old holes never temporarily close.
+	var kept_lost := structure.attached_lost_chunks()
+	var kept_prior := PackedInt32Array()
+	for ci in kept_lost:
+		if prior_set.has(ci):
+			kept_prior.append(ci)
+	var close_vis := is_hero_visible(4600.0)
+	var torn_jis := PackedInt32Array()
+	for j: ShipStructure.Joint in torn:
+		torn_jis.append(j.index)
+	var fast_cut := alive and close_vis and float(def.length) < 150.0 and groups.size() <= 2
+	if kept_lost.is_empty():
+		_prov_skin = {}
+		_prov_skin_chunks = {}
+		hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, previous, fast_cut, true, self)
+		ShipBuilder._ORBITAL_LENS.suppress_shutter()
+		if not alive:
+			ShipBuilder.darken_hull(def, structure.attached, hull_mesh)
+		_tear_glow = ShipBuilder.tear_glow(def, structure.attached, battle.time, fast_cut)
+		add_child(_tear_glow)
+		_uploaded_chunk_rev = _chunk_rev
+		_uploaded_chunk_stage = 2
+		_uploaded_mask = structure.attached
+		_uploaded_extra = {}
+		_uploaded_tear = []
+		_uploaded_skin = {}
+	else:
+		_tear_glow = ShipBuilder.HullLayer.new()
+		_tear_glow.mesh = ArrayMesh.new()
+		var tm := ShaderMaterial.new()
+		tm.shader = ShipBuilder.TEAR_SHADER
+		tm.set_shader_parameter(&"break_time", battle.time)
+		_tear_glow.material_override = tm
+		_tear_glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tear_glow.visibility_range_end = 22000.0
+		add_child(_tear_glow)
+		if kept_prior.is_empty() or not close_vis:
+			_prov_skin = {}
+			_prov_skin_chunks = {}
+			hull_mesh.mesh = ShipBuilder.section_mesh(def, structure.attached, previous, fast_cut, false)
+			ShipBuilder._ORBITAL_LENS.suppress_shutter()
+			if not alive:
+				ShipBuilder.darken_hull(def, structure.attached, hull_mesh)
+		else:
+			var use_inc := not saved_prov_skin.is_empty()
+			var cut_list := kept_prior
+			if use_inc:
+				var missing := PackedInt32Array()
+				for ci in kept_prior:
+					if not saved_prov_chunks.has(ci):
+						missing.append(ci)
+				cut_list = missing
+			var kept_br_extra := ShipBuilder.merge_sec_cache_extra(_sec_frac_cache, structure.attached)
+			if use_inc and cut_list.is_empty() and (float(def.length) >= 100.0 or not fast_cut):
+				ShipBuilder.publish_existing_skin(def, structure.attached, saved_prov_skin, hull_mesh, not alive, kept_br_extra)
+				_prov_skin = saved_prov_skin
+				_prov_skin_chunks = {}
+				for ci in kept_prior:
+					_prov_skin_chunks[ci] = true
+			else:
+				var new_skin := ShipBuilder.apply_provisional_chunk_cut(def, structure.attached, cut_list,
+					hull_mesh, _tear_glow, not alive, {}, saved_prov_skin if use_inc else {},
+					torn_jis if use_inc else PackedInt32Array(), kept_br_extra)
+				_prov_skin = new_skin
+				_prov_skin_chunks = {}
+				for ci in kept_prior:
+					_prov_skin_chunks[ci] = true
+		if not _lod_mm_active or close_vis or is_hero_visible(16000.0) or battle == null or battle.ships.size() < 600:
+			ShipBuilder.request_instance_fracture(def, structure.attached, kept_lost,
+				hull_mesh, _tear_glow, self, _chunk_rev, not alive)
 	hull_tri = ShipBuilder.section_tri(def, structure.attached, net_remote)   # clients skip step_body_serial
+	_hull_sec_tris.clear()
+	_hull_tri_ver += 1
 	_pending_tri_mask = structure.attached if hull_tri == null else -1
 	_pdcs_idle = false
 	_rails_idle = false
@@ -1723,23 +4349,39 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 			vol_kept += lay.volume[si]
 	var mass_frac := vol_kept / maxf(vol_all, 1e-3)
 	thrust_left = minf(1.0, noz[0] / maxf(noz[1], 1e-3) / maxf(mass_frac, 1e-3)) if noz[1] > 0.0 else 1.0
-	# The pieces fly apart at a few m/s, the ship
-	# recoiling from each in proportion to its mass.
 	var com_kept := _section_centre(structure.attached)
 	_aim_offset = com_kept
+	var spawned_frags: Array[ShipFragment] = []
+	spawned_frags.resize(groups.size())
 	for gi in groups.size():
 		var g := groups[gi]
 		var com := _section_centre(g)
+		var group_lost: PackedInt32Array = group_losts[gi]
+		var group_prior: PackedInt32Array = group_priors[gi]
+		var group_defer := group_prior.is_empty() or not close_vis
+		var g_base_skin := {}
+		var g_inc_joints := PackedInt32Array()
+		var g_prov_chunks := group_prior
+		if not group_defer and not saved_prov_skin.is_empty():
+			g_base_skin = saved_prov_skin
+			g_inc_joints = torn_jis
+			var g_missing := PackedInt32Array()
+			for ci in group_prior:
+				if not saved_prov_chunks.has(ci):
+					g_missing.append(ci)
+			g_prov_chunks = g_missing
+		var group_excl: Array[AABB] = group_excls[gi]
 		if net_remote:
 			if motion.has(g):
 				var part: ShipFragment = battle.effects.break_off(self, g, com, riders[gi],
-					motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g))
+					motion[g][0], motion[g][1], torn, piece_boxes[gi], mass_of(g), previous,
+					group_lost, group_excl, {}, null, group_defer, fast_cut, g_prov_chunks, g_base_skin, g_inc_joints)
+				spawned_frags[gi] = part
 				if not release.is_empty():
 					part.sync_release(release.pose, release.at, battle.time)
 				if flare.get("piece", 0) == g:
 					part.carry_flare(flare)
 			else:
-				# Joining after separation. The old debris has already dispersed.
 				for node: Node3D in riders[gi]:
 					node.queue_free()
 			continue
@@ -1757,7 +4399,9 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 		var w := ang_vel + Vector3(randfn(0, 1), randfn(0, 1), randfn(0, 1)).normalized() * speed / maxf(size, 10.0) * 0.6
 		if net_id > 0:
 			motion[g] = PackedVector3Array([v, w])
-		var fragment: ShipFragment = battle.effects.break_off(self, g, com, riders[gi], v, w, torn, piece_boxes[gi], mass_of(g))
+		var fragment: ShipFragment = battle.effects.break_off(self, g, com, riders[gi], v, w, torn,
+			piece_boxes[gi], mass_of(g), previous, group_lost, group_excl, {}, null, group_defer, fast_cut, g_prov_chunks, g_base_skin, g_inc_joints)
+		spawned_frags[gi] = fragment
 		if flare.get("piece", 0) == g:
 			fragment.carry_flare(flare)
 		velocity -= push * minf(vol_g / maxf(vol_kept, 1e-3), 1.0)
@@ -1770,12 +4414,31 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 				_log("%s: %s torn away" % [ship_name, what], 2 if is_player else 1)
 	if net_remote and motion.is_empty():
 		return
+	# Build exact per-section owner table so simultaneous multi-joint breaks
+	# attach every seam chunk to its true owning ship or ShipFragment.body!
+	var section_owners := {}
+	var ship_rel_v: Vector3 = release.get("vel", velocity)
+	var ship_rel_w: Vector3 = release.get("ang_vel", ang_vel)
+	for si in lay.sections.size():
+		if structure.has_section(si):
+			section_owners[si] = {"node": self, "frag": null, "vel": ship_rel_v, "ang_vel": ship_rel_w, "com": Vector3.ZERO}
+		else:
+			var gi := piece[si]
+			if gi >= 0 and gi < spawned_frags.size() and is_instance_valid(spawned_frags[gi]):
+				var sf := spawned_frags[gi]
+				section_owners[si] = {"node": sf.body, "frag": sf, "vel": sf.velocity, "ang_vel": sf.ang_vel, "com": sf._hull_origin}
+	var hit_locals := {}
+	var async_seams := groups.size() >= 2 or not alive
 	for j in torn:
-		battle.effects.structural_failure(self, j)
+		if j.last_hit_local != Vector3.ZERO:
+			hit_locals[j.index] = j.last_hit_local
+		battle.effects.structural_failure(self, j, section_owners, prior_lost, release, break_seed, async_seams)
+	if not seam_chunks.is_empty():
+		battle.effects.break_off_chunks(self, seam_chunks, seam_riders, hit_dirs, release, break_seed, Effects.MAX_CHUNK_EXTRACTS, section_owners)
 	if net_remote:
 		return
 	if net_id > 0 and battle.net_sync != null:
-		battle.net_sync.server_on_breakup(self, motion, flare)
+		battle.net_sync.server_on_breakup(self, motion, flare, seam_chunks, break_seed, hit_locals, hit_dirs)
 	if alive:
 		_update_condition()
 		_check_out_of_action()
@@ -1837,7 +4500,7 @@ func _section_extent(mask: int) -> float:
 # --- Visuals ----------------------------------------------------------------
 
 ## Visual LOD hook (called by RenderLod for distant / off-screen ships).
-func set_lod(near: bool, drive_light: bool) -> void:
+func set_lod(near: bool, drive_light: bool, light_target := 1.0, fade_dt := 0.0) -> void:
 	if lod_near != near:
 		lod_near = near
 		if not near:
@@ -1854,14 +4517,18 @@ func set_lod(near: bool, drive_light: bool) -> void:
 				if r._rig != null:
 					r._last_posed = r.aim_local
 					r._rig.pose(r.aim_local)
-	if lod_drive_light != drive_light:
-		lod_drive_light = drive_light
+	var tgt := clampf(light_target, 0.0, 1.0) if drive_light else 0.0
+	var next_fade := tgt if fade_dt <= 0.0 else move_toward(_drive_light_fade, tgt, fade_dt * 6.0)
+	var eff_lit := next_fade > 0.005
+	if lod_drive_light != eff_lit or absf(next_fade - _drive_light_fade) > 0.004:
+		lod_drive_light = eff_lit
+		_drive_light_fade = next_fade
 		_sync_drive_lights()
 
 
 func _sync_drive_lights() -> void:
-	var burning := lod_drive_light and _vis_lit and _vis_throttle > 0.01
-	var power := _vis_throttle * 21.0 * (1.0 - _vis_drive_dmg * 0.35)
+	var burning := lod_drive_light and _drive_light_fade > 0.005 and _vis_lit and _vis_throttle > 0.01
+	var power := _vis_throttle * 21.0 * (1.0 - _vis_drive_dmg * 0.35) * _drive_light_fade
 	for p in _plumes:
 		var light: OmniLight3D = p[7]
 		if light.visible != burning:
@@ -1895,6 +4562,17 @@ func _update_visuals(dt: float) -> void:
 	var drive_dmg := clampf(1.0 - (_mod_drive.efficiency() if _mod_drive != null else 1.0), 0.0, 1.0)
 	var t_eps := 0.008 if lod_near else 0.04
 	if lit == _vis_lit and absf(t - _vis_throttle) < t_eps and absf(drive_dmg - _vis_drive_dmg) < 0.02:
+		return
+	if _pooled_drives:
+		_vis_throttle = t
+		_vis_drive_dmg = drive_dmg
+		_vis_lit = lit
+		if not lit:
+			_vis_flare = false
+		else:
+			_vis_flare = clampf((t - 0.16) / 0.84, 0.0, 1.0) > 0.01
+		if lod_drive_light:
+			_sync_drive_lights()
 		return
 	# The aperture glow is already saturated during the upper third of a
 	# burn. Skip the identical instance uniform when only the jet changes.
@@ -2122,8 +4800,88 @@ func hull_clear(from: Vector3, dir: Vector3, reach: float) -> bool:
 		break
 	if not may_hit:
 		return true
-	var tm := hull_tri if hull_tri != null else ShipBuilder.triangle_mesh(def)   # (the hull before it broke up)
+	# Keep weapon line-of-fire strictly deterministic across headless servers,
+	# Web, and desktop clients: never depend on async visual fracture timing.
+	var tm := hull_tri if (structure.attached == _full_mask and hull_tri != null) else armor_mesh
 	return tm.intersect_segment(from, from + dir * seg_r).is_empty()
+
+
+## Applies worker-rebuilt per-section TriangleMeshes for cut sections while
+## reusing cached intact per-section BVHs for all untouched sections.
+func apply_cut_sec_tris(g: Dictionary, mask: int, cut_sec_tris: Dictionary) -> void:
+	var pair := ShipBuilder.get_intact_sec_tris(g, mask, "", cut_sec_tris)
+	var intact_t: Array = pair[0]
+	var intact_b: Array = pair[1]
+	var nsec := intact_t.size()
+	if _hull_sec_tris.size() != nsec:
+		_hull_sec_tris.resize(nsec)
+		_hull_sec_boxes.resize(nsec)
+	for si in nsec:
+		if (mask & (1 << si)) == 0:
+			_hull_sec_tris[si] = null
+			_hull_sec_boxes[si] = AABB()
+		elif cut_sec_tris.has(si):
+			var entry: Array = cut_sec_tris[si]
+			_hull_sec_tris[si] = entry[0]
+			_hull_sec_boxes[si] = entry[1]
+		else:
+			_hull_sec_tris[si] = intact_t[si]
+			_hull_sec_boxes[si] = intact_b[si]
+	_pending_tri_mask = -1
+	_hull_tri_ver += 1
+
+
+func has_hull_tri() -> bool:
+	return not _hull_sec_tris.is_empty() or hull_tri != null
+
+
+## Exact nearest intersection against the ship's current visual hull BVH
+## (per-section when chunk-damaged, else monolithic hull_tri / armor_mesh).
+func intersect_hull(from: Vector3, to: Vector3) -> Dictionary:
+	if not _hull_sec_tris.is_empty():
+		var best := {}
+		var best_d2 := INF
+		var att := structure.attached
+		for si in _hull_sec_tris.size():
+			if (att & (1 << si)) == 0:
+				continue
+			var tm: TriangleMesh = _hull_sec_tris[si]
+			if tm == null:
+				continue
+			var bb: AABB = _hull_sec_boxes[si]
+			if not bb.has_point(from) and not bb.has_point(to) and bb.intersects_segment(from, to) == null:
+				continue
+			var h := tm.intersect_segment(from, to)
+			if not h.is_empty():
+				var d2 := (h.position as Vector3).distance_squared_to(from)
+				if d2 < best_d2:
+					best_d2 = d2
+					best = h
+		return best
+	var tm := hull_tri if hull_tri != null else armor_mesh
+	if tm == null:
+		return {}
+	return tm.intersect_segment(from, to)
+
+
+## Fast boolean segment occlusion check (short-circuits on first section hit).
+func hull_blocks_segment(from: Vector3, to: Vector3) -> bool:
+	if not _hull_sec_tris.is_empty():
+		var att := structure.attached
+		for si in _hull_sec_tris.size():
+			if (att & (1 << si)) == 0:
+				continue
+			var tm: TriangleMesh = _hull_sec_tris[si]
+			if tm == null:
+				continue
+			var bb: AABB = _hull_sec_boxes[si]
+			if not bb.has_point(from) and not bb.has_point(to) and bb.intersects_segment(from, to) == null:
+				continue
+			if not tm.intersect_segment(from, to).is_empty():
+				return true
+		return false
+	var tm := hull_tri if hull_tri != null else armor_mesh
+	return tm != null and not tm.intersect_segment(from, to).is_empty()
 
 
 ## Nearest hull-box surface point to a ship-local point: [point, outward normal, box].
@@ -2159,8 +4917,7 @@ func surface_point(p: Vector3) -> Array:
 ## so the drawn mesh is sampled at the centre and around the rim and the mark
 ## is lifted to the highest sample. Returns [point, normal].
 func visual_surface(p: Vector3, n: Vector3, size: float) -> Array:
-	var tm := hull_tri
-	if tm == null:
+	if not has_hull_tri() and armor_mesh == null:
 		return [p, n]
 	var reach := maxf(4.0, length * 0.03)
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
@@ -2171,7 +4928,7 @@ func visual_surface(p: Vector3, n: Vector3, size: float) -> Array:
 	var r := size * 0.4
 	for off in [Vector3.ZERO, u * r, -u * r, v * r, -v * r]:
 		var q: Vector3 = p + off
-		var hit := tm.intersect_segment(q + n * reach, q - n * reach)
+		var hit := intersect_hull(q + n * reach, q - n * reach)
 		if hit.is_empty():
 			continue
 		var h: float = (hit.position - p).dot(n)

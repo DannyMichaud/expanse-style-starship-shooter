@@ -7,7 +7,7 @@ extends Node3D
 
 enum Scrap { PLATE, FRAME, DUCT, SHROUD, VESSEL, TRUSS }
 
-const MAX_ACTIVE := 160          # remaining node-based items (fireballs, shockwaves, rail hit glows)
+const MAX_ACTIVE := 240          # remaining node-based items (fireballs, shockwaves, rail hit glows)
 const MAX_SPARKS := 512          # hull-impact sparks alive at once (GPU-faded ring)
 const SPARK_LIFE := 0.25
 
@@ -33,9 +33,11 @@ const MAX_STREAKS := 768         # GPU-flown ricochet sparks, molten slag & plas
 const MAX_PUFFS := 256           # GPU-faded torpedo cold-gas puffs & ignition flashes
 const MAX_FLASHES := 512         # GPU-faded explosion flashes, torpedo puffs & anamorphic lens streaks
 const MAX_WAKE := 8192           # torpedo wake segments (Torpedo.WAKE_LIFE / WAKE_STEP per burning torpedo)
-const MAX_FX_LIGHTS := 8         # fixed OmniLight3D pool prioritized by distance & brightness
-const MAX_LIGHT_REQS := 48
+const MAX_FX_LIGHTS := 8         # fixed OmniLight3D pool on Web/Compatibility
+const MAX_FX_LIGHTS_FWD := 32    # Forward+ clustered light pool (eliminates breach/explosion light popping)
+const MAX_LIGHT_REQS := 64
 const MAX_DEBRIS_PER_LIVERY := 192
+const COOK_OFF_DELAYS := [0.18, 0.49, 0.76]
 const WARHEAD_SIZE := 60.0
 const WARHEAD_COLOR := Color(0.45, 0.65, 1.0)
 const CHERENKOV_CORE := Color(0.88, 0.97, 1.0)
@@ -54,7 +56,9 @@ const EJECTA_SHADER := preload("res://shaders/ejecta.gdshader")
 const NOISE := preload("res://scripts/hull_finish.gd")
 const SHOCKWAVE_SHADER := preload("res://shaders/shockwave.gdshader")
 const FLASH_SHADER := preload("res://shaders/flash_pool.gdshader")
-const MAX_FRAGMENTS := 48        # pieces torn off ships drifting at once (oldest go first)
+const MAX_FRAGMENTS := 48        # pieces torn off ships drifting at once (macro wrecks protected)
+const MAX_TEAR_CHUNKS := 96      # real solid detached hull plates & seam tear-out chunks
+const MAX_CHUNK_EXTRACTS := 24   # visible hull plates extracted per salvo so panels rip off instead of vanishing
 const TEAR_FX_TIME := 26.0       # s severed cabling keeps sparking where a hull tore
 const MAX_TEAR_FX := 64
 
@@ -62,10 +66,17 @@ var battle: Node
 var _items: Array = []           # [node, age, duration, kind, data]
 var _cloud_pool: Array[MeshInstance3D] = []
 var _burst_pool: Array[MeshInstance3D] = []
+var _cookoffs: Array[Dictionary] = []
+var _vaporize_waves: Array[Dictionary] = []
+var _plasma_noise: ImageTexture3D
 var _sphere: SphereMesh
 var _shockwave_mesh: ArrayMesh
 var _debris_pools: Dictionary = {}  # (livery, shape) -> MultiMesh + packed arrays
 var _debris_dt := 0.0
+var _pool_time := 0.0   # last completed CPU effects step
+var _pool_tick := -1
+var _last_frac_pframe := -1
+var _phys_skip_frac := 0
 var _trail_mesh: ArrayMesh
 var _strip_pos := PackedVector3Array()
 var _strip_uv := PackedVector2Array()
@@ -82,6 +93,7 @@ var _arc_guns: Dictionary = {}     # Railgun -> Vector2(battle time its charge a
 var _hit_arcs: Array = []          # [Ship, entry_local, exit_local, age, duration]
 var _pdc_heat: Dictionary = {}     # PDC -> heat (0..1)
 var _breach_fx: Dictionary = {}    # Ship -> {"max_t": float, "cd": float, "glow": Node3D, "mat": ShaderMaterial, "rc": Vector3, "rr": float, "light_e": float}
+var _breach_ships: Array[Ship] = [] # Ships with active reactor containment countdowns
 var _glitter: GpuPool
 var _spray_pool: GpuPool
 var _streaks: GpuPool
@@ -97,7 +109,11 @@ var _pierced_shader: Shader
 static var _web_pierced_shader: Shader
 var _scar_mesh: ArrayMesh
 var _scars: Dictionary = {}        # Ship -> mark ring and active aperture materials
+var _dents: Dictionary = {}        # Ship -> Array[Dictionary] of active 3D hull dents
 var _hot_scars: Array = []         # [MultiMesh, index, age, seed, hole]
+const MAX_HULL_DENTS := 6
+const _DENT_P_NAMES: Array[StringName] = [&"dent_p0", &"dent_p1", &"dent_p2", &"dent_p3", &"dent_p4", &"dent_p5"]
+const _DENT_D_NAMES: Array[StringName] = [&"dent_d0", &"dent_d1", &"dent_d2", &"dent_d3", &"dent_d4", &"dent_d5"]
 var _scar_prune_t := 0.0
 var _sparks: GpuPool
 var _wakes: GpuPool
@@ -112,8 +128,27 @@ var _wreck_version := -1
 var _wreck_lo: Array[Vector3i] = []
 var _wreck_hi: Array[Vector3i] = []
 var _tear_fx: Array[TearFx] = []
-var _openings: Array[Opening] = []
+var _tear_mats := {}                # quantized break_time bucket -> shared TEAR_SHADER ShaderMaterial
+var _tear_chunks: Array[TearChunk] = []
+var _tear_free_bounds := AABB()
+var _tear_free_count := 0
+var _tear_native_synced := false
+var _tear_native_count := 0
+var _tear_sync_pos := PackedVector3Array()
+var _tear_sync_prev := PackedVector3Array()
+var _tear_sync_rad := PackedFloat32Array()
+const TEAR_CELL := 250.0
+var _tear_grid: Dictionary = {}      # Vector3i -> Array[TearChunk] (free state==1 chunks)
+var _tear_grid_pool: Array = []      # pooled bucket arrays to avoid per-tick GC churn
+var _tear_grid_used := 0
+var _tear_grid_stamp := 0
+var _pending_seams: Array[Dictionary] = []
+var _pending_chunks: Array[Dictionary] = []
+var _orphaned_tasks: Array[int] = []
+var _seam_extract_frame := -1
+var _seam_extract_count := 0
 var _light_pool: Array[OmniLight3D] = []
+var _fx_light_cap := MAX_FX_LIGHTS
 var _light_reqs: Array = []        # [pos, attach_node, local_off, color, range, base_energy, age, dur, fade_pow]
 var _light_scored: Array = []      # reused scratch array for sorting active lights
 var _dead_keys: Array = []         # reused scratch array for dict erasures
@@ -122,27 +157,81 @@ var _dead_keys: Array = []         # reused scratch array for dict erasures
 var _vfx_rng := RandomNumberGenerator.new()
 
 
-# A transient view of the shearing outer skin. The final mesh can
-# arrive on a worker several frames after the ship has broken apart.
-class Opening:
-	var source: Node3D
-	var mesh: MeshInstance3D
-	var geometry: Dictionary
-	var mask: int
-	var cut: Dictionary
-	var started := -1.0
-	var duration: float
-
-
 ## The opening follows its section until the last broken cables go dark.
 class TearFx:
 	var source: Node3D
 	var point: Vector3
 	var cut: Dictionary
+	var section: int
 	var remaining := TEAR_FX_TIME
 	var cooldown := 0.0
 	var shed_at: float
 	var held := 2
+	var shed_done := false
+	var parity: int
+
+
+## Physical detached hull chunk or seam tear-out plate (solid two-sided geometry
+## with real livery, inner lining, and molten laminate rim). Mode II/III plates
+## stay tethered on the opening seam, physically hinging and dragging as the
+## halves separate before snapping into torque-free anisotropic ballistic tumble.
+class TearChunk:
+	var root: Node3D
+	var body: Node3D
+	var owner_a: Node3D
+	var owner_b: Node3D
+	var section: int
+	var com: Vector3
+	var hinge: Vector3
+	var snag: Vector3
+	var hinge_axis: Vector3
+	var outward: Vector3
+	var mode: int
+	var state := 0          # 0 = TETHERED_TEARING, 1 = FREE
+	var prev_age := 0.0
+	var age := 0.0
+	var prev_peel_angle := 0.0
+	var curr_peel_angle := 0.0
+	var prev_peel_axis := Vector3.UP
+	var curr_peel_axis := Vector3.UP
+	var unzip_delay := 0.0
+	var life := 24.0
+	var velocity := Vector3.ZERO
+	var ang_vel := Vector3.ZERO
+	var inertia_body := Vector3.ONE
+	var launch_vel := Vector3.ZERO
+	var launch_omega := Vector3.ZERO
+	var mass_t := 4.0
+	var span := 2.0
+	var sound_played := false
+	var chunk_id := -1
+	var started_at := 0.0
+	var first_frame := true
+	var birth_pframe := -1
+	var birth_pin_owner := true
+	var prev_pose := Transform3D.IDENTITY
+	var curr_pose := Transform3D.IDENTITY
+	var half_ext := Vector3.ONE * 0.5
+	var local_center := Vector3.ZERO
+	var radius := 1.0
+	var livery := ""
+	var parent_ship: Ship = null
+	var parent_ship_b: Ship = null
+	var parent_frag: ShipFragment = null
+	var parent_frag_b: ShipFragment = null
+
+	func impulse(j: Vector3, world_point: Vector3) -> void:
+		velocity += j / maxf(mass_t, 0.5)
+		var b := curr_pose.basis
+		var r_local := b.transposed() * (world_point - curr_pose.origin)
+		var j_local := b.transposed() * j
+		var t_local := r_local.cross(j_local)
+		ang_vel += b * Vector3(
+			t_local.x / maxf(inertia_body.x, 0.25),
+			t_local.y / maxf(inertia_body.y, 0.25),
+			t_local.z / maxf(inertia_body.z, 0.25))
+		if ang_vel.length_squared() > 144.0:
+			ang_vel = ang_vel.normalized() * 12.0
 
 
 ## Only the opening follows the hull. Material that has already left it
@@ -195,6 +284,15 @@ func _ready() -> void:
 	_sphere.rings = 7
 	if DisplayServer.get_name() != "headless":
 		_shockwave_mesh = _burst_mesh()
+		# One tileable density field for every fireball. Build it before combat
+		# so the first detonation never has to generate or upload a volume.
+		var noise := FastNoiseLite.new()
+		noise.seed = 631
+		noise.frequency = 0.088
+		noise.fractal_octaves = 3
+		var slices := noise.get_seamless_image_3d(64, 64, 64)
+		_plasma_noise = ImageTexture3D.new()
+		_plasma_noise.create(Image.FORMAT_L8, 64, 64, 64, false, slices)
 	_trail_mesh = ArrayMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = _trail_mesh
@@ -216,8 +314,7 @@ func _ready() -> void:
 		# These are otherwise first requested during a hit, a breakup or
 		# an ignition. Resolve the shaders before the simulation starts.
 		for shader: Shader in [SCAR_SHADER, EJECTA_SHADER, SHOCKWAVE_SHADER,
-				ShipBuilder.TEAR_SHADER, preload("res://shaders/reactor_leak.gdshader"),
-				preload("res://shaders/shearing_skin.gdshader")]:
+				ShipBuilder.TEAR_SHADER, preload("res://shaders/reactor_leak.gdshader")]:
 			shader.get_rid()
 	var large_battle := Net.is_multiplayer() or Game.squadrons > 3
 	var n_sparks := MAX_SPARKS if large_battle else 256
@@ -279,8 +376,9 @@ func _ready() -> void:
 	wake_mesh.material = wake_mat
 	_wakes = GpuPool.new(self, wake_mesh, n_wake)
 	# Fixed OmniLight3D pool: explosions, warheads, railguns and reactor breaches
-	# share at most MAX_FX_LIGHTS active lights prioritized by distance/brightness.
-	for k in MAX_FX_LIGHTS:
+	# share up to _fx_light_cap active lights prioritized by distance/brightness.
+	_fx_light_cap = MAX_FX_LIGHTS if (ShipBuilder.compatibility_effects or OS.has_feature("mobile")) else MAX_FX_LIGHTS_FWD
+	for k in _fx_light_cap:
 		var l := OmniLight3D.new()
 		l.shadow_enabled = false
 		l.visible = false
@@ -292,10 +390,27 @@ func _ready() -> void:
 ## Standalone fallback: ensures RenderLod runs once per rendered frame even if
 ## Battle._process hasn't called RenderLod.update() yet (deduplicated per frame).
 func _process(dt: float) -> void:
-	ShipBuilder.pump_fractures()
+	# Defer heavy fracture mesh uploads onto non-physics render frames (which
+	# take ~3 ms vs ~20 ms on physics ticks) so 30 Hz physics frames don't spike
+	# over the 33.33 ms double-tick threshold in 1000v1000 combat.
+	var pframe := Engine.get_physics_frames()
+	var is_phys_frame := pframe != _last_frac_pframe
+	_last_frac_pframe = pframe
+	var skip_frac: bool = is_phys_frame and battle != null and battle.ships.size() >= 600 and _phys_skip_frac < 2
+	var did_upload := false
+	if skip_frac:
+		_phys_skip_frac += 1
+	else:
+		_phys_skip_frac = 0
+		var frac_budget := 400 if (OS.has_feature("web") or is_phys_frame) else 3000
+		did_upload = ShipBuilder.pump_fractures(frac_budget)
+	if did_upload and not _pending_chunks.is_empty():
+		_drain_pending_chunks(false)
 	if battle != null:
-		if not _openings.is_empty():
-			_step_openings()
+		if not _tear_chunks.is_empty():
+			_align_tear_chunks()
+		if not _light_scored.is_empty():
+			_align_lights()
 		RenderLod.update(battle, dt)
 
 
@@ -315,6 +430,8 @@ func clear_all() -> void:
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 	_items.clear()
+	_cookoffs.clear()
+	_vaporize_waves.clear()
 	_rail_trails.clear()
 	_rail_flashes.clear()
 	_arc_guns.clear()
@@ -326,11 +443,15 @@ func clear_all() -> void:
 		if g != null and is_instance_valid(g):
 			g.queue_free()
 	_breach_fx.clear()
+	_breach_ships.clear()
 	# The battle clock resets between multiplayer rounds. Retain the pool
 	# allocations but discard all old shader timestamps and debris.
 	for pool: GpuPool in [_vapor, _sparks, _glitter, _streaks, _spray_pool, _cold_puffs,
 			_ignitions, _flashes, _wakes]:
 		pool.clear_cycle()
+	_pool_time = 0.0
+	_pool_tick = -1
+	_last_frac_pframe = -1
 	for debris: Dictionary in _debris_pools.values():
 		debris.count = 0
 		debris.next = 0
@@ -341,10 +462,15 @@ func clear_all() -> void:
 	for k in _scars:
 		if is_instance_valid(k):
 			_close_apertures(k, _scars[k])
-		var mmi: Node = (_scars[k] as Dictionary).get("mmi")
+		# Its ship may already have freed the scar mesh between rounds.
+		var mmi: Variant = (_scars[k] as Dictionary).get("mmi")
 		if mmi != null and is_instance_valid(mmi):
 			mmi.queue_free()
 	_scars.clear()
+	for k in _dents:
+		if is_instance_valid(k) and (k as Ship).hull_mesh != null:
+			_clear_dents_on_mesh((k as Ship).hull_mesh)
+	_dents.clear()
 	_hot_scars.clear()
 	for fr in fragments:
 		if fr != null and is_instance_valid(fr):
@@ -353,7 +479,10 @@ func clear_all() -> void:
 	fragments_ver += 1
 	_wreck_cells.clear()
 	_tear_fx.clear()
-	_clear_openings()
+	_tear_mats.clear()
+	_cancel_pending_seams()
+	_pending_chunks.clear()
+	_clear_tear_chunks()
 	_light_reqs.clear()
 	_light_scored.clear()
 	for l in _light_pool:
@@ -366,9 +495,14 @@ func clear_all() -> void:
 
 
 func _exit_tree() -> void:
+	_cancel_pending_seams()
+	_tear_native_synced = false
+	_sync_native_tears(0)
 	RenderLod.cleanup()
 	adrift.clear()
 	_items.clear()
+	_cookoffs.clear()
+	_vaporize_waves.clear()
 	_cloud_pool.clear()
 	_burst_pool.clear()
 	_debris_pools.clear()
@@ -378,31 +512,39 @@ func _exit_tree() -> void:
 	_hit_arcs.clear()
 	_pdc_heat.clear()
 	_breach_fx.clear()
+	_breach_ships.clear()
 	_vents.clear()
 	_scars.clear()
+	_dents.clear()
 	_hot_scars.clear()
 	fragments.clear()
 	_tear_fx.clear()
-	_clear_openings()
+	_tear_mats.clear()
+	_pending_chunks.clear()
+	_tear_chunks.clear()
 	_light_pool.clear()
 	_light_reqs.clear()
 	_light_scored.clear()
 	_dead_keys.clear()
 
 
-func _spawn_flash(pos: Vector3, vel: Vector3, w: float, h: float, color: Color, duration: float, peak := 4.0, fade_pow := 1.0, radius := 0.0) -> void:
+func _spawn_flash(pos: Vector3, vel: Vector3, w: float, h: float, color: Color, duration: float, peak := 4.0, fade_pow := 1.0, radius := 0.0, at := -1.0) -> void:
 	# Battle time can trail physics by one tick. Align the onset of a
 	# volume flash with the first visible frame of the breach or ejecta.
 	var lag := 1.0 / Engine.physics_ticks_per_second if radius > 0.0 else 0.0
 	_flashes.cycle(
 		Transform3D(Basis(vel, Vector3(color.r, color.g, color.b), Vector3(w, h, radius)), pos - vel * lag),
-		Color(battle.time - lag, duration, peak, fade_pow))
+		Color(at if at >= 0.0 else battle.time - lag, duration, peak, fade_pow))
 
 
 func _add_light(pos: Vector3, color: Color, light_range: float, energy: float, duration: float,
 		fade_pow := 1.0, attach: Node3D = null, local_off := Vector3.ZERO, drift := Vector3.ZERO) -> void:
 	if light_range <= 0.0 or energy <= 0.0 or duration <= 0.0:
 		return
+	if attach == null and battle != null and battle.ships.size() >= 600 and battle.camera != null:
+		var max_d := light_range + 4500.0
+		if pos.distance_squared_to(battle.camera.global_position) > max_d * max_d:
+			return
 	if _light_reqs.size() >= MAX_LIGHT_REQS:
 		_light_reqs.pop_front()
 	_light_reqs.append([pos, attach, local_off, color, light_range, energy, 0.0, duration, fade_pow, drift])
@@ -464,6 +606,8 @@ func pdc_flash(pos: Vector3, vel: Vector3, size: float) -> void:
 ## Keeps arcs crawling along a railgun's rails (call while it tops up its
 ## charge); they die down RAIL_ARC_HOLD after the last call.
 func rail_charging(rg: Railgun) -> void:
+	if battle != null and battle.ships.size() >= 600 and rg.ship != null and not rg.ship.lod_near:
+		return
 	var v: Vector2 = _arc_guns.get(rg, Vector2(-1.0, -1.0))
 	v.x = battle.time + RAIL_ARC_HOLD
 	_arc_guns[rg] = v
@@ -515,7 +659,8 @@ static func _spray_mesh() -> ArrayMesh:
 ## Folds of incandescent foil, chips and dark plate fragments. Compute once
 ## on impact, then leave the ballistic travel and spin to the GPU. Only
 ## cosmetic material comes off here. The joint graph owns actual sections.
-func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count: int, speed: float, shedding := false) -> void:
+func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count: int, speed: float, shedding := false, at := -1.0) -> void:
+	ship.sync_node_pose()
 	var pos := ship.global_transform * local
 	var axis := (ship.global_basis * normal).normalized()
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
@@ -542,10 +687,11 @@ func _spray(ship: Ship, local: Vector3, normal: Vector3, diameter: float, count:
 			spin *= 0.72 / sqrt(0.76 + scale.z)
 		else:
 			scale *= 0.31
-		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(battle.time, span, angle, heat))
+		_spray_pool.cycle(Transform3D(Basis(velocity, scale, spin), start), Color(at if at >= 0.0 else battle.time, span, angle, heat))
 
 
 func _impact_flash(ship: Ship, p: Vector3, n: Vector3, diameter: float, pierced: bool) -> void:
+	ship.sync_node_pose()
 	var local := p + n * diameter * 0.28
 	var pos := ship.global_transform * local
 	var drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * local)
@@ -569,6 +715,10 @@ func _nearby(pos: Vector3) -> bool:
 ## brief internal cyan/violet electrical arcs, and a pale cyan glow blooming
 ## through the holes; one stopped by armor glitters where it struck.
 func rail_hit(ship: Ship, hit: Dictionary, penetrated: bool) -> void:
+	ship.sync_node_pose()
+	if not ship._has_hull_mod:
+		ship._has_hull_mod = true
+		RenderLod.mark_ship_dirty(ship)
 	var entry: Vector3 = hit.point
 	var dir: Vector3 = hit.dir
 	var diameter := clampf(ship.length * 0.03, 2.0, 9.0)
@@ -796,7 +946,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 		mmi.multimesh = mm
 		mmi.custom_aabb = ship.hull_bounds.grow(2.0 * size)
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.visibility_range_end = clampf(ship.length * 45.0, 5000.0, 12000.0)
+		mmi.visibility_range_end = clampf(ship.length * 90.0, 12000.0, 28000.0)
 		ship.add_child(mmi)
 		# The renderer may still return the last interpolated frame when a
 		# plate detaches. Keep its fixed transforms and flat-mark data here.
@@ -848,7 +998,7 @@ func hull_scar(ship: Ship, local_p: Vector3, local_n: Vector3, size: float, hole
 # fleet material keeps its early depth test. Marks on wrecks, unsupported
 # corners, small impacts and older marks use the analytic liner instead.
 func _pierce(ship: Ship, entry: Dictionary, idx: int, p: Vector3, b: Basis) -> bool:
-	if _pierced_shader == null or not ship.alive or ship.hull_tri == null:
+	if _pierced_shader == null or not ship.alive or not ship.has_hull_tri():
 		return false
 	if ship.structure.attached != (1 << ship.structure.layout.sections.size()) - 1:
 		return false
@@ -913,9 +1063,9 @@ func _close_apertures(ship: Ship, entry: Dictionary) -> void:
 ## the surface normal turned to face back along the segment: [point, normal],
 ## or [] on a miss.
 func _mesh_hit(ship: Ship, from: Vector3, to: Vector3) -> Array:
-	if ship.hull_tri == null:
+	if not ship.has_hull_tri() and ship.armor_mesh == null:
 		return []
-	var h := ship.hull_tri.intersect_segment(from, to)
+	var h := ship.intersect_hull(from, to)
 	if h.is_empty():
 		return []
 	var n: Vector3 = h.normal
@@ -923,11 +1073,13 @@ func _mesh_hit(ship: Ship, from: Vector3, to: Vector3) -> Array:
 
 
 ## Return the resolved mark so sparks and venting originate on the same facet.
-func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector3, box: AABB, size: float, hole: float, exit_side := false) -> Array:
+func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector3, box: AABB, size: float, hole: float, exit_side := false, use_mesh_hit := true) -> Array:
 	if not is_instance_valid(ship) or not ship.structure.has_section(ship.structure.section_at(local_p)):
 		return []
-	var reach := maxf(4.0, ship.length * 0.03)
-	var mh := _mesh_hit(ship, local_p - local_dir * reach, local_p + local_dir * reach)
+	var mh: Array = []
+	if use_mesh_hit:
+		var reach := maxf(4.0, ship.length * 0.03)
+		mh = _mesh_hit(ship, local_p - local_dir * reach, local_p + local_dir * reach)
 	# The exit probe runs backwards. Preserve actual travel and use the
 	# sign of the hole field to distinguish peeled exits from entries.
 	var travel := -local_dir if exit_side else local_dir
@@ -940,30 +1092,120 @@ func impact_scar(ship: Ship, local_p: Vector3, local_dir: Vector3, box_n: Vector
 	return mh
 
 
-func _exit_scar(ship: Ship, hit: Dictionary, size: float, hole: float) -> Array:
+func _exit_scar(ship: Ship, hit: Dictionary, size: float, hole: float, use_mesh_hit := true) -> Array:
 	if not hit.through:
 		return []
-	var mark := impact_scar(ship, hit.exit_point, -hit.dir, hit.exit_normal, AABB(), size, hole, true)
+	var mark := impact_scar(ship, hit.exit_point, -hit.dir, hit.exit_normal, AABB(), size, hole, true, use_mesh_hit)
 	if hit.exit_leak and not mark.is_empty():
 		vent(ship, mark[0], mark[1], 18.0 if hole >= 1.0 else 5.0)
 	return mark
 
 
-func small_impact(ship: Ship, hit: Dictionary) -> void:
+func small_impact(ship: Ship, hit: Dictionary, use_mesh_hit := true) -> void:
+	ship.sync_node_pose()
 	var mark := impact_scar(ship, hit.point, hit.dir, hit.normal, hit.box,
-		0.68 if hit.penetrated else 0.45, 0.52 if hit.penetrated else 0.0)
+		0.68 if hit.penetrated else 0.45, 0.52 if hit.penetrated else 0.0, false, use_mesh_hit)
 	if hit.leak and not mark.is_empty():
 		vent(ship, mark[0], mark[1], 5.0)
-	_exit_scar(ship, hit, 0.84, 0.6)
+	_exit_scar(ship, hit, 0.84, 0.6, use_mesh_hit)
+
+
+## Records a physical + shaded 3D blast dent on `ship.hull_mesh` via per-instance
+## shader uniforms (keeping fleet materials shared). Repeated hits in the same
+## area merge, widen and cave deeper into the hull plating.
+func hull_dent(ship: Ship, local_p: Vector3, radius: float, depth: float,
+		surface_c := Vector3.INF, surface_n := Vector3.ZERO) -> void:
+	if not is_instance_valid(ship) or ship.hull_mesh == null or radius <= 0.1 or depth <= 0.01:
+		return
+	if not ship._has_hull_mod:
+		ship._has_hull_mod = true
+		RenderLod.mark_ship_dirty(ship)
+	var c := surface_c
+	var n := surface_n
+	if c == Vector3.INF or n.length_squared() < 1e-4:
+		var half := ship.length * 0.5
+		var axis := Vector3(0.0, 0.0, clampf(local_p.z, -half, half))
+		var dir := axis - local_p
+		var mh := []
+		if dir.length() > 1.0:
+			mh = _mesh_hit(ship, local_p - dir.normalized() * radius, axis)
+		if mh.is_empty():
+			var sp := ship.surface_point(local_p)
+			c = sp[0]
+			n = sp[1]
+		else:
+			c = mh[0]
+			n = mh[1]
+	var in_dir := -n.normalized()
+	var list: Array = _dents.get(ship, [])
+	var slot := -1
+	var best_d := INF
+	for i in list.size():
+		var d: Dictionary = list[i]
+		var dist: float = (d.p as Vector3).distance_to(c)
+		if dist < maxf(float(d.r), radius) * 0.78 and (d.dir as Vector3).dot(in_dir) > 0.25 and dist < best_d:
+			best_d = dist
+			slot = i
+	if slot >= 0:
+		var d: Dictionary = list[slot]
+		d.p = (d.p as Vector3).lerp(c, 0.30)
+		var blended := (d.dir as Vector3) + in_dir * 0.5
+		d.dir = blended.normalized() if blended.length_squared() > 1e-4 else in_dir
+		d.r = minf(maxf(float(d.r), radius) * 1.12, minf(radius * 1.60, maxf(ship.length * 0.08, 12.0)))
+		d.depth = minf(float(d.depth) + depth * 0.48, minf(depth * 2.2, 3.6))
+		d.t = battle.time
+	elif list.size() < MAX_HULL_DENTS:
+		slot = list.size()
+		list.append({"p": c, "r": radius, "dir": in_dir, "depth": depth, "t": battle.time})
+		_dents[ship] = list
+	else:
+		var oldest := 0
+		var oldest_t := INF
+		for i in list.size():
+			var dt_i := float((list[i] as Dictionary).t)
+			if dt_i < oldest_t:
+				oldest_t = dt_i
+				oldest = i
+		slot = oldest
+		list[slot] = {"p": c, "r": radius, "dir": in_dir, "depth": depth, "t": battle.time}
+	_write_dent_slot(ship.hull_mesh, slot, list[slot])
+
+
+static func _write_dent_slot(mi: MeshInstance3D, slot: int, d: Dictionary) -> void:
+	if mi == null or slot < 0 or slot >= MAX_HULL_DENTS:
+		return
+	var p: Vector3 = d.p
+	var v: Vector3 = (d.dir as Vector3) * float(d.depth)
+	mi.set_instance_shader_parameter(_DENT_P_NAMES[slot], Vector4(p.x, p.y, p.z, float(d.r)))
+	mi.set_instance_shader_parameter(_DENT_D_NAMES[slot], Vector4(v.x, v.y, v.z, float(d.t)))
+
+
+static func _clear_dents_on_mesh(mi: MeshInstance3D) -> void:
+	if mi == null:
+		return
+	for i in MAX_HULL_DENTS:
+		mi.set_instance_shader_parameter(_DENT_P_NAMES[i], Vector4.ZERO)
+		mi.set_instance_shader_parameter(_DENT_D_NAMES[i], Vector4.ZERO)
+
+
+func _copy_dents_to_mesh(ship: Ship, mi: MeshInstance3D) -> void:
+	var list: Array = _dents.get(ship, [])
+	if list.is_empty() or mi == null:
+		return
+	for i in list.size():
+		_write_dent_slot(mi, i, list[i])
 
 
 ## Torpedo blast damage around ship-local `local_p` (the fuse point, usually
-## just off the hull): a breach where the blast meets the drawn hull, ringed by
-## scorch marks that are each seated on the mesh so the burn follows the
-## stepped plating instead of one flat disc sinking into it.
+## just off the hull): a 3D hull dent + deep breach where the blast meets the
+## drawn hull, ringed by heavy scorch/spall marks seated on the mesh so the
+## burn follows stepped plating instead of one flat disc sinking into it.
 func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void:
-	if not is_instance_valid(ship) or not ship.alive:
+	if not is_instance_valid(ship):
 		return
+	if not ship._has_hull_mod:
+		ship._has_hull_mod = true
+		RenderLod.mark_ship_dirty(ship)
 	var half := ship.length * 0.5
 	var axis := Vector3(0.0, 0.0, clampf(local_p.z, -half, half))
 	var dir := axis - local_p
@@ -971,24 +1213,38 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 	if dir.length() > 1.0:
 		mh = _mesh_hit(ship, local_p - dir.normalized() * size, axis)
 	if mh.is_empty():
+		var center_dir := ship.hull_bounds.get_center() - local_p
+		if center_dir.length() > 1.0:
+			mh = _mesh_hit(ship, local_p - center_dir.normalized() * size, ship.hull_bounds.get_center())
+	var dent_r := clampf(size * 0.44, 5.5, 22.0) * (0.72 if ship.hull_regen > 0.0 else 1.0)
+	var dent_depth := clampf(dent_r * 0.16, 0.9, 2.8) * (0.55 if ship.hull_regen > 0.0 else 1.0)
+	if mh.is_empty():
 		var sp := ship.surface_point(local_p)
-		vent(ship, sp[0], sp[1], 25.0)
-		hull_scar(ship, sp[0], sp[1], size * 0.5, hole, sp[2])
+		hull_dent(ship, local_p, dent_r, dent_depth, sp[0], sp[1])
+		vent(ship, sp[0], sp[1], 32.0)
+		hull_scar(ship, sp[0], sp[1], size * 0.68, maxf(hole, 0.92), sp[2])
 		return
 	var c: Vector3 = mh[0]
 	var n: Vector3 = mh[1]
-	vent(ship, c, n, 25.0)
-	hull_scar(ship, c, n, size * 0.5, hole)
+	hull_dent(ship, local_p, dent_r, dent_depth, c, n)
+	vent(ship, c, n, 35.0)
+	hull_scar(ship, c, n, size * 0.68, maxf(hole, 0.92))
+	if battle != null and battle.ships.size() >= 600:
+		var vp := get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		if cam != null and ship.sim_pos.distance_squared_to(cam.global_position) > 12000.0 * 12000.0:
+			return
 	var ref := Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
 	var u := ref.cross(n).normalized()
 	var v := n.cross(u)
-	var reach := maxf(4.0, ship.length * 0.03)
-	for i in 5:
-		var a := TAU * (i + _vfx_rng.randf() * 0.6) / 5.0
-		var q := c + (u * cos(a) + v * sin(a)) * size * _vfx_rng.randf_range(0.25, 0.45)
+	var reach := maxf(6.0, ship.length * 0.045)
+	const RING := 6
+	for i in RING:
+		var a := TAU * (i + _vfx_rng.randf() * 0.55) / float(RING)
+		var q := c + (u * cos(a) + v * sin(a)) * size * _vfx_rng.randf_range(0.26, 0.48)
 		var sh := _mesh_hit(ship, q + n * reach, q - n * reach)
 		if not sh.is_empty():   # else off the edge of the hull
-			hull_scar(ship, sh[0], sh[1], size * _vfx_rng.randf_range(0.3, 0.42), 0.0)
+			hull_scar(ship, sh[0], sh[1], size * _vfx_rng.randf_range(0.36, 0.54), 0.0)
 
 
 ## Sections `mask` of `ship` (centred at ship-local `com`) torn away as a
@@ -998,29 +1254,69 @@ func blast_scars(ship: Ship, local_p: Vector3, size: float, hole: float) -> void
 ## sparking, and venting if there was air in it. `boxes` (ship space) and
 ## `mass_t` make it a solid piece of wreckage that rounds and torpedoes hit.
 func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: Vector3, w: Vector3, torn: Array,
-		boxes: Array[AABB], mass_t: float) -> ShipFragment:
+		boxes: Array[AABB], mass_t: float, previous: int,
+		group_lost: PackedInt32Array = PackedInt32Array(), group_excl: Array[AABB] = [],
+		pre_prov: Dictionary = {}, pre_armor: TriangleMesh = null, defer_prov := false,
+		fast_cut := true, prov_chunks: PackedInt32Array = PackedInt32Array(),
+		base_skin: Dictionary = {}, inc_joints: PackedInt32Array = PackedInt32Array()) -> ShipFragment:
+	ship.sync_node_pose()
 	var f := ShipFragment.new()
 	f.velocity = vel
 	f.ang_vel = w
 	f.livery = ship.def.livery
 	f.parent = ship
+	f.origin_ship_id = ship.get_instance_id()
+	for prev_f in fragments:
+		if prev_f.alive and prev_f.origin_ship_id == f.origin_ship_id:
+			f.sibling_ignore[prev_f.get_instance_id()] = true
+			prev_f.sibling_ignore[f.get_instance_id()] = true
+	if ship.battle != null and ship.battle._batch != null and ship.battle._batch.fleet_pose_valid:
+		ship.battle._batch.sync_ship_pose(ship)
+	f.net_key = Vector3i(ship.net_id, mask, 0)
 	add_child(f)
-	f.transform = ship.global_transform * Transform3D(Basis.IDENTITY, com)
-	f.set_hull(boxes, com, mass_t, ShipBuilder.armor_mesh(ship.def, mask))
+	f.transform = Transform3D(ship.sim_basis, ship.sim_pos) * Transform3D(Basis.IDENTITY, com)
+	# Frame-0 fast armor BVH (appendage boxes only, ~0.08 ms) + analytic chunk-cut
+	# hole pass-through; exact clipped BVH builds asynchronously inside the worker!
+	var f_armor := pre_armor if pre_armor != null else ShipBuilder.armor_mesh_filtered(ship.def, mask, group_excl)
+	f.set_hull(boxes, com, mass_t, f_armor)
+	if pre_armor == null and not group_lost.is_empty():
+		f.set_pending_chunk_cuts(ship.def, ship.structure.layout, group_lost)
 	f.body.position = -com
 	var mi := MeshInstance3D.new()
-	mi.mesh = ShipBuilder.section_mesh(ship.def, mask)
-	ship.darken_hull(mi)
 	# The detached section still shelters the exposed decks from the sun.
 	# The directional light culls casters beyond its shadow volume.
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
 	mi.visibility_range_end = 25000.0
 	f.body.add_child(mi)
-	f.body.add_child(ShipBuilder.tear_glow(ship.def, mask, battle.time))
-	var lay := ship.structure.layout
+	_copy_dents_to_mesh(ship, mi)
+	var glow: MeshInstance3D
+	if group_lost.is_empty():
+		mi.mesh = ShipBuilder.section_mesh(ship.def, mask, previous, fast_cut, true, f)
+		ShipBuilder.darken_hull(ship.def, mask, mi)
+		glow = ShipBuilder.tear_glow(ship.def, mask, battle.time, fast_cut)
+		f.body.add_child(glow)
+	else:
+		glow = ShipBuilder.HullLayer.new()
+		glow.mesh = ArrayMesh.new()
+		var tm := ShaderMaterial.new()
+		tm.shader = ShipBuilder.TEAR_SHADER
+		tm.set_shader_parameter(&"break_time", battle.time)
+		glow.material_override = tm
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		glow.visibility_range_end = 22000.0
+		f.body.add_child(glow)
+		if defer_prov:
+			mi.mesh = ShipBuilder.section_mesh(ship.def, mask, previous, fast_cut, false)
+			ShipBuilder.darken_hull(ship.def, mask, mi)
+		elif not base_skin.is_empty() and prov_chunks.is_empty() and (float(ship.def.length) >= 100.0 or inc_joints.is_empty()):
+			ShipBuilder.publish_existing_skin(ship.def, mask, base_skin, mi, true)
+		else:
+			var cut_chunks := prov_chunks if (not prov_chunks.is_empty() or not base_skin.is_empty()) else group_lost
+			ShipBuilder.apply_provisional_chunk_cut(ship.def, mask, cut_chunks, mi, glow, true, pre_prov, base_skin, inc_joints)
+		ShipBuilder.request_instance_fracture(ship.def, mask, group_lost, mi, glow, f, 1, true, group_excl)
 	for j: ShipStructure.Joint in torn:
 		if (mask & (1 << j.a) != 0) != (mask & (1 << j.b) != 0):
-			_tear(f.body, ship, j, j.a if mask & (1 << j.a) != 0 else j.b, mask)
+			_tear(f.body, ship, j, j.a if mask & (1 << j.a) != 0 else j.b, mask, mi, glow)
 	for n in riders:
 		# Turrets may have been LOD-hidden while on the ship; restore visibility
 		# on the fragment (TurretRig's visibility_range_end still culls at range).
@@ -1030,15 +1326,384 @@ func break_off(ship: Ship, mask: int, com: Vector3, riders: Array[Node3D], vel: 
 	for v in _vents:
 		if v.source == ship and mask & (1 << v.section) != 0:
 			v.source = f.body
+	for fx in _tear_fx:
+		if fx.source == ship and mask & (1 << fx.section) != 0:
+			fx.source = f.body
+	for req in _light_reqs:
+		if req[1] == ship and mask & (1 << ship.structure.section_at(req[2])) != 0:
+			req[1] = f.body
+	for tc in _tear_chunks:
+		if tc.state == 0 and tc.owner_a == ship and mask & (1 << tc.section) != 0:
+			tc.owner_a = f.body
+	for cj: Dictionary in _pending_chunks:
+		if cj.get("owner_node") == ship and (mask & (1 << int(cj.get("csec", -1)))) != 0:
+			cj["owner_node"] = f.body
+			cj["hole_open"] = false
+			if cj.has("heavy_frag") and is_instance_valid(cj.heavy_frag):
+				(cj.heavy_frag as ShipFragment).pin_visual_to_owner(f.body)
+			if cj.has("owner_com"):
+				cj["owner_com"] = com
+				cj["base_v"] = vel
+				cj["base_w"] = w
+	for sj: Dictionary in _pending_seams:
+		if sj.get("owner_a") == ship and (mask & (1 << int(sj.get("side", -1)))) != 0:
+			sj["owner_a"] = f.body
+			sj["owner_com"] = com
+			sj["base_v"] = vel
+			sj["base_w"] = w
 	_move_scars(ship, mask, f.body)
 	f.reset_physics_interpolation()
+	if Engine.is_in_physics_frame():
+		var pf := Engine.get_physics_frames()
+		f._birth_pframe = pf
+		if battle != null and battle._kin_pframe == pf:
+			f._skip_step_pframe = pf
+	else:
+		f.match_hull()
 	fragments.append(f)
 	fragments_ver += 1
-	if fragments.size() > MAX_FRAGMENTS:
-		var old: ShipFragment = fragments.pop_front()
+	_evict_fragments()
+	return f
+
+
+## Protect multi-section macro wrecks: evict single-chunk fragments first when
+## `fragments` exceeds MAX_FRAGMENTS.
+func _evict_fragments() -> void:
+	while fragments.size() > MAX_FRAGMENTS:
+		var victim := 0
+		for i in fragments.size():
+			if fragments[i].is_chunk:
+				victim = i
+				break
+		var old: ShipFragment = fragments[victim]
+		fragments.remove_at(victim)
 		old.alive = false
 		old.queue_free()
+
+
+## Spawns a cohesive, multi-chunk ShipFragment for an emergent mid-section /
+## arbitrary chunk-graph structural breakup (no hard-coded joint seam required!).
+## Uses the exact complementary lost-chunk mask in HullFracture so the severed
+## half displays full 3D interiors, intact plating, prior wounds & molten rim.
+func break_off_cluster(ship: Ship, cl: Dictionary, riders: Array[Node3D],
+		vel: Vector3, w: Vector3, break_seed := 0) -> ShipFragment:
+	var f := ShipFragment.new()
+	f.velocity = vel
+	f.ang_vel = w
+	f.livery = ship.def.livery
+	f.parent = ship
+	f.origin_ship_id = ship.get_instance_id()
+	for prev_f in fragments:
+		if prev_f.alive and prev_f.origin_ship_id == f.origin_ship_id:
+			f.sibling_ignore[prev_f.get_instance_id()] = true
+			prev_f.sibling_ignore[f.get_instance_id()] = true
+	var sec_mask: int = int(cl.sec_mask)
+	var com: Vector3 = cl.com
+	var comp_lost: PackedInt32Array = cl.complement_lost
+	var boxes: Array[AABB] = cl.boxes
+	var mass_t: float = float(cl.mass_t)
+	if ship.battle != null and ship.battle._batch != null and ship.battle._batch.fleet_pose_valid:
+		ship.battle._batch.sync_ship_pose(ship)
+	f.net_key = Vector3i(ship.net_id, sec_mask, break_seed & 0xFFFF)
+	add_child(f)
+	f.transform = Transform3D(ship.sim_basis, ship.sim_pos) * Transform3D(Basis.IDENTITY, com)
+	var f_armor := ShipBuilder.armor_mesh_filtered(ship.def, sec_mask, [])
+	f.set_hull(boxes, com, mass_t, f_armor)
+	if not comp_lost.is_empty():
+		f.set_pending_chunk_cuts(ship.def, ship.structure.layout, comp_lost)
+	f.body.position = -com
+	var mi := MeshInstance3D.new()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+	mi.visibility_range_end = 25000.0
+	f.body.add_child(mi)
+	_copy_dents_to_mesh(ship, mi)
+	var glow := ShipBuilder.HullLayer.new()
+	glow.mesh = ArrayMesh.new()
+	var tm := ShaderMaterial.new()
+	tm.shader = ShipBuilder.TEAR_SHADER
+	tm.set_shader_parameter(&"break_time", battle.time)
+	glow.material_override = tm
+	glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	glow.visibility_range_end = 22000.0
+	f.body.add_child(glow)
+	# Async Stage-2 furnished interior fracture on WorkerThreadPool (zero main-thread freeze!).
+	ShipBuilder.request_instance_fracture(ship.def, sec_mask, comp_lost, mi, glow, f, 1, true)
+	for n in riders:
+		RenderLod.track_parent(n, true)
+		n.visible = true
+		n.reparent(f.body, false)
+	# Fiery tear burst along the severed structural boundary.
+	var wp := ship.global_transform * com
+	var sz := clampf((cl.bounds as AABB).size.length() * 0.45, 10.0, 55.0)
+	explosion(wp, sz, Color(1.0, 0.56, 0.18), true, 1.15, (vel + ship.velocity) * 0.5)
+	debris(wp, vel, clampi(int(sz * 0.35), 5, 16), 1.0, ship.def.livery)
+	f.reset_physics_interpolation()
+	if Engine.is_in_physics_frame():
+		var pf := Engine.get_physics_frames()
+		f._birth_pframe = pf
+		if battle != null and battle._kin_pframe == pf:
+			f._skip_step_pframe = pf
+	else:
+		f.match_hull()
+	fragments.append(f)
+	fragments_ver += 1
+	_evict_fragments()
 	return f
+
+
+## Spawns real solid two-sided 3D hull chunks for standalone chunk breakoffs.
+## Heavy chunks (>= 15 t or carrying detached turret riders) become collidable
+## ShipFragments; standard hull plates run in the TearChunk pool with scars
+## transferred and blowout vents spawned on the ship's open breach.
+func break_off_chunks(ship: Ship, detached: PackedInt32Array, riders_by_chunk := {},
+		hit_dirs := {}, release := {}, break_seed := 0, max_extracts := MAX_CHUNK_EXTRACTS,
+		section_owners := {}) -> void:
+	if detached.is_empty() or not is_instance_valid(ship):
+		return
+	var lay := ship.structure.layout
+	var chunks: Array = lay.get("chunks", [])
+	var already := ship.structure.all_lost_chunks()
+	# Exclude sibling chunks from the SAME salvo so adjacent clean chunks hit
+	# the shared class `g.chunk_pieces` cache instead of clipping one another.
+	var det_batch_set := {}
+	for dci in detached:
+		det_batch_set[int(dci)] = true
+	var prior_lost := PackedInt32Array()
+	for aci in already:
+		if not det_batch_set.has(int(aci)):
+			prior_lost.append(aci)
+	ship.sync_node_pose()
+	var near := _nearby(ship.sim_pos) or ship.is_hero_visible(7500.0)
+	var contact: bool = ship == battle._audio_ship or (ship.is_player and not battle.observer)
+	var rel_pose: Transform3D = release.get("pose", ship.global_transform)
+	var rel_at: float = float(release.get("at", battle.fragment_time))
+	var sound_count := 0
+	var heavy_list: Array[int] = []
+	var light_list: Array[int] = []
+	for ci in detached:
+		if ci < 0 or ci >= chunks.size():
+			continue
+		var riders: Array[Node3D] = riders_by_chunk.get(ci, [] as Array[Node3D])
+		if not riders.is_empty():
+			heavy_list.append(ci)
+		else:
+			light_list.append(ci)
+	if light_list.size() > 1:
+		light_list.sort_custom(func(a: int, b: int) -> bool: return float(chunks[a].area) > float(chunks[b].area))
+	var is_hero_ship: bool = ShipBuilder._hero_owner_id == ship.get_instance_id()
+	var eff_max_ext := max_extracts if is_hero_ship else mini(max_extracts, 4)
+	var extract_budget: int = (eff_max_ext if near else 0) if ShipBuilder.fracture_enabled() else 0
+	var extracted := 0
+	var sync_light_extracted := 0
+	var ordered: Array[int] = []
+	ordered.append_array(heavy_list)
+	ordered.append_array(light_list)
+	for ci in ordered:
+		var ch: Dictionary = chunks[ci]
+		var csec: int = int(ch.section)
+		var owner_info: Dictionary = section_owners.get(csec, {})
+		var owner_node: Node3D = owner_info.get("node", ship)
+		if owner_node == null or not is_instance_valid(owner_node):
+			owner_node = ship
+		var base_v: Vector3 = owner_info.get("vel", release.get("vel", ship.velocity))
+		var base_w: Vector3 = owner_info.get("ang_vel", release.get("ang_vel", ship.ang_vel))
+		var owner_com: Vector3 = owner_info.get("com", Vector3.ZERO)
+		var riders: Array[Node3D] = riders_by_chunk.get(ci, [] as Array[Node3D])
+		var wp: Vector3 = owner_node.global_transform * (ch.center as Vector3)
+		var out_w: Vector3 = (owner_node.global_basis * (ch.normal as Vector3)).normalized()
+		# Completely disintegrated chunks vaporize into incandescent slag streaks & fine charred scrap
+		# instead of detaching as intact flying hull plates or heavy rider fragments.
+		if ship.structure.is_chunk_disintegrated(ci):
+			for rn in riders:
+				if is_instance_valid(rn):
+					rn.queue_free()
+			if near:
+				var span_v := clampf(sqrt(float(ch.area)) * 0.14, 0.35, 1.1)
+				debris(wp, base_v + out_w * 28.0, 4, span_v, ship.def.livery, out_w)
+				for sk in 4:
+					var sd := (out_w + _random_direction() * 0.65).normalized()
+					_spawn_streak(wp, base_v + sd * _vfx_rng.randf_range(95.0, 260.0),
+						Vector3(1.0, 0.56, 0.16), 0.30, clampf(span_v * 5.0, 3.0, 10.0),
+						0.0005, _vfx_rng.randf_range(0.32, 0.72), 4.2, 0.35, sd)
+			continue
+		var heavy := not riders.is_empty()
+		var hit_d: Vector3 = hit_dirs.get(ci, Vector3.ZERO)
+		var world_hit_d: Vector3 = rel_pose.basis * hit_d if hit_d != Vector3.ZERO else Vector3.ZERO
+		if sound_count < 4:
+			var pitch := lerpf(1.35, 0.78, clampf(float(ch.mass_t) / 45.0, 0.0, 1.0))
+			battle.play_sound("chunk_tear", wp, contact, pitch)
+			sound_count += 1
+		if near:
+			_spray(ship, ch.center, ch.normal, clampf(sqrt(float(ch.area)) * 0.45, 2.0, 9.0), 8, 28.0, true)
+		# Habitable plating loss vents cabin air from the ship's open cavity (never from the flying plate).
+		if owner_node == ship and bool(ch.hab) and int(ch.kind) == ShipBuilder.CHUNK_PLATING and ship.crew_sys != null:
+			var pr: float = ship.crew_sys.section_pressure[csec]
+			if pr > 0.02:
+				_add_vent(ship, ship.length, ch.center, ch.normal, clampf(pr * 18.0, 4.0, 22.0), csec)
+		# Zero-stall lockstep extraction:
+		# - Only extract synchronously when `hole_open` is already true AND the chunk
+		#   is already cached (`< 0.5 ms`), or on Web builds without WorkerThreadPool.
+		# - All cold/multi-chunk/capital/rider plates extract asynchronously on high-priority
+		#   WorkerThreadPool tasks and publish ATOMICALLY on the exact same rendered frame
+		#   that `hull_mi.mesh` uploads their open hole + interior!
+		var hole_open := (owner_node == ship) and ship._visible_holes.has(ci)
+		var ch_cached := ShipBuilder.has_cached_chunk(ship.def, ci, prior_lost)
+		var allow_sync_single := hole_open and detached.size() == 1 and float(ship.def.length) < 100.0 \
+			and section_owners.is_empty() and (ch_cached or float(ch.area) <= 40.0)
+		var piece: Dictionary = {"empty": true}
+		var async_chunk_job := {}
+		if ShipBuilder.fracture_enabled() and near and (heavy or extracted < extract_budget):
+			var wait_parent := (not hole_open) and ShipBuilder.has_pending_instance_fracture(owner_node)
+			if (not wait_parent and (ch_cached or allow_sync_single)) or OS.has_feature("web"):
+				piece = ShipBuilder.extract_chunk_piece(ship.def, ci, prior_lost)
+				extracted += 1
+			else:
+				extracted += 1
+				async_chunk_job = ShipBuilder.start_async_chunk_extract(ship.def, ci, prior_lost, owner_node)
+				if not heavy:
+					_pending_chunks.append({
+						"async": async_chunk_job,
+						"ship": ship, "def": ship.def, "livery": ship.def.livery, "ci": ci, "ch": ch,
+						"csec": csec, "owner_node": owner_node, "already": prior_lost, "break_seed": break_seed,
+						"owner_com": owner_com, "rel_pose": rel_pose, "base_v": base_v, "base_w": base_w,
+						"world_hit_d": world_hit_d, "hole_open": hole_open,
+					})
+					continue
+		# Physical rider-bearing ShipFragments MUST use deterministic `ch.center`
+		# (not mesh-dependent `piece.com`) so headless dedicated servers and
+		# rendered clients compute identical center of mass, velocity and spin!
+		if heavy:
+			var com: Vector3 = ch.center
+			var kin := HullFracture.chunk_kinematics(break_seed, ci,
+				com - owner_com, ch.normal, ch.normal, 0, rel_pose, base_v, base_w, world_hit_d)
+			var f := ShipFragment.new()
+			f.is_chunk = true
+			f.velocity = kin.vel
+			f.ang_vel = kin.ang_vel
+			f.livery = ship.def.livery
+			f.parent = ship
+			f.origin_ship_id = ship.get_instance_id()
+			for prev_f in fragments:
+				if prev_f.alive and prev_f.origin_ship_id == f.origin_ship_id:
+					f.sibling_ignore[prev_f.get_instance_id()] = true
+					prev_f.sibling_ignore[f.get_instance_id()] = true
+			f.net_key = Vector3i(ship.net_id, ci, 1)
+			add_child(f)
+			f.transform = owner_node.global_transform * Transform3D(Basis.IDENTITY, com)
+			var ch_boxes: Array[AABB] = [ch.aabb]
+			f.set_hull(ch_boxes, com, float(ch.mass_t), null)
+			f.body.position = -com
+			if not Engine.is_in_physics_frame() and not async_chunk_job.is_empty():
+				f.match_hull()
+			for n in riders:
+				RenderLod.track_parent(n, true)
+				n.visible = true
+				n.reparent(f.body, false)
+			_move_chunk_scars(ship, ch, f.body)
+			f.reset_physics_interpolation()
+			if Engine.is_in_physics_frame():
+				var pf := Engine.get_physics_frames()
+				f._birth_pframe = pf
+				if battle != null and battle._kin_pframe == pf:
+					f._skip_step_pframe = pf
+			if not release.is_empty():
+				f.sync_release(rel_pose, rel_at, battle.time, 0.0)
+			if not piece.empty:
+				_attach_chunk_visuals(f.body, piece, ship.def.livery)
+				if not Engine.is_in_physics_frame():
+					f.match_hull()
+			elif not async_chunk_job.is_empty():
+				# Pin the visible body (with its turrets still mounted) directly to the
+				# intact parent hull for close-up / hero ships (which get immediate high-priority
+				# worker extraction in 1-2 frames). Mid/far chunks remain unpinned with
+				# body.visible = true (never toggling visibility mid-tick) and attach their
+				# extracted mesh inside _physics_process before f.step(dt) for 0.0m reveal continuity.
+				var do_pin: bool = ship.is_player or ship.get_instance_id() == ShipBuilder._hero_owner_id or ship.is_hero_visible(1200.0)
+				if do_pin:
+					f.pin_visual_to_owner(owner_node)
+				_pending_chunks.append({
+					"async": async_chunk_job, "heavy_body": f.body, "heavy_frag": f,
+					"ship": ship, "ci": ci, "owner_node": owner_node,
+					"csec": csec, "livery": ship.def.livery, "hole_open": hole_open,
+					"unpinned": not do_pin,
+				})
+			elif not Engine.is_in_physics_frame():
+				f.match_hull()
+			fragments.append(f)
+			fragments_ver += 1
+			_evict_fragments()
+		elif not piece.empty:
+			var kin := HullFracture.chunk_kinematics(break_seed, ci,
+				(piece.com as Vector3) - owner_com, ch.normal, ch.normal, 0, rel_pose, base_v, base_w, world_hit_d)
+			var tc := _spawn_tear_chunk(owner_node, null, csec, piece, kin, 0, ci, ship.def.livery)
+			if tc != null:
+				_move_chunk_scars(ship, ch, tc.body)
+		else:
+			_move_chunk_scars(ship, ch, null)
+			if near:
+				_shed(ship, ch.center, out_w, 6, clampf(sqrt(float(ch.area)) * 0.24, 0.8, 4.2))
+
+
+## Transfers scars inside a detached chunk's actual cut field onto the
+## departing piece (or retires them if `body == null`), flattening ONLY the
+## specific `_pierce` apertures that overlap the detached chunk.
+func _move_chunk_scars(ship: Ship, ch: Dictionary, body: Node3D) -> void:
+	var entry: Dictionary = _scars.get(ship, {})
+	if entry.is_empty():
+		return
+	var mm: MultiMesh = entry.mm
+	if mm.visible_instance_count == 0 and (entry.cuts as Dictionary).is_empty():
+		return
+	var padded: AABB = (ch.aabb as AABB).grow(0.35)
+	var cut := {}
+	var xfs: Array[Transform3D] = []
+	var data: Array[Color] = []
+	var removed_cut := false
+	for ap_idx: int in entry.cuts.keys():
+		var ap: Vector4 = entry.cuts[ap_idx]
+		var ap_p := Vector3(ap.x, ap.y, ap.z)
+		if not padded.has_point(ap_p):
+			continue
+		if cut.is_empty():
+			cut = HullFracture.chunk_cut(ship.def, ship.structure.layout, ch, 1.0)
+		if HullFracture._field_in_box(cut, ap_p) >= -0.35:
+			_flatten(entry, ap_idx)
+			removed_cut = true
+	for i in mm.visible_instance_count:
+		var t: Transform3D = entry.poses[i]
+		if t.basis.x == Vector3.ZERO or not padded.has_point(t.origin):
+			continue
+		if cut.is_empty():
+			cut = HullFracture.chunk_cut(ship.def, ship.structure.layout, ch, 1.0)
+		if HullFracture._field_in_box(cut, t.origin) < -0.35:
+			continue
+		if body != null:
+			xfs.append(t)
+			data.append(entry.marks[i])
+		if entry.cuts.has(i):
+			_flatten(entry, i)
+			removed_cut = true
+		entry.poses[i] = Transform3D(Basis.from_scale(Vector3.ZERO), t.origin)
+		mm.set_instance_transform(i, entry.poses[i])
+		mm.reset_instance_physics_interpolation(i)
+	if removed_cut:
+		if entry.cuts.is_empty():
+			_close_apertures(ship, entry)
+		else:
+			_write_apertures(entry)
+	if body == null or xfs.is_empty():
+		return
+	var fm := ShipBuilder.pooled_multimesh(_scar_mesh, xfs.size(), true)
+	for k in xfs.size():
+		fm.set_instance_transform(k, xfs[k])
+		fm.set_instance_custom_data(k, data[k])
+	fm.visible_instance_count = xfs.size()
+	fm.reset_instances_physics_interpolation()
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = fm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.visibility_range_end = 15000.0
+	body.add_child(mmi)
 
 
 ## Residual flare on a detached compartment. Only the visual pool is involved.
@@ -1058,8 +1723,10 @@ func _move_scars(ship: Ship, mask: int, body: Node3D) -> void:
 	var entry: Dictionary = _scars.get(ship, {})
 	if entry.is_empty():
 		return
-	_close_apertures(ship, entry)
 	var mm: MultiMesh = entry.mm
+	if mm.visible_instance_count == 0 and (entry.cuts as Dictionary).is_empty():
+		return
+	_close_apertures(ship, entry)
 	var xfs: Array[Transform3D] = []
 	var data: Array[Color] = []
 	for i in mm.visible_instance_count:
@@ -1082,13 +1749,21 @@ func _move_scars(ship: Ship, mask: int, body: Node3D) -> void:
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = fm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.visibility_range_end = 6000.0
+	mmi.visibility_range_end = 15000.0
 	body.add_child(mmi)
 
 
-## Where a joint gave way: a burst of fire and debris, and the ship's side
-## of the break venting.
-func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
+## Where a joint gave way: a burst of fire and real solid seam chunks physically
+## tearing out in 3 staggered modes (snap / bridging drag-hinge / peel) instead
+## of rolling damage into view with a shader wipe.
+func structural_failure(ship: Ship, j: ShipStructure.Joint, section_owners := {},
+		prior_lost: PackedInt32Array = PackedInt32Array(), release := {}, break_seed := 0,
+		async_only := false) -> void:
+	ship.sync_node_pose()
+	# A failure before motion uses the previous pose. After motion, CPU
+	# effects may still have a step to run while GPU effects use the clock.
+	var at: float = battle.fragment_time
+	var lead := _pool_lead()
 	var c := j.region.get_center()
 	var size := clampf(sqrt(j.area) * 0.6, 8.0, 90.0)
 	var wp := ship.global_transform * c
@@ -1107,7 +1782,7 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 	battle.play_sound("joint_tear", wp, contact, pitch)
 	# Light the gap only for the initial impulse. An unshadowed point
 	# at the centroid otherwise lights every partition from behind.
-	_add_light(wp, Color(1.0, 0.78, 0.55), size * 1.13, size * size * 0.29, 0.23, 2.1, null, Vector3.ZERO, drift)
+	_add_light(wp - drift * lead, Color(1.0, 0.78, 0.55), size * 1.13, size * size * 0.29, 0.23, 2.1, null, Vector3.ZERO, drift)
 	# Stress concentrates on one flank. A few short, directional
 	# discharges light the gap while the colder fragments keep moving.
 	var phase := _vfx_rng.randf_range(0.0, TAU)
@@ -1117,18 +1792,17 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 		var radial: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var out := (radial + (tf.n as Vector3) * _vfx_rng.randf_range(-0.95, 0.95)).normalized()
 		var edge: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * 0.89
-		edge = HullFracture.release_point(tf if k % 2 == 0 else other, edge)
 		var burst := ship.global_transform * edge
 		var axis := ship.global_basis * out
 		var local_drift := ship.velocity + ship.ang_vel.cross(ship.global_basis * edge)
 		var hot := _vfx_rng.randf() * 0.54 + 0.46 * maxf(0.0, cos(theta - phase))
 		var span := size * (0.14 + hot * 0.51)
 		if near and k % 3 == 0:
-			_add_light(burst, Color(1.0,0.59,0.29), size * (0.32 + 0.34 * hot),
+			_add_light(burst - local_drift * lead, Color(1.0,0.59,0.29), size * (0.32 + 0.34 * hot),
 				size * size * (0.035 + 0.17 * hot), 0.24 + 0.37 * hot, 2.3, null, Vector3.ZERO, local_drift)
-		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0, near)
+		_spray(ship, edge, out, minf(size * 0.34, 12.0), 13 if near else 5, 32.0 + hot * 34.0, near, at)
 		_spawn_flash(burst, local_drift, span, span * 0.85, Color(1.0, 0.68 + 0.21 * hot, 0.49),
-			0.065 + hot * 0.11, 1.3 + hot * 2.9, 2.6)
+			0.065 + hot * 0.11, 1.3 + hot * 2.9, 2.6, 0.0, at)
 		if near and hot > 0.27:
 			# Loose dust entrained by the shearing plate continues on
 			# the same path after the short thermal flash disappears.
@@ -1137,80 +1811,132 @@ func structural_failure(ship: Ship, j: ShipStructure.Joint) -> void:
 				var spray := (axis + ship.global_basis * radial * (seed - 0.5)) * size * (0.83 + 0.71 * layer)
 				var scale := size * (0.24 + 0.22 * seed)
 				var xf := Transform3D(Basis(local_drift + spray, spray, Vector3.BACK * scale), burst)
-				_vapor.cycle(xf, Color(battle.time, VAPOR_LIFE * (0.54 + seed * 0.23), hot * 0.69, seed))
+				_vapor.cycle(xf, Color(at, VAPOR_LIFE * (0.54 + seed * 0.23), hot * 0.69, seed))
 			_vapor_left = VAPOR_LIFE
 		if (k == 0 or hot > 0.74) and _items.size() < MAX_ACTIVE:
 			var jet := local_drift + axis * (size * (0.67 + 0.45 * hot))
-			_cloud(burst, span * 1.64, Color(1.0, 0.58, 0.23), 0.24 + 0.21 * hot, jet, axis)
-	# Release strips from the perimeter of the torn joint. Even a large
-	# piece starts with the local motion of the hull at its old location.
-	# Hold two chips on either lip for the first turn of the
-	# separated sections. The same sixteen slots cover both releases.
-	for i in 12:
-		var theta := phase + i * (TAU / 12.0) + _vfx_rng.randf_range(-0.12, 0.12)
+			_cloud(burst - jet * lead, span * 1.64, Color(1.0, 0.58, 0.23), 0.24 + 0.21 * hot, jet, axis)
+	# Physically tear real solid 3D hull chunks out of BOTH sides of the failed seam!
+	# Cached seams spawn immediately; uncached overflow on massive simultaneous
+	# multi-joint breakups queues cleanly onto the next 1-2 frames (never skipped).
+	var st := ship.structure
+	var spawned_real := 0
+	if ShipBuilder.fracture_enabled() and (near or ship.is_hero_visible(4600.0)):
+		var pf := Engine.get_physics_frames()
+		if pf != _seam_extract_frame:
+			_seam_extract_frame = pf
+			_seam_extract_count = 0
+		var rel_pose: Transform3D = release.get("pose", ship.global_transform)
+		var info_a: Dictionary = section_owners.get(j.a, {})
+		var info_b: Dictionary = section_owners.get(j.b, {})
+		for side: int in [j.a, j.b]:
+			var info_side: Dictionary = info_a if side == j.a else info_b
+			var info_other: Dictionary = info_b if side == j.a else info_a
+			var owner_a: Node3D = info_side.get("node")
+			var owner_b: Node3D = info_other.get("node")
+			if owner_a == null or not is_instance_valid(owner_a):
+				continue
+			var cached := ShipBuilder.has_cached_seam(ship.def, j.index, side, prior_lost)
+			if not cached and not OS.has_feature("web") and (async_only or _seam_extract_count >= 1 or float(ship.def.length) >= 150.0):
+				# Dispatch overflow / capital-ship uncached seam extractions to WorkerThreadPool
+				# so multi-joint breakups avoid synchronous main-thread stalls while still
+				# tearing out Frame-0 real 3D seam chunks on the primary joint!
+				var aj := ShipBuilder.start_async_seam_extract(ship.def, j.index, side, prior_lost, j.last_hit_local, owner_a)
+				_pending_seams.append({
+					"async": aj,
+					"def": ship.def, "livery": ship.def.livery, "ji": j.index, "side": side,
+					"owner_a": owner_a, "owner_b": owner_b,
+					"prior_lost": prior_lost.duplicate(), "hit_local": j.last_hit_local,
+					"rel_pose": rel_pose,
+					"base_v": info_side.get("vel", ship.velocity),
+					"base_w": info_side.get("ang_vel", ship.ang_vel),
+					"owner_com": info_side.get("com", Vector3.ZERO),
+					"break_seed": break_seed,
+				})
+				spawned_real += 1
+				continue
+			if not cached and _seam_extract_count >= 1:
+				_pending_seams.append({
+					"def": ship.def, "livery": ship.def.livery, "ji": j.index, "side": side,
+					"owner_a": owner_a, "owner_b": owner_b,
+					"prior_lost": prior_lost.duplicate(), "hit_local": j.last_hit_local,
+					"rel_pose": rel_pose,
+					"base_v": info_side.get("vel", ship.velocity),
+					"base_w": info_side.get("ang_vel", ship.ang_vel),
+					"owner_com": info_side.get("com", Vector3.ZERO),
+					"break_seed": break_seed,
+				})
+				continue
+			spawned_real += _emit_seam_side(ship.def, ship.def.livery, j.index, side,
+				owner_a, owner_b, prior_lost, j.last_hit_local, rel_pose,
+				info_side.get("vel", ship.velocity), info_side.get("ang_vel", ship.ang_vel),
+				info_side.get("com", Vector3.ZERO), break_seed)
+			if not cached:
+				_seam_extract_count += 1
+	# Keep a light generic accent burst if far away or headless; avoid double-stacking debris near camera.
+	var generic_n := 4 if spawned_real > 0 else 12
+	for i in generic_n:
+		var theta := phase + i * (TAU / float(generic_n)) + _vfx_rng.randf_range(-0.12, 0.12)
 		var out: Vector3 = tf.u * cos(theta) + tf.v * sin(theta)
 		var local: Vector3 = tf.c + (tf.u * tf.hu * cos(theta) + tf.v * tf.hv * sin(theta)) * _vfx_rng.randf_range(0.81, 0.98)
 		var face := tf if i % 2 == 0 else other
-		local = HullFracture.release_point(face, local)
 		var jet: Vector3 = out + face.n * _vfx_rng.randf_range(-0.41, 1.92)
 		_shed(ship, local, jet, 1, clampf(size * 0.072, 0.59, 5.0))
-	if near:
-		_strip_laminate(ship, tf, other, phase)
-		var tank_bay: bool = (tf.transverse and not tf.hab) or (other.transverse and not other.hab)
-		_shed_fittings(ship, tf, other, phase, tank_bay)
-	var st := ship.structure
 	if st.has_section(j.a) != st.has_section(j.b):
-		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b, st.attached)
+		_tear(ship, ship, j, j.a if st.has_section(j.a) else j.b, st.attached, ship.hull_mesh, ship._tear_glow)
 
 
 # A handful of plates delaminate in fans. Flakes from the same fold
 # share one impulse, with lighter ones spinning and travelling faster.
 # The spray pool carries them ballistically without physics bodies.
-func _strip_laminate(ship: Ship, tf: Dictionary, other: Dictionary, phase: float) -> void:
+func _strip_laminate(fx: TearFx, phase: float, velocity: Vector3, omega: Vector3) -> void:
+	var tf := fx.cut
+	var body := fx.source
 	var span := minf(tf.hu, tf.hv)
 	var u: Vector3 = tf.u
 	var v: Vector3 = tf.v
-	var normal: Vector3 = ship.global_basis * tf.n
+	var normal: Vector3 = body.global_basis * tf.n
 	var size := clampf(span * 0.059, 0.071, 2.92)
 	var speed := 3.6 + 5.37 * sqrt(span)
 	var fans := clampi(3 + int(sqrt(span)), 4, 9)
-	for i in fans:
+	for i in range(fx.parity, fans, 2):
 		var angle := phase + (i + _vfx_rng.randf_range(-0.31, 0.31)) * TAU / fans
 		var edge: Vector3 = tf.c + (u * cos(angle) * float(tf.hu) + v * sin(angle) * float(tf.hv)) * 0.93
-		var face := tf if i % 2 == 0 else other
-		edge = HullFracture.release_point(face, edge)
-		var radial := ship.global_basis * (u * cos(angle) + v * sin(angle))
+		edge = HullFracture.release_point(tf, edge)
+		var radial := body.global_basis * (u * cos(angle) + v * sin(angle))
 		var side := radial.cross(normal)
-		var jet := radial + ship.global_basis * (face.n as Vector3) * _vfx_rng.randf_range(-0.62, 1.54) + side * _vfx_rng.randf_range(-0.87, 0.87)
+		var jet := radial + body.global_basis * (tf.n as Vector3) * _vfx_rng.randf_range(-0.62, 1.54) + side * _vfx_rng.randf_range(-0.87, 0.87)
 		var impulse := speed * _vfx_rng.randf_range(0.56, 1.24)
 		for k in _vfx_rng.randi_range(7, 15):
-			var origin := ship.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
-			var drift := ship.velocity + ship.ang_vel.cross(origin)
+			var origin := body.global_basis * edge + side * size * _vfx_rng.randf_range(-1.3, 1.3)
+			var drift := velocity + omega.cross(origin)
 			var scale := _vfx_rng.randf()
 			var width := size * (0.12 + scale * scale * 0.84)
 			var extent := Vector3(width, width * 0.12, width * _vfx_rng.randf_range(1.38, 3.32))
 			var dir := (jet + _random_direction() * 0.82).normalized()
-			var velocity := drift + dir * impulse * (1.54 - 0.74 * scale) * _vfx_rng.randf_range(0.63, 1.61)
+			var launch := drift + dir * impulse * (1.54 - 0.74 * scale) * _vfx_rng.randf_range(0.63, 1.61)
 			# A sheared fastener torques the strip along its old fold.
 			# Slower, heavier plates remain coherent for the first turn.
 			var axis := (side * (0.61 + scale) + _random_direction()).normalized()
 			var spin := axis * _vfx_rng.randf_range(1.26, 5.49) / sqrt(0.32 + extent.z)
-			var motion := Transform3D(Basis(velocity, extent, spin), ship.global_position + origin)
+			var motion := Transform3D(Basis(launch, extent, spin), body.global_position + origin)
 			var heat := _vfx_rng.randf_range(0.17, 0.71) if k % 4 == 0 else 0.0
-			_spray_pool.cycle(motion, Color(battle.time, _vfx_rng.randf_range(4.7, 9.3), _vfx_rng.randf() * TAU, heat))
+			_spray_pool.cycle(motion, Color(battle.fragment_time, _vfx_rng.randf_range(4.7, 9.3), _vfx_rng.randf() * TAU, heat))
 
 
 # Secondary structural scrap starts at the failed seam with the
 # motion of the hull there. These are visual instances in the existing
 # pool. Only ShipStructure releases a separate, hittable section.
-func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float, tank_bay: bool) -> void:
+func _shed_fittings(fx: TearFx, phase: float, velocity: Vector3, omega: Vector3, livery: String) -> void:
+	var tf := fx.cut
+	var body := fx.source
 	var span := minf(tf.hu, tf.hv)
 	var size := minf(10.0, span * 0.22)
 	var count := clampi(int(sqrt(span) * 1.43), 1, 10)
-	var axial: Vector3 = ship.global_basis * tf.n
-	var bottles := 2 if tank_bay else 0
+	var axial: Vector3 = body.global_basis * tf.n
+	var bottles := 2 if tf.transverse and not tf.hab else 0
 	var previous := -1
-	for i in count:
+	for i in range(fx.parity, count, 2):
 		# The failing side of the joint sheds most of its contents.
 		# Torn braces and their cladding start near one another.
 		var theta := phase + (i + _vfx_rng.randf_range(-0.47, 0.47)) * TAU / count
@@ -1227,17 +1953,12 @@ func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float,
 			shape = Scrap.TRUSS if shape == Scrap.SHROUD else Scrap.SHROUD
 		previous = shape
 		var panel := shape == Scrap.SHROUD
-		# Bottles come from the exposed tank bay. Struts and covers
-		# follow the two different lips of the opening.
-		var face := tf if i % 2 == 0 else other
-		if shape == Scrap.VESSEL:
-			face = tf if tf.transverse and not tf.hab else other
 		var point: Vector3 = tf.c + edge * (0.98 if panel else 0.68)
-		var arm := ship.global_basis * HullFracture.release_point(face, point, not panel)
-		var drift := ship.velocity + ship.ang_vel.cross(arm)
-		var outward := ship.global_basis * ray
+		var arm := body.global_basis * HullFracture.release_point(tf, point, not panel)
+		var drift := velocity + omega.cross(arm)
+		var outward := body.global_basis * ray
 		var lateral := outward.cross(axial)
-		var escape: Vector3 = ship.global_basis * face.n
+		var escape: Vector3 = body.global_basis * tf.n
 		var dir := (outward + escape * _vfx_rng.randf_range(-0.36, 1.48) + lateral * _vfx_rng.randf_range(-0.94, 0.94)).normalized()
 		var scale := size * _vfx_rng.randf_range(0.59, 1.35)
 		var extent := Vector3(_vfx_rng.randf_range(0.8, 1.12), 1.0, _vfx_rng.randf_range(0.81, 1.29)) * scale
@@ -1247,25 +1968,18 @@ func _shed_fittings(ship: Ship, tf: Dictionary, other: Dictionary, phase: float,
 		var kick := (1.8 + 4.17 * sqrt(span)) * _vfx_rng.randf_range(0.52, 1.64) * sqrt(size / scale)
 		var rot := Basis(lateral, outward, axial).rotated(outward, _vfx_rng.randf_range(-0.63, 0.63))
 		rot = rot.rotated(lateral, 0.87 * dir.dot(escape))
-		var spin := ship.ang_vel + _random_direction() * _vfx_rng.randf_range(0.74, 2.7) / sqrt(maxf(scale, 0.44))
-		_add_debris_piece(_get_debris_pool(ship.def.livery, shape), ship.global_position + arm,
+		var spin := omega + _random_direction() * _vfx_rng.randf_range(0.74, 2.7) / sqrt(maxf(scale, 0.44))
+		_add_debris_piece(_get_debris_pool(livery, shape), body.global_position + arm,
 			drift + dir * kick, rot, spin, extent, _vfx_rng.randf_range(12.0, 21.0))
 
 
 ## Joint `j` of `ship` torn on section `side`'s side, now on `node` (the ship,
 ## or the piece torn off it, both in ship space): severed cabling sparks
 ## across the break for a while, and air vents out of it if it was crewed.
-func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int, mask: int) -> void:
+func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int, _mask: int,
+		_hull: MeshInstance3D, _glow: MeshInstance3D) -> void:
 	var lay := ship.structure.layout
 	var tf := HullFracture.visual_cut(ship.def, lay, lay.joints[j.index], j.index, side)
-	if tf.transverse and _openings.size() < 6 and ShipBuilder.fracture_enabled() and _nearby(node.global_transform * tf.c):
-		var opening := Opening.new()
-		opening.source = node
-		opening.geometry = ShipBuilder.get_geometry(ship.def)
-		opening.mask = mask
-		opening.cut = tf
-		opening.duration = clampf(0.12 + float(tf.amp) * 0.0047, 0.14, 0.30)
-		_openings.append(opening)
 	var n: Vector3 = tf.n
 	var depth := minf(float(tf.hu), float(tf.hv)) * 0.15
 	var c := HullFracture.release_point(tf, tf.c - n * depth, true)
@@ -1285,76 +1999,753 @@ func _tear(node: Node3D, ship: Ship, j: ShipStructure.Joint, side: int, mask: in
 		_add_light(node.global_transform * rim, Color(1.0,0.47,0.21), span * 0.53,
 			span * span * 0.022, 2.15, 2.0, node, rim)
 		var fx := TearFx.new()
+		fx.parity = 0 if side == j.a else 1
 		fx.source = node
+		fx.section = side
 		fx.point = c
 		fx.cut = tf
 		fx.shed_at = 0.19 + 0.37 * float(int(tf.seed) % 1009) / 1009.0
 		_tear_fx.append(fx)
 
 
-# Use the same axial depth as the completed cut. A small table is
-# enough to locate the moving edge. Fine folds stay on the real mesh.
-func _open_skin(opening: Opening) -> void:
-	var cut := opening.cut
-	var center: Vector3 = cut.c
-	var normal: Vector3 = cut.n
-	var extent := Vector2(cut.hu, cut.hv) * 1.25
-	var table := Image.create(24, 24, false, Image.FORMAT_RF)
-	for j in 24:
-		for i in 24:
-			var uv := (Vector2(i, j) + Vector2(0.5, 0.5)) / 12.0 - Vector2.ONE
-			var p := center + Vector3(uv.x * extent.x, uv.y * extent.y, 0)
-			var depth := normal.dot(p - HullFracture.release_point(cut, p))
-			table.set_pixel(i, j, Color(depth, 0, 0))
-	var mat := ShaderMaterial.new()
-	mat.shader = preload("res://shaders/shearing_skin.gdshader")
-	mat.set_shader_parameter(&"profile", ImageTexture.create_from_image(table))
-	mat.set_shader_parameter(&"grain", NOISE.noise_map())
-	mat.set_shader_parameter(&"center", center)
-	mat.set_shader_parameter(&"extent", extent)
-	mat.set_shader_parameter(&"side", normal.z)
-	mat.set_shader_parameter(&"start", battle.time)
-	mat.set_shader_parameter(&"duration", opening.duration)
-	mat.set_shader_parameter(&"depth", float(cut.d0) + float(cut.amp))
-	var shell := MeshInstance3D.new()
-	shell.mesh = opening.geometry.mesh
-	shell.material_override = mat
-	shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# The worker can finish between physics ticks. Match the rendered
-	# parent on the very first frame, even at large approach speeds.
-	shell.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	shell.top_level = true
-	opening.source.add_child(shell)
-	shell.global_transform = opening.source.get_global_transform_interpolated()
-	opening.mesh = shell
-	opening.started = battle.time
+func release_skin(_hull: MeshInstance3D) -> void:
+	pass
 
 
-func _clear_openings() -> void:
-	for opening in _openings:
-		if is_instance_valid(opening.mesh):
-			opening.mesh.queue_free()
-	_openings.clear()
+func _sync_native_tears(count: int) -> void:
+	if OS.get_environment("FLIP_NO_NATIVE") == "1" or not ClassDB.class_has_method(&"FleetBroadphase", &"pdc_sync_tears"):
+		_tear_native_synced = false
+		_tear_native_count = 0
+		return
+	if count == 0 and _tear_native_synced and _tear_native_count == 0:
+		return
+	if _tear_sync_pos.size() != count:
+		_tear_sync_pos.resize(count)
+		_tear_sync_prev.resize(count)
+		_tear_sync_rad.resize(count)
+	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_sync_tears",
+		_tear_sync_pos, _tear_sync_prev, _tear_sync_rad)
+	_tear_native_synced = res is PackedInt32Array
+	_tear_native_count = count if _tear_native_synced else 0
 
 
-func _step_openings() -> void:
-	for i in range(_openings.size() - 1, -1, -1):
-		var opening := _openings[i]
-		var source := opening.source
-		if is_instance_valid(source) and (not source is Ship or (source as Ship).structure.attached == opening.mask):
-			if opening.started < 0.0:
-				var ready: Variant = opening.geometry.frac.get(opening.mask)
-				if ready is bool:
-					continue
-				if ready is Dictionary and _nearby(source.global_transform * opening.cut.c):
-					_open_skin(opening)
-					continue
-			elif battle.time < opening.started + opening.duration + 0.05 and is_instance_valid(opening.mesh):
-				opening.mesh.global_transform = source.get_global_transform_interpolated()
+func _clear_tear_chunks() -> void:
+	for tc in _tear_chunks:
+		if is_instance_valid(tc.root):
+			tc.root.queue_free()
+	_tear_chunks.clear()
+	_tear_free_count = 0
+	_tear_free_bounds = AABB()
+	_tear_grid.clear()
+	_sync_native_tears(0)
+
+
+func _get_tear_mat(now: float) -> ShaderMaterial:
+	var key := floori(now * 2.0)
+	if _tear_mats.has(key):
+		return _tear_mats[key]
+	if _tear_mats.size() >= 64:
+		_tear_mats.clear()
+	var tm := ShaderMaterial.new()
+	tm.shader = ShipBuilder.TEAR_SHADER
+	tm.set_shader_parameter(&"break_time", float(key) * 0.5)
+	_tear_mats[key] = tm
+	return tm
+
+
+func _spawn_tear_chunk(owner_a: Node3D, owner_b: Node3D, section: int, piece: Dictionary,
+		kin: Dictionary, mode: int, chunk_id: int, livery: String) -> TearChunk:
+	if piece.empty or not is_instance_valid(owner_a):
+		return null
+	while _tear_chunks.size() >= MAX_TEAR_CHUNKS:
+		var evict_i := 0
+		for i in _tear_chunks.size():
+			if _tear_chunks[i].state == 1:
+				evict_i = i
+				break
+		var old_tc := _tear_chunks[evict_i]
+		_tear_chunks.remove_at(evict_i)
+		if is_instance_valid(old_tc.root):
+			old_tc.root.queue_free()
+	var tc := TearChunk.new()
+	tc.owner_a = owner_a
+	tc.owner_b = owner_b
+	tc.section = section
+	tc.com = piece.com
+	tc.hinge = piece.get("hinge", piece.com)
+	tc.snag = piece.get("snag", piece.com)
+	var out_dir: Vector3 = piece.get("outward", Vector3.RIGHT)
+	var cut_n: Vector3 = piece.get("cut_n", Vector3.BACK)
+	tc.outward = out_dir
+	var h_ax := out_dir.cross(cut_n)
+	if h_ax.length_squared() < 1e-4:
+		h_ax = out_dir.cross(Vector3.UP if absf(out_dir.y) < 0.9 else Vector3.RIGHT)
+	tc.hinge_axis = h_ax.normalized()
+	tc.prev_peel_axis = tc.hinge_axis
+	tc.curr_peel_axis = tc.hinge_axis
+	tc.mode = mode
+	tc.unzip_delay = float(kin.unzip_delay)
+	tc.launch_vel = kin.vel
+	tc.launch_omega = kin.ang_vel
+	tc.velocity = kin.vel
+	tc.ang_vel = kin.ang_vel
+	tc.mass_t = maxf(float(piece.get("mass_t", 4.0)), 1.0)
+	var pbounds: AABB = piece.bounds
+	var sz: Vector3 = pbounds.size.max(Vector3.ONE * 0.45)
+	tc.half_ext = sz * 0.5
+	tc.local_center = pbounds.get_center()
+	tc.radius = tc.half_ext.length() + tc.local_center.length()
+	tc.livery = livery
+	if owner_a is Ship:
+		tc.parent_ship = owner_a as Ship
+	elif owner_a != null and owner_a.get_parent() is ShipFragment:
+		var pfa := owner_a.get_parent() as ShipFragment
+		tc.parent_frag = pfa
+		tc.parent_ship = pfa.parent
+	if owner_b is Ship:
+		tc.parent_ship_b = owner_b as Ship
+	elif owner_b != null and owner_b.get_parent() is ShipFragment:
+		var pfb := owner_b.get_parent() as ShipFragment
+		tc.parent_frag_b = pfb
+		if tc.parent_ship_b == null:
+			tc.parent_ship_b = pfb.parent
+	tc.span = maxf(sz.length(), 0.9)
+	tc.inertia_body = Vector3(
+		tc.mass_t * (sz.y * sz.y + sz.z * sz.z) / 12.0,
+		tc.mass_t * (sz.x * sz.x + sz.z * sz.z) / 12.0,
+		tc.mass_t * (sz.x * sz.x + sz.y * sz.y) / 12.0
+	).max(Vector3.ONE * 0.4)
+	tc.chunk_id = chunk_id
+	tc.started_at = battle.time
+	tc.root = Node3D.new()
+	tc.body = Node3D.new()
+	tc.body.position = -tc.com
+	tc.root.add_child(tc.body)
+	var mi := MeshInstance3D.new()
+	mi.mesh = piece.mesh
+	ShipBuilder._darken_surfaces(mi, livery)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 24000.0
+	tc.body.add_child(mi)
+	var tear_m: ArrayMesh = piece.tear
+	if tear_m != null and tear_m.get_surface_count() > 0:
+		var gl := MeshInstance3D.new()
+		gl.mesh = tear_m
+		gl.material_override = _get_tear_mat(battle.time)
+		gl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gl.visibility_range_end = 22000.0
+		tc.body.add_child(gl)
+	add_child(tc.root)
+	tc.root.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	if owner_a is Ship:
+		var os := owner_a as Ship
+		if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+			battle._batch.sync_ship_pose(os, false)
+	var phys_owner: Transform3D = ShipFragment.owner_phys_pose(owner_a)
+	var prev_owner: Transform3D = ShipFragment.owner_prev_pose(owner_a)
+	var show_pose: Transform3D = ShipFragment.owner_visual_pose(owner_a)
+	tc.curr_pose = phys_owner * Transform3D(Basis.IDENTITY, tc.com)
+	tc.prev_pose = prev_owner * Transform3D(Basis.IDENTITY, tc.com)
+	tc.birth_pframe = Engine.get_physics_frames()
+	tc.root.global_transform = show_pose * Transform3D(Basis.IDENTITY, tc.com)
+	_tear_chunks.append(tc)
+	return tc
+
+
+## Keeps still-tethered plates locked to the interpolated hull and smoothly
+## interpolates free-tumbling plates from their exact (prev_pose, curr_pose)
+## physics ticks so release transitions never jump at 60 or 120+ FPS.
+func _align_tear_chunks() -> void:
+	var alpha := Engine.get_physics_interpolation_fraction()
+	var cur_pf := Engine.get_physics_frames()
+	for tc in _tear_chunks:
+		if not is_instance_valid(tc.root):
+			continue
+		if tc.birth_pin_owner and tc.birth_pframe == cur_pf and is_instance_valid(tc.owner_a):
+			tc.root.global_transform = ShipFragment.owner_visual_pose(tc.owner_a) * Transform3D(Basis.IDENTITY, tc.com)
+		elif tc.state == 0 and is_instance_valid(tc.owner_a):
+			var pose_a := ShipFragment.owner_visual_pose(tc.owner_a)
+			tc.root.global_transform = _tear_chunk_peel_transform(tc, pose_a, alpha)
+		elif alpha <= 0.0:
+			tc.root.global_transform = tc.prev_pose
+		elif alpha >= 1.0:
+			tc.root.global_transform = tc.curr_pose
+		else:
+			tc.root.global_transform = tc.prev_pose.interpolate_with(tc.curr_pose, alpha)
+
+
+func _tear_chunk_peel_transform(tc: TearChunk, pose_a: Transform3D, alpha := 1.0, phys_mode := false) -> Transform3D:
+	# Mode I (initiation blast/tension snap) never pre-rotates before detaching.
+	if tc.mode == 0 or tc.first_frame or tc.unzip_delay <= 0.005:
+		return pose_a * Transform3D(Basis.IDENTITY, tc.com)
+	var angle: float = tc.curr_peel_angle if phys_mode else lerpf(tc.prev_peel_angle, tc.curr_peel_angle, alpha)
+	if angle <= 1e-6:
+		return pose_a * Transform3D(Basis.IDENTITY, tc.com)
+	var axis: Vector3 = tc.curr_peel_axis if phys_mode else tc.prev_peel_axis.lerp(tc.curr_peel_axis, alpha)
+	if axis.length_squared() < 1e-6:
+		axis = tc.hinge_axis
+	else:
+		axis = axis.normalized()
+	var rot := Basis(axis, angle)
+	var offset_from_hinge := tc.com - tc.hinge
+	var local_pos := tc.hinge + rot * offset_from_hinge
+	return pose_a * Transform3D(rot, local_pos)
+
+
+func _attach_chunk_visuals(body: Node3D, piece: Dictionary, livery: String) -> void:
+	if body == null or not is_instance_valid(body) or piece.get("empty", true):
+		return
+	var mi := MeshInstance3D.new()
+	mi.mesh = piece.mesh
+	ShipBuilder._darken_surfaces(mi, livery)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 26000.0
+	body.add_child(mi)
+	if (piece.tear as ArrayMesh).get_surface_count() > 0:
+		var gl := MeshInstance3D.new()
+		gl.mesh = piece.tear
+		gl.material_override = _get_tear_mat(battle.time)
+		gl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gl.visibility_range_end = 22000.0
+		body.add_child(gl)
+
+
+## Retires a WorkerThreadPool task ID safely so discarded jobs are always
+## joined before shutdown (preventing Godot `WorkerThreadPool::finish` SIGABRT).
+func _retire_async_task(job: Dictionary) -> void:
+	if job.has("async"):
+		var aj: Dictionary = job.async
+		var tid := ShipBuilder.cancel_async_extract(aj)
+		if tid >= 0:
+			_orphaned_tasks.append(tid)
+
+
+## Returns true once every pending async plate extract for `owner_node`'s
+## `job_chunks` has completed on WorkerThreadPool, allowing `hull_mi.mesh`
+## and all newly detaching plates to publish on the exact same rendered frame.
+func are_chunk_extracts_ready(owner_node: Node, job_chunks: PackedInt32Array) -> bool:
+	if _pending_chunks.is_empty() or owner_node == null or not is_instance_valid(owner_node):
+		return true
+	var chunk_set := {}
+	for ci in job_chunks:
+		chunk_set[int(ci)] = true
+	for cj: Dictionary in _pending_chunks:
+		if not cj.has("async") or bool(cj.get("shatter", false)):
+			continue
+		var on_raw: Variant = cj.get("owner_node")
+		var matches_owner: bool = (on_raw == owner_node)
+		if not matches_owner and is_instance_valid(on_raw) and (on_raw as Node).get_parent() == owner_node:
+			matches_owner = true
+		if not matches_owner:
+			continue
+		var cci: int = int(cj.get("ci", -1))
+		if cci >= 0 and not chunk_set.has(cci):
+			continue
+		if not ShipBuilder.is_async_extract_done(cj.async as Dictionary):
+			return false
+	return true
+
+
+func _cancel_pending_seams() -> void:
+	for job: Dictionary in _pending_seams:
+		if job.has("async"):
+			var tid := ShipBuilder.cancel_async_extract(job.async as Dictionary)
+			if tid >= 0:
+				WorkerThreadPool.wait_for_task_completion(tid)
+	_pending_seams.clear()
+	for cj: Dictionary in _pending_chunks:
+		if cj.has("async"):
+			var tid := ShipBuilder.cancel_async_extract(cj.async as Dictionary)
+			if tid >= 0:
+				WorkerThreadPool.wait_for_task_completion(tid)
+	_pending_chunks.clear()
+	for tid in _orphaned_tasks:
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_orphaned_tasks.clear()
+	ShipBuilder.shutdown_workers()
+
+
+func _spawn_seam_pieces(seam_pieces: Array[Dictionary], livery: String, ji: int, side: int,
+		owner_a: Node3D, owner_b: Node3D, rel_pose: Transform3D, base_v: Vector3, base_w: Vector3,
+		owner_com: Vector3, break_seed: int) -> int:
+	if owner_a == null or not is_instance_valid(owner_a):
+		return 0
+	var spawned := 0
+	for p_idx in seam_pieces.size():
+		var piece: Dictionary = seam_pieces[p_idx]
+		var kin := HullFracture.chunk_kinematics(break_seed ^ int(piece.seed), (ji << 4) | (side << 3) | p_idx,
+			(piece.com as Vector3) - owner_com, piece.outward, piece.cut_n, int(piece.mode), rel_pose, base_v, base_w)
+		var tc := _spawn_tear_chunk(owner_a, owner_b, side, piece, kin, int(piece.mode), -1, livery)
+		if tc != null:
+			spawned += 1
+	return spawned
+
+
+func _emit_seam_side(def: Dictionary, livery: String, ji: int, side: int,
+		owner_a: Node3D, owner_b: Node3D, prior_lost: PackedInt32Array, hit_local: Vector3,
+		rel_pose: Transform3D, base_v: Vector3, base_w: Vector3, owner_com: Vector3,
+		break_seed: int) -> int:
+	if owner_a == null or not is_instance_valid(owner_a):
+		return 0
+	var seam_pieces := ShipBuilder.extract_seam_chunks(def, ji, side, prior_lost, hit_local)
+	return _spawn_seam_pieces(seam_pieces, livery, ji, side, owner_a, owner_b,
+		rel_pose, base_v, base_w, owner_com, break_seed)
+
+
+func _drain_pending_seams() -> void:
+	if not _orphaned_tasks.is_empty():
+		var still_orphaned: Array[int] = []
+		for tid in _orphaned_tasks:
+			if tid >= 0:
+				if WorkerThreadPool.is_task_completed(tid):
+					WorkerThreadPool.wait_for_task_completion(tid)
+				else:
+					still_orphaned.append(tid)
+		_orphaned_tasks = still_orphaned
+	var t_drain := Time.get_ticks_usec()
+	var sync_budget := 1
+	var async_seam_budget := 2
+	var remaining: Array[Dictionary] = []
+	for job: Dictionary in _pending_seams:
+		if Time.get_ticks_usec() - t_drain > 2200:
+			remaining.append(job)
+			continue
+		if job.has("async"):
+			var aj: Dictionary = job.async
+			if async_seam_budget <= 0 or not ShipBuilder.is_async_extract_done(aj):
+				remaining.append(job)
 				continue
-		if is_instance_valid(opening.mesh):
-			opening.mesh.queue_free()
-		_openings.remove_at(i)
+			async_seam_budget -= 1
+			var seam_pieces := ShipBuilder.finish_async_seam_extract(aj)
+			var oa_raw: Variant = job.owner_a
+			if is_instance_valid(oa_raw):
+				var ob_raw: Variant = job.owner_b
+				var ob: Node3D = ob_raw if is_instance_valid(ob_raw) else null
+				_spawn_seam_pieces(seam_pieces, job.livery, int(job.ji), int(job.side),
+					oa_raw as Node3D, ob, job.rel_pose, job.base_v, job.base_w,
+					job.owner_com, int(job.break_seed))
+			continue
+		if sync_budget <= 0:
+			remaining.append(job)
+			continue
+		var oa_raw: Variant = job.owner_a
+		if not is_instance_valid(oa_raw):
+			continue
+		var ob_raw: Variant = job.owner_b
+		var ob: Node3D = ob_raw if is_instance_valid(ob_raw) else null
+		_emit_seam_side(job.def, job.livery, int(job.ji), int(job.side),
+			oa_raw as Node3D, ob, job.prior_lost, job.hit_local, job.rel_pose,
+			job.base_v, job.base_w, job.owner_com, int(job.break_seed))
+		sync_budget -= 1
+	_pending_seams = remaining
+	_drain_pending_chunks(true)
+
+
+func _drain_pending_chunks(allow_sync: bool, only_unpinned_heavy := false) -> void:
+	var t_drain := Time.get_ticks_usec()
+	var cbudget := 1 if (allow_sync and not only_unpinned_heavy) else 0
+	var shatter_budget := 2 if allow_sync else 16
+	var async_budget := 3 if allow_sync else 24
+	var rem_chunks: Array[Dictionary] = []
+	for cj: Dictionary in _pending_chunks:
+		if only_unpinned_heavy and not (cj.has("heavy_body") and bool(cj.get("unpinned", false))):
+			rem_chunks.append(cj)
+			continue
+		if not only_unpinned_heavy and Time.get_ticks_usec() - t_drain > 2200:
+			rem_chunks.append(cj)
+			continue
+		if cj.has("async"):
+			var caj: Dictionary = cj.async
+			var is_shatter := bool(cj.get("shatter", false))
+			if (is_shatter and shatter_budget <= 0) or (not is_shatter and async_budget <= 0):
+				rem_chunks.append(cj)
+				continue
+			if not ShipBuilder.is_async_extract_done(caj):
+				rem_chunks.append(cj)
+				continue
+			# Release a detached plate on the EXACT frame its own hole is visibly
+			# opened on the parent hull (`_visible_holes.has(ci)`), so continuous
+			# fire on newer chunks NEVER traps earlier ready plates!
+			var gate_owner: Variant = cj.get("owner_node")
+			var cci: int = int(cj.get("ci", -1))
+			var hole_ready: bool = bool(cj.get("hole_open", false)) or not is_instance_valid(gate_owner)
+			if not hole_ready and gate_owner is Ship and cci >= 0 and (gate_owner as Ship)._visible_holes.has(cci):
+				hole_ready = true
+			if not hole_ready and not ShipBuilder.has_pending_instance_fracture(gate_owner as Node):
+				hole_ready = true
+			if not hole_ready:
+				rem_chunks.append(cj)
+				continue
+			if cj.has("heavy_body"):
+				if bool(cj.get("unpinned", false)) and not Engine.is_in_physics_frame():
+					rem_chunks.append(cj)
+					continue
+				if not is_shatter:
+					async_budget -= 1
+				var piece_h := ShipBuilder.finish_async_chunk_extract(caj)
+				var hb_raw: Variant = cj.heavy_body
+				if is_instance_valid(hb_raw):
+					var hb := hb_raw as Node3D
+					_attach_chunk_visuals(hb, piece_h, cj.livery)
+					if not hb.visible:
+						hb.visible = true
+					var hf_raw: Variant = cj.get("heavy_frag")
+					if is_instance_valid(hf_raw):
+						(hf_raw as ShipFragment).release_visual_pin()
+				continue
+			if not is_shatter:
+				async_budget -= 1
+			var piece := ShipBuilder.finish_async_chunk_extract(caj)
+			var owner_raw: Variant = cj.owner_node
+			if not is_instance_valid(owner_raw) or piece.get("empty", true):
+				continue
+			if is_shatter:
+				shatter_budget -= 1
+				var ch_s: Dictionary = cj.ch
+				var spose: Transform3D = cj.shatter_pose
+				var svel: Vector3 = cj.shatter_vel
+				var somega: Vector3 = cj.shatter_omega
+				var dt_wait := maxf(0.0, battle.time - float(cj.get("shatter_t", battle.time)))
+				var base_pose := spose * Transform3D(Basis.IDENTITY, piece.com)
+				var adv_origin := base_pose.origin + svel * dt_wait
+				var adv_basis := base_pose.basis
+				var w_len := somega.length()
+				if w_len > 1e-4 and dt_wait > 0.0:
+					adv_basis = (Basis(somega / w_len, w_len * dt_wait) * adv_basis).orthonormalized()
+				var adv_pose := Transform3D(adv_basis, adv_origin)
+				var kin_s := HullFracture.chunk_kinematics(int(cj.break_seed), cci,
+					(piece.com as Vector3), ch_s.normal, ch_s.normal, 0,
+					spose, svel, Vector3.ZERO, cj.out_w)
+				kin_s.unzip_delay = 0.0
+				var tc_s := _spawn_tear_chunk(owner_raw as Node3D, null, int(cj.csec), piece, kin_s, 0, cci, cj.livery)
+				if tc_s != null:
+					var tick := 1.0 / Engine.physics_ticks_per_second
+					tc_s.state = 1
+					tc_s.birth_pin_owner = false
+					tc_s.curr_pose = adv_pose
+					tc_s.prev_pose = Transform3D(adv_basis, adv_origin - svel * tick)
+					tc_s.root.global_transform = tc_s.prev_pose.interpolate_with(tc_s.curr_pose, Engine.get_physics_interpolation_fraction())
+					tc_s.velocity = svel
+					tc_s.ang_vel = somega
+				continue
+			var ch: Dictionary = cj.ch
+			var onode := owner_raw as Node3D
+			var live_pose: Transform3D
+			var live_v: Vector3 = cj.base_v
+			var live_w: Vector3 = cj.base_w
+			if onode is Ship:
+				var os_c := onode as Ship
+				if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+					battle._batch.sync_ship_pose(os_c, false)
+				live_pose = Transform3D(os_c.sim_basis, os_c.sim_pos)
+				live_v = os_c.velocity
+				live_w = os_c.ang_vel
+			else:
+				live_pose = onode.global_transform
+				if onode.get_parent() is ShipFragment:
+					var pf := onode.get_parent() as ShipFragment
+					live_v = pf.velocity
+					live_w = pf.ang_vel
+			var kin := HullFracture.chunk_kinematics(int(cj.break_seed), cci,
+				(piece.com as Vector3) - (cj.owner_com as Vector3), ch.normal, ch.normal, 0,
+				live_pose, live_v, live_w, cj.world_hit_d)
+			var tc := _spawn_tear_chunk(onode, null, int(cj.csec), piece, kin, 0, cci, cj.livery)
+			var s_raw: Variant = cj.ship
+			if tc != null and is_instance_valid(s_raw):
+				_move_chunk_scars(s_raw as Ship, ch, tc.body)
+			continue
+		if cbudget <= 0:
+			rem_chunks.append(cj)
+			continue
+		var owner_raw: Variant = cj.owner_node
+		if not is_instance_valid(owner_raw):
+			continue
+		var cci_s: int = int(cj.get("ci", -1))
+		var s_ready: bool = bool(cj.get("hole_open", false))
+		if not s_ready and owner_raw is Ship and cci_s >= 0 and (owner_raw as Ship)._visible_holes.has(cci_s):
+			s_ready = true
+		if not s_ready and not ShipBuilder.has_pending_instance_fracture(owner_raw as Node):
+			s_ready = true
+		if not s_ready:
+			rem_chunks.append(cj)
+			continue
+		var piece := ShipBuilder.extract_chunk_piece(cj.def, cci_s, cj.already)
+		if not piece.empty:
+			var ch: Dictionary = cj.ch
+			var kin := HullFracture.chunk_kinematics(int(cj.break_seed), cci_s,
+				(piece.com as Vector3) - (cj.owner_com as Vector3), ch.normal, ch.normal, 0,
+				cj.rel_pose, cj.base_v, cj.base_w, cj.world_hit_d)
+			var tc := _spawn_tear_chunk(owner_raw as Node3D, null, int(cj.csec), piece, kin, 0, cci_s, cj.livery)
+			var s_raw: Variant = cj.ship
+			if tc != null and is_instance_valid(s_raw):
+				_move_chunk_scars(s_raw as Ship, ch, tc.body)
+		cbudget -= 1
+	_pending_chunks = rem_chunks
+
+
+func _step_tear_chunks(dt: float, cp: Vector3, draw: bool) -> void:
+	var cur_pf := Engine.get_physics_frames()
+	var i := _tear_chunks.size() - 1
+	while i >= 0:
+		var tc := _tear_chunks[i]
+		if not is_instance_valid(tc.root):
+			_tear_chunks.remove_at(i)
+			i -= 1
+			continue
+		if tc.state == 0 and tc.birth_pframe == cur_pf:
+			# Hold newly born plates at exact unpeeled birth pose through their birth physics tick
+			# so sync-spawned and async-drained pieces both start peeling smoothly from angle=0 on tick+1.
+			tc.prev_age = 0.0
+			tc.age = 0.0
+			tc.first_frame = true
+			tc.prev_peel_angle = 0.0
+			tc.curr_peel_angle = 0.0
+			tc.prev_peel_axis = tc.hinge_axis
+			tc.curr_peel_axis = tc.hinge_axis
+			if is_instance_valid(tc.owner_a) and not tc.owner_a.is_queued_for_deletion():
+				if tc.owner_a is Ship and battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+					battle._batch.sync_ship_pose(tc.owner_a as Ship, false)
+				tc.curr_pose = ShipFragment.owner_phys_pose(tc.owner_a) * Transform3D(Basis.IDENTITY, tc.com)
+			i -= 1
+			continue
+		tc.prev_age = tc.age
+		tc.age += dt
+		tc.first_frame = false
+		if tc.age >= tc.life:
+			tc.root.queue_free()
+			_tear_chunks.remove_at(i)
+			i -= 1
+			continue
+		if tc.state == 0:
+			tc.prev_peel_angle = tc.curr_peel_angle
+			tc.prev_peel_axis = tc.curr_peel_axis
+			var lost_owner := not is_instance_valid(tc.owner_a) or tc.owner_a.is_queued_for_deletion()
+			var pose_a := Transform3D.IDENTITY
+			if not lost_owner:
+				if tc.owner_a is Ship:
+					var os_t := tc.owner_a as Ship
+					if battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+						battle._batch.sync_ship_pose(os_t, false)
+				if is_instance_valid(tc.owner_b) and tc.owner_b is Ship and battle != null and battle._batch != null and battle._batch.fleet_pose_valid:
+					battle._batch.sync_ship_pose(tc.owner_b as Ship, false)
+				pose_a = ShipFragment.owner_phys_pose(tc.owner_a)
+				if tc.mode != 0 and tc.unzip_delay > 0.005:
+					var frac_p := clampf(tc.age / maxf(tc.unzip_delay, 0.02), 0.0, 1.0)
+					var stretch := 0.0
+					var drag_local := Vector3.ZERO
+					if is_instance_valid(tc.owner_b) and not tc.owner_b.is_queued_for_deletion():
+						var pose_b := ShipFragment.owner_phys_pose(tc.owner_b)
+						var drag_w := (pose_b * tc.snag) - (pose_a * tc.snag)
+						stretch = drag_w.length() * clampf(tc.age / 0.05, 0.0, 1.0)
+						if stretch > 1e-4:
+							drag_local = pose_a.basis.inverse() * drag_w
+					var target_angle: float
+					if tc.mode == 1:
+						# Mode II: smooth hemisphere-locked steering toward separation pull (never snaps axis).
+						if stretch > 1e-4:
+							var lever := tc.snag - tc.hinge
+							if lever.length_squared() < 1e-4:
+								lever = tc.com - tc.hinge
+							var drag_ax := lever.cross(drag_local)
+							if drag_ax.length_squared() > 1e-5:
+								var cand_ax := drag_ax.normalized()
+								if cand_ax.dot(tc.curr_peel_axis) > 0.25:
+									var steer_w := 0.15 * (1.0 - clampf(tc.curr_peel_angle, 0.0, 0.85))
+									tc.curr_peel_axis = tc.curr_peel_axis.lerp(cand_ax, steer_w).normalized()
+						target_angle = clampf(stretch / maxf(tc.span, 1.0) * 0.65 + frac_p * 0.22, 0.0, 0.95)
+					else:
+						# Mode III: compression lip peel driven by seam separation and creep.
+						target_angle = clampf(frac_p * 0.58 + stretch / maxf(tc.span, 1.0) * 0.45, 0.0, 1.05)
+					# Plastically bent armor plate never springs backward if owner_b rebounds or is evicted.
+					if target_angle > tc.curr_peel_angle:
+						tc.curr_peel_angle = minf(target_angle, tc.curr_peel_angle + dt * 2.4)
+				tc.curr_pose = _tear_chunk_peel_transform(tc, pose_a, 1.0, true)
+				if draw and tc.mode >= 1 and _vfx_rng.randf() < 0.35:
+					var hp := pose_a * tc.hinge
+					if hp.distance_squared_to(cp) < 1600.0 * 1600.0:
+						var sdir := _random_direction()
+						_spawn_streak(hp, tc.launch_vel + sdir * 12.0, Vector3(1.0, 0.55, 0.16), 0.18, 0.45, 0.0002, 0.22, 3.4, 0.4, sdir)
+			else:
+				tc.curr_pose.origin += tc.launch_vel * dt
+			if lost_owner or tc.age >= tc.unzip_delay:
+				# Final weld snaps — launch into torque-free anisotropic tumble!
+				tc.state = 1
+				if not lost_owner:
+					var owner_v := Vector3.ZERO
+					var owner_w := Vector3.ZERO
+					if tc.owner_a is Ship:
+						owner_v = (tc.owner_a as Ship).velocity
+						owner_w = (tc.owner_a as Ship).ang_vel
+					else:
+						var pfrag := tc.owner_a.get_parent() as ShipFragment
+						if pfrag != null:
+							owner_w = pfrag.ang_vel
+							owner_v = pfrag.velocity + owner_w.cross(pfrag.global_basis * tc.owner_a.position)
+					var arm_delta := (tc.curr_pose.origin - pose_a.origin) - pose_a.basis * tc.com
+					tc.velocity = tc.launch_vel + owner_w.cross(arm_delta)
+				else:
+					tc.velocity = tc.launch_vel
+				tc.ang_vel = tc.launch_omega
+				if not tc.sound_played and tc.mode >= 1 and tc.curr_pose.origin.distance_squared_to(cp) < 4200.0 * 4200.0:
+					tc.sound_played = true
+					var pitch := lerpf(1.32, 0.80, clampf(tc.mass_t / 40.0, 0.0, 1.0))
+					battle.play_sound("chunk_tear", tc.curr_pose.origin, false, pitch)
+		else:
+			tc.curr_pose.origin += tc.velocity * dt
+			if not tc.ang_vel.is_finite():
+				tc.ang_vel = Vector3.ZERO
+			var w0_sq := tc.ang_vel.length_squared()
+			if w0_sq > 1e-10:
+				var b := tc.curr_pose.basis
+				var wb := b.transposed() * tc.ang_vel
+				var l_b := Vector3(tc.inertia_body.x * wb.x, tc.inertia_body.y * wb.y, tc.inertia_body.z * wb.z)
+				var dw_b := l_b.cross(wb)
+				wb += Vector3(dw_b.x / maxf(tc.inertia_body.x, 0.1), dw_b.y / maxf(tc.inertia_body.y, 0.1), dw_b.z / maxf(tc.inertia_body.z, 0.1)) * dt
+				var nw := b * wb
+				if nw.is_finite():
+					var max_w := minf(sqrt(w0_sq) * 1.02, 16.0)
+					var w_len := nw.length()
+					if w_len > max_w:
+						nw *= max_w / w_len
+						w_len = max_w
+					tc.ang_vel = nw
+					if w_len > 1e-5:
+						var ax := nw / w_len
+						if ax.is_normalized():
+							tc.curr_pose.basis = (Basis(ax, w_len * dt) * b).orthonormalized()
+		i -= 1
+	# Refresh tight world-space broadphase AABB + spatial hash of free TearChunks
+	# for O(1) projectile/torpedo rejection across 20 km fleet battles.
+	_tear_free_count = 0
+	_tear_grid.clear()
+	for bi in _tear_grid_used:
+		(_tear_grid_pool[bi] as Array).clear()
+	_tear_grid_used = 0
+	var have_b := false
+	var fb := AABB()
+	var inv_cell := 1.0 / TEAR_CELL
+	var sync_cap := _tear_chunks.size()
+	if _tear_sync_pos.size() < sync_cap:
+		_tear_sync_pos.resize(sync_cap)
+		_tear_sync_prev.resize(sync_cap)
+		_tear_sync_rad.resize(sync_cap)
+	for tc in _tear_chunks:
+		if tc.state != 1 or not is_instance_valid(tc.root):
+			continue
+		var c := tc.curr_pose.origin
+		_tear_sync_pos[_tear_free_count] = c
+		_tear_sync_prev[_tear_free_count] = tc.prev_pose.origin
+		_tear_sync_rad[_tear_free_count] = tc.radius
+		var pad_r := tc.radius + 3.0
+		var ext := Vector3.ONE * pad_r
+		var cb := AABB(c - ext, ext * 2.0)
+		if not have_b:
+			fb = cb
+			have_b = true
+		else:
+			fb = fb.merge(cb)
+		var lo := Vector3i(floori((c.x - pad_r) * inv_cell), floori((c.y - pad_r) * inv_cell), floori((c.z - pad_r) * inv_cell))
+		var hi := Vector3i(floori((c.x + pad_r) * inv_cell), floori((c.y + pad_r) * inv_cell), floori((c.z + pad_r) * inv_cell))
+		for cx in range(lo.x, hi.x + 1):
+			var kx := (cx + 32768) << 34
+			for cy in range(lo.y, hi.y + 1):
+				var kxy := kx | ((cy + 32768) << 17)
+				for cz in range(lo.z, hi.z + 1):
+					var key := kxy | (cz + 32768)
+					var bucket: Variant = _tear_grid.get(key)
+					if bucket == null:
+						var nb: Array
+						if _tear_grid_used < _tear_grid_pool.size():
+							nb = _tear_grid_pool[_tear_grid_used]
+						else:
+							nb = []
+							_tear_grid_pool.append(nb)
+						_tear_grid_used += 1
+						nb.append(tc)
+						_tear_grid[key] = nb
+					else:
+						(bucket as Array).append(tc)
+		_tear_free_count += 1
+	_tear_free_bounds = fb if have_b else AABB()
+	_sync_native_tears(_tear_free_count)
+	# Drain newly completed async seam/chunk extractions AFTER stepping existing
+	# pieces so immediate-release Mode I plates stay in state=0 on their birth
+	# tick and align to the interpolated moving hull on their first rendered frame.
+	_drain_pending_seams()
+
+
+## Fast O(1)-guarded spatial-hash segment hit test against free-tumbling TearChunk hull plates.
+## Applies momentum/spin transfer, sparks, and shatters lighter plates on heavy hits.
+## Returns world impact point or Vector3.INF on miss.
+func hit_tear_chunk(p0: Vector3, p1: Vector3, proj_kind: int, proj_vel: Vector3, dt: float,
+		shooter: Ship = null, is_torpedo := false, checked_bounds := false) -> Vector3:
+	if _tear_free_count <= 0 or _tear_grid.is_empty():
+		return Vector3.INF
+	if not checked_bounds:
+		var seg_bb := AABB(p0, Vector3.ZERO).expand(p1).grow(2.5)
+		if not _tear_free_bounds.intersects(seg_bb):
+			return Vector3.INF
+	var inv_cell := 1.0 / TEAR_CELL
+	var seg := p1 - p0
+	var step_len := seg.length()
+	var n_steps := maxi(1, ceili(step_len / (TEAR_CELL * 0.45)))
+	var best_frac := INF
+	var best_tc: TearChunk = null
+	var best_wp := Vector3.INF
+	var last_key := -1
+	for si in n_steps + 1:
+		var pt := p0 if n_steps == 0 else p0 + seg * (float(si) / float(n_steps))
+		var key := ((floori(pt.x * inv_cell) + 32768) << 34) | ((floori(pt.y * inv_cell) + 32768) << 17) | (floori(pt.z * inv_cell) + 32768)
+		if key == last_key:
+			continue
+		last_key = key
+		var bucket: Variant = _tear_grid.get(key)
+		if bucket == null:
+			continue
+		for tc: TearChunk in bucket:
+			if tc.state != 1 or not is_instance_valid(tc.root) or tc.age >= tc.life:
+				continue
+			if is_torpedo and shooter != null and tc.age < 0.35 and (tc.parent_ship == shooter or tc.parent_ship_b == shooter):
+				continue
+			var c1 := tc.curr_pose.origin
+			var c0 := tc.prev_pose.origin
+			var reach := tc.radius + step_len + c1.distance_to(c0)
+			if p1.distance_squared_to(c1) > reach * reach:
+				continue
+			var p0_rel := p0 + (c1 - c0)
+			if Ballistics.point_segment_distance(c1, p0_rel, p1) > tc.radius:
+				continue
+			var inv_b := tc.curr_pose.basis.transposed()
+			var la := inv_b * (p0_rel - c1) - tc.local_center
+			var lb := inv_b * (p1 - c1) - tc.local_center
+			var he := tc.half_ext
+			var box := AABB(-he, he * 2.0)
+			var hit_v: Variant = box.intersects_segment(la, lb)
+			if hit_v == null:
+				continue
+			var hp_local: Vector3 = (hit_v as Vector3) + tc.local_center
+			var d_seg := lb - la
+			var d2 := d_seg.length_squared()
+			var frac := clampf(((hit_v as Vector3) - la).dot(d_seg) / maxf(d2, 1e-8), 0.0, 1.0)
+			if frac < best_frac:
+				best_frac = frac
+				best_tc = tc
+				best_wp = c1 + tc.curr_pose.basis * hp_local
+	if best_tc == null:
+		return Vector3.INF
+	var slug_t := 0.28 if is_torpedo else (0.04 if proj_kind == 1 else 0.002)
+	best_tc.impulse((proj_vel - best_tc.velocity) * slug_t, best_wp)
+	spark(best_wp)
+	if is_torpedo:
+		warhead(best_wp, best_tc.velocity)
+		debris(best_wp, best_tc.velocity, 12, clampf(best_tc.span * 0.25, 0.7, 2.4), best_tc.livery)
+		best_tc.age = best_tc.life
+	elif proj_kind == 1:   # KIND_RAIL
+		debris(best_wp, best_tc.velocity, 8, clampf(best_tc.span * 0.22, 0.6, 1.8), best_tc.livery)
+		if best_tc.mass_t < 15.0:
+			best_tc.age = best_tc.life
+	return best_wp
 
 
 ## Sparks and molten drips off severed cabling across fresh tears.
@@ -1368,33 +2759,49 @@ func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
 			continue
 		i += 1
 		var node := fx.source
+		var elapsed := TEAR_FX_TIME - fx.remaining
+		var shed := not fx.shed_done and elapsed >= 0.08 + 0.05 * float(fx.parity)
 		fx.cooldown -= dt
-		if fx.cooldown > 0.0 or not draw or not node.is_visible_in_tree():
+		if (fx.cooldown > 0.0 and not shed) or not draw or not node.is_visible_in_tree():
 			continue
+		if node is Ship:
+			(node as Ship).sync_node_pose()
 		var wp := node.global_transform * fx.point
 		if wp.distance_squared_to(cp) > VENT_CULL_RANGE * VENT_CULL_RANGE:
+			fx.shed_done = true
 			continue
-		# Fading with the heat: frequent at first, now and then later.
-		var life := fx.remaining / TEAR_FX_TIME
-		fx.cooldown = _vfx_rng.randf_range(0.04, 0.3) / maxf(life, 0.15)
-		var offset: Vector3 = fx.cut.u * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hu) \
-			+ fx.cut.v * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hv)
-		var lp := HullFracture.release_point(fx.cut, fx.point + offset, true)
-		var p := node.global_transform * lp
-		# The piece's origin is its own centre of mass. Material at the
-		# rim leaves with the local tangential velocity as well as drift.
-		var drift: Vector3
+		# Use velocity at the original hull origin on both sides. A piece
+		# tumbles about its own centre of mass, offset from that origin.
+		var velocity: Vector3
+		var omega: Vector3
 		var livery: String
 		if node is Ship:
-			var hull := node as Ship
-			drift = hull.velocity + hull.ang_vel.cross(hull.global_basis * lp)
-			livery = hull.def.livery
+			velocity = node.velocity
+			omega = node.ang_vel
+			livery = node.def.livery
 		else:
 			var piece := node.get_parent() as ShipFragment
 			if piece == null:
 				continue
-			drift = piece.velocity + piece.ang_vel.cross(piece.global_basis * (node.transform * lp))
+			omega = piece.ang_vel
+			velocity = piece.velocity + omega.cross(piece.global_basis * node.position)
 			livery = piece.livery
+		# Fading with the heat: frequent at first, now and then later.
+		var life := fx.remaining / TEAR_FX_TIME
+		if shed:
+			if life > 0.89:
+				var phase := _vfx_rng.randf_range(0.0, TAU)
+				_strip_laminate(fx, phase, velocity, omega)
+				_shed_fittings(fx, phase, velocity, omega, livery)
+			fx.shed_done = true
+			if fx.cooldown > 0.0:
+				continue
+		fx.cooldown = _vfx_rng.randf_range(0.04, 0.3) / maxf(life, 0.15)
+		var offset: Vector3 = fx.cut.u * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hu) \
+			+ fx.cut.v * _vfx_rng.randf_range(-0.85, 0.85) * float(fx.cut.hv)
+		var lp: Vector3 = HullFracture.release_point(fx.cut, fx.point + offset, true)
+		var p := node.global_transform * lp
+		var drift := velocity + omega.cross(node.global_basis * lp)
 		var nw: Vector3 = node.global_basis * fx.cut.n
 		var radius := minf(fx.cut.hu, fx.cut.hv)
 		var span := clampf(radius * 0.024, 0.10, 0.46)
@@ -1430,32 +2837,308 @@ func _step_scars(dt: float) -> void:
 					_close_apertures(s, _scars[s])
 			for s in _dead_keys:
 				_scars.erase(s)
+		if not _dents.is_empty():
+			_dead_keys.clear()
+			for s in _dents:
+				if not is_instance_valid(s):
+					_dead_keys.append(s)
+			for s in _dead_keys:
+				_dents.erase(s)
 
 
+## The flash is short compared with the expanding metal vapour. The two
+## light sources move out past the hull, where they can light its armour.
 func explosion(pos: Vector3, size: float, color: Color, light := true, duration := 1.2,
-		drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
+		drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO,
+		reactor := false) -> void:
 	if battle != null and size >= 6.0:
-		battle.play_sound("explosion_large" if size > 60.0 else "explosion_small", pos)
-	# A vented failure emits at the torn faces in ship_loss(). Keep
-	# the central flash for explosions without a traced aperture.
-	if outlet.is_zero_approx():
-		_spawn_flash(pos, drift, size * 2.74, size * 2.74, Color(1.0, 0.95, 0.88),
-			minf(duration * 0.2, 0.31), 3.32, 2.0, size * 0.24)
+		if size > 60.0:
+			battle.play_sound("explosion_large", pos)
+		else:
+			var atten := lerpf(-4.5, 0.0, clampf((size - 6.0) / 36.0, 0.0, 1.0))
+			battle.play_sound("explosion_small", pos, false, 1.0, atten)
+	var halo := Color(0.32, 0.65, 1.0) if reactor else color
+	var core := CHERENKOV_CORE if reactor else Color(1.0, 0.87, 0.57)
+	_spawn_flash(pos, drift, size * 1.45, size * 1.45, core, 0.32 if reactor else 0.21,
+		4.2 if reactor else 3.5, 1.8, size * 0.22)
+	_spawn_flash(pos, drift, size * 3.6, size * 3.6, halo, 0.88 if reactor else 0.57,
+		1.45 if reactor else 1.15, 1.55, size * 0.24)
+	_spawn_flash(pos, drift, size * 4.5, size * 0.032, halo, 0.44, 1.85, 1.55, size * 0.19)
 	if light:
-		_add_light(pos, color, size * 12.0, clampf(size * size * 0.23, 8.0, 60000.0), duration, 2.0, null, Vector3.ZERO, drift)
-	# Large explosions shed broad jets of dust and incandescent particles.
-	if size >= 50.0:
-		var is_reactor := color.b > 0.7
-		var sw_col := Color(0.45, 0.8, 1.0) if is_reactor else Color(1.0, 0.68, 0.32)
-		var sw_core := Color(0.95, 0.98, 1.0) if is_reactor else Color(1.0, 0.95, 0.82)
-		_shockwave(pos, size * 0.12, size * 2.6, sw_col, sw_core,
-			minf(duration * 0.45, 1.15), 1.5, drift, outlet, secondary)
-		_spawn_flash(pos, drift, size * 5.0, size * 0.029, sw_col, minf(duration * 0.25, 0.42), 1.57, 1.6)
-		if secondary.is_zero_approx():
-			_spawn_flash(pos, drift, size * 3.1, size * 0.018, sw_core, minf(duration * 0.16, 0.25), 2.1, 1.6)
-	if _items.size() > MAX_ACTIVE:
+		var power := size * size
+		_add_light(pos, halo, size * 14.0, power * 2.8, 0.68, 2.0, null, Vector3.ZERO, drift)
+		for axis: Vector3 in [outlet, secondary]:
+			if not axis.is_zero_approx():
+				_add_light(pos + axis * size * 0.15, color, size * 5.0, power * 0.38,
+					duration * 0.78, 2.0, null, Vector3.ZERO, drift + axis * size * 0.31)
+	_shockwave(pos, size * 0.16, size * 3.8, halo, core,
+		1.85 if reactor else 1.48, 3.2 if reactor else 2.8, drift, outlet, secondary, true)
+	if _items.size() <= MAX_ACTIVE + 64:
+		_cloud(pos, size, color, duration, drift, outlet, secondary, 0.49 if reactor else 0.0)
+
+
+## A partial failure vents outwards from the magazine. Secondary
+## charges coast with the ruptured rack even if its parent is gone by ignition.
+func cook_off(ship: Ship, pos: Vector3, reach: float) -> void:
+	ship.sync_node_pose()
+	var local := ship.to_local(pos)
+	var radial := Vector3(local.x, local.y, 0.0)
+	var axis := ship.global_basis * (Vector3.UP if radial.is_zero_approx() else radial.normalized())
+	var size := clampf(reach * 3.4, 48.0, 120.0)
+	explosion(pos, size, Color(1.0, 0.49, 0.11), true, 1.85, ship.velocity, axis, -axis)
+	_chain_reaction(pos, size, ship.velocity, axis, -axis, ship.global_basis.z, true)
+
+
+func _chain_reaction(pos: Vector3, size: float, drift: Vector3, outlet: Vector3,
+		secondary: Vector3, along: Vector3, partial: bool) -> void:
+	for k in (2 if partial else 3):
+		if _cookoffs.size() >= MAX_ACTIVE:
+			break
+		var axis := secondary if k == 1 else outlet
+		var rack := along * (-1.0 if k == 0 else 1.0)
+		var dir := (axis + rack * (0.64 if k < 2 else 1.5) + _random_direction() * 0.27).normalized()
+		var speed := size * _vfx_rng.randf_range(0.42, 0.72)
+		_cookoffs.append({"time": COOK_OFF_DELAYS[k], "pos": pos + rack * size * 0.09,
+			"drift": drift + dir * speed, "axis": dir, "size": size * (0.39 if partial else 0.52)})
+
+
+func _step_cookoffs(dt: float) -> void:
+	for i in range(_cookoffs.size() - 1, -1, -1):
+		var charge := _cookoffs[i]
+		charge.time -= dt
+		if charge.time > 0.0:
+			charge.pos += charge.drift * dt
+			continue
+		_cookoffs.remove_at(i)
+		var pos: Vector3 = charge.pos
+		var drift: Vector3 = charge.drift
+		var axis: Vector3 = charge.axis
+		var size: float = charge.size
+		var flame := Color(1.0, 0.52, 0.08)
+		var core := Color(1.0, 0.91, 0.67)
+		_spawn_flash(pos, drift, size * 1.65, size * 1.65, core, 0.24, 3.3, 1.65, size * 0.19)
+		_add_light(pos, flame, size * 5.0, size * size, 0.62, 2.0, null, Vector3.ZERO, drift)
+		if _items.size() < MAX_ACTIVE:
+			_cloud(pos, size, flame, 1.47, drift, axis, -axis, 0.0)
+			_shockwave(pos, size * 0.12, size * 4.5, flame, core, 1.24, 2.1, drift, axis, -axis)
+
+
+func _prune_scars_mask(ship: Ship, mask: int) -> void:
+	var entry: Dictionary = _scars.get(ship, {})
+	if entry.is_empty():
 		return
-	_cloud(pos, size, color, duration, drift, outlet, secondary)
+	var mm: MultiMesh = entry.mm
+	if mm.visible_instance_count == 0 and (entry.cuts as Dictionary).is_empty():
+		return
+	var removed_cut := false
+	for ap_idx: int in entry.cuts.keys():
+		var ap: Vector4 = entry.cuts[ap_idx]
+		var sec := ship.structure.section_at(Vector3(ap.x, ap.y, ap.z))
+		if (mask & (1 << sec)) != 0:
+			_flatten(entry, ap_idx)
+			removed_cut = true
+	for i in mm.visible_instance_count:
+		var t: Transform3D = entry.poses[i]
+		if t.basis.x == Vector3.ZERO:
+			continue
+		if (mask & (1 << ship.structure.section_at(t.origin))) == 0:
+			continue
+		if entry.cuts.has(i):
+			_flatten(entry, i)
+			removed_cut = true
+		entry.poses[i] = Transform3D(Basis.from_scale(Vector3.ZERO), t.origin)
+		mm.set_instance_transform(i, entry.poses[i])
+		mm.reset_instance_physics_interpolation(i)
+	if removed_cut:
+		if entry.cuts.is_empty():
+			_close_apertures(ship, entry)
+		else:
+			_write_apertures(entry)
+
+
+func _step_vaporize_waves(dt: float) -> void:
+	for i in range(_vaporize_waves.size() - 1, -1, -1):
+		var w := _vaporize_waves[i]
+		w.age = float(w.age) + dt
+		w.pos = (w.pos as Vector3) + (w.drift as Vector3) * dt
+		var age: float = float(w.age)
+		var max_age: float = float(w.max_age)
+		var reactor: bool = w.reactor
+		if not reactor and age < float(w.delay):
+			continue
+		var pos: Vector3 = w.pos
+		var drift: Vector3 = w.drift
+		var vap_core_r: float = float(w.vap_core_r)
+		var shatter_r: float = float(w.shatter_r)
+		var livery: String = w.livery
+		# Match the optically dense luminous plasma core (`boundary <= 0.64` in
+		# ejecta.gdshader, where `r = 1.48 * boundary <= 0.95`), guaranteeing NO
+		# hull section or chunk ever vanishes in clear dark space outside the fireball!
+		var fb_t := clampf(age / maxf(float(w.fb_dur), 0.1), 0.0, 1.0)
+		var wave_r := float(w.fb_size) * (0.25 + 0.75 * sqrt(fb_t)) * 0.64 if reactor else vap_core_r
+		var sh: Variant = w.ship
+		if reactor and age >= float(w.delay) and is_instance_valid(sh) and sh is Ship:
+			var ship := sh as Ship
+			ship.sync_node_pose()
+			pos = ship.global_transform * (w.origin_local as Vector3)
+			drift = ship.velocity
+			var vres := ship.vaporize_hull_sections(w.origin_local, vap_core_r, shatter_r, wave_r)
+			var oblit_mask: int = int(vres.oblit_mask)
+			if oblit_mask != 0:
+				w["oblit_total"] = int(w.get("oblit_total", 0)) | oblit_mask
+				var surv: int = int(vres.surviving)
+				for vi in range(_vents.size() - 1, -1, -1):
+					if _vents[vi].source == ship and (surv & (1 << _vents[vi].section)) == 0:
+						_vents.remove_at(vi)
+				for fi in range(_tear_fx.size() - 1, -1, -1):
+					if _tear_fx[fi].source == ship and (surv & (1 << _tear_fx[fi].section)) == 0:
+						_tear_fx.remove_at(fi)
+				for ci_j in range(_pending_chunks.size() - 1, -1, -1):
+					var cj := _pending_chunks[ci_j]
+					if bool(cj.get("shatter", false)) or cj.has("heavy_body"):
+						continue
+					if cj.get("ship") == ship and (surv & (1 << int(cj.get("csec", -1)))) == 0:
+						_retire_async_task(cj)
+						_pending_chunks.remove_at(ci_j)
+				for si_j in range(_pending_seams.size() - 1, -1, -1):
+					var sj := _pending_seams[si_j]
+					if sj.get("ship") == ship and (surv & (1 << int(sj.get("side", -1)))) == 0:
+						_retire_async_task(sj)
+						_pending_seams.remove_at(si_j)
+				if surv == 0 and _scars.has(ship):
+					_close_apertures(ship, _scars[ship])
+					var rec: Dictionary = _scars[ship]
+					var mmi: Node = rec.get("mmi")
+					if mmi != null and is_instance_valid(mmi):
+						mmi.queue_free()
+					_scars.erase(ship)
+				elif _scars.has(ship):
+					_prune_scars_mask(ship, oblit_mask)
+				# Launch real charred 3D hull chunks violently outward from shattered mid-zone
+				# sections via high-priority async extraction (zero main-thread stall!).
+				var shat_list: Array = vres.shatter_chunks
+				var near_vap := _nearby(pos) or ship.is_hero_visible(7500.0)
+				if not shat_list.is_empty() and ShipBuilder.fracture_enabled() and near_vap:
+					var already := PackedInt32Array()
+					var bseed: int = int(w.seed)
+					ship.sync_node_pose()
+					var spose := Transform3D(ship.sim_basis, ship.sim_pos)
+					var prev_spose := Transform3D(ship.prev_basis, ship.prev_position)
+					for sc_item: Dictionary in shat_list:
+						var ci: int = int(sc_item.ci)
+						var ch: Dictionary = sc_item.ch
+						var out_w: Vector3 = sc_item.out_w
+						var svel := drift + out_w * _vfx_rng.randf_range(75.0, 145.0)
+						var somega := _random_direction() * _vfx_rng.randf_range(1.8, 5.2)
+						if ShipBuilder.has_cached_chunk(ship.def, ci, already) or OS.has_feature("web"):
+							var piece := ShipBuilder.extract_chunk_piece(ship.def, ci, already)
+							if not piece.empty:
+								var kin := HullFracture.chunk_kinematics(bseed, ci,
+									(piece.com as Vector3), ch.normal, ch.normal, 0,
+									spose, svel, Vector3.ZERO, out_w)
+								kin.unzip_delay = 0.0
+								var tc := _spawn_tear_chunk(ship, null, int(sc_item.csec), piece, kin, 0, ci, livery)
+								if tc != null:
+									tc.state = 1
+									tc.birth_pin_owner = true
+									tc.curr_pose = spose * Transform3D(Basis.IDENTITY, piece.com)
+									tc.prev_pose = prev_spose * Transform3D(Basis.IDENTITY, piece.com)
+									tc.root.global_transform = ShipFragment.owner_visual_pose(ship) * Transform3D(Basis.IDENTITY, piece.com)
+									tc.velocity = svel
+									tc.ang_vel = somega
+						else:
+							var async_s := ShipBuilder.start_async_chunk_extract(ship.def, ci, already, ship)
+							_pending_chunks.append({
+								"async": async_s, "shatter": true, "hole_open": true,
+								"ship": ship, "owner_node": ship, "ci": ci, "ch": ch,
+								"csec": int(sc_item.csec), "livery": livery, "break_seed": bseed,
+								"shatter_pose": spose, "shatter_vel": svel, "shatter_omega": somega,
+								"shatter_t": battle.time, "out_w": out_w,
+							})
+				if near_vap:
+					for ci_p: Vector3 in vres.vap_centers:
+						var out_d := (ci_p - pos)
+						out_d = out_d.normalized() if out_d.length_squared() > 1e-4 else _random_direction()
+						debris(ci_p, drift + out_d * 58.0, 12, clampf(ship.length * 0.014, 0.40, 1.5), livery, out_d)
+						for k in 6:
+							var sd := (out_d + _random_direction() * 0.85).normalized()
+							_spawn_streak(ci_p, drift + sd * _vfx_rng.randf_range(130.0, 380.0),
+								Vector3(1.0, 0.52, 0.14), 0.38, clampf(shatter_r * 0.07, 4.0, 18.0),
+								0.00055, _vfx_rng.randf_range(0.42, 0.95), 4.4, 0.35, sd)
+			var part_chunks: PackedInt32Array = vres.partial_chunks
+			if not part_chunks.is_empty():
+				ship.break_chunks(part_chunks, {}, {}, int(w.seed))
+		if age >= float(w.delay):
+			_vaporize_debris_in_sphere(pos, minf(vap_core_r, wave_r), minf(shatter_r, wave_r), reactor, drift)
+		if not reactor or age >= max_age:
+			if reactor and is_instance_valid(sh) and sh is Ship:
+				(sh as Ship).apply_vaporize_recoil(w.origin_local, int(w.get("oblit_total", 0)))
+			_vaporize_waves.remove_at(i)
+
+
+## Disintegrates detached TearChunks and engulfed ShipFragments strictly inside
+## the blinding plasma core (`vap_r`), while kicking outer-shell debris (`vap_r..shatter_r`)
+## violently outward so scorched remnants fly out of the fireball instead of vanishing!
+func _vaporize_debris_in_sphere(center: Vector3, vap_r: float, shatter_r: float,
+		reactor: bool, base_vel: Vector3) -> void:
+	if vap_r <= 0.0 and shatter_r <= 0.0:
+		return
+	var vap_r2 := vap_r * vap_r
+	var shat_r2 := shatter_r * shatter_r
+	var near := _nearby(center)
+	for tc in _tear_chunks:
+		if tc.age >= tc.life or not is_instance_valid(tc.root):
+			continue
+		var p := tc.curr_pose.origin
+		var d2 := p.distance_squared_to(center)
+		if d2 <= vap_r2 and tc.age > 0.08:
+			tc.age = tc.life
+			if near:
+				var d := (p - center)
+				d = d.normalized() if d.length_squared() > 1e-4 else _random_direction()
+				debris(p, base_vel + d * 48.0, 3, clampf(tc.span * 0.16, 0.28, 0.85), tc.livery, d)
+				_spawn_streak(p, base_vel + d * _vfx_rng.randf_range(110.0, 290.0),
+					Vector3(1.0, 0.58, 0.18), 0.28, 5.5, 0.0005, 0.48, 4.2, 0.3, d)
+		elif d2 <= shat_r2 and tc.state == 1 and tc.age > 0.08:
+			var dist := sqrt(d2)
+			var out_d := (p - center) / maxf(dist, 0.01)
+			tc.velocity += out_d * (1.0 - dist / maxf(shatter_r, 1.0)) * 22.0
+	var frag_changed := false
+	for fi in range(fragments.size() - 1, -1, -1):
+		var fr := fragments[fi]
+		if not fr.alive or not is_instance_valid(fr):
+			continue
+		var d2 := fr.position.distance_squared_to(center)
+		if d2 > shat_r2:
+			continue
+		var dist := sqrt(d2)
+		var out_d := (fr.position - center) / maxf(dist, 0.01)
+		if out_d.length_squared() < 1e-4:
+			out_d = _random_direction()
+		var vaporize_frag := (d2 <= vap_r2) and ((reactor and (fr.is_chunk or fr.mass_t < 20000.0 or dist < vap_r * 0.85))
+			or (not reactor and fr.is_chunk and dist < vap_r * 0.85))
+		if vaporize_frag:
+			if near:
+				var sc := clampf(fr.radius * 0.08, 0.35, 1.3)
+				debris(fr.position, fr.velocity + out_d * 55.0, 8, sc, fr.livery, out_d)
+				for k in 5:
+					var sd := (out_d + _random_direction() * 0.75).normalized()
+					_spawn_streak(fr.position, fr.velocity + sd * _vfx_rng.randf_range(120.0, 340.0),
+						Vector3(1.0, 0.54, 0.15), 0.35, 7.0, 0.00055, 0.55, 4.5, 0.35, sd)
+			fr.alive = false
+			fr.queue_free()
+			fragments.remove_at(fi)
+			frag_changed = true
+		elif reactor:
+			if not Net.is_client():
+				var push := (1.0 - dist / maxf(shatter_r, 1.0)) * 45.0 * maxf(fr.mass_t, 1.0)
+				fr.impulse(out_d * push, fr.position - out_d * fr.radius * 0.35)
+				if battle != null and battle.net_sync != null and fr.net_key.x > 0:
+					battle.net_sync.server_on_frag_impulse(fr)
+			if near:
+				spark(fr.position - out_d * fr.radius * 0.4)
+	if frag_changed:
+		fragments_ver += 1
 
 
 # Reuse the paired instance and material during salvos. Park only a
@@ -1466,7 +3149,10 @@ func _take_burst(pool: Array[MeshInstance3D], mesh: Mesh, shader: Shader) -> Mes
 	var node := MeshInstance3D.new()
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
-	mat.set_shader_parameter(&"turbulence", NOISE.noise_map())
+	if shader == EJECTA_SHADER:
+		mat.set_shader_parameter(&"plasma_noise", _plasma_noise)
+	else:
+		mat.set_shader_parameter(&"turbulence", NOISE.noise_map())
 	node.material_override = mat
 	node.mesh = mesh
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -1475,21 +3161,23 @@ func _take_burst(pool: Array[MeshInstance3D], mesh: Mesh, shader: Shader) -> Mes
 
 
 func _cloud(pos: Vector3, size: float, color: Color, duration: float, drift: Vector3,
-		axis := Vector3.ZERO, secondary := Vector3.ZERO) -> MeshInstance3D:
+		axis := Vector3.ZERO, secondary := Vector3.ZERO, ion_time := -1.0) -> MeshInstance3D:
 	var ball := _take_burst(_cloud_pool, _sphere, EJECTA_SHADER)
 	var m := ball.material_override as ShaderMaterial
 	m.set_shader_parameter(&"progress", 0.0)
 	m.set_shader_parameter(&"jet_axis", axis)
 	m.set_shader_parameter(&"secondary", secondary)
 	m.set_shader_parameter(&"color", color)
+	m.set_shader_parameter(&"ion_time", ion_time)
 	m.set_shader_parameter(&"seed", _vfx_rng.randf())
 	ball.transform = Transform3D(Basis.from_scale(Vector3.ONE * (size * 0.25)), pos)
 	ball.reset_physics_interpolation()
 	ball.show()
-	# Cool a large flash promptly. Keep its slot and lifetime unchanged so
-	# effect admission order and random streams are independent of rendering.
+	# Let full fireballs glow and expand across their entire duration rather than
+	# cutting off at 1.24 s; only tiny impact puffs cool early.
+	var cool_rate := 1.0 if size >= 35.0 else maxf(1.0, duration / 1.24)
 	_items.append([ball, 0.0, duration, "explosion", {"mat": m, "size": size,
-		"drift": drift, "cool": maxf(1.0, duration / 1.24)}])
+		"drift": drift, "cool": cool_rate}])
 	return ball
 
 
@@ -1548,8 +3236,9 @@ func _burst_mesh() -> ArrayMesh:
 
 ## An expanding spray of ablated material carries the energy of the blast.
 func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color, duration: float,
-		energy := 4.0, drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO) -> void:
-	if _items.size() > MAX_ACTIVE:
+		energy := 4.0, drift := Vector3.ZERO, outlet := Vector3.ZERO, secondary := Vector3.ZERO,
+		priority := false) -> void:
+	if _items.size() > MAX_ACTIVE + (64 if priority else 0):
 		return
 	var mi := _take_burst(_burst_pool, _shockwave_mesh, SHOCKWAVE_SHADER)
 	var sm := mi.material_override as ShaderMaterial
@@ -1571,28 +3260,36 @@ func _shockwave(pos: Vector3, r0: float, r1: float, col: Color, core_col: Color,
 	_items.append([mi, 0.0, duration, "shockwave", {"mat": sm, "r0": r0, "r1": r1, "drift": drift}])
 
 
-## A brief white core, cooler ejecta, lens streaks and a wash of reflected light.
+## A blinding nuclear/plasma warhead detonation: hot white-blue core flash,
+## expanding incandescent plasma fireball, shockwave ejecta, lens streaks & light wash.
 func warhead(pos: Vector3, drift: Vector3) -> void:
 	if battle != null:
 		battle.play_sound("explosion_small", pos)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 1.49, WARHEAD_SIZE * 1.49, Color(0.98, 0.99, 1.0), 0.39, 4.1, 2.08, WARHEAD_SIZE * 0.16)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 5.4, WARHEAD_SIZE * 5.4, Color(0.43, 0.58, 0.82), 0.78, 0.86, 2.0, WARHEAD_SIZE * 0.25)
-	_add_light(pos, WARHEAD_COLOR, 1100.0, 1300.0, 0.84, 2.4, null, Vector3.ZERO, drift)
-	_shockwave(pos, WARHEAD_SIZE * 0.2, WARHEAD_SIZE * 3.3, Color(0.54, 0.71, 1.0), Color(0.92, 0.98, 1.0), 0.72, 2.2, drift)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 7.8, WARHEAD_SIZE * 0.032, WARHEAD_COLOR, 0.46, 1.45, 1.8)
-	_spawn_flash(pos, drift, WARHEAD_SIZE * 3.4, WARHEAD_SIZE * 0.021, Color(0.92, 0.98, 1.0), 0.26, 2.3, 1.6)
-	for k in 14:
+	var size := WARHEAD_SIZE
+	_spawn_flash(pos, drift, size * 1.18, size * 1.18, CHERENKOV_CORE, 0.21, 4.3, 1.75, size * 0.18)
+	_spawn_flash(pos, drift, size * 3.0, size * 3.0, WARHEAD_COLOR, 0.43, 1.2, 1.6, size * 0.22)
+	_spawn_flash(pos, drift, size * 6.0, size * 0.029, WARHEAD_COLOR, 0.30, 1.9, 1.55, size * 0.18)
+	_add_light(pos, CHERENKOV_CORE, 1100.0, 6100.0, 0.45, 2.0, null, Vector3.ZERO, drift)
+	_shockwave(pos, size * 0.18, size * 3.6, WARHEAD_COLOR, CHERENKOV_CORE, 0.94, 3.0, drift)
+	if _items.size() <= MAX_ACTIVE + 32:
+		_cloud(pos, size * 0.83, Color(1.0, 0.65, 0.24), 1.15, drift, Vector3.ZERO, Vector3.ZERO, 0.27)
+	for k in 18:
 		var d := _gaussian_vector().normalized()
-		_spawn_streak(pos, drift + d * _vfx_rng.randf_range(120.0, 340.0), Vector3(0.55, 0.82, 1.0),
-			0.28, 6.0 + 6.0 * absf(d.y), 0.00064, _vfx_rng.randf_range(0.32, 0.65), 4.1, 0.25, d)
+		var s_col := Vector3(0.62, 0.86, 1.0) if k < 8 else Vector3(1.0, 0.66, 0.24)
+		_spawn_streak(pos, drift + d * _vfx_rng.randf_range(130.0, 380.0), s_col,
+			0.34, 6.5 + 6.5 * absf(d.y), 0.00072, _vfx_rng.randf_range(0.38, 0.78), 4.6, 0.25, d)
+	_vaporize_debris_in_sphere(pos, 18.0, 30.0, false, drift)
 
 
 ## Dispersing fuel after an interception retains the craft's velocity.
 func torpedo_puff(pos: Vector3, drift: Vector3) -> void:
 	if battle != null:
-		battle.play_sound("explosion_small", pos)
-	_spawn_flash(pos, drift, 26.0, 26.0, Color(0.26, 0.15, 0.08), 0.9)
-	_spawn_flash(pos, drift, 9.0, 9.0, Color(0.25, 0.18, 0.12), 0.5)
+		battle.play_sound("explosion_small", pos, false, 1.22, -6.5)
+	var lag := 1.0 / Engine.physics_ticks_per_second
+	var at: float = battle.time - lag
+	var p := pos - drift * lag
+	_spawn_flash(p, drift, 26.0, 26.0, Color(0.26, 0.15, 0.08), 0.9, 4.0, 1.0, 0.0, at)
+	_spawn_flash(p, drift, 9.0, 9.0, Color(0.25, 0.18, 0.12), 0.5, 4.0, 1.0, 0.0, at)
 
 
 ## Brief glow where a PDC round strikes a hull (3-6 m across, fading out on the GPU).
@@ -1624,7 +3321,6 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	mmi.multimesh = mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mmi.custom_aabb = AABB(Vector3(-1e6, -1e6, -1e6), Vector3(2e6, 2e6, 2e6))
-	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	mmi.visible = false
 	add_child(mmi)
 	var pos_arr := PackedVector3Array()
@@ -1652,6 +3348,12 @@ func _get_debris_pool(livery: String, shape: Scrap) -> Dictionary:
 	return pool
 
 
+## The CPU pools advance at the end of the tick. A release at a pose
+## they have not reached must not get an extra tick of drift.
+func _pool_lead() -> float:
+	return clampf(battle.fragment_time - _pool_time, 0.0, 1.0 / Engine.physics_ticks_per_second)
+
+
 func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: Vector3, scl: Vector3, dur: float) -> void:
 	var idx: int
 	var cnt: int = pool.count
@@ -1662,7 +3364,8 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 	else:
 		idx = int(pool.next) % capacity
 		pool.next = idx + 1
-	pool.pos[idx] = p
+	var current := p - v * _pool_lead()
+	pool.pos[idx] = current
 	pool.vel[idx] = v
 	pool.rot[idx] = rot
 	pool.w[idx] = w
@@ -1672,8 +3375,15 @@ func _add_debris_piece(pool: Dictionary, p: Vector3, v: Vector3, rot: Basis, w: 
 	pool.dur[idx] = dur
 	var mm: MultiMesh = pool.mm
 	mm.visible_instance_count = pool.count
-	mm.set_instance_transform(idx, Transform3D(rot.scaled_local(scl), p))
+	# Reused slots must not interpolate from unrelated wreckage. If this
+	# tick has already run, seed the previous point on the new trajectory.
+	var pose := Transform3D(rot.scaled_local(scl), current)
+	var stepped := _pool_tick == Engine.get_physics_frames()
+	mm.set_instance_transform(idx, pose.translated(-v / Engine.physics_ticks_per_second) if stepped else pose)
 	mm.set_instance_color(idx, _scorch(pool.dur[idx]))
+	mm.reset_instance_physics_interpolation(idx)
+	if stepped:
+		mm.set_instance_transform(idx, pose)
 	var mmi: MultiMeshInstance3D = pool.mmi
 	if not mmi.visible:
 		mmi.visible = true
@@ -1698,6 +3408,7 @@ func _random_direction() -> Vector3:
 
 
 func _shed(ship: Ship, local: Vector3, normal: Vector3, count: int, size: float) -> void:
+	ship.sync_node_pose()
 	var offset := ship.global_basis * local
 	var drift := ship.velocity + ship.ang_vel.cross(offset)
 	debris(ship.global_position + offset, drift, count, size, ship.def.livery, ship.global_basis * normal)
@@ -1706,6 +3417,9 @@ func _shed(ship: Ship, local: Vector3, normal: Vector3, count: int, size: float)
 func debris(pos: Vector3, base_vel: Vector3, count: int, size: float, livery: String, outward := Vector3.ZERO) -> void:
 	if size <= 0.0:
 		return
+	if battle != null and battle.ships.size() >= 600 and battle.camera != null:
+		if pos.distance_squared_to(battle.camera.global_position) > 42250000.0:
+			return
 	outward = outward.normalized()
 	for i in count:
 		var roll := _vfx_rng.randf()
@@ -1776,12 +3490,88 @@ func ship_loss(ship: Ship, kind: String, origin: Vector3, reach: float) -> void:
 	# far side. Leave scar iteration order and fragment motion intact.
 	if nearest < INF:
 		_spawn_flash(ship.global_transform * primary_face, ship.velocity + outlet * reach * 0.87,
-			reach * 2.4, reach * 2.4, Color(1.0, 0.95, 0.88), 0.29, 3.9, 2.0, reach * 0.14)
+			reach * 2.6, reach * 2.6, Color(1.0, 0.96, 0.88), 0.36, 4.5, 1.9, reach * 0.16)
 	if second < INF:
 		_spawn_flash(ship.global_transform * secondary_face, ship.velocity + secondary * reach * 0.58,
-			reach * 1.85, reach * 1.85, color, 0.21, 3.2, 1.65, reach * 0.105)
-	explosion(world, reach * (4.0 if reactor else 3.0), color, true, 3.0 if reactor else 2.6,
-		ship.velocity, outlet, secondary)
+			reach * 2.0, reach * 2.0, color, 0.28, 3.6, 1.65, reach * 0.12)
+	# Keep a visible minimum for small escorts. Large ships still scale
+	# with their compartment and hull, independent of camera distance.
+	var fb_size := maxf(80.0, maxf(reach * 4.0, ship.length * 0.52))
+	if reactor:
+		if ship.length < 100.0:
+			fb_size = maxf(88.0, maxf(reach * 4.8, ship.length * 1.75))
+		else:
+			fb_size = maxf(125.0, maxf(reach * 6.0, ship.length * 0.96))
+	if outlet.is_zero_approx():
+		outlet = ship.global_basis.y
+	if secondary.is_zero_approx():
+		secondary = -outlet
+	explosion(world, fb_size, Color(1.0, 0.52, 0.14), true, 3.8 if reactor else 3.0,
+		ship.velocity, outlet, secondary, reactor)
+	if not reactor:
+		_chain_reaction(world, fb_size, ship.velocity, outlet, secondary, ship.global_basis.z, false)
+	for k in (24 if reactor else 32):
+		var sd := _random_direction()
+		var sc := Vector3(0.48, 0.77, 1.0) if reactor and k < 12 else Vector3(1.0, 0.47, 0.11)
+		_spawn_streak(world, ship.velocity + sd * fb_size * _vfx_rng.randf_range(1.3, 4.0), sc,
+			0.48, clampf(fb_size * 0.10, 6.0, 30.0), 0.00062, _vfx_rng.randf_range(0.65, 1.48), 5.0, 0.51, sd)
+	# Schedule sweeping wavefront vaporization strictly tied to the visible
+	# expanding plasma fireball radius:
+	# - Inner blinding core (`vap_core_r`): completely vaporized into plasma & slag.
+	# - Mid fiery shell (`vap_core_r .. shatter_r`): shattered into real spinning
+	#   charred 3D hull plates blasting outward so small remnants survive!
+	# - Beyond `shatter_r`: outer hull sections survive and tumble away.
+	var fb_dur := 3.8 if reactor else 3.0
+	var vap_core_r: float
+	var shatter_r: float
+	if reactor:
+		if ship.length < 100.0:
+			vap_core_r = minf(fb_size * 0.34, ship.length * 0.65)
+			shatter_r = fb_size * 0.48
+		else:
+			vap_core_r = minf(fb_size * 0.30, ship.length * 0.35)
+			shatter_r = minf(fb_size * 0.48, ship.length * 0.48)
+	else:
+		vap_core_r = maxf(reach * 0.75, 28.0)
+		shatter_r = maxf(reach * 1.15, 44.0)
+	_vaporize_waves.append({
+		"age": 0.0,
+		"delay": 0.06 if reactor else 0.14,
+		"max_age": 1.55 if reactor else 0.16,
+		"fb_size": fb_size,
+		"fb_dur": fb_dur,
+		"ship": ship,
+		"origin_local": origin,
+		"pos": world,
+		"drift": ship.velocity,
+		"vap_core_r": vap_core_r,
+		"shatter_r": shatter_r,
+		"reactor": reactor,
+		"livery": ship.def.livery,
+		"seed": hash([ship.ship_name, int(battle.time * 60.0)]) & 0xFFFF,
+	})
+	# Prefetch the torn surviving hull mask(s) right on ignition frame 0 while
+	# the blinding plasma flash obscures the hull, so the furnished torn interior
+	# is already cached before the wavefront exposes surviving sections!
+	if reactor and ship.structure != null and ShipBuilder.fracture_enabled():
+		var pre_sec_boxes: Array = ship.structure.layout.sec_boxes
+		var cur_m := ship.structure.attached
+		var pre_masks: Array = []
+		for probe_age: float in [0.12, 0.45, 1.55]:
+			var pf_t := clampf(probe_age / maxf(fb_dur, 0.1), 0.0, 1.0)
+			var pr_w := fb_size * (0.25 + 0.75 * sqrt(pf_t)) * 0.64
+			var pr_lim := minf(shatter_r, pr_w)
+			var ob_m := 0
+			for si in pre_sec_boxes.size():
+				if (cur_m & (1 << si)) != 0 and Ship._aabb_far_dist(pre_sec_boxes[si], origin) <= pr_lim:
+					ob_m |= 1 << si
+			var sm := cur_m & ~ob_m
+			if sm != 0 and sm != cur_m and sm not in pre_masks:
+				pre_masks.append(sm)
+		if not pre_masks.is_empty():
+			var gg := ShipBuilder.get_geometry(ship.def)
+			for pm: int in pre_masks:
+				ShipBuilder._start_fracture(ship.def, gg, pm, ship)
 	var damage_size := clampf(reach * 0.6, 2.0, 25.0)
 	for wall: Array in walls:
 		var point: Vector3 = wall[0]
@@ -1846,11 +3636,15 @@ func _step_debris(dt: float) -> void:
 					age_arr[i] = age_arr[cnt]
 					dur_arr[i] = dur_arr[cnt]
 					mm.set_instance_color(i, _scorch(dur_arr[i]))
+					mm.set_instance_transform(i, Transform3D(rot_arr[i].scaled_local(scl_arr[i]), pos_arr[i]))
+					mm.reset_instance_physics_interpolation(i)
 				continue
 			age_arr[i] = a
 			var p := pos_arr[i] + vel_arr[i] * dt
 			pos_arr[i] = p
-			var r := (spin[i] * rot_arr[i]).orthonormalized()
+			var r := spin[i] * rot_arr[i]
+			if ((_pool_tick + i) & 15) == 0:
+				r = r.orthonormalized()
 			rot_arr[i] = r
 			mm.set_instance_transform(i, Transform3D(r.scaled_local(scl_arr[i]), p))
 			i += 1
@@ -1886,11 +3680,17 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 		if v.pressure < 0.025:
 			_vents.remove_at(i)
 			continue
-		if not draw or not node.is_visible_in_tree() or node.global_position.distance_squared_to(cp) > v.range_sq:
+		if not draw or not node.is_visible_in_tree():
 			continue
 		v.mist_cd -= dt
 		v.ice_cd -= dt
 		if v.mist_cd > 0.0 and v.ice_cd > 0.0:
+			continue
+		if node is Ship:
+			if (node as Ship).sim_pos.distance_squared_to(cp) > v.range_sq:
+				continue
+			(node as Ship).sync_node_pose()
+		elif node.global_position.distance_squared_to(cp) > v.range_sq:
 			continue
 		var point := node.global_transform * v.point
 		var normal := node.global_basis * v.normal
@@ -1959,15 +3759,21 @@ func _reactor_leaks(ship: Ship, center: Vector3, radius: float, mat: ShaderMater
 		root.add_child(leak)
 
 
+func register_reactor_breach(ship: Ship) -> void:
+	if ship != null and not _breach_ships.has(ship):
+		_breach_ships.append(ship)
+
+
 ## Multi-stage visual buildup during reactor containment failure (pulsing
 ## Cherenkov blue-white glow & plasma ejecta leaking from engineering).
 func _step_reactor_breaches(dt: float) -> void:
-	if battle == null:
+	if battle == null or (_breach_ships.is_empty() and _breach_fx.is_empty()):
 		return
 	var any_active := false
-	for s in battle.ships:
-		var ship: Ship = s
-		if not ship.alive or ship.breach_timer <= 0.0 or ship.breach_kind != "reactor":
+	for bi in range(_breach_ships.size() - 1, -1, -1):
+		var ship: Ship = _breach_ships[bi]
+		if not is_instance_valid(ship) or not ship.alive or ship.breach_timer <= 0.0 or ship.breach_kind != "reactor":
+			_breach_ships.remove_at(bi)
 			continue
 		any_active = true
 		var st: Dictionary = _breach_fx.get(ship, {})
@@ -1982,12 +3788,13 @@ func _step_reactor_breaches(dt: float) -> void:
 			st = {"max_t": maxf(ship.breach_timer, 0.5), "cd": 0.05, "glow": glow, "hull": null, "mat": mat, "rc": rc, "rr": rr, "light_e": 0.0}
 			_breach_fx[ship] = st
 		# A separation can leave the visual hull unavailable for a tick.
-		if st.hull != ship.hull_tri:
+		var hull_tag := [ship.hull_tri, ship._hull_tri_ver]
+		if st.hull != hull_tag:
 			for leak in st.glow.get_children():
 				leak.hide()
 				leak.queue_free()
-			st.hull = ship.hull_tri
-			if ship.hull_tri != null and ship.structure.has_section(ship.structure.layout.core):
+			st.hull = hull_tag
+			if ship.has_hull_tri() and ship.structure.has_section(ship.structure.layout.core):
 				_reactor_leaks(ship, rc, rr, st.mat, st.glow)
 		var prog := clampf(1.0 - ship.breach_timer / float(st.max_t), 0.0, 1.0)
 		var pulse_hz := lerpf(4.0, 18.0, prog)
@@ -2000,6 +3807,7 @@ func _step_reactor_breaches(dt: float) -> void:
 		st.cd -= dt
 		if st.cd <= 0.0:
 			st.cd = lerpf(0.24, 0.04, prog)
+			ship.sync_node_pose()
 			var w_rc := ship.global_transform * rc
 			var n_sparks := 1 + int(prog * 4.0)
 			for k in n_sparks:
@@ -2047,10 +3855,11 @@ func _step_lights(dt: float, cp: Vector3, draw: bool) -> void:
 				var rem := 1.0 - t
 				var fp: float = req[8]
 				var fade := rem * rem if fp > 1.5 else rem
-				var e: float = float(req[5]) * fade
+				var dist_fade := 1.0 - smoothstep(max_d * 0.70, max_d, sqrt(d2))
+				var e: float = float(req[5]) * fade * dist_fade
 				if e > 0.05:
 					var score := e / maxf(d2 * 1e-6, 0.01)
-					_light_scored.append([score, wp, req[3], lr, e])
+					_light_scored.append([score, wp, req[3], lr, e, req])
 		i += 1
 	if draw and not _breach_fx.is_empty():
 		for s in _breach_fx:
@@ -2066,23 +3875,43 @@ func _step_lights(dt: float, cp: Vector3, draw: bool) -> void:
 			var max_d := lr + 4000.0
 			var d2 := wp.distance_squared_to(cp)
 			if d2 <= max_d * max_d:
-				_light_scored.append([e / maxf(d2 * 1e-6, 0.01), wp, CHERENKOV_CORE, lr, e])
+				var dist_fade := 1.0 - smoothstep(max_d * 0.70, max_d, sqrt(d2))
+				var ef := e * dist_fade
+				if ef > 0.05:
+					_light_scored.append([ef / maxf(d2 * 1e-6, 0.01), wp, CHERENKOV_CORE, lr, ef, null])
 	var active := _light_scored.size()
-	if active > MAX_FX_LIGHTS:
+	if active > _fx_light_cap:
 		_light_scored.sort_custom(func(a, b): return a[0] > b[0])
-		active = MAX_FX_LIGHTS
-	for k in MAX_FX_LIGHTS:
+		active = _fx_light_cap
+	for k in _fx_light_cap:
 		var l: OmniLight3D = _light_pool[k]
 		if k < active:
 			var c: Array = _light_scored[k]
 			l.position = c[1]
 			l.light_color = c[2]
 			l.omni_range = c[3]
-			l.light_energy = c[4]
-			if not l.visible:
-				l.visible = true
+			var en: float = c[4]
+			l.light_energy = en
+			var show_l := en > 0.02
+			if l.visible != show_l:
+				l.visible = show_l
 		elif l.visible:
 			l.visible = false
+
+
+## Lamps are pooled, so interpolating the light nodes themselves would
+## draw a streak when the scoring order changes. Follow the source instead.
+func _align_lights() -> void:
+	var lag := (1.0 - Engine.get_physics_interpolation_fraction()) / Engine.physics_ticks_per_second
+	for k in mini(_light_scored.size(), _fx_light_cap):
+		var scored: Array = _light_scored[k]
+		if scored[5] == null:
+			continue
+		var req: Array = scored[5]
+		if is_instance_valid(req[1]):
+			_light_pool[k].position = req[1].get_global_transform_interpolated() * (req[2] as Vector3)
+		else:
+			_light_pool[k].position = (scored[1] as Vector3) - (req[9] as Vector3) * lag
 
 
 ## Camera-facing ribbons for railgun shots, arcs, PDC barrel heat & reactor breaches.
@@ -2174,6 +4003,7 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 		i += 1
 		if not draw:
 			continue
+		rg.ship.sync_node_pose()
 		var mp := rg.muzzle_world() + _ribbon_offset(rg.ship)
 		var blen := rg.barrel_length()
 		if _cam_fwd.dot(mp - cp) < -blen * 2.0:
@@ -2201,8 +4031,9 @@ func _draw_rail_guns(dt: float, cp: Vector3, draw: bool) -> void:
 			continue
 		var blen := rg.barrel_length()
 		var max_ship_r := blen * RAIL_ARC_RANGE + rg.ship.radius
-		if rg.ship.position.distance_squared_to(cp) > max_ship_r * max_ship_r:
+		if rg.ship.sim_pos.distance_squared_to(cp) > max_ship_r * max_ship_r:
 			continue
+		rg.ship.sync_node_pose()
 		var mp := rg.muzzle_world() + _ribbon_offset(rg.ship)
 		if mp.distance_squared_to(cp) > blen * blen * RAIL_ARC_RANGE * RAIL_ARC_RANGE:
 			continue
@@ -2261,8 +4092,9 @@ func _draw_hit_arcs(dt: float, cp: Vector3, draw: bool) -> void:
 			continue
 		var max_d := clampf(ship.length * 40.0, 2000.0, 12000.0)
 		var ship_r := max_d + ship.radius
-		if ship.position.distance_squared_to(cp) > ship_r * ship_r:
+		if ship.sim_pos.distance_squared_to(cp) > ship_r * ship_r:
 			continue
+		ship.sync_node_pose()
 		var xf := ship.global_transform.translated(_ribbon_offset(ship))
 		var w_entry := xf * (ha[1] as Vector3)
 		var w_exit := xf * (ha[2] as Vector3)
@@ -2287,16 +4119,30 @@ func _draw_pdc_heat(dt: float, cp: Vector3, draw: bool) -> void:
 	# Only track PDC heat on ships near enough for barrel glow to be visible
 	# (skips ~98% of 1,200 PDCs in 50v50 battles).
 	if draw:
-		for s in battle.ships:
-			var ship: Ship = s
-			if not ship.alive:
-				continue
-			var scan_r := PDC_HEAT_RANGE + ship.radius + 250.0
-			if ship.position.distance_squared_to(cp) > scan_r * scan_r:
-				continue
-			for p in ship.pdcs:
-				if p.firing:
-					_pdc_heat[p] = minf(1.0, float(_pdc_heat.get(p, 0.0)) + dt * 0.45)
+		var use_near := RenderLod._lod_inited_bid == battle.get_instance_id()
+		if use_near:
+			var ships_arr: Array[Ship] = battle.ships
+			for si in RenderLod.near_node_ships:
+				var ship: Ship = ships_arr[si]
+				if not ship.alive or not ship.lod_near:
+					continue
+				var scan_r := PDC_HEAT_RANGE + ship.radius + 250.0
+				if ship.sim_pos.distance_squared_to(cp) > scan_r * scan_r:
+					continue
+				for p in ship.pdcs:
+					if p.firing:
+						_pdc_heat[p] = minf(1.0, float(_pdc_heat.get(p, 0.0)) + dt * 0.45)
+		else:
+			for s in battle.ships:
+				var ship: Ship = s
+				if not ship.alive:
+					continue
+				var scan_r := PDC_HEAT_RANGE + ship.radius + 250.0
+				if ship.sim_pos.distance_squared_to(cp) > scan_r * scan_r:
+					continue
+				for p in ship.pdcs:
+					if p.firing:
+						_pdc_heat[p] = minf(1.0, float(_pdc_heat.get(p, 0.0)) + dt * 0.45)
 	if _pdc_heat.is_empty():
 		return
 	var r2 := PDC_HEAT_RANGE * PDC_HEAT_RANGE
@@ -2604,6 +4450,15 @@ func _debris_mesh(livery: String, shape: Scrap) -> Mesh:
 ## Moves the torn-off pieces; before rounds and torpedoes are swept against
 ## them this tick (Battle._physics_process).
 func step_fragments(dt: float) -> void:
+	# Snapshot TearChunk previous poses BEFORE WreckCollisions or new async chunk spawns,
+	# so render-frame interpolation smoothly spans the entire physics tick (no sawtooth).
+	for tc in _tear_chunks:
+		tc.prev_pose = tc.curr_pose
+	# Attach ready unpinned chunk visuals inside _physics_process BEFORE f.step(dt)
+	# advances fragment transforms, so newly added meshes interpolate from prev -> curr
+	# on their very first rendered frame with zero reveal-frame jump.
+	if not _pending_chunks.is_empty():
+		_drain_pending_chunks(false, true)
 	var rebuild := _wreck_version != fragments_ver or _wreck_lo.size() != fragments.size()
 	if rebuild:
 		_wreck_version = fragments_ver
@@ -2669,10 +4524,17 @@ func step(dt: float) -> void:
 			if body.age >= 120.0:
 				body.queue_free()
 				adrift.erase(c)
+	_pool_time = battle.time
+	_pool_tick = Engine.get_physics_frames()
 	_step_debris(dt)
+	_step_tear_chunks(dt, cp, draw)
 	_step_vents(dt, cp, draw)
 	_step_tear_fx(dt, cp, draw)
 	_step_reactor_breaches(dt)
+	if not _cookoffs.is_empty():
+		_step_cookoffs(dt)
+	if not _vaporize_waves.is_empty():
+		_step_vaporize_waves(dt)
 	_step_lights(dt, cp, draw)
 	_step_scars(dt)
 	pt = Prof.end(&"fx.scars", pt)

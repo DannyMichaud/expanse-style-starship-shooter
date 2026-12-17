@@ -18,75 +18,296 @@ const AIM_CREW := 0.6
 const AIM_CREW_RAKE := 1.55
 const AIM_VENT_SECTION := 1.40
 
+static var _native_ray_checked := false
+static var _native_ray_ok := false
+static var _spall_dirs_buf := PackedVector3Array()
+static var _spall1_buf := PackedVector3Array([Vector3.ZERO])
+
+
+static func _has_native_ray() -> bool:
+	if not _native_ray_checked or (not _native_ray_ok and ClassDB.class_exists(&"FleetBroadphase")):
+		_native_ray_checked = true
+		_native_ray_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"kinetic_ray_path")
+	return _native_ray_ok
+
+
+static func _sync_ray_cache(ship: Ship) -> void:
+	var att: int = ship.structure.attached
+	var mods := ship.modules
+	var nm := mods.size()
+	if ship._mod_lo.size() != nm:
+		ship._mod_lo.resize(nm)
+		ship._mod_hi.resize(nm)
+		ship._mod_skip.resize(nm)
+		for i in nm:
+			var b: AABB = mods[i].aabb
+			ship._mod_lo[i] = b.position
+			ship._mod_hi[i] = b.end
+		ship._jnt_ver = -1
+	var ray_key: int = att ^ (ship._mod_detach_ver << 16)
+	if ship._jnt_ver != ray_key:
+		ship._jnt_ver = ray_key
+		for i in nm:
+			ship._mod_skip[i] = 1 if mods[i].detached else 0
+		var jnts := ship.structure.joints
+		var nj := jnts.size()
+		ship._jnt_lo.resize(nj)
+		ship._jnt_hi.resize(nj)
+		for i in nj:
+			var jr: AABB = jnts[i].region
+			ship._jnt_lo[i] = jr.position
+			ship._jnt_hi[i] = jr.end
+	var crew := ship.crew
+	var nc := crew.size()
+	var cs := ship.crew_sys
+	if ship._crew_pos_buf.size() != nc or cs == null or ship._crew_ray_ver != cs._crew_ver:
+		if ship._crew_pos_buf.size() != nc:
+			ship._crew_pos_buf.resize(nc)
+			ship._crew_dead_buf.resize(nc)
+		for i in nc:
+			var c := crew[i]
+			ship._crew_pos_buf[i] = c.pos
+			ship._crew_dead_buf[i] = 1 if c.hp <= 0.0 else 0
+		if cs != null:
+			ship._crew_ray_ver = cs._crew_ver
+
+static var _EMPTY_SPALL := PackedVector3Array()
+
+
+## Fast nearest internal module/joint/crew intersection distance along `(origin, dir)`
+## (returns INF if none). Uses C++ kinetic_ray_path when available to avoid allocating
+## and sorting GDScript path arrays on every open-breach projectile sweep.
+static func first_path_dist(ship: Ship, origin: Vector3, dir: Vector3) -> float:
+	if _has_native_ray():
+		var batch: FleetBatch = ship.battle._batch if ship.battle != null else null
+		var res: Variant
+		if batch != null and batch._has_kinetic_ray_ship and batch.ensure_ship_ray(ship):
+			res = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_ray_path_ship",
+				ship.battle_idx, origin, dir, ship.crew_radius, origin, _EMPTY_SPALL, 0.0)
+		else:
+			_sync_ray_cache(ship)
+			res = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_ray_path",
+				origin, dir, ship._mod_lo, ship._mod_hi, ship._mod_skip,
+				ship._crew_pos_buf, ship._crew_dead_buf, ship.crew_radius,
+				ship._jnt_lo, ship._jnt_hi, origin, _EMPTY_SPALL, 0.0)
+		if res is PackedFloat32Array:
+			var arr: PackedFloat32Array = res
+			if arr.size() >= 6 and int(arr[0]) > 0:
+				return arr[2]
+			if arr.size() >= 2:
+				return INF
+	var items := _path_items(ship, origin, dir)
+	return float(items[0][0]) if not items.is_empty() else INF
+
+
+static var _EMPTY_REPORT: Array = []
+
+
 ## Kinetic penetrator. `hit` comes from Ship.hit_test (local point/dir/normal).
 static func kinetic(ship: Ship, hit: Dictionary, pen: float, dmg: float, spall_n: int, spall_len: float,
-		spall_dmg: float, source: Ship) -> Array:
-	var report: Array = []
+		spall_dmg: float, source: Ship, need_report := true, hits := 1) -> Array:
+	var report: Array = [] if need_report else _EMPTY_REPORT
+	if not need_report and not _EMPTY_REPORT.is_empty():
+		_EMPTY_REPORT.clear()
 	var p: Vector3 = hit.point
 	var dir: Vector3 = hit.dir
 	var n: Vector3 = hit.normal
 	var cos_i := absf(dir.dot(n))
+	var face_n: Vector3 = hit.get("face_normal", n)
+	var open_breach: bool = hit.get("open_breach", false)
+	var surf_r_bounce := maxf(2.0, ship.length * 0.02)
+	var surf_r_pen := 1.5 + ship.length * 0.005
+	var surf_r_max := maxf(surf_r_bounce, surf_r_pen)
+	var ci := -1
+	var nat_surf_ok := false
+	var nat_surf := PackedInt32Array()
+	var batch: FleetBatch = ship.battle._batch if ship.battle != null else null
+	if not open_breach and batch != null and batch._has_kinetic_surf and batch.ensure_ship_surface(ship):
+		var orig_bi := ship._box_orig_i[hit.box_i] if (hit.box_i >= 0 and hit.box_i < ship._box_orig_i.size()) else -1
+		var qres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_surface_query",
+			ship.battle_idx, orig_bi, ship.structure.chunk_mask, p, face_n, surf_r_max)
+		if qres is PackedInt32Array and (qres as PackedInt32Array).size() >= 1:
+			nat_surf = qres
+			ci = nat_surf[0]
+			nat_surf_ok = true
+	if not open_breach and not nat_surf_ok:
+		ci = ship.chunk_at_hit(hit.box_i, p, face_n)
 	# Every hit chips the plating it strikes, so a hull raked long enough on
 	# one side lets everything through there.
-	var plate: float = ship.plate(hit.box_i, n)
-	ship.wear_armor(hit.box_i, n, dmg)
+	var plate: float = 0.0 if open_breach else ship.plate_and_wear_chunk(hit.box_i, face_n, ci, p, dmg * float(hits))
 	hit.penetrated = false
+	hit.bounced = false
 	hit.through = false
 	hit.leak = false
 	hit.exit_leak = false
-	var eff_armor := plate / maxf(cos_i, 0.25)
-	if cos_i < 0.17 and pen < plate * 6.0:
-		report.append("Ricochet")
+	var eff_armor := 0.0 if open_breach else plate / maxf(cos_i, 0.25)
+	if not open_breach and cos_i < 0.17 and pen < plate * 6.0:
+		hit.bounced = true
+		if need_report:
+			report.append("Ricochet")
 		return report
-	if pen <= eff_armor:
-		_surface(ship, p, maxf(2.0, ship.length * 0.02), dmg * 0.5, source, report)
-		ship.structure.surface_hit(p, dmg, report)
-		report.append("Non-penetration")
+	if not open_breach and pen <= eff_armor:
+		if nat_surf_ok:
+			if nat_surf.size() > 1:
+				_surface_candidates(ship, nat_surf, p, surf_r_bounce, dmg * 0.5 * float(hits), source, report)
+		else:
+			_surface(ship, p, surf_r_bounce, dmg * 0.5 * float(hits), source, report)
+		if dmg >= 25.0:
+			for _hi in hits:
+				ship.structure.surface_hit(p, dmg, report)
+		ship.structure.kinetic_chunk(ci, dmg, cos_i, report, dir, dmg >= 1400.0, hits)
+		hit.bounced = true
+		if need_report:
+			report.append("Non-penetration")
 		return report
 	hit.penetrated = true
+	if not open_breach:
+		ship.structure.kinetic_chunk(ci, dmg, cos_i, report, dir, dmg >= 1400.0, hits)
 	var remaining := pen - eff_armor
-	if ship.crew_sys != null:
-		hit.leak = ship.crew_sys.on_penetration(p, dmg)
-	_surface(ship, p, 1.5 + ship.length * 0.005, dmg * 0.4, source, report)
-	for it in _path_items(ship, p, dir):
-		if remaining <= 0.0:
-			break
-		if it[1] == 0:
-			var m: ShipModule = it[2]
-			if remaining < m.shielding:
-				remaining = 0.0
-				ship.damage_module(m, dmg * ShipModule.SHIELDED_DAMAGE, source, report)
-				break
-			remaining -= m.shielding
-			# A slug punches a hole: devastating to a small component, a
-			# wound to a huge one.
-			var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
-			ship.damage_module(m, dmg * PATH_DAMAGE * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
-			remaining -= _pass_cost(m, it[3])
-		elif it[1] == 2:
-			# Hull structure: the round tears through it on its way.
-			ship.structure.pierce(it[2], dmg, report)
+	var entered_rem := remaining
+	if not open_breach and ship.crew_sys != null:
+		for _hi in hits:
+			if ship.crew_sys.on_penetration(p, dmg):
+				hit.leak = true
+	if nat_surf_ok:
+		if nat_surf.size() > 1:
+			_surface_candidates(ship, nat_surf, p, surf_r_pen, dmg * 0.4 * float(hits), source, report)
+	else:
+		_surface(ship, p, surf_r_pen, dmg * 0.4 * float(hits), source, report)
+	var trace_origin: Vector3 = hit.get("entry_origin", p) if open_breach else p
+	var used_native := false
+	var native_out := PackedFloat32Array()
+	var native_mcnt := 0
+	if _has_native_ray():
+		_spall_dirs_buf.resize(spall_n)
+		for si in spall_n:
+			_spall_dirs_buf[si] = _cone_dir(dir, 0.5)
+		var res: Variant
+		if batch != null and batch._has_kinetic_ray_ship and batch.ensure_ship_ray(ship):
+			res = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_ray_path_ship",
+				ship.battle_idx, trace_origin, dir, ship.crew_radius, p + dir * 0.3, _spall_dirs_buf, spall_len)
 		else:
-			ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)
-			remaining -= CREW_STOP
+			_sync_ray_cache(ship)
+			res = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_ray_path",
+				trace_origin, dir, ship._mod_lo, ship._mod_hi, ship._mod_skip,
+				ship._crew_pos_buf, ship._crew_dead_buf, ship.crew_radius,
+				ship._jnt_lo, ship._jnt_hi, p + dir * 0.3, _spall_dirs_buf, spall_len)
+		if res is PackedFloat32Array and (res as PackedFloat32Array).size() >= 2:
+			native_out = res
+			native_mcnt = int(native_out[0])
+			used_native = true
+	if used_native:
+		var mods := ship.modules
+		var crew := ship.crew
+		var jnts := ship.structure.joints
+		var off := 2
+		for _pi in native_mcnt:
+			if remaining <= 0.0:
+				break
+			var t_ent := native_out[off]
+			var typ := int(native_out[off + 1])
+			var idx := int(native_out[off + 2])
+			var span := native_out[off + 3]
+			off += 4
+			if typ == 0:
+				var m: ShipModule = mods[idx]
+				if remaining < m.shielding:
+					remaining = 0.0
+					ship.damage_module(m, dmg * float(hits) * ShipModule.SHIELDED_DAMAGE, source, report)
+					break
+				remaining -= m.shielding
+				var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
+				ship.damage_module(m, dmg * float(hits) * PATH_DAMAGE * hole * (1.0 + minf(span, 6.0) * 0.08), source, report)
+				remaining -= _pass_cost(m, span)
+			elif typ == 2:
+				if idx < jnts.size():
+					for _hi in hits:
+						ship.structure.pierce(jnts[idx], dmg, report, trace_origin + dir * t_ent)
+			else:
+				if idx < crew.size():
+					for _hi in hits:
+						ship.damage_crew(crew[idx], dmg * 0.6 + 45.0, source, report)
+					remaining -= CREW_STOP
+	else:
+		for it in _path_items(ship, trace_origin, dir):
+			if remaining <= 0.0:
+				break
+			if it[1] == 0:
+				var m: ShipModule = it[2]
+				if remaining < m.shielding:
+					remaining = 0.0
+					ship.damage_module(m, dmg * float(hits) * ShipModule.SHIELDED_DAMAGE, source, report)
+					break
+				remaining -= m.shielding
+				# A slug punches a hole: devastating to a small component, a
+				# wound to a huge one.
+				var hole := clampf(12.0 / m.aabb.size.length(), 0.25, 1.0)
+				ship.damage_module(m, dmg * float(hits) * PATH_DAMAGE * hole * (1.0 + minf(it[3], 6.0) * 0.08), source, report)
+				remaining -= _pass_cost(m, it[3])
+			elif it[1] == 2:
+				# Hull structure: the round tears through it on its way.
+				for _hi in hits:
+					ship.structure.pierce(it[2], dmg, report, trace_origin + dir * float(it[0]))
+			else:
+				for _hi in hits:
+					ship.damage_crew(it[2], dmg * 0.6 + 45.0, source, report)
+				remaining -= CREW_STOP
 	# Trace back from outside so overlapping decks and their end caps
 	# cannot be mistaken for the outer wall on the far side.
 	if remaining > 0.0:
-		var far_side := ship.armor_hit(p + dir * (ship.radius * 2.2), p + dir * 0.01)
+		var far_side := ship.armor_hit(trace_origin + dir * (ship.radius * 2.2), trace_origin + dir * 0.01, true)
 		if not far_side.is_empty():
+			var far_orig := ship._box_orig_i[far_side.box_i] if (far_side.box_i >= 0 and far_side.box_i < ship._box_orig_i.size()) else -1
+			var far_ci := -1
+			if batch != null and batch._has_kinetic_surf and batch.ensure_ship_surface(ship):
+				var fq: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"kinetic_surface_query",
+					ship.battle_idx, far_orig, ship.structure.chunk_mask, far_side.point, far_side.normal, 0.0)
+				if fq is PackedInt32Array and (fq as PackedInt32Array).size() >= 1:
+					far_ci = fq[0]
+				else:
+					far_ci = ship.chunk_at_hit(far_side.box_i, far_side.point, far_side.normal)
+			else:
+				far_ci = ship.chunk_at_hit(far_side.box_i, far_side.point, far_side.normal)
+			var far_open := ship.structure.is_point_in_lost_chunk(far_side.point, far_orig, far_side.normal)
 			var incidence := maxf(0.25, absf(dir.dot(far_side.normal)))
-			hit.through = remaining * incidence > ship.plate(far_side.box_i, far_side.normal)
-			ship.wear_armor(far_side.box_i, far_side.normal, dmg * remaining / pen)
+			var far_plate: float = 0.0
+			var far_sec := -1
+			if not far_open:
+				far_plate = ship.plate_and_wear_chunk(far_side.box_i, far_side.normal, far_ci, far_side.point, dmg * float(hits) * remaining / pen)
+				var spent_frac := clampf((entered_rem - remaining) / maxf(pen, 1.0), 0.0, 1.0)
+				far_sec = ship.structure.section_at(far_side.point)
+				var far_pr := ship.crew_sys.section_pressure[far_sec] if ship.crew_sys != null else 0.0
+				for _hi in hits:
+					ship.structure.exit_blowout_chunk(far_ci, dmg, spent_frac, far_pr, report, dir)
+			hit.through = far_open or remaining * incidence > far_plate
 			if hit.through:
 				hit.exit_point = far_side.point
 				hit.exit_normal = far_side.normal
-				if ship.structure.section_at(p) == ship.structure.section_at(far_side.point):
+				if far_open:
+					hit.exit_leak = false
+				elif ship.structure.section_at(p) == far_sec:
 					hit.exit_leak = hit.leak
 				elif ship.crew_sys != null:
 					hit.exit_leak = ship.crew_sys.on_penetration(far_side.point, dmg)
-	for i in spall_n:
-		_spall_ray(ship, p + dir * 0.3, _cone_dir(dir, 0.5), spall_len, spall_dmg, source, report)
-	if report.is_empty():
+	if used_native:
+		var sp_off := 2 + native_mcnt * 4
+		var mods := ship.modules
+		var crew := ship.crew
+		for si in spall_n:
+			var stype := int(native_out[sp_off])
+			var sidx := int(native_out[sp_off + 1])
+			sp_off += 2
+			if stype == 1 and sidx >= 0 and sidx < crew.size():
+				var cm: CrewMember = crew[sidx]
+				if not cm.dead():
+					ship.damage_crew(cm, spall_dmg * 1.6, source, report, true)
+			elif stype == 0 and sidx >= 0 and sidx < mods.size():
+				ship.damage_module(mods[sidx], spall_dmg, source, report)
+	else:
+		for i in spall_n:
+			_spall_ray(ship, p + dir * 0.3, _cone_dir(dir, 0.5), spall_len, spall_dmg, source, report)
+	if need_report and report.is_empty():
 		report.append("Penetration")
 	return report
 
@@ -110,6 +331,8 @@ static func _path_items(ship: Ship, p: Vector3, dir: Vector3) -> Array:
 	var oy := p.y
 	var oz := p.z
 	for m in ship.modules:
+		if m.detached:
+			continue
 		var lo := m.aabb.position
 		var hi := m.aabb.end
 		var tmin := 0.0
@@ -179,6 +402,8 @@ static func _pass_cost(m: ShipModule, span: float) -> float:
 static func weak_point(ship: Ship, from: Vector3, pen: float) -> Array:
 	var cands: Array = []   # [value, point, what]
 	for m in ship.modules:
+		if m.detached:
+			continue
 		var v: float = AIM_VALUE.get(m.type, 0.0)
 		if m.type == "magazine" and ship.torpedoes_left <= 0:
 			v = AIM_VALUE.rcs
@@ -290,6 +515,8 @@ static func rake_points(ship: Ship, from: Vector3, pen: float, max_points := 8) 
 
 	# 1. Unprotected / external and lightly-shielded functional systems.
 	for m in ship.modules:
+		if m.detached:
+			continue
 		var v: float = AIM_VALUE.get(m.type, 0.0)
 		if m.type == "magazine" and ship.torpedoes_left <= 0:
 			v = AIM_VALUE.rcs
@@ -524,7 +751,7 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	var dir: Vector3 = hit[1]
 	var p: Vector3 = hit[2]
 	var normal: Vector3 = hit[3]
-	var plate := ship.plate(box_i, normal)
+	var plate := ship.plate(box_i, normal, p)
 	var cos_i := absf(dir.dot(normal))
 	if cos_i < 0.17 and pen < plate * 6.0:
 		return 0.0
@@ -561,7 +788,7 @@ static func _reach(ship: Ship, from: Vector3, to: Vector3, target: Variant, pen:
 	var py := p.y
 	var pz := p.z
 	for m in ship.modules:
-		if m == target:
+		if m == target or m.detached:
 			continue
 		var lo := m.aabb.position
 		var hi := m.aabb.end
@@ -622,25 +849,72 @@ static func internal_blast(ship: Ship, failed: ShipModule, load_fraction: float,
 		return 0.0
 	var scale := sqrt(clampf(load_fraction, 0.0, 1.0))
 	var radius := failed.aabb.size.length() * 1.15 * scale
-	blast(ship, failed.aabb.get_center(), radius, failed.max_hp * 5.0 * scale, source, true)
+	var vaporize_r := radius * 2.1 if failed.type == "reactor" else (radius * 0.48 if (failed.type == "magazine" and load_fraction >= 0.5) else 0.0)
+	blast(ship, failed.aabb.get_center(), radius, failed.max_hp * 5.0 * scale, source, true, vaporize_r, failed.type == "magazine")
 	return radius
 
 
 ## Explosion centered at a ship-local point. The outer armor only shields
 ## components from blasts originating outside the ship.
-static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship, internal := false) -> Array:
+static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, source: Ship,
+		internal := false, vaporize_r := 0.0, mag_rupture := false) -> Array:
 	var report: Array = []
 	var paths := ship.structure.failure_paths(local_p) if internal else null
-	var shield := 1.0 if internal else clampf(1.0 - ship.armor / 300.0, 0.4, 1.0)
+	var heavy_ext := (not internal) and dmg >= 400.0
+	var eff_armor := ship.armor
+	if not internal and not ship.hull_boxes.is_empty():
+		var wear_r := radius * 0.90
+		var best_d := INF
+		for bi in ship.hull_boxes.size():
+			var b: AABB = ship.hull_boxes[bi]
+			var db := Ship.aabb_distance(b, local_p)
+			if db >= wear_r:
+				continue
+			var closest := local_p.clamp(b.position, b.end)
+			var delta := local_p - closest
+			if delta.length_squared() < 1e-6:
+				delta = local_p - b.get_center()
+			var fn := Vector3.UP
+			var ad := delta.abs()
+			if ad.x >= ad.y and ad.x >= ad.z:
+				fn = Vector3(signf(delta.x) if ad.x > 1e-6 else 1.0, 0.0, 0.0)
+			elif ad.y >= ad.z:
+				fn = Vector3(0.0, signf(delta.y) if ad.y > 1e-6 else 1.0, 0.0)
+			else:
+				fn = Vector3(0.0, 0.0, signf(delta.z) if ad.z > 1e-6 else 1.0)
+			if db < best_d:
+				best_d = db
+				eff_armor = ship.plate(bi, fn, closest)
+			if heavy_ext:
+				var fb := 1.0 - db / wear_r
+				ship.wear_armor(bi, fn, dmg * fb * fb * 0.65, closest)
+				# Direct warhead blast ablation scales inversely with heavy capital/alien armor.
+				var face_i := ship._plate_index(bi, fn)
+				if face_i >= 0 and face_i < ship.armor_wear.size():
+					var max_strip := ship.armor * (0.20 if ship.hull_regen > 0.0 else 0.55)
+					var ablate := clampf((dmg / (26.0 + ship.armor * 0.34)) * fb * fb, 0.0, max_strip)
+					ship.armor_wear[face_i] = minf(ship.armor, ship.armor_wear[face_i] + ablate)
+	# Light escorts barely resist a fusion warhead; heavy battleship belts and
+	# alien carbon-silicate dreadnoughts absorb far more external overpressure.
+	var shield := 1.0
+	if not internal:
+		if heavy_ext:
+			var arm_ratio := eff_armor / 120.0
+			shield = clampf(1.0 / (1.0 + arm_ratio * arm_ratio * (1.85 if ship.hull_regen > 0.0 else 0.95)), 0.14, 0.96)
+		else:
+			shield = clampf(1.0 - eff_armor / 300.0, 0.4, 1.0)
 	if ship.crew_sys != null:
 		ship.crew_sys.blast_opening(local_p, radius, dmg * shield, internal)
 		ship.crew_sys.on_penetration(local_p, dmg * shield, true)
 	for m in ship.modules:
+		if m.detached:
+			continue
 		var d := paths.distance_to(ship.structure.layout.module_section[m.id], m.aabb) \
 			if internal else Ship.aabb_distance(m.aabb, local_p)
 		if d < radius:
 			var f := 1.0 - d / radius
-			ship.damage_module(m, dmg * f * f * (1.0 if m.external else shield), source, report)
+			var f_att := pow(f, 1.35) if heavy_ext else f * f
+			ship.damage_module(m, dmg * f_att * (1.0 if m.external else shield), source, report)
 	for c in ship.crew:
 		if c.dead():
 			continue
@@ -649,17 +923,47 @@ static func blast(ship: Ship, local_p: Vector3, radius: float, dmg: float, sourc
 		var d := maxf(0.0, distance - ship.crew_radius)
 		if d < radius:
 			var f := 1.0 - d / radius
-			ship.damage_crew(c, dmg * f * f * 0.5 * shield, source, report, true)
-	ship.structure.blast(local_p, radius, dmg, report, internal, paths)
+			var f_att := pow(f, 1.35) if heavy_ext else f * f
+			ship.damage_crew(c, dmg * f_att * 0.5 * shield, source, report, true)
+	ship.structure.blast(local_p, radius, dmg, report, internal, paths, vaporize_r, mag_rupture)
 	return report
 
 
+static func _surface_candidates(ship: Ship, qres: PackedInt32Array, p: Vector3, r: float, dmg: float, source: Ship, report: Array) -> void:
+	if not ship._has_ext_bounds or not ship._ext_bounds.grow(r).has_point(p):
+		return
+	var r2 := r * r
+	var px := p.x
+	var py := p.y
+	var pz := p.z
+	var exts := ship.external_modules
+	var ne := exts.size()
+	for k in range(1, qres.size()):
+		var ei := qres[k]
+		if ei < 0 or ei >= ne:
+			continue
+		var m := exts[ei]
+		if m.detached:
+			continue
+		var lo := m.aabb.position
+		var hi := m.aabb.end
+		var dx := lo.x - px if px < lo.x else (px - hi.x if px > hi.x else 0.0)
+		var dy := lo.y - py if py < lo.y else (py - hi.y if py > hi.y else 0.0)
+		var dz := lo.z - pz if pz < lo.z else (pz - hi.z if pz > hi.z else 0.0)
+		if dx * dx + dy * dy + dz * dz <= r2:
+			ship.damage_module(m, dmg, source, report)
+
+
 static func _surface(ship: Ship, p: Vector3, r: float, dmg: float, source: Ship, report: Array) -> void:
+	if not ship._has_ext_bounds or not ship._ext_bounds.grow(r).has_point(p):
+		return
 	var r2 := r * r
 	var px := p.x
 	var py := p.y
 	var pz := p.z
 	for m in ship.external_modules:
+		if m.detached:
+			continue
 		var lo := m.aabb.position
 		var hi := m.aabb.end
 		var dx := lo.x - px if px < lo.x else (px - hi.x if px > hi.x else 0.0)
@@ -683,6 +987,8 @@ static func _spall_ray(ship: Ship, o: Vector3, d: Vector3, length: float, dmg: f
 	var oy := o.y
 	var oz := o.z
 	for m in ship.modules:
+		if m.detached:
+			continue
 		var lo := m.aabb.position
 		var hi := m.aabb.end
 		var tmin := 0.0

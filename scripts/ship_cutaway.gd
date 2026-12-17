@@ -7,8 +7,22 @@ static func bay_width(length: float) -> float:
 	return clampf(length * 0.012, 1.92, 4.5)
 
 
-func _init(def: Dictionary, geo: Dictionary, attached := -1) -> void:
+var _chunk_cuts: Dictionary = {}  # section -> Array[Dictionary] of local missing chunk cuts
+
+
+func _init(def: Dictionary, geo: Dictionary, attached := -1, local_chunks: PackedInt32Array = PackedInt32Array()) -> void:
 	super(def, geo.sec_surf, geo.struct, (1 << geo.struct.sections.size()) - 1)
+	var chunks: Array = _lay.get("chunks", [])
+	for ci in local_chunks:
+		if ci < 0 or ci >= chunks.size():
+			continue
+		var ch: Dictionary = chunks[ci]
+		var csi: int = ch.section
+		if attached & (1 << csi) == 0:
+			continue
+		if not _chunk_cuts.has(csi):
+			_chunk_cuts[csi] = []
+		_chunk_cuts[csi].append(chunk_cut(def, _lay, ch, 1.0))
 	var cell := bay_width(def.length)
 	for si in _sec_surf.size():
 		result.skin[si] = {}
@@ -36,8 +50,12 @@ func _init(def: Dictionary, geo: Dictionary, attached := -1) -> void:
 		_tasks.append(_machinery.bind(si, 0.0))
 
 
-func _S(_si: int, p: Vector3, _smooth := false) -> float:
-	return p.x
+func _S(si: int, p: Vector3, smooth := false) -> float:
+	var s := p.x
+	for c: Dictionary in _chunk_cuts.get(si, []):
+		if (c.box as AABB).has_point(p):
+			s = maxf(s, _field(c, p, smooth))
+	return s
 
 
 func _classify(g: Dictionary, k: int) -> void:
@@ -105,28 +123,72 @@ func _slice(si: int, key: String) -> void:
 	var lining := _chunk(INTERIOR)
 	var base: Color = ShipBuilder._merge_bucket(_livery, key)[1]
 	var thick := clampf(_def.length * 0.003, 0.1, 0.45)
+	var ccuts: Array = _chunk_cuts.get(si, [])
+	var is_shell := key in ["hull", "hull2", "hull3", "engine", "alien"]
+	var emax := clampf(_def.length * 0.014, 1.2, 3.6)
 	for t in range(0, verts.size(), 3):
 		var a := verts[t]
 		var b := verts[t + 1]
 		var c := verts[t + 2]
 		if minf(a.x, minf(b.x, c.x)) >= 0.0:
 			continue
-		if maxf(a.x, maxf(b.x, c.x)) <= 0.0:
+		var near_chunk := false
+		if not ccuts.is_empty():
+			var tbb := AABB(a, Vector3.ZERO).expand(b).expand(c)
+			for cc: Dictionary in ccuts:
+				if (cc.box as AABB).intersects(tbb):
+					near_chunk = true
+					break
+		if not near_chunk and maxf(a.x, maxf(b.x, c.x)) <= 0.0:
 			for v in range(t, t + 3):
 				_put(out, verts[v], norms[v], base)
-			if key in ["hull", "hull2", "hull3", "engine", "alien"]:
+			if is_shell:
 				for v in [t, t + 2, t + 1]:
 					_put(lining, verts[v], -norms[v], C_INNER)
 			continue
-		var kept := []
-		var edges := []
-		_clip_leaf([a, b, c, norms[t], norms[t + 1], norms[t + 2], base, base, base],
-			[a.x, b.x, c.x], kept, edges)
-		for tri: Array in kept:
-			for v in 3:
-				_put(out, tri[v], tri[3 + v], base)
-			for v in [0, 2, 1]:
-				_put(lining, tri[v], -tri[3 + v], C_INNER)
-		for e: Array in edges:
-			var inset: Vector3 = e[2] * thick
-			_quad_raw(lining, e[0], e[1], e[1] - inset, e[0] - inset, Vector3.RIGHT, C_STEEL, C_STEEL)
+		var stack: Array = [[a, b, c, norms[t], norms[t + 1], norms[t + 2], base, base, base]]
+		var splits := 0
+		while not stack.is_empty():
+			var tri_cur: Array = stack.pop_back()
+			var pa: Vector3 = tri_cur[0]
+			var pb: Vector3 = tri_cur[1]
+			var pc: Vector3 = tri_cur[2]
+			var sub_near := false
+			if near_chunk:
+				var sbb := AABB(pa, Vector3.ZERO).expand(pb).expand(pc)
+				for cc: Dictionary in ccuts:
+					if (cc.box as AABB).intersects(sbb):
+						sub_near = true
+						break
+			var sa := _S(si, pa)
+			var sb := _S(si, pb)
+			var sc := _S(si, pc)
+			if sub_near and splits < 512:
+				var l2 := maxf(pa.distance_squared_to(pb), maxf(pb.distance_squared_to(pc), pc.distance_squared_to(pa)))
+				if l2 > emax * emax:
+					var lm := sqrt(l2) * 1.4
+					if maxf(sa, maxf(sb, sc)) > -lm and minf(sa, minf(sb, sc)) < lm:
+						splits += 1
+						_halve(tri_cur, stack)
+						continue
+			if minf(sa, minf(sb, sc)) >= 0.0:
+				continue
+			if maxf(sa, maxf(sb, sc)) <= 0.0:
+				for v in 3:
+					_put(out, tri_cur[v], tri_cur[3 + v], base)
+				if is_shell:
+					for v in [0, 2, 1]:
+						_put(lining, tri_cur[v], -tri_cur[3 + v], C_INNER)
+				continue
+			var kept := []
+			var edges := []
+			_clip_leaf(tri_cur, [sa, sb, sc], kept, edges)
+			for tri: Array in kept:
+				for v in 3:
+					_put(out, tri[v], tri[3 + v], base)
+				if is_shell:
+					for v in [0, 2, 1]:
+						_put(lining, tri[v], -tri[3 + v], C_INNER)
+			for e: Array in edges:
+				var inset: Vector3 = e[2] * thick
+				_quad_raw(lining, e[0], e[1], e[1] - inset, e[0] - inset, Vector3.RIGHT, C_STEEL, C_STEEL)
