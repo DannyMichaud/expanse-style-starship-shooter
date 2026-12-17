@@ -3,8 +3,33 @@
 #include "gdextension_interface.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <unordered_map>
 #include <vector>
+#ifndef __EMSCRIPTEN__
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
+#endif
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__EMSCRIPTEN__)
+#include <immintrin.h>
+#define FLEET_HAVE_X86_AVX2 1
+static inline int flip_simd_level() {
+	static const int lvl = []() {
+		__builtin_cpu_init();
+		if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx2")) return 2;
+		if (__builtin_cpu_supports("avx2")) return 1;
+		return 0;
+	}();
+	return lvl;
+}
+#else
+#define FLEET_HAVE_X86_AVX2 0
+static inline int flip_simd_level() { return 0; }
+#endif
 
 namespace {
 
@@ -18,6 +43,79 @@ constexpr Type V3 = GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY;
 // Views are valid only for the duration of the call. Guard external arguments
 // and computed subscripts so a stale ABI or malformed input returns nil.
 struct Invalid {};
+#ifndef __EMSCRIPTEN__
+struct SimWorkerPool {
+	static constexpr int NT = 8;
+	std::mutex mtx;
+	std::condition_variable start_cv;
+	std::condition_variable done_cv;
+	std::thread workers[NT - 1];
+	std::function<void(int)> job;
+	uint64_t gen = 0;
+	int done_cnt = 0;
+	bool started = false;
+	bool stop = false;
+
+	void ensure_started() {
+		if (started) return;
+		started = true;
+		stop = false;
+		for (int t = 1; t < NT; ++t) {
+			workers[t - 1] = std::thread([this, t]() {
+				uint64_t my_gen = 0;
+				for (;;) {
+					std::function<void(int)> fn;
+					{
+						std::unique_lock<std::mutex> lk(mtx);
+						start_cv.wait(lk, [&]() { return stop || gen != my_gen; });
+						if (stop) return;
+						my_gen = gen;
+						fn = job;
+					}
+					fn(t);
+					{
+						std::lock_guard<std::mutex> lk(mtx);
+						if (++done_cnt == NT - 1) done_cv.notify_one();
+					}
+				}
+			});
+		}
+	}
+
+	template<class Fn>
+	void run4(Fn &&fn) {
+		ensure_started();
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			job = std::function<void(int)>(fn);
+			done_cnt = 0;
+			++gen;
+		}
+		start_cv.notify_all();
+		fn(0);
+		{
+			std::unique_lock<std::mutex> lk(mtx);
+			done_cv.wait(lk, [&]() { return done_cnt == NT - 1; });
+			job = nullptr;
+		}
+	}
+
+	void shutdown() {
+		if (!started) return;
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			stop = true;
+		}
+		start_cv.notify_all();
+		for (int t = 1; t < NT; ++t) {
+			if (workers[t - 1].joinable()) workers[t - 1].join();
+		}
+		started = false;
+		stop = false;
+	}
+};
+static SimWorkerPool g_pool;
+#endif
 template<class T> struct View {
 	const unsigned char *bytes;
 	int n;
@@ -47,6 +145,7 @@ struct Godot {
 	GDExtensionInterfacePackedFloat32ArrayOperatorIndexConst floats;
 	GDExtensionInterfacePackedFloat64ArrayOperatorIndexConst doubles;
 	GDExtensionInterfacePackedVector3ArrayOperatorIndexConst vectors;
+	GDExtensionInterfacePackedByteArrayOperatorIndexConst bytes;
 	GDExtensionInterfacePackedInt32ArrayOperatorIndex write;
 	GDExtensionInterfaceVariantConstruct construct;
 	GDExtensionInterfaceVariantNewNil nil;
@@ -74,6 +173,11 @@ struct Arguments {
 		if (n < 0 || n > INT32_MAX) throw Invalid{};
 		return int(n);
 	}
+	int signed_int() {
+		int64_t n = *static_cast<int64_t *>(next(GDEXTENSION_VARIANT_TYPE_INT));
+		if (n < INT32_MIN || n > INT32_MAX) throw Invalid{};
+		return int(n);
+	}
 	template<class T, class Fn> View<T> read(Type type, Fn at) {
 		if (!gd.size[type] || !at) throw Invalid{};
 		void *packed = next(type);
@@ -88,6 +192,7 @@ struct Arguments {
 	auto floats() { return read<float>(F32, gd.floats); }
 	auto doubles() { return read<double>(F64, gd.doubles); }
 	auto vectors() { return read<Vec>(V3, gd.vectors); }
+	auto bytes() { return read<uint8_t>(GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, gd.bytes); }
 };
 
 struct Result { int index, flags, body; };
@@ -106,25 +211,83 @@ struct Slab {
 	}
 };
 
+struct PoseBridge {
+	Vec pos, prev_pos, bx, by, bz;
+};
+static bool g_pm_pose_valid = false;
+static std::vector<PoseBridge> g_pm_pose;
+
+struct FreeTear {
+	Vec pos, prev;
+	float rad, mv;
+};
+static std::vector<FreeTear> g_free_tears;
+static Vec g_tear_lo{0.0f, 0.0f, 0.0f}, g_tear_hi{0.0f, 0.0f, 0.0f};
+
+static inline bool segment_hits_free_tears(Vec p0, Vec p1, double step_len, double pad) {
+	if (g_free_tears.empty()) return false;
+	const float x_hi = std::max(p0.x, p1.x), x_lo = std::min(p0.x, p1.x);
+	const float y_hi = std::max(p0.y, p1.y), y_lo = std::min(p0.y, p1.y);
+	const float z_hi = std::max(p0.z, p1.z), z_lo = std::min(p0.z, p1.z);
+	if (x_hi < g_tear_lo.x || x_lo > g_tear_hi.x ||
+		y_hi < g_tear_lo.y || y_lo > g_tear_hi.y ||
+		z_hi < g_tear_lo.z || z_lo > g_tear_hi.z) {
+		return false;
+	}
+	for (const FreeTear &tc : g_free_tears) {
+		const double r = double(tc.rad) + pad;
+		const double reach = r + step_len + double(tc.mv);
+		if ((p1 - tc.pos).squared() > reach * reach) continue;
+		const Vec a = p0 + (tc.pos - tc.prev);
+		const Vec ab = p1 - a;
+		const double d2 = ab.squared();
+		Vec closest = a;
+		if (d2 >= 1e-9) {
+			double t = double((tc.pos - a).dot(ab)) / d2;
+			if (t < 0.0) t = 0.0;
+			else if (t > 1.0) t = 1.0;
+			closest = a + ab * float(t);
+		}
+		if ((tc.pos - closest).squared() <= r * r) return true;
+	}
+	return false;
+}
+
 struct Snapshot {
 	View<Vec> pos, prev;
 	View<double> radius, move;
 	View<Vec> ix, iy, iz, lo, hi;
 	View<int> offset, count;
 	View<Vec> box_lo, box_hi;
+	int pose_n = 0;
 
 	bool intersects(int j, Vec p0, Vec p1, double step) const {
-		Vec center = pos[j];
-		double r = radius[j], reach = r + step + move[j];
+		if (unsigned(j) >= unsigned(radius.n)) throw Invalid{};
+		Vec center, prev_p, r_ix, r_iy, r_iz;
+		double mv;
+		if (j < pose_n) {
+			const PoseBridge &pb = g_pm_pose[j];
+			center = pb.pos;
+			prev_p = pb.prev_pos;
+			mv = std::sqrt((center - prev_p).squared());
+			r_ix = pb.bx; r_iy = pb.by; r_iz = pb.bz;
+		} else {
+			int k = j - pose_n;
+			center = pos[k];
+			prev_p = prev[k];
+			mv = move[k];
+			r_ix = ix[k]; r_iy = iy[k]; r_iz = iz[k];
+		}
+		double r = radius[j], reach = r + step + mv;
 		if ((p1 - center).squared() > reach * reach) return false;
-		Vec a = p0 + (center - prev[j]), ab = p1 - a;
+		Vec a = p0 + (center - prev_p), ab = p1 - a;
 		double d2 = ab.squared();
 		Vec closest = a;
 		if (d2 >= 1e-9) closest = a + ab * std::clamp((center - a).dot(ab) / d2, 0.0, 1.0);
 		if ((center - closest).squared() > r * r) return false;
 
 		// The same union bounds test followed by the individual local boxes.
-		auto local = [&](Vec v) { return Vec{ix[j].dot(v), iy[j].dot(v), iz[j].dot(v)}; };
+		auto local = [&](Vec v) { return Vec{r_ix.dot(v), r_iy.dot(v), r_iz.dot(v)}; };
 		Vec origin = local(a - center), seg = local(p1 - center) - origin;
 		double length2 = seg.squared();
 		if (length2 < 1e-12) return false;
@@ -145,7 +308,7 @@ struct Snapshot {
 };
 
 // Keep the packed output layout in sync with ProjectileManager's F_* and TORP_SHIFT.
-enum { TORP = 1, LOST = 2, NEAR = 4, GONE = 8, TRAIL = 16, SHIFT = 5 };
+enum { TORP = 1, LOST = 2, NEAR = 4, GONE = 8, TRAIL = 16, SHIFT = 5, MULTI = 1 << 29, TEAR = 1 << 30 };
 
 struct Targets {
 	View<Vec> pos, prev;
@@ -162,7 +325,7 @@ struct Targets {
 			h = (h + 1) & mask;
 		}
 		int j = idx[h];
-		if (unsigned(j) >= (INT32_MAX >> SHIFT)) throw Invalid{};
+		if (unsigned(j) >= (1u << 24)) throw Invalid{};
 		int f = (j + 1) << SHIFT;
 		Vec b = p1 - pos[j], a = p0 - prev[j], ab = b - a;
 		double ds = b.squared(), d2 = ab.squared(), r2 = radius * radius;
@@ -172,6 +335,152 @@ struct Targets {
 		Vec closest = a;
 		if (d2 >= 1e-9) closest = a + ab * std::clamp(-a.dot(ab) / d2, 0.0, 1.0);
 		return closest.squared() < r2 ? f | TORP : f;
+	}
+};
+
+struct ScanGate {
+	Vec p;
+	float cap;
+};
+
+struct alignas(64) ScanLongBlock {
+	float x[16], y[16], z[16];
+	Vec lo{0.0f, 0.0f, 0.0f}, hi{0.0f, 0.0f, 0.0f};
+	double r = 0.0, mv = 0.0;
+	uint32_t bits = 0;
+};
+
+static inline bool finite3_scan(Vec v) {
+	return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+static inline uint32_t scan_packet_scalar(const ScanLongBlock &b, Vec q, float cap) {
+	uint32_t res = 0;
+	for (int i = 0; i < 16; ++i) {
+		const float dx = b.x[i] - q.x;
+		const float dy = b.y[i] - q.y;
+		const float dz = b.z[i] - q.z;
+		if ((dx * dx + dy * dy) + dz * dz <= cap) res |= (1u << i);
+	}
+	return res;
+}
+
+#if FLEET_HAVE_X86_AVX2
+__attribute__((target("avx2")))
+static uint32_t scan_packet_avx2(const ScanLongBlock &b, Vec q, float cap) {
+	const __m256 qx = _mm256_set1_ps(q.x);
+	const __m256 qy = _mm256_set1_ps(q.y);
+	const __m256 qz = _mm256_set1_ps(q.z);
+	const __m256 vc = _mm256_set1_ps(cap);
+	uint32_t res = 0;
+	for (int i = 0; i < 16; i += 8) {
+		const __m256 dx = _mm256_sub_ps(_mm256_load_ps(b.x + i), qx);
+		const __m256 dy = _mm256_sub_ps(_mm256_load_ps(b.y + i), qy);
+		const __m256 dz = _mm256_sub_ps(_mm256_load_ps(b.z + i), qz);
+		const __m256 ds = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy)), _mm256_mul_ps(dz, dz));
+		res |= uint32_t(_mm256_movemask_ps(_mm256_cmp_ps(ds, vc, _CMP_LE_OQ))) << i;
+	}
+	return res;
+}
+
+__attribute__((target("avx512f")))
+static uint32_t scan_packet_avx512(const ScanLongBlock &b, Vec q, float cap) {
+	const __m512 dx = _mm512_sub_ps(_mm512_load_ps(b.x), _mm512_set1_ps(q.x));
+	const __m512 dy = _mm512_sub_ps(_mm512_load_ps(b.y), _mm512_set1_ps(q.y));
+	const __m512 dz = _mm512_sub_ps(_mm512_load_ps(b.z), _mm512_set1_ps(q.z));
+	const __m512 ds = _mm512_add_ps(_mm512_add_ps(_mm512_mul_ps(dx, dx), _mm512_mul_ps(dy, dy)), _mm512_mul_ps(dz, dz));
+	return uint32_t(_mm512_cmp_ps_mask(ds, _mm512_set1_ps(cap), _CMP_LE_OQ));
+}
+#endif
+
+struct ScanLongIndex {
+	std::vector<ScanLongBlock> blocks;
+	View<int> ord{};
+	bool safe = false;
+
+	void build(const Snapshot &s, View<int> list) {
+		ord = list;
+		blocks.clear();
+		blocks.resize((list.n + 15) / 16);
+		safe = true;
+		for (int k = 0; k < list.n; ++k) {
+			const int j = list[k];
+			if (unsigned(j) >= unsigned(s.radius.n)) { safe = false; return; }
+			const int l = k & 15;
+			ScanLongBlock &b = blocks[k >> 4];
+			Vec p;
+			double mv;
+			if (j < s.pose_n) {
+				p = g_pm_pose[j].pos;
+				mv = std::sqrt((p - g_pm_pose[j].prev_pos).squared());
+			} else {
+				const int off = j - s.pose_n;
+				if (unsigned(off) >= unsigned(s.pos.n) || unsigned(off) >= unsigned(s.move.n)) { safe = false; return; }
+				p = s.pos[off];
+				mv = s.move[off];
+			}
+			const double r = s.radius[j];
+			if (!finite3_scan(p) || !(r >= 0.0 && mv >= 0.0 && std::isfinite(r) && std::isfinite(mv))) {
+				safe = false;
+				return;
+			}
+			if (r > b.r) b.r = r;
+			if (mv > b.mv) b.mv = mv;
+			b.x[l] = p.x; b.y[l] = p.y; b.z[l] = p.z;
+			b.bits |= (1u << l);
+			if (l == 0) {
+				b.lo = p; b.hi = p;
+			} else {
+				if (p.x < b.lo.x) b.lo.x = p.x; else if (p.x > b.hi.x) b.hi.x = p.x;
+				if (p.y < b.lo.y) b.lo.y = p.y; else if (p.y > b.hi.y) b.hi.y = p.y;
+				if (p.z < b.lo.z) b.lo.z = p.z; else if (p.z > b.hi.z) b.hi.z = p.z;
+			}
+		}
+	}
+
+	void query(const Snapshot &s, Vec p0, Vec p1, double step, int &hit, int &flags, int simd_lvl) const {
+		auto test = [&](int j) -> bool {
+			if (!s.intersects(j, p0, p1, step)) return false;
+			if (hit < 0) { hit = j; return false; }
+			flags |= MULTI;
+			return true;
+		};
+		if (!safe || !finite3_scan(p1) || !std::isfinite(step)) {
+			for (int k = 0; k < ord.n; ++k) if (test(ord[k])) return;
+			return;
+		}
+		const size_t nb = blocks.size();
+		for (size_t i = 0; i < nb; ++i) {
+			const ScanLongBlock &b = blocks[i];
+			const double reach = (b.r + step) + b.mv;
+			const double limit = reach * reach;
+			const Vec d{
+				std::max(0.0f, std::max(b.lo.x - p1.x, p1.x - b.hi.x)),
+				std::max(0.0f, std::max(b.lo.y - p1.y, p1.y - b.hi.y)),
+				std::max(0.0f, std::max(b.lo.z - p1.z, p1.z - b.hi.z))
+			};
+			if (d.squared() > limit) continue;
+			uint32_t bits;
+			if (limit > double(std::numeric_limits<float>::max())) {
+				bits = b.bits;
+			} else {
+				const float cap = float(limit);
+#if FLEET_HAVE_X86_AVX2
+				if (simd_lvl >= 2) bits = scan_packet_avx512(b, p1, cap) & b.bits;
+				else if (simd_lvl == 1) bits = scan_packet_avx2(b, p1, cap) & b.bits;
+				else bits = scan_packet_scalar(b, p1, cap) & b.bits;
+#else
+				(void)simd_lvl;
+				bits = scan_packet_scalar(b, p1, cap) & b.bits;
+#endif
+			}
+			const int base_k = int(i) << 4;
+			while (bits) {
+				const int lane = __builtin_ctz(bits);
+				bits &= bits - 1;
+				if (test(ord[base_k + lane])) return;
+			}
+		}
 	}
 };
 
@@ -187,7 +496,10 @@ void scan(Arguments a, std::vector<Result> &out) {
 	auto heads = a.ints(), links = a.ints(), bodies = a.ints();
 	View<int> alive[] = {a.ints(), a.ints()};
 	Snapshot ships{a.vectors(), a.vectors(), a.doubles(), a.doubles(), a.vectors(), a.vectors(),
-		a.vectors(), a.vectors(), a.vectors(), a.ints(), a.ints(), a.vectors(), a.vectors()};
+		a.vectors(), a.vectors(), a.vectors(), a.ints(), a.ints(), a.vectors(), a.vectors(), 0};
+	if (ships.pos.n < ships.radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + ships.pos.n == ships.radius.n) {
+		ships.pose_n = int(g_pm_pose.size());
+	}
 	Targets targets{a.vectors(), a.vectors(), a.ints(), a.ints(), radius};
 	if (a.remaining || !gd.resize || !gd.write || bits > 9 || heads.n != (2 << (3 * bits))) throw Invalid{};
 	auto cell = [&](float v) {
@@ -195,31 +507,100 @@ void scan(Arguments a, std::vector<Result> &out) {
 		if (!(x >= INT32_MIN && x <= INT32_MAX)) throw Invalid{};
 		return int(x) & ((1 << bits) - 1);
 	};
-	for (int i = 0; i < n; ++i) {
-		Vec v = vel[i], p1 = pos[i] + v * (now - start[i]), p0 = p1 - v * dt;
-		int flags = targets.flags(aim[i], p0, p1), hit = -1;
-		if (unsigned(team[i]) > 1) throw Invalid{};
-		int enemy = 1 - team[i];
-		double step = steps[i];
-		if (step > grid_step) {
-			auto list = alive[enemy];
-			for (int k = 0; k < list.n; ++k) {
-				int j = list[k];
-				if (ships.intersects(j, p0, p1, step)) { hit = j; break; }
+
+	const int simd_lvl = flip_simd_level();
+	const int body_n = ships.radius.n;
+	std::vector<ScanGate> gates;
+	if (body_n > 0 && ships.pose_n + ships.pos.n >= body_n && ships.pose_n + ships.move.n >= body_n) {
+		gates.resize(size_t(body_n));
+		const double fmax_d = double(std::numeric_limits<float>::max());
+		for (int j = 0; j < body_n; ++j) {
+			Vec p;
+			double mv;
+			if (j < ships.pose_n) {
+				p = g_pm_pose[j].pos;
+				mv = std::sqrt((p - g_pm_pose[j].prev_pos).squared());
+			} else {
+				const int off = j - ships.pose_n;
+				p = ships.pos[off];
+				mv = ships.move[off];
 			}
-		} else {
-			int key = (enemy << (bits * 3)) | (cell(p1.x) << (bits * 2)) | (cell(p1.y) << bits) | cell(p1.z);
-			for (int e = heads[key]; e >= 0; e = links[e]) {
-				if (links[e] >= e) throw Invalid{}; // insertion always points to an older link
-				int j = bodies[e];
-				if (ships.intersects(j, p0, p1, step)) { hit = j; break; }
+			const double r = ships.radius[j];
+			const double reach = (r + grid_step) + mv;
+			const double cap = reach * reach;
+			const bool ok = finite3_scan(p) && r >= 0.0 && mv >= 0.0 && std::isfinite(r) && std::isfinite(mv) && cap <= fmax_d;
+			gates[j] = {p, ok ? float(cap) : std::numeric_limits<float>::infinity()};
+		}
+	}
+	bool has_long = false;
+	for (int i = 0; i < n; ++i) {
+		if (double(steps[i]) > grid_step) { has_long = true; break; }
+	}
+	ScanLongIndex long_idx[2];
+	if (has_long) {
+		long_idx[0].build(ships, alive[0]);
+		long_idx[1].build(ships, alive[1]);
+	}
+	const int gates_n = int(gates.size());
+	const ScanGate *g_ptr = gates.empty() ? nullptr : gates.data();
+
+	auto scan_chunk = [&](int s_i, int e_i, std::vector<Result> &dst) {
+		for (int i = s_i; i < e_i; ++i) {
+			Vec v = vel[i], p1 = pos[i] + v * (now - start[i]), p0 = p1 - v * dt;
+			int flags = targets.flags(aim[i], p0, p1), hit = -1;
+			if (unsigned(team[i]) > 1) throw Invalid{};
+			int enemy = 1 - team[i];
+			double step = steps[i];
+			if (step > grid_step) {
+				long_idx[enemy].query(ships, p0, p1, step, hit, flags, simd_lvl);
+			} else {
+				int key = (enemy << (bits * 3)) | (cell(p1.x) << (bits * 2)) | (cell(p1.y) << bits) | cell(p1.z);
+				const bool use_gate = (g_ptr != nullptr && step >= 0.0);
+				for (int e = heads[key]; e >= 0; e = links[e]) {
+					if (links[e] >= e) throw Invalid{}; // insertion always points to an older link
+					int j = bodies[e];
+					if (use_gate && unsigned(j) < unsigned(gates_n)) {
+						const ScanGate &g = g_ptr[j];
+						if ((p1 - g.p).squared() > g.cap) continue;
+					}
+					if (ships.intersects(j, p0, p1, step)) {
+						if (hit < 0) hit = j;
+						else { flags |= MULTI; break; }
+					}
+				}
+			}
+			if (hit >= 0) flags |= NEAR;
+			if (now >= expiry[i]) flags |= GONE;
+			if (trail[i] >= 0) flags |= TRAIL;
+			if (flags & (TORP | LOST | NEAR | GONE | TRAIL)) {
+				if (!g_free_tears.empty() && flags != LOST && flags != GONE && segment_hits_free_tears(p0, p1, step, 0.5)) {
+					flags |= TEAR;
+				}
+				dst.push_back({i, flags, hit});
 			}
 		}
-		if (hit >= 0) flags |= NEAR;
-		if (now >= expiry[i]) flags |= GONE;
-		if (trail[i] >= 0) flags |= TRAIL;
-		if (flags & (TORP | LOST | NEAR | GONE | TRAIL)) out.push_back({i, flags, hit});
+	};
+#ifndef __EMSCRIPTEN__
+	if (n >= 4096) {
+		constexpr int NT = SimWorkerPool::NT;
+		std::vector<Result> buckets[NT];
+		bool failed[NT] = {};
+		const int chunk = (n + NT - 1) / NT;
+		g_pool.run4([&](int t) {
+			const int s_i = std::min(n, t * chunk);
+			const int e_i = std::min(n, (t + 1) * chunk);
+			try { scan_chunk(s_i, e_i, buckets[t]); }
+			catch (...) { failed[t] = true; }
+		});
+		for (int t = 0; t < NT; ++t) if (failed[t]) throw Invalid{};
+		size_t total_r = 0;
+		for (int t = 0; t < NT; ++t) total_r += buckets[t].size();
+		out.reserve(total_r);
+		for (int t = 0; t < NT; ++t) out.insert(out.end(), buckets[t].begin(), buckets[t].end());
+		return;
 	}
+#endif
+	scan_chunk(0, n, out);
 }
 
 int32_t *resize_result(void *result, int64_t count) {
@@ -276,6 +657,10 @@ void build_grid(void *, void *, const GDExtensionConstVariantPtr *args, int64_t 
 			return int(x);
 		};
 
+		int pose_n = 0;
+		if (pos.n < radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + pos.n == radius.n) {
+			pose_n = int(g_pm_pose.size());
+		}
 		// Count cells first to allocate the return array only once.
 		struct Range { int j, base, x, y, z, end_x, end_y, end_z; };
 		std::vector<Range> ranges;
@@ -284,8 +669,19 @@ void build_grid(void *, void *, const GDExtensionConstVariantPtr *args, int64_t 
 		for (int i = 0, k = 0; i < first.n || k < second.n;) {
 			const bool left = k == second.n || (i < first.n && first[i] <= second[k]);
 			const int j = left ? first[i++] : second[k++];
-			const Vec p = pos[j];
-			const double r = radius[j] + move[j] + step;
+			if (unsigned(j) >= unsigned(radius.n)) throw Invalid{};
+			Vec p;
+			double mv;
+			if (j < pose_n) {
+				const PoseBridge &pb = g_pm_pose[j];
+				p = pb.pos;
+				mv = std::sqrt((p - pb.prev_pos).squared());
+			} else {
+				const int idx = j - pose_n;
+				p = pos[idx];
+				mv = move[idx];
+			}
+			const double r = radius[j] + mv + step;
 			if (!(r >= 0 && inv > 0)) throw Invalid{};
 			const int x = cell(p.x - r), y = cell(p.y - r), z = cell(p.z - r);
 			const int hx = std::min(x + mask, cell(p.x + r));
@@ -360,6 +756,8 @@ GDExtensionInterfaceGetProcAddress api;
 template<class F> F load(const char *name) { return reinterpret_cast<F>(api(name)); }
 
 #include "fracture_surface.h"
+#include "hull_cut.h"
+#include "fleet_sim.h"
 
 void initialize(void *library, GDExtensionInitializationLevel level) {
 	if (level != GDEXTENSION_INITIALIZATION_SCENE) return;
@@ -378,14 +776,15 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	gd.floats = load<decltype(gd.floats)>("packed_float32_array_operator_index_const");
 	gd.doubles = load<decltype(gd.doubles)>("packed_float64_array_operator_index_const");
 	gd.vectors = load<decltype(gd.vectors)>("packed_vector3_array_operator_index_const");
+	gd.bytes = load<decltype(gd.bytes)>("packed_byte_array_operator_index_const");
 	gd.write = load<decltype(gd.write)>("packed_int32_array_operator_index");
 	gd.unregister = load<decltype(gd.unregister)>("classdb_unregister_extension_class");
 	auto getter = load<GDExtensionInterfaceGetVariantGetInternalPtrFunc>("variant_get_ptr_internal_getter");
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
-	for (Type t : {I32, F32, F64, V3, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
+	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
 		gd.data[t] = getter(t);
 	// Stable Godot ptrcall signature hashes from --dump-extension-api.
-	for (Type t : {I32, F32, F64, V3}) gd.size[t] = builtin(t, &size, 3173160232);
+	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}) gd.size[t] = builtin(t, &size, 3173160232);
 	gd.resize = builtin(I32, &resize, 848867239);
 	GDExtensionClassCreationInfo6 info{};
 	info.is_abstract = info.is_exposed = true;
@@ -407,17 +806,109 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 		gd.free_name(&method);
 	};
 	fracture::initialize(&size, &resize);
+	hull_cut::initialize(&resize);
+	sim::initialize(&resize);
 	bind("scan", call);
 	bind("build_grid", build_grid);
 	bind("filter_motions", filter_motions);
 	bind("pack_surface", fracture::pack);
+	bind("batch_threats", sim::batch_threats);
+	bind("pdc_init", sim::pdc_init);
+	bind("pdc_update_ship", sim::pdc_update_ship);
+	bind("pdc_sync_mounts", sim::pdc_sync_mounts);
+	bind("pdc_resolve_tri", sim::pdc_resolve_tri);
+	bind("crew_init", sim::crew_init);
+	bind("crew_sync_ship", sim::crew_sync_ship);
+	bind("pilot_sync", sim::pilot_sync);
+	bind("cmd_pair_pool", sim::cmd_pair_pool);
+	bind("cmd_assign_targets", sim::cmd_assign_targets);
+	bind("cmd_assign_rescue", sim::cmd_assign_rescue);
+	bind("pdc_net_assign", sim::pdc_net_assign);
+	bind("ai_line_clear", sim::ai_line_clear);
+	bind("ai_turret_cands", sim::ai_turret_cands);
+	bind("ai_nearest_pos", sim::ai_nearest_pos);
+	bind("ai_nearest_pos_batch", sim::ai_nearest_pos_batch);
+	bind("index_stealth_detect", sim::index_stealth_detect);
+	bind("fleet_pose_push_one", sim::fleet_pose_push_one);
+	bind("lod_init", sim::lod_init);
+	bind("lod_sync_ships", sim::lod_sync_ships);
+	bind("lod_update_plumes", sim::lod_update_plumes);
+	bind("lod_step_fleet", sim::lod_step_fleet);
+	bind("cmd_rank_scores", sim::cmd_rank_scores);
+	bind("hit_box_index", sim::hit_box_index);
+	bind("pdc_register_class_chunks", sim::pdc_register_class_chunks);
+	bind("pdc_register_class_mesh", sim::pdc_register_class_mesh);
+	bind("pdc_register_class_solids", sim::pdc_register_class_solids);
+	bind("pdc_sync_ship_surface", sim::pdc_sync_ship_surface);
+	bind("pdc_sync_ship_chunks", sim::pdc_sync_ship_chunks);
+	bind("pdc_sync_ship_mesh", sim::pdc_sync_ship_mesh);
+	bind("pdc_sync_ship_ray", sim::pdc_sync_ship_ray);
+	bind("pdc_sync_tears", sim::pdc_sync_tears);
+	bind("batch_pdc_prepass_v2", sim::batch_pdc_prepass_v2);
+	bind("kinetic_surface_query", sim::kinetic_surface_query);
+	bind("kinetic_spall_one", sim::kinetic_spall_one);
+	ret.type = F64;
+	bind("pdc_eval_pre_entry", sim::pdc_eval_pre_entry);
+	bind("pdc_eval_pre_entries_batch", sim::pdc_eval_pre_entries_batch);
+	bind("pdc_eval_pre_far_spall", sim::pdc_eval_pre_far_spall);
 	ret.type = fracture::UV;
 	bind("edge_profile", fracture::edge_profile);
+	ret.type = F32;
+	bind("mlp_forward", sim::mlp_forward);
+	bind("batch_kinematics", sim::batch_kinematics);
+	bind("batch_evade_rail", sim::batch_evade_rail);
+	bind("batch_pilot_and_evade", sim::batch_pilot_and_evade);
+	bind("sweep_ship_box", sim::sweep_ship_box);
+	bind("batch_pdc_step", sim::batch_pdc_step);
+	bind("pdc_step_fleet", sim::pdc_step_fleet);
+	bind("pdc_export_ship", sim::pdc_export_ship);
+	bind("batch_step_torpedoes", sim::batch_step_torpedoes);
+	bind("kinetic_ray_path", sim::kinetic_ray_path);
+	bind("kinetic_ray_path_ship", sim::kinetic_ray_path_ship);
+	bind("kinetic_eval_entry", sim::kinetic_eval_entry);
+	bind("kinetic_far_and_spall", sim::kinetic_far_and_spall);
+	bind("batch_pdc_prepass", sim::batch_pdc_prepass);
+	bind("batch_wreck_contacts", sim::batch_wreck_contacts);
+	bind("batch_tear_contacts", sim::batch_tear_contacts);
+	bind("ai_force_ratio_batch", sim::ai_force_ratio_batch);
+	bind("hud_radar_project", sim::hud_radar_project);
+	bind("observer_choose_pass", sim::observer_choose_pass);
+	bind("crew_pull_ship", sim::crew_pull_ship);
+	bind("crew_step_fleet", sim::crew_step_fleet);
+	bind("batch_railguns", sim::batch_railguns);
+	bind("rail_init_fleet", sim::rail_init_fleet);
+	bind("rail_step_fleet", sim::rail_step_fleet);
+	bind("lod_get_buf", sim::lod_get_buf);
+	ret.type = V3;
+	bind("batch_avoidance", sim::batch_avoidance);
+	bind("batch_kinematics_v2", sim::batch_kinematics_v2);
+	bind("fleet_pose_one", sim::fleet_pose_one);
+	bind("fleet_pose_pos_vel", sim::fleet_pose_pos_vel);
+	bind("fleet_pose_batch", sim::fleet_pose_batch);
+	bind("cmd_threat_axes", sim::cmd_threat_axes);
+	ret.type = hull_cut::ARR;
+	bind("cut_skin_fast", hull_cut::cut_skin_fast);
+	bind("cut_tris_keep", hull_cut::cut_tris_keep);
+	bind("cut_skin_stage2", hull_cut::cut_skin_stage2);
+	bind("cut_skin_stage2_section", hull_cut::cut_skin_stage2_section);
+	bind("emit_tris_stage2", hull_cut::emit_tris_stage2);
+	bind("extract_chunk_tris", hull_cut::extract_chunk_tris);
+	bind("extract_seam_tris", hull_cut::extract_seam_tris);
+	bind("classify_grid", hull_cut::classify_grid);
+	bind("solidify_piece_shell", hull_cut::solidify_piece_shell);
+	bind("pack_surface_parts", hull_cut::pack_surface_parts);
+	ret.type = fracture::COLOR;
+	bind("shade_verts", hull_cut::shade_verts);
+	bind("shade_whole_verts", hull_cut::shade_whole_verts);
 	for (void **s : {&parent, &size, &resize}) gd.free_name(s);
 }
 
 void deinitialize(void *library, GDExtensionInitializationLevel level) {
 	if (level == GDEXTENSION_INITIALIZATION_SCENE) {
+#ifndef __EMSCRIPTEN__
+		g_pool.shutdown();
+#endif
+		sim::deinitialize();
 		gd.unregister(library, &gd.class_name);
 		gd.free_name(&gd.class_name);
 	}

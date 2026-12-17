@@ -12,7 +12,7 @@ mkdir -p "$out"
 touch "$out/.gdignore"
 scratch=$(mktemp -d "$out"/build.XXXXXXXX)
 trap 'rm -rf "$scratch"' EXIT
-(cd "$scratch" && "${GODOT:-godot}" --headless --dump-gdextension-interface)
+(cd "$scratch" && "${GODOT:-godot}" --audio-driver Dummy --headless --dump-gdextension-interface)
 "${CXX:-c++}" -std=c++17 -O3 -fPIC -shared -fvisibility=hidden -ffp-contract=off \
 	-Wall -Wextra -I"$scratch" native/broadphase.cpp -o "$scratch/scan.so"
 cat >"$scratch/scan.gdextension" <<'EOF'

@@ -22,7 +22,7 @@ tar -C "$src" --exclude='./.git' --exclude='./bin' --exclude='./.sconsign*' \
 	--exclude='./custom.py' -cf - . | tar -C "$work/engine" -xmf -
 chmod -R u+w "$work/engine"
 cd "$root"
-cp native/{broadphase.cpp,fracture_surface.h} native/web/{config.py,SCsub,register_types.h,register_types.cpp,gdextension_interface.h} "$work/modules/fleet/"
+cp native/{broadphase.cpp,fracture_surface.h,hull_cut.h,fleet_sim.h} native/web/{config.py,SCsub,register_types.h,register_types.cpp,gdextension_interface.h} "$work/modules/fleet/"
 cd "$work/engine"
 patch --batch --forward -F0 -p1 < "$root/native/web/webgl.patch"
 patch --batch --forward -F0 -p1 < "$root/native/web/triangle_subset.patch"
