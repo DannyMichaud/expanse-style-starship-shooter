@@ -109,6 +109,7 @@ var _ch_lo := PackedVector3Array()
 var _ch_hi := PackedVector3Array()
 var _ch_norm := PackedVector3Array()
 var _ch_kind := PackedInt32Array()
+var _ch_sec := PackedInt32Array()
 var struct_link_hp := PackedFloat32Array()
 var struct_link_max := PackedFloat32Array()
 var _struct_dirty := false
@@ -160,6 +161,7 @@ func _init(p_ship: Ship, p_layout: Dictionary) -> void:
 	_ch_hi.resize(n_ch)
 	_ch_norm.resize(n_ch)
 	_ch_kind.resize(n_ch)
+	_ch_sec.resize(n_ch)
 	chunk_state.resize(n_ch)
 	chunk_state.fill(CHUNK_ATTACHED)
 	chunk_wear.resize(n_ch)
@@ -176,7 +178,9 @@ func _init(p_ship: Ship, p_layout: Dictionary) -> void:
 		_ch_norm[ci] = ch.normal
 		var kind: int = clampi(int(ch.kind), 0, 3)
 		_ch_kind[ci] = kind
-		var sec_str := float(layout.sections[int(ch.section)].strength)
+		var ch_sec_i: int = int(ch.section)
+		_ch_sec[ci] = ch_sec_i
+		var sec_str := float(layout.sections[ch_sec_i].strength)
 		var min_bond := 140.0 if kind == 0 else (240.0 if kind == 1 else (340.0 if kind == 2 else 520.0))
 		# Fastener resistance scales sub-linearly with panel area (perimeter-bound shear),
 		# while thick capital armor belts and alien regenerating shells stay super resilient.
@@ -870,19 +874,19 @@ func damage_chunk(ci: int, amount: float, report: Array, hit_dir := Vector3.ZERO
 		bypass_threshold := false, vaporize := false) -> void:
 	if not has_chunk(ci) or amount <= 0.0:
 		return
-	var ch: Dictionary = layout.chunks[ci]
-	if not has_section(int(ch.section)):
+	if not has_section(_ch_sec[ci]):
 		return
 	var bmax := chunk_bond_max[ci]
 	var effective := amount
-	if not bypass_threshold and int(ch.kind) == ShipBuilder.CHUNK_PLATING and chunk_wear[ci] < ship.armor * 0.50:
+	if not bypass_threshold and _ch_kind[ci] == ShipBuilder.CHUNK_PLATING and chunk_wear[ci] < ship.armor * 0.50:
 		var tau := bmax * 0.14
 		effective = maxf(0.0, amount - tau)
 		if effective <= 0.0:
 			return
 	var disintegrate := vaporize
-	chunk_bond[ci] = maxf(0.0, chunk_bond[ci] - effective)
-	if chunk_bond[ci] > 0.0:
+	var nb := maxf(0.0, chunk_bond[ci] - effective)
+	chunk_bond[ci] = nb
+	if nb > 0.0:
 		return
 	_detach_chunk_single(ci, hit_dir, report, disintegrate)
 	_cascade_neighbor_chunks([ci], hit_dir, report, 2)
@@ -1120,8 +1124,7 @@ func kinetic_chunk(ci: int, dmg: float, cos_i: float, report: Array, hit_dir := 
 	# Sustained PDC / light fire delamination once plating is chewed > 65%.
 	if dmg < KINETIC_REF * 0.65:
 		if w_frac > 0.65:
-			var ch: Dictionary = layout.chunks[ci]
-			var si_c: int = ch.section
+			var si_c: int = _ch_sec[ci]
 			if not has_section(si_c):
 				return
 			var over := (w_frac - 0.65) / 0.35
@@ -1130,8 +1133,9 @@ func kinetic_chunk(ci: int, dmg: float, cos_i: float, report: Array, hit_dir := 
 			var nbond := maxf(0.0, chunk_bond[ci] - delam)
 			chunk_bond[ci] = nbond
 			if nbond <= 0.0:
-				_detach_chunk_single(ci, ch.normal, report, false)
-				_cascade_neighbor_chunks([ci], ch.normal, report, 2)
+				var norm_c := _ch_norm[ci]
+				_detach_chunk_single(ci, norm_c, report, false)
+				_cascade_neighbor_chunks([ci], norm_c, report, 2)
 		return
 	# Heavy slug grazing gouge or knockout on an already-degraded plate.
 	if cos_i < 0.45:

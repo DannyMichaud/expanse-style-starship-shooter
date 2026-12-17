@@ -2285,25 +2285,25 @@ func pdc_hit_fast(p0: Vector3, p1: Vector3, p_pen: float, p_dmg: float, shooter:
 func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 		shooter: Ship, pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int,
 		batch_e: PackedFloat64Array = _EMPTY_F64, batch_off := -1) -> int:
-	var has_lost := structure.has_lost_chunks()
+	var st := structure
+	var cs := crew_sys
+	var has_lost := st.has_lost_chunks()
 	var e: PackedFloat64Array
 	var bo := 0
-	if batch_off >= 0 and not has_lost and batch_off + 25 <= batch_e.size():
+	var used_batch := batch_off >= 0 and batch_off + 25 <= batch_e.size()
+	if used_batch:
 		e = batch_e
 		bo = batch_off
 	else:
 		var eres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_entry",
-			pc_i, battle_idx, armor_wear, structure.chunk_wear, p_pen, p_dmg, 0)
+			pc_i, battle_idx, armor_wear, st.chunk_wear, p_pen, p_dmg, 0)
 		if not (eres is PackedFloat64Array) or (eres as PackedFloat64Array).size() < 25:
 			return -1
 		e = eres
 	var status := int(e[bo])
-	var box_i := int(e[bo + 11])
-	var orig_bi := int(e[bo + 12])
 	var ci := int(e[bo + 13])
 	var p := Vector3(e[bo + 14], e[bo + 15], e[bo + 16])
 	var dir := Vector3(e[bo + 17], e[bo + 18], e[bo + 19])
-	var face_n := Vector3(e[bo + 20], e[bo + 21], e[bo + 22])
 	var entry_sec := int(e[bo + 9])
 	var has_far_bits := int(e[bo + 10])
 	var has_far := has_far_bits & 1
@@ -2312,10 +2312,16 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 	var n_path := int(e[bo + 24])
 	var open_breach := false
 	var trace_origin := p
-	if has_lost and structure.is_point_in_lost_chunk(p, orig_bi, face_n):
+	var far_wore := false
+	if used_batch:
+		if (has_far_bits & 16) != 0:
+			open_breach = true
+			status = 2
+			p = trace_origin + dir * float(e[bo + 25 + n_hext])
+	elif has_lost and st.is_point_in_lost_chunk(p, int(e[bo + 12]), Vector3(e[bo + 20], e[bo + 21], e[bo + 22])):
 		if status < 2:
 			var eres2: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_entry",
-				pc_i, battle_idx, armor_wear, structure.chunk_wear, p_pen, p_dmg, 1)
+				pc_i, battle_idx, armor_wear, st.chunk_wear, p_pen, p_dmg, 1)
 			if not (eres2 is PackedFloat64Array) or (eres2 as PackedFloat64Array).size() < 25:
 				return -1
 			e = eres2
@@ -2332,20 +2338,20 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 			open_breach = true
 			status = 2
 			p = p + dir * float(e[bo + 25 + n_hext])
-			entry_sec = structure.section_at(p)
+			entry_sec = st.section_at(p)
 		else:
 			if rem_len > 0.02 and not armor_mesh.intersect_segment(lb, p + dir * 0.01).is_empty():
 				return -1
 			return 0
+	var bt: float = battle.time
 	var was_alive := alive
 	var eff_shooter: Ship = shooter if was_alive else null
 	if was_alive:
-		last_damage_time = battle.time
+		last_damage_time = bt
 		last_attacker = eff_shooter
-		reveal()
+		revealed_until = maxf(revealed_until, bt + REVEAL_TIME)
 	else:
 		pm.stats.wreck_hits += 1
-	var hit_box := hull_boxes[box_i] if (box_i >= 0 and box_i < hull_boxes.size()) else hull_bounds
 	var eff_armor := 0.0
 	var need_kchunk := false
 	var cos_i_d: float = e[bo + 8]
@@ -2355,11 +2361,10 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 		armor_wear[face] = e[bo + 2]
 		var ci_w := int(e[bo + 3])
 		if ci_w >= 0:
-			structure.chunk_wear[ci_w] = e[bo + 4]
+			st.chunk_wear[ci_w] = e[bo + 4]
 		if e[bo + 5] > _max_wear_mm:
 			_max_wear_mm = e[bo + 5]
 		need_kchunk = int(e[bo + 6]) != 0
-	var n := -face_n if face_n.dot(dir) > 0.0 else face_n
 	var bounced := false
 	var penetrated := false
 	var through := false
@@ -2380,16 +2385,20 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				if not m.detached:
 					damage_module(m, sdmg, eff_shooter, empty_rep)
 		if need_kchunk:
-			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
 	else:
 		penetrated = true
+		var cver_before := st.chunk_ver
 		if need_kchunk:
-			structure.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
 		var remaining := p_pen - eff_armor
 		var entered_rem := remaining
-		if not open_breach and crew_sys != null and entry_sec >= 0 and entry_sec < crew_sys.section_breaches.size() \
-				and crew_sys.section_breaches[entry_sec] < 2 and structure.has_section(entry_sec):
-			if crew_sys.on_penetration(p, p_dmg):
+		if not open_breach and cs != null and entry_sec >= 0 and entry_sec < cs.section_breaches.size() \
+				and cs.section_breaches[entry_sec] < 2 and st.has_section(entry_sec):
+			if p_dmg < 30.0:
+				if randf() < 0.35:
+					leak = cs.apply_pdc_breach(entry_sec, p)
+			elif cs.on_penetration(p, p_dmg):
 				leak = true
 		if open_breach:
 			DamageModel._surface(self, p, 1.5 + length * 0.005, p_dmg * 0.4, eff_shooter, empty_rep)
@@ -2400,10 +2409,30 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				var m := exts[int(e[bo + 25 + k])]
 				if not m.detached:
 					damage_module(m, sdmg, eff_shooter, empty_rep)
-		var sp_dir := DamageModel._cone_dir(dir, 0.5) if was_alive else Vector3.ZERO
+		var sp_dir := Vector3.ZERO
+		var do_spall := 0
+		var spall_traced := false
+		var spall_pk := -1
+		if was_alive:
+			if near_spall or open_breach:
+				sp_dir = DamageModel._cone_dir(dir, 0.5)
+				do_spall = 1
+				# Trace spall against pre-path crew/module snapshot (matches DamageModel:188,302)
+				# so a crew casualty on the main path cannot redirect spall onto a module behind them.
+				if battle._batch != null and battle._batch._has_pdc_spall_only:
+					if cs != null and _ray_sync_crew_ver != cs._crew_ver:
+						battle._batch.ensure_ship_ray(self)
+					var sres_pre: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_spall_only",
+						battle_idx, p + dir * 0.3, sp_dir)
+					if sres_pre is int:
+						spall_pk = sres_pre
+						spall_traced = true
+			else:
+				randf()
+				randf()
 		var mods := modules
 		var crw := crew
-		var jnts := structure.joints
+		var jnts := st.joints
 		var poff := bo + 25 + n_hext
 		for _pi in n_path:
 			if remaining <= 0.0:
@@ -2419,7 +2448,7 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 					remaining = 0.0
 					var sh_amt := p_dmg * ShipModule.SHIELDED_DAMAGE
 					if not m._is_wpn and not m.offline and m.hp > sh_amt:
-						m.last_hit = battle.time
+						m.last_hit = bt
 						m.hp -= sh_amt
 					else:
 						damage_module(m, sh_amt, eff_shooter, empty_rep)
@@ -2427,37 +2456,38 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				remaining -= m.shielding
 				var p_amt := p_dmg * DamageModel.PATH_DAMAGE * m._hole_factor * (1.0 + minf(span, 6.0) * 0.08)
 				if not m._is_wpn and not m.offline and m.hp > p_amt:
-					m.last_hit = battle.time
+					m.last_hit = bt
 					m.hp -= p_amt
 				else:
 					damage_module(m, p_amt, eff_shooter, empty_rep)
 				remaining -= m.shielding + m.density * span * (0.25 + 0.75 * m.frac())
 			elif typ == 2:
 				if idx < jnts.size():
-					structure.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
+					st.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
 			else:
 				if idx < crw.size():
 					damage_crew(crw[idx], p_dmg * 0.6 + 45.0, eff_shooter, empty_rep)
 				remaining -= DamageModel.CREW_STOP
-		var far_unc := (has_far_bits & 4) != 0
+		var chunk_changed := st.chunk_ver != cver_before
+		var far_unc := (has_far_bits & 4) != 0 or (chunk_changed and has_far != 0)
 		var do_far := 1 if (remaining > 0.0 and has_far != 0 and not far_unc) else 0
-		var do_spall := 1 if (was_alive and (near_spall or open_breach)) else 0
 		if remaining > 0.0 and far_unc:
 			var far_side := armor_hit(trace_origin + dir * (radius * 2.2), trace_origin + dir * 0.01, true)
 			if not far_side.is_empty():
 				var far_orig := _box_orig_i[far_side.box_i] if (far_side.box_i >= 0 and far_side.box_i < _box_orig_i.size()) else -1
 				var far_ci := chunk_at_hit(far_side.box_i, far_side.point, far_side.normal)
-				var far_open := has_lost and structure.is_point_in_lost_chunk(far_side.point, far_orig, far_side.normal)
+				var far_open := st.has_lost_chunks() and st.is_point_in_lost_chunk(far_side.point, far_orig, far_side.normal)
 				var incidence := maxf(0.25, absf(dir.dot(far_side.normal)))
 				var far_plate := 0.0
 				var far_sec := -1
 				if not far_open:
+					far_wore = true
 					far_plate = plate_and_wear_chunk(far_side.box_i, far_side.normal, far_ci, far_side.point, p_dmg * remaining / p_pen)
 					var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
-					far_sec = structure.section_at(far_side.point)
-					var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
+					far_sec = st.section_at(far_side.point)
+					var far_pr := cs.section_pressure[far_sec] if cs != null else 0.0
 					if spent_frac >= 0.12:
-						structure.exit_blowout_chunk(far_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+						st.exit_blowout_chunk(far_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
 				if far_open or remaining * incidence > far_plate:
 					through = true
 					exit_p = far_side.point
@@ -2466,27 +2496,27 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 						exit_leak = false
 					elif entry_sec == far_sec:
 						exit_leak = leak
-					elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
-							and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
-						exit_leak = crew_sys.on_penetration(far_side.point, p_dmg)
-		if do_far != 0 and do_spall == 0 and (has_far_bits & 8) != 0:
+					elif cs != null and far_sec >= 0 and far_sec < cs.section_breaches.size() \
+							and cs.section_breaches[far_sec] < 2 and st.has_section(far_sec):
+						exit_leak = cs.on_penetration(far_side.point, p_dmg)
+		var far_done := false
+		if do_far != 0 and (has_far_bits & 8) != 0:
+			far_done = true
 			var foff := bo + 25 + n_hext + n_path * 4
 			var f_face := int(e[foff])
 			var f_ci_w := int(e[foff + 1])
 			var f_ci := int(e[foff + 2])
 			var far_sec := int(e[foff + 3])
-			var far_orig := int(e[foff + 4])
 			var f_inc: float = e[foff + 5]
 			var f_wpd: float = e[foff + 6]
 			var f_arm: float = e[foff + 7]
-			var far_p := Vector3(e[foff + 8], e[foff + 9], e[foff + 10])
-			var far_n := Vector3(e[foff + 11], e[foff + 12], e[foff + 13])
-			var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, far_orig, far_n)
+			var far_open := ((has_far_bits & 32) != 0) if used_batch else (has_lost and st.is_point_in_lost_chunk(Vector3(e[foff + 8], e[foff + 9], e[foff + 10]), int(e[foff + 4]), Vector3(e[foff + 11], e[foff + 12], e[foff + 13])))
 			var far_plate := 0.0
 			if not far_open:
+				far_wore = true
 				var f_cur_w := armor_wear[f_face] if (f_face >= 0 and f_face < armor_wear.size()) else 0.0
 				var f_base := maxf(0.0, f_arm - f_cur_w)
-				far_plate = minf(f_base, maxf(0.0, f_arm - structure.chunk_wear[f_ci_w])) if f_ci_w >= 0 else f_base
+				far_plate = minf(f_base, maxf(0.0, f_arm - st.chunk_wear[f_ci_w])) if f_ci_w >= 0 else f_base
 				var f_delta := (p_dmg * remaining / p_pen) * f_wpd
 				if f_face >= 0:
 					var fnw := minf(f_arm, f_cur_w + f_delta)
@@ -2494,52 +2524,57 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 					if fnw > _max_wear_mm:
 						_max_wear_mm = fnw
 				if f_ci_w >= 0:
-					var fcw := minf(f_arm, structure.chunk_wear[f_ci_w] + f_delta * 1.4)
-					structure.chunk_wear[f_ci_w] = fcw
-					var fcw_f := structure.chunk_wear[f_ci_w]
+					var fcw := minf(f_arm, st.chunk_wear[f_ci_w] + f_delta * 1.4)
+					st.chunk_wear[f_ci_w] = fcw
+					var fcw_f := st.chunk_wear[f_ci_w]
 					if fcw_f > _max_wear_mm:
 						_max_wear_mm = fcw_f
 				var spent_frac := clampf((entered_rem - remaining) / maxf(p_pen, 1.0), 0.0, 1.0)
 				if spent_frac >= 0.12:
-					var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
-					structure.exit_blowout_chunk(f_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
+					var far_pr := cs.section_pressure[far_sec] if cs != null else 0.0
+					st.exit_blowout_chunk(f_ci, p_dmg, spent_frac, far_pr, empty_rep, dir)
 			through = far_open or (remaining * f_inc > far_plate)
 			if through:
-				exit_p = far_p
-				exit_n = far_n
+				exit_p = Vector3(e[foff + 8], e[foff + 9], e[foff + 10])
+				exit_n = Vector3(e[foff + 11], e[foff + 12], e[foff + 13])
 				if far_open:
 					exit_leak = false
 				elif entry_sec == far_sec:
 					exit_leak = leak
-				elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
-						and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
-					exit_leak = crew_sys.on_penetration(far_p, p_dmg)
-		elif do_far != 0 or do_spall != 0:
-			if do_spall != 0 and crew_sys != null and _ray_sync_crew_ver != crew_sys._crew_ver:
-				battle._batch.ensure_ship_ray(self)
+				elif cs != null and far_sec >= 0 and far_sec < cs.section_breaches.size() \
+						and cs.section_breaches[far_sec] < 2 and st.has_section(far_sec):
+					if p_dmg < 30.0:
+						if randf() < 0.35:
+							exit_leak = cs.apply_pdc_breach(far_sec, exit_p)
+					else:
+						exit_leak = cs.on_penetration(exit_p, p_dmg)
+		var need_far_ffi := do_far != 0 and not far_done
+		var need_spall_ffi := do_spall != 0 and not spall_traced
+		if need_far_ffi or need_spall_ffi:
 			var fres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_far_spall",
-				pc_i, battle_idx, armor_wear, structure.chunk_wear, remaining, entered_rem, p_pen, p_dmg,
-				do_far, 0, do_spall, p + dir * 0.3, sp_dir)
+				pc_i, battle_idx, armor_wear, st.chunk_wear, remaining, entered_rem, p_pen, p_dmg,
+				1 if need_far_ffi else 0, 0, 1 if need_spall_ffi else 0, p + dir * 0.3, sp_dir)
 			if fres is PackedFloat64Array and (fres as PackedFloat64Array).size() >= 18:
 				var f: PackedFloat64Array = fres
-				if do_far != 0:
+				if need_far_ffi:
 					var far_p := Vector3(f[9], f[10], f[11])
 					var far_n := Vector3(f[12], f[13], f[14])
 					var far_orig := int(f[17])
-					var far_open := has_lost and structure.is_point_in_lost_chunk(far_p, far_orig, far_n)
+					var far_open := st.has_lost_chunks() and st.is_point_in_lost_chunk(far_p, far_orig, far_n)
 					var far_sec := int(f[7])
 					if not far_open:
+						far_wore = true
 						var f_face := int(f[1])
 						if f_face >= 0 and f[2] >= 0.0:
 							armor_wear[f_face] = f[2]
 						var f_ci_w := int(f[3])
 						if f_ci_w >= 0 and f[4] >= 0.0:
-							structure.chunk_wear[f_ci_w] = f[4]
+							st.chunk_wear[f_ci_w] = f[4]
 						if f[5] > _max_wear_mm:
 							_max_wear_mm = f[5]
 						if f[6] >= 0.12:
-							var far_pr := crew_sys.section_pressure[far_sec] if crew_sys != null else 0.0
-							structure.exit_blowout_chunk(int(f[8]), p_dmg, f[6], far_pr, empty_rep, dir)
+							var far_pr := cs.section_pressure[far_sec] if cs != null else 0.0
+							st.exit_blowout_chunk(int(f[8]), p_dmg, f[6], far_pr, empty_rep, dir)
 					through = far_open or (int(f[0]) != 0)
 					if through:
 						exit_p = far_p
@@ -2548,25 +2583,31 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 							exit_leak = false
 						elif entry_sec == far_sec:
 							exit_leak = leak
-						elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
-								and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
-							exit_leak = crew_sys.on_penetration(far_p, p_dmg)
-				if do_spall != 0:
-					var stype := int(f[15])
-					var sidx := int(f[16])
-					if stype == 1 and sidx >= 0 and sidx < crw.size():
-						var cm: CrewMember = crw[sidx]
-						if not cm.dead():
-							damage_crew(cm, 6.0 * 1.6, eff_shooter, empty_rep, true)
-					elif stype == 0 and sidx >= 0 and sidx < mods.size():
-						var sm: ShipModule = mods[sidx]
-						if not sm._is_wpn and not sm.offline and sm.hp > 6.0:
-							sm.last_hit = battle.time
-							sm.hp -= 6.0
-						else:
-							damage_module(sm, 6.0, eff_shooter, empty_rep)
-	if not structure._failed.is_empty() or not structure._detached_chunks.is_empty():
-		structure.flush()
+						elif cs != null and far_sec >= 0 and far_sec < cs.section_breaches.size() \
+								and cs.section_breaches[far_sec] < 2 and st.has_section(far_sec):
+							exit_leak = cs.on_penetration(far_p, p_dmg)
+				if need_spall_ffi:
+					var stype_f := int(f[15])
+					var sidx_f := int(f[16])
+					if stype_f >= 0 and sidx_f >= 0:
+						spall_pk = (stype_f << 32) | sidx_f
+						spall_traced = true
+		if spall_traced and spall_pk >= 0:
+			var stype := spall_pk >> 32
+			var sidx := spall_pk & 0xffffffff
+			if stype == 1 and sidx < crw.size():
+				var cm: CrewMember = crw[sidx]
+				if not cm.dead():
+					damage_crew(cm, 6.0 * 1.6, eff_shooter, empty_rep, true)
+			elif stype == 0 and sidx < mods.size():
+				var sm: ShipModule = mods[sidx]
+				if not sm._is_wpn and not sm.offline and sm.hp > 6.0:
+					sm.last_hit = bt
+					sm.hp -= 6.0
+				else:
+					damage_module(sm, 6.0, eff_shooter, empty_rep)
+	if not st._failed.is_empty() or not st._detached_chunks.is_empty():
+		st.flush()
 	var sb := sim_basis
 	var wp := sim_pos + sb * p
 	pm._hit_wp = wp
@@ -2574,15 +2615,19 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 	if not was_alive:
 		if not have_cam or cam_d2 < 484000000.0:
 			battle.effects.spark(wp)
-		return 1
+		return 2 if far_wore else 1
 	var spark_lim := 16000000.0 if n_ships >= 600 else (64000000.0 if n_ships >= 120 else 484000000.0)
 	if not have_cam or cam_d2 < spark_lim:
 		battle.effects.spark(wp)
 	if alive and have_cam and cam_d2 < 6250000.0:
 		var close_cam := cam_d2 < 810000.0
 		var scar_cd := 0.025 if close_cam else 0.06
-		if n_ships < 120 or battle.time - _last_pdc_scar_t >= scar_cd:
-			_last_pdc_scar_t = battle.time
+		if n_ships < 120 or bt - _last_pdc_scar_t >= scar_cd:
+			_last_pdc_scar_t = bt
+			var box_i := int(e[bo + 11])
+			var hit_box := hull_boxes[box_i] if (box_i >= 0 and box_i < hull_boxes.size()) else hull_bounds
+			var face_n := Vector3(e[bo + 20], e[bo + 21], e[bo + 22])
+			var n := -face_n if face_n.dot(dir) > 0.0 else face_n
 			var h_vis := {"point": p, "dir": dir, "normal": n, "face_normal": face_n,
 				"box": hit_box, "box_i": box_i, "penetrated": penetrated, "bounced": bounced,
 				"through": through, "leak": leak, "exit_leak": exit_leak}
@@ -2592,10 +2637,12 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 			battle.effects.small_impact(self, h_vis, close_cam)
 	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
 	if bounced and (not have_cam or cam_d2 <= ric_lim):
-		var wn := sb * n
+		var face_n_r := Vector3(e[bo + 20], e[bo + 21], e[bo + 22])
+		var n_r := -face_n_r if face_n_r.dot(dir) > 0.0 else face_n_r
+		var wn := sb * n_r
 		var refl := (sb * dir).bounce(wn)
 		battle.effects.ricochet(wp, refl, wn, velocity, false)
-	return 1
+	return 2 if far_wore else 1
 
 
 ## Resolves a 1x AI PDC hit whose entry/far BVH raycasts, box/chunk/section,
@@ -2810,7 +2857,11 @@ func pdc_hit_prepassed(pre: PackedFloat32Array, off: int, p1: Vector3, p_pen: fl
 					exit_leak = leak
 				elif crew_sys != null and far_sec >= 0 and far_sec < crew_sys.section_breaches.size() \
 						and crew_sys.section_breaches[far_sec] < 2 and structure.has_section(far_sec):
-					exit_leak = crew_sys.on_penetration(far_p, p_dmg)
+					if p_dmg < 30.0:
+						if randf() < 0.35:
+							exit_leak = crew_sys.apply_pdc_breach(far_sec, far_p)
+					else:
+						exit_leak = crew_sys.on_penetration(far_p, p_dmg)
 		if was_alive and (near_spall or open_breach):
 			if crew_sys != null and _ray_sync_crew_ver != crew_sys._crew_ver:
 				battle._batch.ensure_ship_ray(self)

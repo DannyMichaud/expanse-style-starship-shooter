@@ -65,6 +65,7 @@ var _peak_stress := 0.0
 var _standing := false
 var _seated := false             # all stations manned, no pending handoffs
 var _c_dirty := true             # true when GDScript mutated crew state since last C++ sync
+var _c_reject_cd := 0            # cooldown steps after native crew dry-run rejection (avoids sync/pull thrash)
 var _c_in_native := false        # true when C++ CrewFleet holds newer physiology than GDScript
 var _c_native_disabled := false  # true once crew roster count shrinks (breakup/ejection)
 var _crew_ver := 0               # bumped when crew die/move so ray cache avoids seated copies
@@ -339,6 +340,22 @@ func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> bool
 	var prev_p := section_pressure[si]
 	section_breaches[si] = mini(MAX_BREACHES_PER_SEC, prev_b + add_b)
 	section_pressure[si] = maxf(0.0, prev_p - drop)
+	_any_breach = true
+	_any_low_pressure = true
+	_breach_pos[si] = _clamp_to_hull(local_point)
+	if prev_b == 0 and prev_p > 0.35:
+		_emit_cd("depressurize_%d" % si, 14.0, "depressurize", _speaker_for("engineer"), si, section_name(si))
+		_shake_morale(si, 0.07, 0.02)
+		_refresh_cache()
+	return section_breaches[si] > prev_b and section_pressure[si] >= 0.025
+
+
+## Fast path for a confirmed 1x PDC breach at already-resolved section `si` (skips section_at & randf).
+func apply_pdc_breach(si: int, local_point: Vector3) -> bool:
+	var prev_b := section_breaches[si]
+	var prev_p := section_pressure[si]
+	section_breaches[si] = mini(MAX_BREACHES_PER_SEC, prev_b + 1)
+	section_pressure[si] = maxf(0.0, prev_p - 0.04)
 	_any_breach = true
 	_any_low_pressure = true
 	_breach_pos[si] = _clamp_to_hull(local_point)
@@ -832,17 +849,18 @@ func update_repairs(dt: float) -> void:
 		workers.append(c)
 	if workers.is_empty():
 		return
-	_sync_from_native()
-	_c_dirty = true
-
 	var fmt_labels: bool = ship.is_player or ship.battle.ships.size() < 120
 	# Build prioritized job list: [priority, kind, target, dest_pos, label]
+	# Note: none of the job predicates depend on C++ physiology (fatigue/stress/juice/tox/morale),
+	# so we defer _sync_from_native() until we confirm actual repair or re-buckling work exists.
 	var jobs: Array = []
-	# 1. Bleeding crewmates (medical triage)
-	for p in ship.crew:
-		if p.bleeding > CrewMember.BLEED_THRESHOLD and p.hp > 0.0:
-			var pri := -3.0 if _is_station_crew(p) or p.hp < 55.0 else -1.5
-			jobs.append([pri, "triage", p, p.pos, "Triage %s" % p.title() if fmt_labels else "Triage"])
+	var native_clean := _c_in_native and not _c_dirty
+	# 1. Bleeding crewmates (medical triage) — impossible when native_clean (bleeding > 0 sets flag 4)
+	if not native_clean:
+		for p in ship.crew:
+			if p.bleeding > CrewMember.BLEED_THRESHOLD and p.hp > 0.0:
+				var pri := -3.0 if _is_station_crew(p) or p.hp < 55.0 else -1.5
+				jobs.append([pri, "triage", p, p.pos, "Triage %s" % p.title() if fmt_labels else "Triage"])
 	# 2. Punctured vac-suits (urgent if in vacuum/leaking section)
 	for p in ship.crew:
 		if p.suit_integrity < 0.99 and p.hp > 0.0:
@@ -850,10 +868,11 @@ func update_repairs(dt: float) -> void:
 			var pri := -2.0 if in_vac else 1.8
 			jobs.append([pri, "patch_suit", p, p.pos, "Patching %s" % p.name if fmt_labels else "Patching"])
 	# 3. Hull breaches (seal before minor repairs)
-	for si in section_breaches.size():
-		if section_breaches[si] > 0 and ship.structure.has_section(si):
-			var pri := 1.6 if section_pressure[si] < 0.5 else 2.2
-			jobs.append([pri, "seal", si, _breach_pos[si], "Sealing %s" % section_name(si) if fmt_labels else "Sealing"])
+	if _any_breach:
+		for si in section_breaches.size():
+			if section_breaches[si] > 0 and ship.structure.has_section(si):
+				var pri := 1.6 if section_pressure[si] < 0.5 else 2.2
+				jobs.append([pri, "seal", si, _breach_pos[si], "Sealing %s" % section_name(si) if fmt_labels else "Sealing"])
 	# 4. Damaged modules
 	for m in ship.modules:
 		if m.hp < m.max_hp and m.hp < m.repair_limit() - 0.01:
@@ -893,10 +912,15 @@ func update_repairs(dt: float) -> void:
 					c.task_label = "To %s" % CrewMember.station_label_for(c.base_role)
 					changed = true
 		if changed:
+			_sync_from_native()
+			_c_dirty = true
 			_refresh_cache()
 		elif not _any_breach and not _any_low_pressure and _unbuckled_count == 0 and _job_kind.is_empty():
 			_repairs_idle_dmg_t = dmg_t
 		return
+
+	_sync_from_native()
+	_c_dirty = true
 
 	if jobs.size() > 1:
 		jobs.sort_custom(_cmp_job)
@@ -1176,6 +1200,25 @@ func _step_movement(c: CrewMember, dt: float, g: float) -> void:
 var _vent_b: PackedInt32Array = PackedInt32Array()
 var _vent_oa: PackedFloat32Array = PackedFloat32Array()
 var _vent_rate: PackedFloat64Array = PackedFloat64Array()
+
+func get_section_vent_rate(si: int, b: int, open_a: float, vols: PackedFloat32Array) -> float:
+	var ns := section_pressure.size()
+	if _vent_b.size() != ns:
+		_vent_b.resize(ns)
+		_vent_b.fill(-1)
+		_vent_oa.resize(ns)
+		_vent_oa.fill(-1.0)
+		_vent_rate.resize(ns)
+	if _vent_b[si] == b and _vent_oa[si] == open_a:
+		return _vent_rate[si]
+	var vol := maxf(vols[si], 250.0)
+	var vent := (0.042 * float(b)) / pow(vol / 1000.0, 0.30)
+	if open_a > 0.0:
+		vent += (open_a * 0.42) / pow(vol, 0.33)
+	_vent_b[si] = b
+	_vent_oa[si] = open_a
+	_vent_rate[si] = vent
+	return vent
 
 ## Assemble the vacuum mask while visiting each compartment. Crew sample
 ## the pressure in their current section before traversing the next leg.

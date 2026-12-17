@@ -147,14 +147,10 @@ var _eb_u := PackedInt32Array()
 var _eb_seq := PackedInt32Array()
 var _eb_pen := PackedFloat32Array()
 var _eb_dmg := PackedFloat32Array()
-var _eb_aw_off := PackedInt32Array()
-var _eb_aw_len := PackedInt32Array()
-var _eb_cw_off := PackedInt32Array()
-var _eb_cw_len := PackedInt32Array()
 var _eb_flags := PackedInt32Array()
 var _eb_u_cnt := PackedInt32Array()
-var _eb_flat_aw := PackedFloat32Array()
-var _eb_flat_cw := PackedFloat32Array()
+var _eb_aw_arr: Array = []
+var _eb_cw_arr: Array = []
 var _pre_gen := 0
 var _cam_pos := Vector3.ZERO
 var _have_cam := false
@@ -535,14 +531,13 @@ func step(dt: float) -> void:
 					if batch._has_pdc_eval_batch:
 						if _pre_eb_idx.size() < pc:
 							_pre_eb_idx.resize(pc)
-						_eb_pc.resize(0); _eb_u.resize(0); _eb_seq.resize(0); _eb_pen.resize(0); _eb_dmg.resize(0)
-						_eb_aw_off.resize(0); _eb_aw_len.resize(0); _eb_cw_off.resize(0); _eb_cw_len.resize(0)
-						_eb_flags.resize(0); _eb_u_cnt.resize(0)
-						_eb_flat_aw.resize(0); _eb_flat_cw.resize(0)
+						if _eb_pc.size() < pc:
+							_eb_pc.resize(pc); _eb_u.resize(pc); _eb_seq.resize(pc); _eb_pen.resize(pc); _eb_dmg.resize(pc)
+							_eb_flags.resize(pc); _eb_u_cnt.resize(pc)
+						_eb_aw_arr.clear()
+						_eb_cw_arr.clear()
 						var nh := 0
 						var nu := 0
-						var aw_cur := 0
-						var cw_cur := 0
 						for pk in pc:
 							if pre_st[pk] <= 0:
 								_pre_eb_idx[pk] = -1
@@ -557,34 +552,31 @@ func step(dt: float) -> void:
 								o_eb._pm_batch_u = u
 								o_eb._pm_seq_cur = 0
 								nu += 1
-								var aw_s := o_eb.armor_wear
-								var cw_s := o_eb.structure.chunk_wear
-								_eb_aw_off.append(aw_cur); _eb_aw_len.append(aw_s.size())
-								_eb_cw_off.append(cw_cur); _eb_cw_len.append(cw_s.size())
-								_eb_flags.append(_pre_flags[pk])
-								_eb_u_cnt.append(0)
-								_eb_flat_aw.append_array(aw_s)
-								_eb_flat_cw.append_array(cw_s)
-								aw_cur += aw_s.size()
-								cw_cur += cw_s.size()
+								_eb_flags[u] = _pre_flags[pk]
+								_eb_u_cnt[u] = 0
+								_eb_aw_arr.append(o_eb.armor_wear)
+								_eb_cw_arr.append(o_eb.structure.chunk_wear)
 							else:
 								u = o_eb._pm_batch_u
 							if (todo_flags[ti_e] & F_TORP) != 0:
-								_eb_flags[u] = _eb_flags[u] | 1
+								_eb_flags[u] = _eb_flags[u] | 4
 							_pre_eb_idx[pk] = nh
-							_eb_pc.append(pk)
-							_eb_u.append(u)
+							_eb_pc[nh] = pk
+							_eb_u[nh] = u
 							var sq := _eb_u_cnt[u]
-							_eb_seq.append(sq)
+							_eb_seq[nh] = sq
 							_eb_u_cnt[u] = sq + 1
-							_eb_pen.append(pen[ri_e])
-							_eb_dmg.append(dmg[ri_e])
+							_eb_pen[nh] = pen[ri_e]
+							_eb_dmg[nh] = dmg[ri_e]
 							nh += 1
 						if nh > 0:
+							var eb_pc_a := _eb_pc if nh == _eb_pc.size() else _eb_pc.slice(0, nh)
+							var eb_u_a := _eb_u if nh == _eb_u.size() else _eb_u.slice(0, nh)
+							var eb_pen_a := _eb_pen if nh == _eb_pen.size() else _eb_pen.slice(0, nh)
+							var eb_dmg_a := _eb_dmg if nh == _eb_dmg.size() else _eb_dmg.slice(0, nh)
+							var eb_fl_a := _eb_flags if nu == _eb_flags.size() else _eb_flags.slice(0, nu)
 							var ebres: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_eval_pre_entries_batch",
-								_eb_pc, _eb_u, _eb_pen, _eb_dmg,
-								_eb_aw_off, _eb_aw_len, _eb_cw_off, _eb_cw_len, _eb_flags,
-								_eb_flat_aw, _eb_flat_cw)
+								eb_pc_a, eb_u_a, eb_pen_a, eb_dmg_a, eb_fl_a, _eb_aw_arr, _eb_cw_arr)
 							if ebres is PackedFloat64Array and (ebres as PackedFloat64Array).size() >= nh:
 								eb_data = ebres
 								has_eb = true
@@ -709,15 +701,22 @@ func step(dt: float) -> void:
 								batch.sync_ship_pose(o_pr)
 							var shooter_pr: Ship = src[i] if is_instance_valid(src[i]) else null
 							var b_off := -1
+							var b_pass_miss := false
 							if has_eb and o_pr._pm_wear_dirty_gen != cur_pg:
 								var hk_pr := _pre_eb_idx[pc_i]
 								if hk_pr >= 0:
 									if _eb_seq[hk_pr] == o_pr._pm_seq_cur:
 										o_pr._pm_seq_cur += 1
-										b_off = int(eb_data[hk_pr])
+										var b_val := int(eb_data[hk_pr])
+										if b_val == -2:
+											b_pass_miss = true
+										else:
+											b_off = b_val
 									else:
 										o_pr._pm_wear_dirty_gen = cur_pg
-							if b_off >= 0 and int(eb_data[b_off]) <= 1 and int(eb_data[b_off + 6]) == 0 and int(eb_data[b_off + 23]) == 0 and not o_pr.structure.has_lost_chunks():
+							if b_pass_miss:
+								pre_handled = true
+							elif b_off >= 0 and int(eb_data[b_off]) <= 1 and int(eb_data[b_off + 6]) == 0 and int(eb_data[b_off + 23]) == 0 and (int(eb_data[b_off + 10]) & 16) == 0:
 								# Inline ultra-fast path for clean non-penetrating armor bounces (0 FFI, 0 alloc, bit-exact wear).
 								var was_alive_b := o_pr.alive
 								if was_alive_b:
@@ -770,18 +769,19 @@ func step(dt: float) -> void:
 							else:
 								var prc := o_pr.pdc_hit_prepassed_v2(pc_i, p1, pen[i], dmg[i], shooter_pr, self, _have_cam, _cam_pos, _n_ships, eb_data, b_off) if has_pre_v2 \
 									else o_pr.pdc_hit_prepassed(pre_data, int(pre_data[pc_i]), p1, pen[i], dmg[i], shooter_pr, self, _have_cam, _cam_pos, _n_ships)
-								if prc > 0:
+								if prc < 0:
 									o_pr._pm_wear_dirty_gen = cur_pg
 								if prc >= 0:
 									pre_handled = true
 									if prc > 0:
 										hit = true
 										hit_point = _hit_wp
-			if not pre_handled and hj >= 0 and _hit_body(hj, i, k, p0, p1):
-				if hj < _n_ships:
-					(_bodies[hj] as Ship)._pm_wear_dirty_gen = cur_pg
-				hit = true
-				hit_point = _hit_wp
+			if not pre_handled and hj >= 0:
+				if _hit_body(hj, i, k, p0, p1):
+					if hj < _n_ships:
+						(_bodies[hj] as Ship)._pm_wear_dirty_gen = cur_pg
+					hit = true
+					hit_point = _hit_wp
 			elif not hit and (sc & F_MULTI) != 0:
 				# The worker tests boxes. When >= 2 enemy boxes intersect the
 				# segment, a miss on the first chamfer can still reach the next hull.

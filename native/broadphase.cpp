@@ -39,6 +39,7 @@ constexpr Type I32 = GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY;
 constexpr Type F32 = GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT32_ARRAY;
 constexpr Type F64 = GDEXTENSION_VARIANT_TYPE_PACKED_FLOAT64_ARRAY;
 constexpr Type V3 = GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY;
+constexpr Type ARR_T = GDEXTENSION_VARIANT_TYPE_ARRAY;
 
 // Views are valid only for the duration of the call. Guard external arguments
 // and computed subscripts so a stale ABI or malformed input returns nil.
@@ -147,6 +148,8 @@ struct Godot {
 	GDExtensionInterfacePackedVector3ArrayOperatorIndexConst vectors;
 	GDExtensionInterfacePackedByteArrayOperatorIndexConst bytes;
 	GDExtensionInterfacePackedInt32ArrayOperatorIndex write;
+	GDExtensionInterfaceArrayOperatorIndexConst arr_const;
+	GDExtensionVariantFromTypeConstructorFunc from_int;
 	GDExtensionInterfaceVariantConstruct construct;
 	GDExtensionInterfaceVariantNewNil nil;
 	GDExtensionInterfaceVariantDestroy destroy;
@@ -778,13 +781,15 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	gd.vectors = load<decltype(gd.vectors)>("packed_vector3_array_operator_index_const");
 	gd.bytes = load<decltype(gd.bytes)>("packed_byte_array_operator_index_const");
 	gd.write = load<decltype(gd.write)>("packed_int32_array_operator_index");
+	gd.arr_const = load<decltype(gd.arr_const)>("array_operator_index_const");
+	gd.from_int = load<GDExtensionInterfaceGetVariantFromTypeConstructor>("get_variant_from_type_constructor")(GDEXTENSION_VARIANT_TYPE_INT);
 	gd.unregister = load<decltype(gd.unregister)>("classdb_unregister_extension_class");
 	auto getter = load<GDExtensionInterfaceGetVariantGetInternalPtrFunc>("variant_get_ptr_internal_getter");
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
-	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
+	for (Type t : {I32, F32, F64, V3, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
 		gd.data[t] = getter(t);
 	// Stable Godot ptrcall signature hashes from --dump-extension-api.
-	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}) gd.size[t] = builtin(t, &size, 3173160232);
+	for (Type t : {I32, F32, F64, V3, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}) gd.size[t] = builtin(t, &size, 3173160232);
 	gd.resize = builtin(I32, &resize, 848867239);
 	GDExtensionClassCreationInfo6 info{};
 	info.is_abstract = info.is_exposed = true;
@@ -838,9 +843,12 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("hit_box_index", sim::hit_box_index);
 	bind("pdc_register_class_chunks", sim::pdc_register_class_chunks);
 	bind("pdc_register_class_mesh", sim::pdc_register_class_mesh);
+	bind("pdc_register_class_hull_tri", sim::pdc_register_class_hull_tri);
+	bind("pdc_set_ship_cls_ids", sim::pdc_set_ship_cls_ids);
 	bind("pdc_register_class_solids", sim::pdc_register_class_solids);
 	bind("pdc_sync_ship_surface", sim::pdc_sync_ship_surface);
 	bind("pdc_sync_ship_chunks", sim::pdc_sync_ship_chunks);
+	bind("pdc_sync_ship_lost_cuts", sim::pdc_sync_ship_lost_cuts);
 	bind("pdc_sync_ship_mesh", sim::pdc_sync_ship_mesh);
 	bind("pdc_sync_ship_ray", sim::pdc_sync_ship_ray);
 	bind("pdc_sync_tears", sim::pdc_sync_tears);
@@ -851,10 +859,13 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("pdc_eval_pre_entry", sim::pdc_eval_pre_entry);
 	bind("pdc_eval_pre_entries_batch", sim::pdc_eval_pre_entries_batch);
 	bind("pdc_eval_pre_far_spall", sim::pdc_eval_pre_far_spall);
+	ret.type = GDEXTENSION_VARIANT_TYPE_INT;
+	bind("pdc_eval_spall_only", sim::pdc_eval_spall_only);
 	ret.type = fracture::UV;
 	bind("edge_profile", fracture::edge_profile);
 	ret.type = F32;
 	bind("mlp_forward", sim::mlp_forward);
+	bind("mlp_forward_batch", sim::mlp_forward_batch);
 	bind("batch_kinematics", sim::batch_kinematics);
 	bind("batch_evade_rail", sim::batch_evade_rail);
 	bind("batch_pilot_and_evade", sim::batch_pilot_and_evade);

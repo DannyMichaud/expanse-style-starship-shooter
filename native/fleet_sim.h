@@ -793,6 +793,176 @@ void mlp_forward(void *, void *, const GDExtensionConstVariantPtr *args, int64_t
 	}
 }
 
+#if FLEET_HAVE_X86_AVX2
+__attribute__((target("avx512f,avx2")))
+static void mlp_layer_avx512(const float *src, float *dst, const float *w, const float *b,
+		int in_n, int out_n, int act, int batch_n, int k0) {
+	for (int o = 0; o < out_n; ++o) {
+		__m512d acc = _mm512_set1_pd(double(b[o]));
+		const float *wrow = w + o * in_n;
+		for (int i = 0; i < in_n; ++i) {
+			__m512d wv = _mm512_set1_pd(double(wrow[i]));
+			alignas(64) double sv[8];
+			for (int lane = 0; lane < 8; ++lane) sv[lane] = double(src[(k0 + lane) * in_n + i]);
+			__m512d svec = _mm512_load_pd(sv);
+			acc = _mm512_add_pd(acc, _mm512_mul_pd(wv, svec));
+		}
+		alignas(64) double av[8];
+		_mm512_store_pd(av, acc);
+		for (int lane = 0; lane < 8; ++lane) {
+			double v = av[lane];
+			if (!std::isfinite(v)) v = 0.0;
+			float fv;
+			if (act == 1) {
+				v = std::clamp(v, -20.0, 20.0);
+				fv = float(std::tanh(v));
+			} else if (act == 2) {
+				fv = v > 0.0 ? float(v) : 0.0f;
+			} else if (act == 3) {
+				v = std::clamp(v, -20.0, 20.0);
+				fv = float(1.0 / (1.0 + std::exp(-v)));
+			} else {
+				fv = float(v);
+			}
+			dst[(k0 + lane) * out_n + o] = fv;
+		}
+	}
+	(void)batch_n;
+}
+
+__attribute__((target("avx2")))
+static void mlp_layer_avx2(const float *src, float *dst, const float *w, const float *b,
+		int in_n, int out_n, int act, int batch_n, int k0) {
+	for (int o = 0; o < out_n; ++o) {
+		__m256d acc = _mm256_set1_pd(double(b[o]));
+		const float *wrow = w + o * in_n;
+		for (int i = 0; i < in_n; ++i) {
+			__m256d wv = _mm256_set1_pd(double(wrow[i]));
+			alignas(32) double sv[4];
+			for (int lane = 0; lane < 4; ++lane) sv[lane] = double(src[(k0 + lane) * in_n + i]);
+			__m256d svec = _mm256_load_pd(sv);
+			acc = _mm256_add_pd(acc, _mm256_mul_pd(wv, svec));
+		}
+		alignas(32) double av[4];
+		_mm256_store_pd(av, acc);
+		for (int lane = 0; lane < 4; ++lane) {
+			double v = av[lane];
+			if (!std::isfinite(v)) v = 0.0;
+			float fv;
+			if (act == 1) {
+				v = std::clamp(v, -20.0, 20.0);
+				fv = float(std::tanh(v));
+			} else if (act == 2) {
+				fv = v > 0.0 ? float(v) : 0.0f;
+			} else if (act == 3) {
+				v = std::clamp(v, -20.0, 20.0);
+				fv = float(1.0 / (1.0 + std::exp(-v)));
+			} else {
+				fv = float(v);
+			}
+			dst[(k0 + lane) * out_n + o] = fv;
+		}
+	}
+	(void)batch_n;
+}
+#endif
+
+// Batched cross-ship AVX-512 / AVX2 / scalar MLP forward pass (bit-identical double accumulation).
+// mlp_forward_batch(inputs_flat, dims, acts, weights, biases) -> PackedFloat32Array (N * out_dim)
+void mlp_forward_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto inp = a.floats();
+		auto dims = a.ints();
+		auto acts = a.ints();
+		auto w = a.floats();
+		auto b = a.floats();
+		if (a.remaining || dims.n < 2 || acts.n != dims.n - 1) throw Invalid{};
+		const int n_layers = dims.n - 1;
+		int max_dim = 0;
+		for (int l = 0; l < dims.n; ++l) {
+			if (dims[l] <= 0 || dims[l] > 256) throw Invalid{};
+			if (dims[l] > max_dim) max_dim = dims[l];
+		}
+		const int in0 = dims[0];
+		if (inp.n == 0) return;
+		if ((inp.n % in0) != 0) throw Invalid{};
+		const int batch_n = inp.n / in0;
+		int w_tot = 0, b_tot = 0;
+		for (int l = 0; l < n_layers; ++l) {
+			w_tot += dims[l] * dims[l + 1];
+			b_tot += dims[l + 1];
+		}
+		if (w_tot > w.n || b_tot > b.n) throw Invalid{};
+
+		static thread_local std::vector<float> tbuf0, tbuf1, tw_buf, tb_buf;
+		const size_t need = size_t(batch_n) * size_t(max_dim);
+		if (tbuf0.size() < need) { tbuf0.resize(need); tbuf1.resize(need); }
+		if (int(tw_buf.size()) < w_tot) tw_buf.resize(size_t(w_tot));
+		if (int(tb_buf.size()) < b_tot) tb_buf.resize(size_t(b_tot));
+		std::memcpy(tbuf0.data(), inp.bytes, size_t(inp.n) * sizeof(float));
+		std::memcpy(tw_buf.data(), w.bytes, size_t(w_tot) * sizeof(float));
+		std::memcpy(tb_buf.data(), b.bytes, size_t(b_tot) * sizeof(float));
+		float *src = tbuf0.data(), *dst = tbuf1.data();
+#if FLEET_HAVE_X86_AVX2
+		const int simd = flip_simd_level();
+#endif
+		int w_off = 0, b_off = 0;
+		for (int l = 0; l < n_layers; ++l) {
+			const int in_n = dims[l], out_n = dims[l + 1], act = acts[l];
+			const float *wl = tw_buf.data() + w_off;
+			const float *bl = tb_buf.data() + b_off;
+			int k = 0;
+#if FLEET_HAVE_X86_AVX2
+			if (simd >= 2) {
+				for (; k + 8 <= batch_n; k += 8) {
+					mlp_layer_avx512(src, dst, wl, bl, in_n, out_n, act, batch_n, k);
+				}
+			}
+			if (simd >= 1) {
+				for (; k + 4 <= batch_n; k += 4) {
+					mlp_layer_avx2(src, dst, wl, bl, in_n, out_n, act, batch_n, k);
+				}
+			}
+#endif
+			for (; k < batch_n; ++k) {
+				const float *sk = src + k * in_n;
+				float *dk = dst + k * out_n;
+				for (int o = 0; o < out_n; ++o) {
+					double acc = double(bl[o]);
+					const float *wrow = wl + o * in_n;
+					for (int i = 0; i < in_n; ++i) acc += double(wrow[i]) * double(sk[i]);
+					if (!std::isfinite(acc)) acc = 0.0;
+					if (act == 1) {
+						acc = std::clamp(acc, -20.0, 20.0);
+						dk[o] = float(std::tanh(acc));
+					} else if (act == 2) {
+						dk[o] = acc > 0.0 ? float(acc) : 0.0f;
+					} else if (act == 3) {
+						acc = std::clamp(acc, -20.0, 20.0);
+						dk[o] = float(1.0 / (1.0 + std::exp(-acc)));
+					} else {
+						dk[o] = float(acc);
+					}
+				}
+			}
+			w_off += in_n * out_n;
+			b_off += out_n;
+			std::swap(src, dst);
+		}
+		const int out_n = dims[n_layers];
+		float *out = alloc_f32(result, int64_t(batch_n) * int64_t(out_n));
+		std::memcpy(out, src, size_t(batch_n) * size_t(out_n) * sizeof(float));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
 // Persistent per-ship flight control cache shared across batch_pilot_and_evade -> batch_kinematics.
 struct ShipCtlState {
 	Vec face{0, 0, -1}, up{0, 1, 0}, rcs{0, 0, 0};
@@ -1738,6 +1908,8 @@ struct ClassMeshBvh {
 	std::vector<MeshBvhNode> nodes;
 };
 static std::vector<ClassMeshBvh> g_cls_meshes;
+static std::vector<ClassMeshBvh> g_cls_hull_tris;
+static inline int bvh_intersect_segment(const ClassMeshBvh &m, Vec la, Vec lb, Vec &out_p, Vec &out_n);
 
 struct HullSolid {
 	int32_t sec = 0;
@@ -1760,7 +1932,7 @@ struct PreCand {
 	int32_t status = 0; // 0=miss, -1=fallback, 1=hit
 	int32_t ship_idx = -1;
 	uint8_t detail_done = 0;
-	Vec p{0,0,0}, dir{0,0,0}, face_n{0,0,0};
+	Vec p{0,0,0}, lb{0,0,0}, dir{0,0,0}, face_n{0,0,0};
 	int32_t box_i = -1, orig_bi = -1, ci = -1, face = -1, entry_sec = -1;
 	int32_t has_far = 0;
 	Vec far_p{0,0,0}, far_n{0,0,0};
@@ -1773,6 +1945,7 @@ static std::vector<PreCand> g_pre_cands;
 struct PdcShipState {
 	int32_t m_off = 0, m_cnt = 0;
 	int32_t attached_mask = 0;
+	int32_t full_mask = 0;
 	float rad = 10.0f;
 	Vec dlo{0, 0, 0}, dhi{0, 0, 0};
 	Vec hlo{0, 0, 0}, hhi{0, 0, 0}; // hull_bounds
@@ -1785,6 +1958,13 @@ struct PdcShipState {
 	std::vector<Vec> deck_min, deck_max, deck_ctr;
 	std::vector<int32_t> deck_sec;
 	std::vector<uint8_t> chunk_mask;
+	bool lost_cuts_synced = false;
+	bool has_lost_cuts = false;
+	std::vector<int32_t> box_section;
+	std::vector<Vec> lost_sec_lo, lost_sec_hi;
+	std::vector<uint8_t> lost_sec_has;
+	std::vector<int32_t> lost_sec_off, lost_sec_cnt;
+	std::vector<hull_cut::Cut> lost_cuts;
 	float ship_armor = 0.0f;
 	double ship_armor_d = 0.0;
 	float ship_length = 40.0f;
@@ -2346,6 +2526,7 @@ void pdc_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		g_pm_pose_valid = false;
 		g_cls_chunks.clear();
 		g_cls_meshes.clear();
+		g_cls_hull_tris.clear();
 		g_cls_solids.clear();
 		g_pre_cands.clear();
 		g_pdc_ships.clear();
@@ -2357,6 +2538,7 @@ void pdc_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 			sh.dlo = sh_dlo[i];
 			sh.dhi = sh_dhi[i];
 			sh.attached_mask = sh_att[i];
+			sh.full_mask = -1;
 			int off = sh_boff[i], cnt = sh_bcnt[i];
 			if (off < 0 || cnt < 0 || int64_t(off) + int64_t(cnt) > int64_t(box_lo.n)) throw Invalid{};
 			sh.box_lo.resize(cnt);
@@ -2415,6 +2597,10 @@ void pdc_update_ship(void *, void *, const GDExtensionConstVariantPtr *args, int
 		auto blo = a.vectors(), bhi = a.vectors();
 		if (a.remaining || unsigned(si) >= g_pdc_ships.size() || blo.n != bhi.n) throw Invalid{};
 		auto &sh = g_pdc_ships[si];
+		if (sh.attached_mask != attached) {
+			sh.use_custom_bvh = false;
+			sh.custom_bvh.valid = false;
+		}
 		sh.attached_mask = attached;
 		sh.rad = float(rad);
 		sh.dlo = dlo;
@@ -3041,8 +3227,33 @@ void pdc_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int6
 									m.lc_mask = sh.attached_mask;
 									m.lc_ok = false;
 								} else {
-									line_ok = false;
-									need_tri = true;
+									const ClassMeshBvh *tri_bvh = nullptr;
+									if (sh.attached_mask == sh.full_mask) {
+										if (sh.surf_cls_id >= 0 && size_t(sh.surf_cls_id) < g_cls_hull_tris.size() && g_cls_hull_tris[sh.surf_cls_id].valid) {
+											tri_bvh = &g_cls_hull_tris[sh.surf_cls_id];
+										}
+									} else if (sh.use_custom_bvh && sh.custom_bvh.valid) {
+										tri_bvh = &sh.custom_bvh;
+									}
+									if (tri_bvh != nullptr) {
+										const float seg_r = std::min(float(dist), sh.rad * 2.0f);
+										Vec thp{0, 0, 0}, thn{0, 0, 0};
+										const int brc = bvh_intersect_segment(*tri_bvh, mloc, mloc + m.aim_local * seg_r, thp, thn);
+										if (brc >= 0) {
+											line_ok = (brc == 0);
+											m.lc_dir = m.aim_local;
+											m.lc_reach = float(dist);
+											m.lc_mask = sh.attached_mask;
+											m.lc_ok = line_ok;
+											need_tri = false;
+										} else {
+											line_ok = false;
+											need_tri = true;
+										}
+									} else {
+										line_ok = false;
+										need_tri = true;
+									}
 								}
 							}
 						}
@@ -4560,6 +4771,7 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 			double max_tox = 0.0;
 			double mor_sum = 0.0;
 			int liv_cnt = 0;
+			int cap_cnt = 0;
 			double best_eng = 0.0;
 			int eng_helpers = 0;
 			double cap_eff = 0.0, cap_qual = 1.0; bool has_cap = false;
@@ -4572,8 +4784,9 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 					tmp[i] = c;
 					continue;
 				}
-				// Must be buckled, conscious, no medical/vacuum/movement active, above incap
-				if ((c.flags & 1) == 0 || (c.flags & 2) != 0 || (c.flags & 4) != 0 || c.hp <= 35.0f) {
+				// Must be buckled, conscious, no medical/vacuum/movement active
+				// (incapacitated conscious crew with hp <= 35 follow identical update_g math and eff_fn already zeroes them).
+				if ((c.flags & 1) == 0 || (c.flags & 2) != 0 || (c.flags & 4) != 0) {
 					fallback = true;
 					break;
 				}
@@ -4638,21 +4851,24 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 				tmp[i] = c;
 				++liv_cnt;
 				mor_sum += double(c.morale);
-				const int fl = c.flags;
-				if ((fl & (16 | 32 | 64 | 128)) != 0) {
-					double ef = eff_fn(c);
-					if (fl & 16) {
-						if (ef > best_eng) best_eng = ef;
-						++eng_helpers;
+				if (c.hp > 35.0f) {
+					++cap_cnt;
+					const int fl = c.flags;
+					if ((fl & (16 | 32 | 64 | 128)) != 0) {
+						double ef = eff_fn(c);
+						if (fl & 16) {
+							if (ef > best_eng) best_eng = ef;
+							++eng_helpers;
+						}
+						if (fl & 32) { has_cap = true; cap_eff = ef; cap_qual = (fl & 256) ? 1.0 : double(sh.stand_in); }
+						if (fl & 64) { has_pil = true; pil_eff = ef; pil_qual = (fl & 512) ? 1.0 : double(sh.stand_in); }
+						if (fl & 128) { has_gun = true; gun_eff = ef; gun_qual = (fl & 1024) ? 1.0 : double(sh.stand_in); }
 					}
-					if (fl & 32) { has_cap = true; cap_eff = ef; cap_qual = (fl & 256) ? 1.0 : double(sh.stand_in); }
-					if (fl & 64) { has_pil = true; pil_eff = ef; pil_qual = (fl & 512) ? 1.0 : double(sh.stand_in); }
-					if (fl & 128) { has_gun = true; gun_eff = ef; gun_qual = (fl & 1024) ? 1.0 : double(sh.stand_in); }
 				}
 			}
 
 			const double avg_mor = (liv_cnt > 0) ? (mor_sum / double(liv_cnt)) : 0.0;
-			if (fallback || liv_cnt == 0 || avg_mor < 0.55) {
+			if (fallback || liv_cnt == 0 || cap_cnt == 0 || avg_mor < 0.55) {
 				sh.id_cert_valid = false;
 				o[0] = 1.0f;
 				continue;
@@ -6823,6 +7039,7 @@ void pdc_sync_ship_surface(void *, void *, const GDExtensionConstVariantPtr *arg
 		sh.crew_radius = float(sh_crad);
 		sh.chunk_mask.resize(cmask.n);
 		for (int i = 0; i < cmask.n; ++i) sh.chunk_mask[i] = cmask[i];
+		sh.lost_cuts_synced = false;
 		int32_t *out = resize_result(result, 1);
 		out[0] = 1;
 	} catch (...) {
@@ -6851,6 +7068,123 @@ void pdc_register_class_mesh(void *, void *, const GDExtensionConstVariantPtr *a
 	}
 }
 
+void pdc_register_class_hull_tri(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int cls_id = a.count();
+		auto faces = a.vectors();
+		if (a.remaining || cls_id > 4096 || (faces.n % 3) != 0) throw Invalid{};
+		if (int(g_cls_hull_tris.size()) <= cls_id) g_cls_hull_tris.resize(size_t(cls_id + 1));
+		build_class_mesh_bvh(g_cls_hull_tris[cls_id], faces);
+		int32_t *out = resize_result(result, 1);
+		out[0] = g_cls_hull_tris[cls_id].valid ? 1 : 0;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void pdc_set_ship_cls_ids(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto cls_ids = a.ints();
+		auto full_masks = a.ints();
+		if (a.remaining || size_t(cls_ids.n) != g_pdc_ships.size() || full_masks.n != cls_ids.n) throw Invalid{};
+		for (int i = 0; i < cls_ids.n; ++i) {
+			g_pdc_ships[i].surf_cls_id = cls_ids[i];
+			g_pdc_ships[i].full_mask = full_masks[i];
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = cls_ids.n;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void pdc_sync_ship_lost_cuts(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int si = a.count();
+		auto box_sec = a.ints();
+		auto sec_lo = a.vectors(), sec_hi = a.vectors();
+		auto sec_has = a.ints(), sec_off = a.ints(), sec_cnt = a.ints();
+		auto cut_f = a.floats();
+		auto cut_i = a.ints();
+		if (a.remaining || unsigned(si) >= g_pdc_ships.size()) throw Invalid{};
+		auto &sh = g_pdc_ships[si];
+		if (cut_f.n == 0) {
+			sh.has_lost_cuts = false;
+			sh.lost_cuts_synced = true;
+			sh.lost_cuts.clear();
+			int32_t *out = resize_result(result, 1);
+			out[0] = 0;
+			return;
+		}
+		const int nsec = sec_lo.n;
+		if (sec_hi.n != nsec || sec_has.n != nsec || sec_off.n != nsec || sec_cnt.n != nsec) throw Invalid{};
+		auto cuts = hull_cut::unpack_cuts(cut_f, cut_i);
+		const int nc = int(cuts.size());
+		for (int s = 0; s < nsec; ++s) {
+			if (sec_off[s] < 0 || sec_cnt[s] < 0 || sec_off[s] + sec_cnt[s] > nc) throw Invalid{};
+		}
+		sh.box_section.resize(box_sec.n);
+		for (int i = 0; i < box_sec.n; ++i) sh.box_section[i] = box_sec[i];
+		sh.lost_sec_lo.resize(nsec);
+		sh.lost_sec_hi.resize(nsec);
+		sh.lost_sec_has.resize(nsec);
+		sh.lost_sec_off.resize(nsec);
+		sh.lost_sec_cnt.resize(nsec);
+		for (int s = 0; s < nsec; ++s) {
+			sh.lost_sec_lo[s] = sec_lo[s];
+			sh.lost_sec_hi[s] = sec_hi[s];
+			sh.lost_sec_has[s] = sec_has[s] != 0 ? 1 : 0;
+			sh.lost_sec_off[s] = sec_off[s];
+			sh.lost_sec_cnt[s] = sec_cnt[s];
+		}
+		sh.lost_cuts = std::move(cuts);
+		sh.has_lost_cuts = true;
+		sh.lost_cuts_synced = true;
+		int32_t *out = resize_result(result, 1);
+		out[0] = nc;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+static inline bool is_point_in_lost_chunk_cpp(const PdcShipState &sh, Vec p, int orig_bi) {
+	if (!sh.has_lost_cuts) return false;
+	const int si = (orig_bi >= 0 && size_t(orig_bi) < sh.box_section.size())
+		? sh.box_section[orig_bi] : section_at_cpp(sh, p);
+	if (si < 0 || size_t(si) >= sh.lost_sec_has.size() || !sh.lost_sec_has[si]) return false;
+	const Vec slo = sh.lost_sec_lo[si], shi = sh.lost_sec_hi[si];
+	// Exact Godot AABB::has_point half-open bounds [lo, hi)
+	if (p.x < slo.x || p.x >= shi.x || p.y < slo.y || p.y >= shi.y || p.z < slo.z || p.z >= shi.z) return false;
+	const int off = sh.lost_sec_off[si], cnt = sh.lost_sec_cnt[si];
+	for (int k = 0; k < cnt; ++k) {
+		const auto &cut = sh.lost_cuts[off + k];
+		if (p.x >= cut.box.x0 && p.x < cut.box.x1 &&
+			p.y >= cut.box.y0 && p.y < cut.box.y1 &&
+			p.z >= cut.box.z0 && p.z < cut.box.z1) {
+			if (hull_cut::eval_field_pruned(cut, p, false, -1e8f) >= -0.08f) return true;
+		}
+	}
+	return false;
+}
+
 void pdc_sync_ship_chunks(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -6864,6 +7198,7 @@ void pdc_sync_ship_chunks(void *, void *, const GDExtensionConstVariantPtr *args
 		auto &sh = g_pdc_ships[si];
 		sh.chunk_mask.resize(cmask.n);
 		for (int i = 0; i < cmask.n; ++i) sh.chunk_mask[i] = cmask[i];
+		sh.lost_cuts_synced = false;
 		int32_t *out = resize_result(result, 1);
 		out[0] = 1;
 	} catch (...) {
@@ -7646,7 +7981,7 @@ static int eval_pdc_prepass_core(Arguments &a, bool compute_detail) {
 
 			co.status = 1;
 			co.ship_idx = si;
-			co.p = p; co.dir = dir; co.face_n = face_n;
+			co.p = p; co.lb = lb; co.dir = dir; co.face_n = face_n;
 			co.box_i = box_i; co.orig_bi = orig_bi; co.ci = ci; co.face = face; co.entry_sec = entry_sec;
 
 			const double surf_r_max = std::max(std::max(2.0, double(sh.ship_length) * 0.02), 1.5 + double(sh.ship_length) * 0.005);
@@ -7894,45 +8229,175 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 		auto hit_u = a.ints();
 		auto hit_pen = a.floats();
 		auto hit_dmg = a.floats();
-		auto sh_aw_off = a.ints(), sh_aw_len = a.ints();
-		auto sh_cw_off = a.ints(), sh_cw_len = a.ints();
-		auto sh_flags = a.ints();
-		auto flat_aw = a.floats(), flat_cw = a.floats();
-		if (a.remaining) throw Invalid{};
 
 		const int nh = pc_indices.n;
-		const int nu = sh_aw_off.n;
-		if (hit_u.n != nh || hit_pen.n != nh || hit_dmg.n != nh ||
-			sh_aw_len.n != nu || sh_cw_off.n != nu || sh_cw_len.n != nu || sh_flags.n != nu) {
-			throw Invalid{};
+		if (hit_u.n != nh || hit_pen.n != nh || hit_dmg.n != nh) throw Invalid{};
+
+		static thread_local std::vector<const float *> aw_ptrs, cw_ptrs;
+		static thread_local std::vector<int32_t> aw_offs, aw_lens, cw_offs, cw_lens;
+		aw_ptrs.clear(); cw_ptrs.clear();
+		aw_offs.clear(); aw_lens.clear(); cw_offs.clear(); cw_lens.clear();
+
+		int nu = 0;
+		int aw_tot = 0, cw_tot = 0;
+		View<int32_t> sh_flags{nullptr, 0};
+		if (n == 7) {
+			sh_flags = a.ints();
+			void *aw_arr = a.next(ARR_T);
+			void *cw_arr = a.next(ARR_T);
+			if (a.remaining || !gd.size[ARR_T] || !gd.arr_const || !gd.size[F32] || !gd.floats) throw Invalid{};
+			int64_t an = 0, cn = 0;
+			gd.size[ARR_T](aw_arr, nullptr, &an, 0);
+			gd.size[ARR_T](cw_arr, nullptr, &cn, 0);
+			nu = sh_flags.n;
+			if (an != nu || cn != nu) throw Invalid{};
+			if (nh == 0) return;
+			aw_ptrs.resize(size_t(nu)); cw_ptrs.resize(size_t(nu));
+			aw_offs.resize(size_t(nu)); aw_lens.resize(size_t(nu));
+			cw_offs.resize(size_t(nu)); cw_lens.resize(size_t(nu));
+			for (int u = 0; u < nu; ++u) {
+				GDExtensionConstVariantPtr av = gd.arr_const(aw_arr, u);
+				GDExtensionConstVariantPtr cv = gd.arr_const(cw_arr, u);
+				if (!av || !cv || gd.type(av) != F32 || gd.type(cv) != F32) throw Invalid{};
+				void *ap = gd.data[F32](const_cast<void *>(av));
+				void *cp = gd.data[F32](const_cast<void *>(cv));
+				int64_t al = 0, cl = 0;
+				gd.size[F32](ap, nullptr, &al, 0);
+				gd.size[F32](cp, nullptr, &cl, 0);
+				if (al < 0 || al > INT32_MAX || cl < 0 || cl > INT32_MAX) throw Invalid{};
+				const float *afp = al ? gd.floats(ap, 0) : nullptr;
+				const float *cfp = cl ? gd.floats(cp, 0) : nullptr;
+				if ((al && !afp) || (cl && !cfp)) throw Invalid{};
+				aw_ptrs[u] = afp; aw_offs[u] = aw_tot; aw_lens[u] = int(al);
+				cw_ptrs[u] = cfp; cw_offs[u] = cw_tot; cw_lens[u] = int(cl);
+				aw_tot += int(al);
+				cw_tot += int(cl);
+			}
+		} else {
+			auto sh_aw_off = a.ints(), sh_aw_len = a.ints();
+			auto sh_cw_off = a.ints(), sh_cw_len = a.ints();
+			sh_flags = a.ints();
+			auto flat_aw = a.floats(), flat_cw = a.floats();
+			if (a.remaining) throw Invalid{};
+			nu = sh_aw_off.n;
+			if (sh_aw_len.n != nu || sh_cw_off.n != nu || sh_cw_len.n != nu || sh_flags.n != nu) throw Invalid{};
+			if (nh == 0) return;
+			aw_tot = flat_aw.n;
+			cw_tot = flat_cw.n;
+			const float *faw_base = flat_aw.n ? reinterpret_cast<const float *>(flat_aw.bytes) : nullptr;
+			const float *fcw_base = flat_cw.n ? reinterpret_cast<const float *>(flat_cw.bytes) : nullptr;
+			aw_ptrs.resize(size_t(nu)); cw_ptrs.resize(size_t(nu));
+			aw_offs.resize(size_t(nu)); aw_lens.resize(size_t(nu));
+			cw_offs.resize(size_t(nu)); cw_lens.resize(size_t(nu));
+			for (int u = 0; u < nu; ++u) {
+				const int ao = sh_aw_off[u], al = sh_aw_len[u];
+				const int co_ = sh_cw_off[u], cl = sh_cw_len[u];
+				if (ao < 0 || al < 0 || ao + al > flat_aw.n || co_ < 0 || cl < 0 || co_ + cl > flat_cw.n) throw Invalid{};
+				aw_ptrs[u] = al ? (faw_base + ao) : nullptr;
+				cw_ptrs[u] = cl ? (fcw_base + co_) : nullptr;
+				aw_offs[u] = ao; aw_lens[u] = al;
+				cw_offs[u] = co_; cw_lens[u] = cl;
+			}
 		}
-		if (nh == 0) return;
 
 		static thread_local std::vector<float> work_aw, work_cw;
 		static thread_local std::vector<uint32_t> work_aw_ep, work_cw_ep;
+		static thread_local std::vector<uint32_t> dirty_aw_ep, dirty_cw_ep;
 		static thread_local uint32_t wear_ep = 0;
 		static thread_local std::vector<uint8_t> sh_dirty;
+		static thread_local std::vector<uint8_t> hit_lost;
+		static thread_local std::vector<int32_t> u_hit_cnt;
+		static thread_local std::vector<int32_t> detail_pcs;
 		static thread_local std::vector<double> rec_buf;
 		if (++wear_ep == 0) {
 			work_aw_ep.assign(work_aw_ep.size(), 0);
 			work_cw_ep.assign(work_cw_ep.size(), 0);
+			dirty_aw_ep.assign(dirty_aw_ep.size(), 0);
+			dirty_cw_ep.assign(dirty_cw_ep.size(), 0);
 			wear_ep = 1;
 		}
-		if (int(work_aw.size()) < flat_aw.n) {
-			work_aw.resize(size_t(flat_aw.n));
-			work_aw_ep.resize(size_t(flat_aw.n), 0);
+		if (int(work_aw.size()) < aw_tot) {
+			work_aw.resize(size_t(aw_tot));
+			work_aw_ep.resize(size_t(aw_tot), 0);
+			dirty_aw_ep.resize(size_t(aw_tot), 0);
 		}
-		if (int(work_cw.size()) < flat_cw.n) {
-			work_cw.resize(size_t(flat_cw.n));
-			work_cw_ep.resize(size_t(flat_cw.n), 0);
+		if (int(work_cw.size()) < cw_tot) {
+			work_cw.resize(size_t(cw_tot));
+			work_cw_ep.resize(size_t(cw_tot), 0);
+			dirty_cw_ep.resize(size_t(cw_tot), 0);
 		}
 		sh_dirty.assign(size_t(nu), 0);
+		u_hit_cnt.assign(size_t(nu), 0);
+		hit_lost.assign(size_t(nh), 0);
 		for (int u = 0; u < nu; ++u) {
-			if ((sh_flags[u] & 1) != 0) sh_dirty[u] = 1; // has_lost_chunks: defer to per-hit
+			if ((sh_flags[u] & 4) != 0) sh_dirty[u] = 1; // F_TORP on this ship: defer to per-hit
 		}
+		for (int k = 0; k < nh; ++k) {
+			const int u = hit_u[k];
+			if (unsigned(u) < unsigned(nu)) ++u_hit_cnt[u];
+		}
+
+		// Pass 0: pre-compute interior ray paths & far-wall BVH on worker threads for
+		// candidates that will penetrate or enter through an open breach (disjoint pc_i),
+		// caching exact lost-chunk evaluation so Simplex noise is never evaluated twice.
+		detail_pcs.clear();
+		for (int k = 0; k < nh; ++k) {
+			const int pc_i = pc_indices[k];
+			const int u = hit_u[k];
+			if (unsigned(u) >= unsigned(nu) || sh_dirty[u]) continue;
+			if (unsigned(pc_i) >= g_pre_cands.size()) continue;
+			const auto &co = g_pre_cands[pc_i];
+			if (co.status != 1 || unsigned(co.ship_idx) >= g_pdc_ships.size()) continue;
+			const auto &sh = g_pdc_ships[co.ship_idx];
+			if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
+			const int aw_len = aw_lens[u];
+			const int cw_len = cw_lens[u];
+			if (co.face < 0 || co.face >= aw_len) continue;
+			const bool has_lost = (sh_flags[u] & 1) != 0;
+			if (has_lost && sh.lost_cuts_synced) {
+				if (is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi)) {
+					hit_lost[k] = 2;
+					if (!co.detail_done) detail_pcs.push_back(pc_i);
+					continue;
+				}
+				hit_lost[k] = 1;
+			}
+			if (co.detail_done) continue;
+			const double arm = sh.ship_armor_d;
+			const double cur_w = double(aw_ptrs[u][co.face]);
+			double pl = std::max(0.0, arm - cur_w);
+			if (co.ci >= 0 && co.ci < cw_len) {
+				const int byte_i = co.ci >> 3;
+				if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
+					pl = std::min(pl, std::max(0.0, arm - double(cw_ptrs[u][co.ci])));
+				}
+			}
+			// Exact single-hit check; for multi-hit bursts on the same ship, bound prior wear by (cnt - 1).
+			const double prior_hits = double(std::max(0, u_hit_cnt[u] - 1));
+			const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
+			const double eff_lb = std::max(0.0, pl - double(hit_dmg[k]) * double(sh.wear_per_dmg[co.box_i]) * 1.4 * prior_hits) / std::max(cos_i_d, 0.25);
+			if (double(hit_pen[k]) > eff_lb && !(cos_i_d < 0.17 && double(hit_pen[k]) < pl * 6.0)) {
+				detail_pcs.push_back(pc_i);
+			}
+		}
+#ifndef __EMSCRIPTEN__
+		const int ndet = int(detail_pcs.size());
+		if (ndet >= 32) {
+			const int32_t *det_ptr = detail_pcs.data();
+			const int chunk = (ndet + SimWorkerPool::NT - 1) / SimWorkerPool::NT;
+			g_pool.run4([&, det_ptr](int t) {
+				const int s_i = std::min(ndet, t * chunk);
+				const int e_i = std::min(ndet, (t + 1) * chunk);
+				for (int j = s_i; j < e_i; ++j) {
+					ensure_pre_cand_detail(g_pre_cands[det_ptr[j]]);
+				}
+			});
+		}
+#endif
 
 		rec_buf.clear();
 		rec_buf.resize(size_t(nh), -1.0);
+		const int cm_n = int(g_cls_meshes.size());
 
 		int32_t hit_exts[64];
 		for (int k = 0; k < nh; ++k) {
@@ -7946,17 +8411,128 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 			const auto &sh = g_pdc_ships[si];
 			if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
 
-			const int aw_off = sh_aw_off[u], aw_len = sh_aw_len[u];
-			const int cw_off = sh_cw_off[u], cw_len = sh_cw_len[u];
-			if (co.face < 0 || co.face >= aw_len || aw_off < 0 || aw_off + aw_len > flat_aw.n) continue;
-			if (cw_off < 0 || cw_off + cw_len > flat_cw.n) continue;
+			const int aw_off = aw_offs[u], aw_len = aw_lens[u];
+			const int cw_off = cw_offs[u], cw_len = cw_lens[u];
+			if (co.face < 0 || co.face >= aw_len) continue;
+
+			const bool has_lost = (sh_flags[u] & 1) != 0;
+			if (has_lost) {
+				if (!sh.lost_cuts_synced) {
+					sh_dirty[u] = 1;
+					continue;
+				}
+				const bool in_lost = (hit_lost[k] != 0) ? (hit_lost[k] == 2) : is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi);
+				if (in_lost) {
+					ensure_pre_cand_detail(co);
+					if ((co.has_far & 4) != 0) {
+						sh_dirty[u] = 1;
+						continue;
+					}
+					const float dx_r = co.lb.x - co.p.x, dy_r = co.lb.y - co.p.y, dz_r = co.lb.z - co.p.z;
+					const float rem_len = std::max(0.0f, std::sqrt(dx_r * dx_r + dy_r * dy_r + dz_r * dz_r));
+					const int np_o = int(co.phits.size());
+					if (np_o > 0 && float(co.phits[0].t) <= rem_len) {
+						// Open-breach interior hit: zero entry wear mutation, exact path + far wall.
+						const Vec new_p = co.p + co.dir * float(co.phits[0].t);
+						const int new_sec = section_at_cpp(sh, new_p);
+						const bool pack_far = ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
+							&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
+						const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
+							&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
+						if ((co.has_far & 4) != 0) {
+							sh_dirty[u] = 1;
+						} else if ((co.has_far & 1) != 0 && !far_open_c) {
+							if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
+							if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
+						}
+						const double arm_o = sh.ship_armor_d;
+						const double cos_i_o = std::abs(double(co.dir.dot(co.face_n)));
+						const size_t base = rec_buf.size();
+						rec_buf[k] = double(base);
+						rec_buf.resize(base + 25 + size_t(np_o) * 4 + (pack_far ? 14 : 0));
+						double *out = rec_buf.data() + base;
+						out[0] = 2.0; // status = 2 (penetrated via open breach)
+						out[1] = double(co.face);
+						out[2] = 0.0;
+						out[3] = -1.0;
+						out[4] = -1.0;
+						out[5] = 0.0;
+						out[6] = 0.0; // need_kchunk = 0
+						out[7] = 0.0; // eff_armor = 0
+						out[8] = cos_i_o;
+						out[9] = double(new_sec);
+						out[10] = double(co.has_far | (pack_far ? 8 : 0) | 16 | (far_open_c ? 32 : 0)); // bit 16=open_breach, 32=far_open
+						out[11] = double(co.box_i);
+						out[12] = double(co.orig_bi);
+						out[13] = double(co.ci);
+						out[14] = double(co.p.x); out[15] = double(co.p.y); out[16] = double(co.p.z);
+						out[17] = double(co.dir.x); out[18] = double(co.dir.y); out[19] = double(co.dir.z);
+						out[20] = double(co.face_n.x); out[21] = double(co.face_n.y); out[22] = double(co.face_n.z);
+						out[23] = 0.0; // n_hext = 0 (open_breach calls DamageModel._surface)
+						out[24] = double(np_o);
+						double *px = out + 25;
+						for (int i = 0; i < np_o; ++i) {
+							px[0] = double(float(co.phits[i].t));
+							px[1] = double(co.phits[i].type);
+							px[2] = double(co.phits[i].idx);
+							px[3] = double(co.phits[i].span);
+							px += 4;
+						}
+						if (pack_far) {
+							int f_ci_up = 0;
+							if (co.far_ci >= 0 && co.far_ci < cw_len) {
+								const int byte_i = co.far_ci >> 3;
+								if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.far_ci & 7))) != 0) {
+									f_ci_up = 1;
+								}
+							}
+							px[0] = double(co.far_face);
+							px[1] = double(f_ci_up ? co.far_ci : -1);
+							px[2] = double(co.far_ci);
+							px[3] = double(co.far_sec);
+							px[4] = double(co.far_orig_bi);
+							px[5] = std::max(0.25, std::abs(double(co.dir.dot(co.far_n))));
+							px[6] = double(sh.wear_per_dmg[co.far_box_i]);
+							px[7] = arm_o;
+							px[8] = double(co.far_p.x); px[9] = double(co.far_p.y); px[10] = double(co.far_p.z);
+							px[11] = double(co.far_n.x); px[12] = double(co.far_n.y); px[13] = double(co.far_n.z);
+						}
+						continue;
+					} else {
+						if (rem_len > 0.02f) {
+							const ClassMeshBvh *mesh_ptr = sh.use_custom_bvh
+								? &sh.custom_bvh
+								: ((sh.surf_cls_id >= 0 && sh.surf_cls_id < cm_n) ? &g_cls_meshes[sh.surf_cls_id] : nullptr);
+							if (mesh_ptr == nullptr || !mesh_ptr->valid) {
+								sh_dirty[u] = 1;
+								continue;
+							}
+							Vec rhp{0, 0, 0}, rhn{0, 0, 0};
+							const int rrc = bvh_intersect_segment(*mesh_ptr, co.lb, co.p + co.dir * 0.01f, rhp, rhn);
+							if (rrc != 0) {
+								// Hit opposite wall or uncertain boundary: defer to _hit_body!
+								sh_dirty[u] = 1;
+								continue;
+							}
+						}
+						// Clean pass-through miss through open hole (zero wear change, zero FFI).
+						rec_buf[k] = -2.0;
+						continue;
+					}
+				}
+			}
 
 			const double p_pen = double(hit_pen[k]);
 			const double p_dmg = double(hit_dmg[k]);
 			const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
 			const double arm = sh.ship_armor_d;
 			const int aw_idx = aw_off + co.face;
-			const double cur_w = double((work_aw_ep[aw_idx] == wear_ep) ? work_aw[aw_idx] : flat_aw[aw_idx]);
+			// Exact per-face / per-chunk collision check against any earlier far-wall wear on ship u.
+			if (dirty_aw_ep[aw_idx] == wear_ep || (co.ci >= 0 && co.ci < cw_len && dirty_cw_ep[cw_off + co.ci] == wear_ep)) {
+				sh_dirty[u] = 1;
+				continue;
+			}
+			const double cur_w = double((work_aw_ep[aw_idx] == wear_ep) ? work_aw[aw_idx] : aw_ptrs[u][co.face]);
 			const double base_pl = std::max(0.0, arm - cur_w);
 			int ci_up = 0;
 			int cw_idx = -1;
@@ -7966,7 +8542,7 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 				if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
 					ci_up = 1;
 					cw_idx = cw_off + co.ci;
-					cur_cw = double((work_cw_ep[cw_idx] == wear_ep) ? work_cw[cw_idx] : flat_cw[cw_idx]);
+					cur_cw = double((work_cw_ep[cw_idx] == wear_ep) ? work_cw[cw_idx] : cw_ptrs[u][co.ci]);
 				}
 			}
 			const double pl = ci_up ? std::min(base_pl, std::max(0.0, arm - cur_cw)) : base_pl;
@@ -8017,15 +8593,27 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 				work_cw[cw_idx] = float(cw_now_d);
 				work_cw_ep[cw_idx] = wear_ep;
 			}
-			// Any penetration, kinetic_chunk, or external-module hit may mutate far-wall wear,
-			// detach chunks, or destroy/kill the ship; defer SUBSEQUENT hits on ship u to per-hit.
-			if (status == 2 || need_kchunk != 0 || n_hext > 0) {
-				sh_dirty[u] = 1;
-			}
 			if (status == 2) ensure_pre_cand_detail(co);
 			const int np = (status == 2) ? int(co.phits.size()) : 0;
 			const bool pack_far = (status == 2) && ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
 				&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
+			const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
+				&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
+			// Track exact per-face / per-chunk far-wall wear collisions so multi-hit bursts on
+			// the entry face keep batching while any subsequent hit touching the far face falls back.
+			// Note: bit 4 (uncertain far intersection) can be set WITHOUT bit 1; always defer ship u then.
+			if (status == 2) {
+				if ((co.has_far & 4) != 0) {
+					sh_dirty[u] = 1;
+				} else if ((co.has_far & 1) != 0) {
+					if (!pack_far) {
+						sh_dirty[u] = 1;
+					} else if (!far_open_c) {
+						if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
+						if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
+					}
+				}
+			}
 			const size_t base = rec_buf.size();
 			rec_buf[k] = double(base);
 			rec_buf.resize(base + 25 + size_t(n_hext) + size_t(np) * 4 + (pack_far ? 14 : 0));
@@ -8040,7 +8628,7 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 			out[7] = eff_armor;
 			out[8] = cos_i_d;
 			out[9] = double(co.entry_sec);
-			out[10] = double(co.has_far | (pack_far ? 8 : 0));
+			out[10] = double(co.has_far | (pack_far ? 8 : 0) | (far_open_c ? 32 : 0));
 			out[11] = double(co.box_i);
 			out[12] = double(co.orig_bi);
 			out[13] = double(co.ci);
@@ -8192,6 +8780,55 @@ void pdc_eval_pre_far_spall(void *, void *, const GDExtensionConstVariantPtr *ar
 		out[17] = double(co.far_orig_bi);
 	} catch (...) {
 		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// Zero-allocation 4 m spall-ray trace against resident g_pdc_ships[si] modules & crew.
+// Returns packed int64: -1 on miss, else (best_type << 32) | uint32(best_idx).
+void pdc_eval_spall_only(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	try {
+		Arguments a{args, n};
+		const int si = a.count();
+		const Vec sp_orig = a.vector(), sd = a.vector();
+		if (a.remaining || unsigned(si) >= g_pdc_ships.size()) throw Invalid{};
+		const auto &sh = g_pdc_ships[si];
+		int best_type = -1, best_idx = -1;
+		if (sh.ray_ready) {
+			const Slab ssx(sp_orig.x, double(sd.x));
+			const Slab ssy(sp_orig.y, double(sd.y));
+			const Slab ssz(sp_orig.z, double(sd.z));
+			double best_t = 4.0;
+			const int nm = int(sh.ray_mod_lo.size());
+			for (int i = 0; i < nm; ++i) {
+				if (sh.ray_mod_skip[i]) continue;
+				const Vec lo = sh.ray_mod_lo[i], hi = sh.ray_mod_hi[i];
+				double tmin = 0.0, tmax = best_t;
+				if (!ssx.cut(lo.x, hi.x, tmin, tmax)) continue;
+				if (!ssy.cut(lo.y, hi.y, tmin, tmax)) continue;
+				if (!ssz.cut(lo.z, hi.z, tmin, tmax)) continue;
+				if (tmax > 0.0 && tmin < best_t) { best_t = tmin; best_type = 0; best_idx = i; }
+			}
+			const double scr2 = (double(sh.crew_radius) * 0.8) * (double(sh.crew_radius) * 0.8);
+			const int nc = int(sh.ray_crew_pos.size());
+			for (int i = 0; i < nc; ++i) {
+				if (sh.ray_crew_dead[i]) continue;
+				const Vec oc = sp_orig - sh.ray_crew_pos[i];
+				const double b = double(oc.dot(sd));
+				const double disc = b * b - (double(oc.squared()) - scr2);
+				if (disc >= 0.0) {
+					const double sq = std::sqrt(disc);
+					double t = -b - sq;
+					if (t < 0.0) t = -b + sq;
+					if (t >= 0.0 && t < best_t) { best_t = t; best_type = 1; best_idx = i; }
+				}
+			}
+		}
+		int64_t packed = (best_type < 0) ? int64_t(-1) : ((int64_t(best_type) << 32) | int64_t(uint32_t(best_idx)));
+		gd.from_int(result, &packed);
+	} catch (...) {
 		gd.nil(result);
 	}
 }
@@ -8359,6 +8996,7 @@ void initialize(void *resize) {
 void deinitialize() {
 	g_cls_chunks.clear();
 	g_cls_meshes.clear();
+	g_cls_hull_tris.clear();
 	g_cls_solids.clear();
 	g_pre_cands.clear();
 	g_pdc_ships.clear();

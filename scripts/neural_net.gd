@@ -156,6 +156,17 @@ func clone_buffers() -> NeuralNet:
 	return c
 
 
+## Runs a deterministic forward pass across N flattened inputs in one native C++17 SIMD call.
+func forward_batch(inputs_flat: PackedFloat32Array) -> PackedFloat32Array:
+	if inputs_flat.is_empty() or layer_count <= 0:
+		return PackedFloat32Array()
+	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"mlp_forward_batch",
+		inputs_flat, _flat_dims, _acts, _flat_w, _flat_b)
+	if res is PackedFloat32Array:
+		return res
+	return PackedFloat32Array()
+
+
 ## Runs a deterministic forward pass with zero heap allocations.
 ## Returns the internal output buffer (read before the next forward() call on this instance).
 func forward(inp: PackedFloat32Array) -> PackedFloat32Array:

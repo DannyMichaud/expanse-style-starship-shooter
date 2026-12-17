@@ -8,6 +8,7 @@ const G := 9.81
 
 static var _EMPTY_V3 := PackedVector3Array()
 var _EMPTY_I32 := PackedInt32Array()
+var _EMPTY_F32 := PackedFloat32Array()
 
 var has_kinematics := false
 var has_kinematics_v2 := false
@@ -24,8 +25,13 @@ var _has_kinetic_eval := false
 var _has_pdc_prepass := false
 var _has_pdc_prepass_v2 := false
 var _has_pdc_eval_batch := false
+var _has_pdc_lost_cuts := false
+var _has_pdc_spall_only := false
+var _has_pdc_hull_tri := false
+var has_mlp_batch := false
 var _has_kinetic_ray_ship := false
 var _surf_cls_map: Dictionary = {}
+var _surf_cls_inited: Dictionary = {}
 var has_torp_step := false
 var has_crew_fleet := false
 var has_railguns := false
@@ -220,6 +226,10 @@ func refresh_caps() -> void:
 		has_crew_fleet = false
 		has_railguns = false
 		has_rail_fleet = false
+		_has_pdc_lost_cuts = false
+		_has_pdc_spall_only = false
+		_has_pdc_hull_tri = false
+		has_mlp_batch = false
 		return
 	has_kinematics = ClassDB.class_has_method(&"FleetBroadphase", &"batch_kinematics")
 	has_kinematics_v2 = ClassDB.class_has_method(&"FleetBroadphase", &"batch_kinematics_v2")
@@ -252,6 +262,14 @@ func refresh_caps() -> void:
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_eval_pre_far_spall")
 	_has_pdc_eval_batch = _has_pdc_prepass_v2 \
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_eval_pre_entries_batch")
+	_has_pdc_lost_cuts = _has_pdc_eval_batch \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_sync_ship_lost_cuts")
+	_has_pdc_spall_only = _has_pdc_prepass_v2 \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_eval_spall_only")
+	_has_pdc_hull_tri = has_pdc_fleet \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_register_class_hull_tri") \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_set_ship_cls_ids")
+	has_mlp_batch = ClassDB.class_has_method(&"FleetBroadphase", &"mlp_forward_batch")
 	has_torp_step = ClassDB.class_has_method(&"FleetBroadphase", &"batch_step_torpedoes")
 	has_crew_fleet = ClassDB.class_has_method(&"FleetBroadphase", &"crew_step_fleet")
 	has_railguns = ClassDB.class_has_method(&"FleetBroadphase", &"batch_railguns")
@@ -1654,9 +1672,29 @@ func init_pdc_fleet(ships: Array[Ship]) -> void:
 	if res is PackedInt32Array and res.size() == 1 and res[0] == total_m:
 		pdc_fleet_ready = true
 		_surf_cls_map.clear()
+		_surf_cls_inited.clear()
 		_pf_acc.resize(sn); _pf_aim.resize(sn)
 		_pf_bx.resize(sn); _pf_by.resize(sn); _pf_bz.resize(sn)
 		_pf_prot.resize(sn); _pf_flags.resize(sn); _pf_sc.resize(sn * 5)
+		if _has_pdc_hull_tri and sn > 0:
+			var sh_cids := PackedInt32Array()
+			sh_cids.resize(sn)
+			var sh_fmask := PackedInt32Array()
+			sh_fmask.resize(sn)
+			var hull_tri_done := {}
+			for si in sn:
+				var s := ships[si]
+				var cid_key := str(s.def.id)
+				var cid: int = _surf_cls_map.get(cid_key, -1)
+				if cid < 0:
+					cid = _surf_cls_map.size()
+					_surf_cls_map[cid_key] = cid
+				if not hull_tri_done.has(cid) and s.hull_tri != null and s.structure != null and s.structure.attached == s._full_mask:
+					ClassDB.class_call_static(&"FleetBroadphase", &"pdc_register_class_hull_tri", cid, s.hull_tri.get_faces())
+					hull_tri_done[cid] = true
+				sh_cids[si] = cid
+				sh_fmask[si] = s._full_mask
+			ClassDB.class_call_static(&"FleetBroadphase", &"pdc_set_ship_cls_ids", sh_cids, sh_fmask)
 
 
 ## Ensures ship `s` has its class chunk table and external-module bounds synced
@@ -1674,6 +1712,10 @@ func ensure_ship_surface(s: Ship) -> bool:
 	var cls_id: int = _surf_cls_map.get(cid_key, -1)
 	if cls_id < 0:
 		cls_id = _surf_cls_map.size()
+		_surf_cls_map[cid_key] = cls_id
+		if _has_pdc_hull_tri and s.hull_tri != null and st.attached == s._full_mask:
+			ClassDB.class_call_static(&"FleetBroadphase", &"pdc_register_class_hull_tri", cls_id, s.hull_tri.get_faces())
+	if not _surf_cls_inited.has(cid_key):
 		var nb := st._box_app_chunk.size()
 		var box_off := PackedInt32Array(); box_off.resize(nb)
 		var box_cnt := PackedInt32Array(); box_cnt.resize(nb)
@@ -1701,7 +1743,7 @@ func ensure_ship_surface(s: Ship) -> bool:
 				ClassDB.class_call_static(&"FleetBroadphase", &"pdc_register_class_mesh", cls_id, full_mesh.get_faces())
 		if _has_pdc_prepass_v2:
 			_register_class_solids(cls_id, s.def)
-		_surf_cls_map[cid_key] = cls_id
+		_surf_cls_inited[cid_key] = true
 	var exts := s.external_modules
 	var ne := exts.size()
 	var elo := PackedVector3Array(); elo.resize(ne)
@@ -1719,8 +1761,50 @@ func ensure_ship_surface(s: Ship) -> bool:
 		s._surf_sync_ver = surf_ver
 		s._surf_batch_id = get_instance_id()
 		s._chunk_sync_ver = st.chunk_ver
+		_sync_ship_lost_cuts(s)
 		return true
 	return false
+
+
+func _sync_ship_lost_cuts(s: Ship) -> void:
+	if not _has_pdc_lost_cuts or s.battle_idx < 0:
+		return
+	var st := s.structure
+	if st == null or not st.has_lost_chunks():
+		ClassDB.class_call_static(&"FleetBroadphase", &"pdc_sync_ship_lost_cuts",
+			s.battle_idx, _EMPTY_I32, _EMPTY_V3, _EMPTY_V3, _EMPTY_I32, _EMPTY_I32, _EMPTY_I32, _EMPTY_F32, _EMPTY_I32)
+		return
+	if st._lost_ver != st.chunk_ver:
+		st._rebuild_lost_index()
+	var nsec := st._lost_by_sec.size()
+	var sec_lo := PackedVector3Array(); sec_lo.resize(nsec)
+	var sec_hi := PackedVector3Array(); sec_hi.resize(nsec)
+	var sec_has := PackedInt32Array(); sec_has.resize(nsec)
+	var sec_off := PackedInt32Array(); sec_off.resize(nsec)
+	var sec_cnt := PackedInt32Array(); sec_cnt.resize(nsec)
+	var all_cuts: Array = []
+	for si in nsec:
+		var has_s := st._lost_sec_has[si]
+		sec_has[si] = has_s
+		sec_off[si] = all_cuts.size()
+		if has_s != 0:
+			var bb: AABB = st._lost_sec_bounds[si]
+			sec_lo[si] = bb.position
+			sec_hi[si] = bb.end
+			var clist: Array = st._lost_by_sec[si]
+			sec_cnt[si] = clist.size()
+			for c in clist:
+				all_cuts.append(c)
+		else:
+			sec_cnt[si] = 0
+	if all_cuts.is_empty():
+		ClassDB.class_call_static(&"FleetBroadphase", &"pdc_sync_ship_lost_cuts",
+			s.battle_idx, _EMPTY_I32, _EMPTY_V3, _EMPTY_V3, _EMPTY_I32, _EMPTY_I32, _EMPTY_I32, _EMPTY_F32, _EMPTY_I32)
+		return
+	var packed := HullFracture._pack_cuts(all_cuts)
+	ClassDB.class_call_static(&"FleetBroadphase", &"pdc_sync_ship_lost_cuts",
+		s.battle_idx, st.layout.box_section, sec_lo, sec_hi, sec_has, sec_off, sec_cnt,
+		packed[0] as PackedFloat32Array, packed[1] as PackedInt32Array)
 
 
 func _register_class_solids(cls_id: int, def: Dictionary) -> void:
@@ -1778,6 +1862,7 @@ func ensure_ship_chunks(s: Ship) -> bool:
 	var r: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_sync_ship_chunks", s.battle_idx, st.chunk_mask)
 	if r is PackedInt32Array and (r as PackedInt32Array).size() == 1:
 		s._chunk_sync_ver = st.chunk_ver
+		_sync_ship_lost_cuts(s)
 		return true
 	return false
 
@@ -2652,10 +2737,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 				var b_cnt := cs.section_breaches[sec_i]
 				var oa := cs.section_open_area[sec_i] if sec_i < cs.section_open_area.size() else 0.0
 				if b_cnt > 0 or oa > 0.0:
-					var vol := maxf(vols[sec_i], 250.0)
-					var vent := (0.042 * float(b_cnt)) / pow(vol / 1000.0, 0.30)
-					if oa > 0.0:
-						vent += (oa * 0.42) / pow(vol, 0.33)
+					var vent := cs.get_section_vent_rate(sec_i, b_cnt, oa, vols)
 					if p_cur - vent * step_dt < 0.4:
 						safe_p = false
 						break
@@ -2663,9 +2745,11 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 					safe_p = false
 					break
 			atmo_ok = safe_p
-		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._seated and atmo_ok \
+		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._c_reject_cd <= 0 and cs._seated and atmo_ok \
 			and cs._unbuckled_count == 0 and not cs.brace_order and s.battle_idx >= 0 and s.battle_idx < _cf_ship_cnt.size() \
 			and s.crew.size() == _cf_ship_cnt[s.battle_idx] and s.crew.size() <= 256
+		if cs._c_reject_cd > 0:
+			cs._c_reject_cd -= 1
 		if eligible:
 			var eff_g := (cs._accum_g_dt + s.g_load * dt) / maxf(step_dt, 1e-6)
 			if cs._c_dirty and not sync_crew_ship(s):
@@ -2702,9 +2786,11 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 		var o := k * 10
 		if out[o] > 0.5:
 			# Speculative C++ dry-run hit an event/threshold: pull prior state and run exact GDScript!
+			# Cooldown avoids re-packing/re-pulling chronically injured/toxic ships every visit.
 			pull_crew_ship(s)
 			s.step_body_serial(dt)
 			cs._c_dirty = true
+			cs._c_reject_cd = 4
 			continue
 		# Commit C++ physiology tick
 		if cs._any_breach or cs._any_low_pressure:
