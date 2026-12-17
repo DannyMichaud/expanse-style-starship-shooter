@@ -4,6 +4,7 @@ extends CompositorEffect
 
 const CONTEXT := &"OrbitalLens"
 const IMAGE := &"exposure"
+static var _suppress_shutter := 0
 var _rd: RenderingDevice
 var _shader := RID()
 var _pipeline := RID()
@@ -66,6 +67,16 @@ func _binding(slot: int, rid: RID, sampler := RID()) -> RDUniform:
 	return u
 
 
+static func suppress_shutter(frames := 1) -> void:
+	if RenderingServer.get_rendering_device() != null:
+		RenderingServer.call_on_render_thread(_mark_suppress_shutter.bind(frames))
+
+
+static func _mark_suppress_shutter(frames: int) -> void:
+	if frames > _suppress_shutter:
+		_suppress_shutter = frames
+
+
 func _render_callback(_type: int, data: RenderData) -> void:
 	if not _pipeline.is_valid():
 		return
@@ -87,6 +98,13 @@ func _render_callback(_type: int, data: RenderData) -> void:
 		var last := _previous[key]
 		cut = xf.basis.z.dot(last.basis.z) < 0.985 or xf.origin.distance_squared_to(last.origin) > 160000.0
 	_previous[key] = xf
+	if cut:
+		# Also suppress the 1st post-cut frame so newly LOD-promoted Node3D hulls
+		# seed valid GPU prev_model_matrix history before shutter blur resumes.
+		_suppress_shutter = maxi(_suppress_shutter, 2)
+	if _suppress_shutter > 0:
+		cut = true
+		_suppress_shutter -= 1
 	if not buffers.has_texture(CONTEXT, IMAGE):
 		var flags := RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 		buffers.create_texture(CONTEXT, IMAGE, RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT,
@@ -249,7 +267,10 @@ void main() {
 	if (any(greaterThanEqual(at, ivec2(p.size)))) return;
 	vec2 uv = (vec2(at) + 0.5) / p.size;
 	vec4 color = texelFetch(source, at, 0);
-	vec3 e = p.finish < 0.5 ? expose(uv, color.rgb) : develop(uv, color.rgb);
+	// A grazing MSAA sample on a newly exposed edge can resolve below
+	// black. Keep it out of the halo and the exposure denominators,
+	// which otherwise turn one dark pixel into a frame of bright bloom.
+	vec3 e = p.finish < 0.5 ? max(expose(uv, color.rgb), vec3(0.0)) : develop(uv, color.rgb);
 	imageStore(result, at, vec4(e, color.a));
 }
 """

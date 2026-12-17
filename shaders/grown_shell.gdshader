@@ -1,11 +1,16 @@
 shader_type spatial;
 #include "res://shaders/hull_visibility.gdshaderinc"
+#include "res://shaders/hull_dents.gdshaderinc"
 // Carbon-silicate, sampled in untransformed metres. A fracture keeps the
 // same grain and flow direction as the attached hull from which it came.
 uniform sampler2D grain : filter_linear_mipmap_anisotropic, repeat_enable;
 varying vec3 point;
 varying vec3 surface_normal;
 varying float enamel;
+
+#ifdef SHEARING_SKIN
+#include "res://shaders/shearing_skin.gdshaderinc"
+#endif
 
 void vertex() {
 	// The articulated shells have no tint and are instanced at unit
@@ -15,9 +20,14 @@ void vertex() {
 			length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz)), step(0.97, COLOR.r));
 	point = VERTEX * scale;
 	surface_normal = NORMAL / max(scale, vec3(0.001));
+	apply_hull_dents_vertex(VERTEX);
 	// The Magnetar's enamel and its raised lips share the same batch
 	// as the bare carbon-silicate used on smaller ships.
 	enamel = smoothstep(0.082, 0.112, COLOR.r);
+#ifdef SHEARING_SKIN
+	seam_point = point;
+	seam_bits = shear_vertex(VERTEX, VERTEX_ID);
+#endif
 }
 
 // Project in the local tangent planes. Giving the least foreshortened
@@ -27,6 +37,9 @@ float grain_at(vec3 p, vec3 weights) {
 }
 
 void fragment() {
+#ifdef SHEARING_SKIN
+	float hot_lip = shear_lip();
+#endif
 	vec3 face = normalize(surface_normal);
 	vec3 w = face * face;
 	w *= w;
@@ -208,4 +221,11 @@ void fragment() {
 	CLEARCOAT_ROUGHNESS = 0.56 + 0.12 * rim - 0.18 * polish;
 	AO = access;
 	AO_LIGHT_AFFECT = 0.62;
+	apply_hull_dents_fragment(point, face, mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX),
+			crystal, pores, OUTPUT_IS_SRGB, NORMAL, TANGENT, BINORMAL,
+			ALBEDO, ROUGHNESS, METALLIC, SPECULAR, AO, CLEARCOAT, EMISSION);
+#ifdef SHEARING_SKIN
+	ALBEDO *= 1.0 - 0.89 * hot_lip;
+	EMISSION += vec3(0.49, 0.05, 0.006) * hot_lip * hot_lip * hot_lip;
+#endif
 }

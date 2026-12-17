@@ -17,6 +17,8 @@ uniform float min_width = 0.35;
 uniform float width_per_m = 0.0011;
 uniform float min_length = 18.0;
 uniform float length_per_m = 0.012;
+uniform float far_fade_start = 0.0;
+uniform float far_fade_end = 0.0;
 
 // One quad covers the line and its two caps. Distances in the fragment
 // shader are in apparent radii, so a head-on view resolves to a round spot.
@@ -54,8 +56,9 @@ void vertex() {
 		float l = max(min_length, d * length_per_m) * mix(0.68, 1.90, variation.z);
 		vec2 corner = VERTEX.xy * 2.0;
 		float offset = (VERTEX.y - 0.5) * l;
+		float dist_fade = far_fade_end > 0.0 ? (1.0 - smoothstep(far_fade_start, far_fade_end, d)) : 1.0;
 		q = vec2(corner.x, corner.y + offset * projected / r);
-		profile = vec2(l * projected / r, 0.017 + 1.32 * heat * heat);
+		profile = vec2(l * projected / r, (0.017 + 1.32 * heat * heat) * dist_fade);
 		VERTEX = c + dir * offset + (side * corner.x + cross(side, eye) * corner.y) * r;
 	}
 }

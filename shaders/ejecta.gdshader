@@ -1,15 +1,16 @@
 shader_type spatial;
-// Back faces bound the far end of the cloud even with the camera inside it.
-// Integrate only up to the opaque scene, so hulls occlude the far side and
-// wreckage remains visible through the cooling, optically thin outer layers.
+// Back faces remain visible from inside a blast. Stop at the first opaque
+// surface so a hull only intercepts the material behind it.
 render_mode unshaded, blend_add, cull_front, depth_draw_never, depth_test_disabled, shadows_disabled;
 uniform sampler2D scene_depth : hint_depth_texture, repeat_disable, filter_nearest;
-uniform sampler2D turbulence : repeat_enable, filter_linear_mipmap;
+uniform sampler3D plasma_noise : repeat_enable, filter_linear;
 uniform vec3 color : source_color = vec3(1.0, 0.64, 0.28);
 uniform float progress;
 uniform float seed;
 uniform vec3 jet_axis = vec3(0.0);
 uniform vec3 secondary = vec3(0.0);
+// Fraction of the burn with a blue plasma core. Negative for small impact jets.
+uniform float ion_time = -1.0;
 varying vec3 center;
 varying float radius;
 
@@ -18,80 +19,100 @@ void vertex() {
 	radius = length(MODELVIEW_MATRIX[0].xyz);
 }
 
-// A compact, expanding parcel. As the pressure falls the bright material
-// clears the opening and the narrow base stops radiating first.
+// Gas escapes a narrow opening with a spread of velocities. The base
+// empties first and the fast, dilute tip gets progressively cooler.
 float jet_distance(vec3 p, vec3 axis, float t) {
-	float along = dot(p,axis);
-	float width = 0.20 + 0.52 * clamp(along,0.0,0.69) + 0.11*t;
-	vec3 radial = (p - axis*along) / width;
-	float travel = (along - 0.33 - 0.48*t) * 1.46;
-	return dot(radial,radial) + travel*travel;
+	float z = dot(p, axis);
+	float width = 0.115 + 0.26 * max(z, 0.0) + 0.09*t;
+	vec3 side = (p - z*axis) / width;
+	float axial = (z - 0.36 - t*0.42) * 1.54;
+	return dot(side,side) + axial*axial;
 }
 
 void fragment() {
 	vec3 ray = -VIEW;
-	vec3 offset = (VERTEX - center) / radius;
-	float chord = max(dot(ray, offset), 0.0);
 	float depth = textureLod(scene_depth, SCREEN_UV, 0.0).r;
 	vec3 ndc = vec3(SCREEN_UV * 2.0 - 1.0, mix(CLIP_SPACE_FAR, 1.0, depth));
 	vec4 scene = INV_PROJECTION_MATRIX * vec4(ndc, 1.0);
 	float limit = -scene.z / max(scene.w * VIEW.z, 0.000001);
-	float far_t = length(VERTEX);
-	float start = max(0.0, far_t - 2.0 * chord * radius);
-	float extent = (min(far_t, limit) - start) / radius;
+	// Analytic chord keeps the sampling lattice independent of the
+	// triangles on the low-poly sphere used for rasterization.
+	float mid = dot(center, ray);
+	vec3 foot = (mid * ray - center) / radius;
+	float chord = radius * sqrt(max(0.0, 1.0 - dot(foot,foot)));
+	float start = max(0.0, mid - chord);
+	float extent = (min(mid + chord, limit) - start) / radius;
 	if (extent <= 0.0) { discard; }
-	vec3 p = offset + ray * ((start - far_t) / radius);
+
 	float t = progress;
-	float fade = (1.0 - t) * (1.0 - t);
-	vec3 flux = vec3(0.0);
-	bool directed = dot(jet_axis, jet_axis) > 0.5;
-	bool paired = dot(secondary,secondary) > 0.5;
+	bool impact = ion_time < 0.0;
+	bool jets = dot(jet_axis, jet_axis) > 0.5;
 	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	const int STEPS = 5;
+	int steps = impact ? 5 : 10;
 	#else
-	const int STEPS = 10;
+	int steps = impact ? 8 : 18;
 	#endif
-	// Work in the material frame so small features move with the spray.
-	p = mat3(INV_VIEW_MATRIX) * p;
-	vec3 step_v = mat3(INV_VIEW_MATRIX) * ray * (extent / float(STEPS));
-	p += step_v * 0.5;
-	for (int i = 0; i < STEPS; i++) {
-		float boundary = length(p);
-		float r = boundary;
-		vec3 q = p;
-		float weight = 1.0;
-		if (paired) {
-			float a = jet_distance(p,jet_axis,t);
-			float b = jet_distance(p,secondary,t) * 1.43;
-			r = sqrt(min(a,b));
-			vec3 axis = a < b ? jet_axis : secondary;
-			weight = a < b ? 1.7 : 1.07;
-			q = 2.6 * p - axis * (dot(p,axis)*1.61 + t*0.46);
-		} else if (directed) {
-			// Compress the tail against the ruptured surface. The spray
-			// opens downstream and cools much faster than a reactor flash.
-			float z = dot(q, jet_axis);
-			float radius_scale = 0.26 + 0.23 * smoothstep(-0.35, 0.49, z) + 0.24 * t;
-			vec3 lateral = (q - z * jet_axis) / radius_scale;
-			float trail = (z + 0.16) * (z < -0.16 ? 2.4 : 1.0);
-			r = length(vec2(length(lateral), trail));
-			q = lateral + jet_axis * (z - 0.38 * t);
-		}
-		p += step_v;
-		if (r >= 0.98) { continue; }
-		q *= 0.35 / (0.65 + r);
-		float f = textureLod(turbulence, q.xy + q.z * vec2(0.44, -0.88) + seed + t * 0.09, 0.5).r;
-		float g = textureLod(turbulence, q.yz * 2.7 + q.x + f * 0.16 - seed - t * 0.15, 0.0).r;
-		float plume = 0.72 * f + 0.28 * g;
-		float heat = clamp(0.97 - r * 1.32 + (plume - 0.5) * 1.95 - t * 0.78, 0.0, 1.0);
-		if (directed) {
-			heat *= 1.0 - smoothstep(0.19, 0.85, t);
-		}
-		float density = smoothstep(0.035, 0.44, heat) * (1.0 - smoothstep(0.72, 0.98, max(r,boundary)));
-		vec3 plasma = mix(color * vec3(1.0, 0.43, 0.19), color, smoothstep(0.32, 0.9, heat));
-		plasma = mix(plasma, vec3(1.0, 0.95, 0.84), smoothstep(0.62, 1.0, heat));
-		flux += plasma * density * weight * (0.12 + 5.0 * heat * heat);
+	// Distant events only span a few pixels. Keep the same optical depth.
+	if (radius * abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y < mid * 48.0) {
+		steps = min(steps, 7);
 	}
-	ALBEDO = flux * extent / float(STEPS) * fade * 1.18;
+	float ds = extent / float(steps);
+	vec3 stride = mat3(INV_VIEW_MATRIX) * ray * ds;
+	vec3 p = mat3(INV_VIEW_MATRIX) * ((start * ray - center) / radius) + stride * 0.5;
+	vec3 flux = vec3(0.0);
+	float transmission = 1.0;
+	float ion = 1.0 - smoothstep(0.44 * ion_time, max(ion_time, 0.001), t);
+	float cooling = smoothstep(0.14, 0.94, t);
+	for (int i = 0; i < steps; i++) {
+		vec3 v = p;
+		p += stride;
+		float boundary = length(v);
+		float r = boundary * (jets ? 1.48 : 1.22);
+		vec3 q = v;
+		if (jets) {
+			float a = jet_distance(v, jet_axis, t);
+			float b = impact ? 8.0 : jet_distance(v, secondary, t) * 1.35;
+			float jet = sqrt(min(a,b));
+			vec3 axis = a < b ? jet_axis : secondary;
+			float stream = impact ? 1.0 : smoothstep(-0.12, 0.18, r - jet);
+			q += stream * (v * 1.1 - axis * (dot(v,axis) * 1.47 + t * 0.38));
+			r = impact ? jet : min(r, jet);
+		}
+		if (r > 1.28 || boundary > 0.96) { continue; }
+
+		// Sample in the expanding material frame. Stretch outer eddies along
+		// their flight paths, then advect the finer curls through those folds.
+		q *= 0.93 / (0.65 + 0.56 * boundary + 0.14 * t);
+		q += vec3(seed, 2.7 * seed, seed - t * 0.12);
+		float f = textureLod(plasma_noise, q, 0.0).r - 0.5;
+		float g = textureLod(plasma_noise, q.yzx * 2.83 + 0.31*f + t * 0.11, 0.0).r - 0.5;
+		float folds = 1.31*f + 0.63*g;
+		// As the gas thins, the last glowing material collects along
+		// stretched sheets instead of fading as a uniformly lit sphere.
+		float ridge = 1.0 - smoothstep(0.0, 0.115, abs(g + 0.57*f));
+		folds += cooling * (0.32*ridge - 0.12);
+		float heat = clamp(1.08 - r + folds - 0.52*cooling, 0.0, 1.0);
+		float density = smoothstep(0.035, 0.44, heat) * (1.0 - smoothstep(0.68, 0.96, boundary));
+		density *= 1.0 - smoothstep(0.95, 1.28, r);
+		// Hotter pockets remain incandescent after the surrounding gas has
+		// dispersed. A thin outer layer absorbs some of the core emission.
+		float white = smoothstep(0.58, 1.0, heat) * (1.0 - cooling);
+		vec3 steel = mix(vec3(1.0, 0.019, 0.001), color, smoothstep(0.18, 0.77, heat) * (1.0 - cooling));
+		steel = mix(steel, vec3(1.0, 0.82, 0.45), white);
+		float plasma = ion * smoothstep(0.20, 0.63, heat + 0.13 - boundary * 0.39);
+		vec3 blue = mix(vec3(0.009, 0.235, 1.0), vec3(0.72, 0.93, 1.0), white * white * white * 0.67);
+		float emission = 0.18 + heat * heat * (4.1 + 6.8*white + plasma * 3.2);
+		flux += mix(steel, blue, plasma) * (emission * density * ds * transmission);
+		transmission *= max(0.0, 1.0 - density * ds * 0.87);
+	}
+	float fade = (1.0 - t) * (1.0 - 0.77*t);
+	// When engulfed, compensate exposure for a frame full of hot gas.
+	float exposure = mix(0.23, 1.0, smoothstep(0.36, 1.62, length(center) / radius));
+	flux *= fade * (impact ? 1.3 : 2.45) * exposure;
+	#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	// Compatibility blends into a display-referred buffer.
+	flux = pow(flux / (1.0 + flux), vec3(0.66));
+	#endif
+	ALBEDO = flux;
 	ALPHA = 1.0;
 }

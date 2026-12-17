@@ -1,5 +1,6 @@
 shader_type spatial;
 #include "res://shaders/hull_visibility.gdshaderinc"
+#include "res://shaders/hull_dents.gdshaderinc"
 // Project onto each facet in metres. A shared atlas carries the seams and
 // relief. Separate scales keep finish, wear and individual scratches apart.
 uniform sampler2D plates : filter_linear_mipmap_anisotropic, repeat_enable;
@@ -30,9 +31,14 @@ varying flat vec3 bend;
 uniform vec4 apertures[4];
 #endif
 
+#ifdef SHEARING_SKIN
+#include "res://shaders/shearing_skin.gdshaderinc"
+#endif
+
 void vertex() {
 	point = VERTEX;
 	face_normal = NORMAL;
+	apply_hull_dents_vertex(VERTEX);
 	// One altitude per corner and three slopes packed by ShipBuilder.
 	// Other materials use this shader without the rolled armor profile.
 	int packed_bend = panel_depth > 0.99 && UV.y > 0.0 ? int(UV.y + 0.5) : 0;
@@ -54,6 +60,10 @@ void vertex() {
 	if (vertex_paint && !OUTPUT_IS_SRGB) {
 		COLOR.rgb = mix(pow((COLOR.rgb + 0.055) / 1.055, vec3(2.4)), COLOR.rgb / 12.92, lessThan(COLOR.rgb, vec3(0.04045)));
 	}
+#ifdef SHEARING_SKIN
+	seam_point = point;
+	seam_bits = shear_vertex(VERTEX, VERTEX_ID);
+#endif
 }
 
 // A carbon-ceramic facing is retained by a shallow lip around its bed.
@@ -104,6 +114,9 @@ void ceramic_facing(vec2 stamp, float footprint, float dust, float polish,
 
 
 void fragment() {
+#ifdef SHEARING_SKIN
+	float hot_lip = shear_lip();
+#endif
 #ifdef PIERCED_HULL
 	for (int i = 0; i < 4; i++) {
 		vec3 delta = point - apertures[i].xyz;
@@ -559,5 +572,12 @@ void fragment() {
 		METALLIC = 0.32 + 0.34 * flange_edge;
 		ROUGHNESS = clamp(ROUGHNESS + 0.14 * soot - 0.23 * flange_edge, 0.35, 0.91);
 	}
+	apply_hull_dents_fragment(point, normalize(face_normal), mat3(VIEW_MATRIX) * mat3(MODEL_MATRIX),
+			dust, polish, OUTPUT_IS_SRGB, NORMAL, TANGENT, BINORMAL,
+			ALBEDO, ROUGHNESS, METALLIC, SPECULAR, AO, CLEARCOAT, EMISSION);
 	NORMAL_MAP = vec3(0.5 + 0.5 * normal, 1.0);
+#ifdef SHEARING_SKIN
+	ALBEDO *= 1.0 - 0.89 * hot_lip;
+	EMISSION += vec3(0.49, 0.05, 0.006) * hot_lip * hot_lip * hot_lip;
+#endif
 }

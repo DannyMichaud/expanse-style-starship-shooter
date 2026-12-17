@@ -1,4 +1,7 @@
 shader_type spatial;
+#ifdef SHEARING_SKIN
+#include "res://shaders/shearing_skin.gdshaderinc"
+#endif
 // The glazing remains part of its hull section. These shallow bays give
 // the strips a view-dependent interior without spawning lights per pane.
 varying vec3 along;
@@ -7,6 +10,10 @@ varying float flank;
 varying float deck;
 
 void vertex() {
+#ifdef SHEARING_SKIN
+	seam_point = VERTEX;
+	seam_bits = shear_vertex(VERTEX, VERTEX_ID);
+#endif
 	along = abs(NORMAL.z) > abs(NORMAL.x) ? MODELVIEW_MATRIX[0].xyz : MODELVIEW_MATRIX[2].xyz;
 	up = MODELVIEW_MATRIX[1].xyz;
 	flank = step(-0.5, UV.y);
@@ -20,6 +27,9 @@ float panel(vec2 p, vec2 radius, vec2 pixel) {
 }
 
 void fragment() {
+#ifdef SHEARING_SKIN
+	shear_lip();
+#endif
 	vec2 run = vec2(UV.x / 1.8, UV.y - 0.5);
 	vec2 pixel = max(vec2(0.001), 0.64 * fwidth(run));
 	// A long window viewed from far away can be less than a pixel

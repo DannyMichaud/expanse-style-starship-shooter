@@ -40,6 +40,18 @@ void vertex() {
 		if (radius > 0.0 && center.z < 0.0) {
 			// Cover the front of the luminous volume. Preserve its projected
 			// center and size, and keep opaque foreground depth testing.
+			// A camera within the luminous gas sees the volume itself.
+			// Ease out the optical halo as its source fills the frame.
+			float angular = radius * abs(PROJECTION_MATRIX[1][1]) / -center.z;
+			tint *= 1.0 - smoothstep(0.30, 1.2, angular);
+			// At fleet distances let the optical point spread cover a few
+			// pixels. Physical cloud size and the depth test stay in metres.
+			float pixels = MODEL_MATRIX[2].x * abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y / (-2.0 * center.z);
+			if (radius > 5.0 && pixels < 38.0) {
+				float spread = min(2.7, 38.0 / max(pixels, 0.01));
+				VERTEX.xy = center.xy + (VERTEX.xy - center.xy) * spread;
+				tint /= spread;
+			}
 			impact = vec2(-center.z, radius);
 			VERTEX *= max(0.12, 1.0 + radius / center.z);
 		}
@@ -56,7 +68,7 @@ void fragment() {
 		float dz = (-scene.z / max(0.000001,scene.w) - impact.x) / impact.y;
 		vec2 q = 2.0 * UV - 1.0;
 		float r2 = dot(q,q);
-		float flare = exp(-30.0*r2) + 0.097*exp(-6.1*r2);
+		float flare = exp(-48.0*r2) + 0.071*exp(-8.0*r2);
 		ALBEDO = tint;
 		ALPHA = flare * (1.0 - smoothstep(0.52,1.0,r2)) * smoothstep(-1.0,0.31,dz);
 	} else {

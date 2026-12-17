@@ -14,7 +14,7 @@ var _used := 0   # slots handed out so far (the drawn range)
 
 func _init(parent: Node3D, mesh: Mesh, count: int, colors := false) -> void:
 	_capacity = count
-	mm = ShipBuilder.pooled_multimesh(mesh, count, true, colors)
+	mm = ShipBuilder.pooled_multimesh(mesh, count, true, colors, false)
 	var mmi := MultiMeshInstance3D.new()
 	_renderer = mmi
 	mmi.multimesh = mm

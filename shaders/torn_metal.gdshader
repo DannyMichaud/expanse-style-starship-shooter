@@ -4,12 +4,20 @@ shader_type spatial;
 // On exposed fittings A selects the profile and RGB carry UV and alloy.
 render_mode cull_back;
 
+#ifdef SHEARING_SKIN
+#include "res://shaders/shearing_skin.gdshaderinc"
+#else
 global uniform float battle_now;
+#endif
 uniform float break_time = -1000.0;
 varying vec3 obj_pos;
 
 void vertex() {
 	obj_pos = VERTEX;
+#ifdef SHEARING_SKIN
+	seam_point = VERTEX;
+	seam_bits = shear_vertex(VERTEX, VERTEX_ID);
+#endif
 }
 
 // Include the pixel footprint in the width and area of a fine mark.
@@ -45,6 +53,9 @@ vec4 deposit(vec3 p) {
 }
 
 void fragment() {
+#ifdef SHEARING_SKIN
+	shear_lip();
+#endif
 	float age = max(battle_now - break_time, 0.0);
 	// MSAA can shade a narrow edge at a pixel centre outside its
 	// triangle. Bound the extrapolated coordinates before cooling.

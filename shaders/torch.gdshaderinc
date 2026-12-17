@@ -8,7 +8,9 @@ uniform vec3 edge_color : source_color = vec3(0.24, 0.48, 1.0);
 #ifdef INSTANCED_TORCH
 uniform sampler2D flow : repeat_enable, filter_linear_mipmap;
 // intensity, throttle, damage, seed
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+#ifdef MULTIMESH_TORCH
+varying flat vec4 inst_params;
+#elif CURRENT_RENDERER == RENDERER_COMPATIBILITY
 uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
 #else
 instance uniform vec4 params = vec4(1.0, 1.0, 0.0, 0.0);
@@ -43,9 +45,16 @@ varying vec3 axis_view;
 void vertex() {
 	along = clamp(0.5 - VERTEX.y, 0.0, 1.0); // 0 at nozzle, 1 at tail
 #ifdef INSTANCED_TORCH
+#ifdef MULTIMESH_TORCH
+	inst_params = INSTANCE_CUSTOM;
+	float throttle = INSTANCE_CUSTOM.y;
+	float damage = INSTANCE_CUSTOM.z;
+	float seed = INSTANCE_CUSTOM.w;
+#else
 	float throttle = params.y;
 	float damage = params.z;
 	float seed = params.w;
+#endif
 	// Use the camera-to-bell angle for this whole cone. Per-pixel VIEW
 	// points away from the axis at the frame edges when flying through
 	// the exhaust, which would turn the entire viewport into a flare.
@@ -59,7 +68,11 @@ void vertex() {
 	// precision. Even tiny variations between rings would accumulate
 	// into visible phase jumps in the flow over a long battle.
 	float ring = mix(0.52, 1.65, along);
+#ifdef MULTIMESH_TORCH
+	float radius = max(0.1, 0.1 * round(10.0 * length(MODEL_MATRIX[0].xyz)));
+#else
 	float radius = max(0.1, 0.1 * round(10.0 * length(VERTEX.xz) / ring));
+#endif
 	float scale = smoothstep(3.0, 21.0, radius);
 	vec3 nozzle = fract(vec3(0.71, 1.33, 2.51) * seed + vec3(0.29, 0.81, 0.42));
 	// Each liner has its own pressure threshold. At low flow the hot
@@ -92,7 +105,11 @@ void vertex() {
 	float jitter = 1.0 + damage * 0.14 * sin(battle_now * 63.0 + along * 14.0 + seed * 11.0)
 			* sin(battle_now * 29.0 + seed * 5.0);
 	float x = VERTEX.x * envelope / ring;
+#ifdef MULTIMESH_TORCH
+	radial = vec2(x, envelope);
+#else
 	radial = vec2(x / radius, envelope);
+#endif
 	VERTEX.xz = x * jitter * lateral;
 	VERTEX.y = 0.5 - along * reach;
 #else
@@ -114,10 +131,17 @@ void vertex() {
 void fragment() {
 	float t = battle_now;
 #ifdef INSTANCED_TORCH
+#ifdef MULTIMESH_TORCH
+	float intensity = inst_params.x;
+	float throttle = inst_params.y;
+	float damage = inst_params.z;
+	float seed = inst_params.w;
+#else
 	float intensity = params.x;
 	float throttle = params.y;
 	float damage = params.z;
 	float seed = params.w;
+#endif
 	float offset = radial.x / radial.y;
 #else
 	// Integrate a hot filament and a cooler envelope across the projected
