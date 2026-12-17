@@ -4,7 +4,7 @@ extends Node
 const MENU_SCENE := "res://scenes/main_menu.tscn"
 const BATTLE_SCENE := "res://scenes/battle.tscn"
 
-const MAX_SQUADRONS := 24
+const MAX_SQUADRONS := 200
 
 var selected_class: String = "corvette"
 var enemy_faction: String = ""     # opposing fleet faction ("" = default rival of selected ship)
@@ -237,6 +237,11 @@ func _setup_input() -> void:
 	_key("threat_target", KEY_BACKSPACE)
 	_key("cycle_subsystem", KEY_U)
 	_key("rail_mode", KEY_L)
+	_key("select_weapon_rail", KEY_6)
+	_key("select_weapon_torp", KEY_7)
+	_key("select_weapon_pdc", KEY_8)
+	_key("weapon_config", KEY_F3)
+	_key("free_cursor", KEY_ALT)
 	_mouse("aim_target", MOUSE_BUTTON_MIDDLE)
 	_key("pdc_mode", KEY_V)
 	_key("fire_pdc", KEY_Z)

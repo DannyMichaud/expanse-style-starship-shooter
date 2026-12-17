@@ -44,6 +44,9 @@ var _last_rail_shots := PackedInt32Array()
 
 
 func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
+	# Run camera updates BEFORE RenderLod, ShipFragment, and Effects so every
+	# camera cut in observer mode has exact Frame-0 LOD and view-focus priority.
+	process_priority = -2
 	battle = p_battle
 	ship = p_ship
 	camera = p_cam
@@ -54,6 +57,10 @@ func setup(p_battle: Node, p_ship: Ship, p_cam: Camera3D) -> void:
 		_cam_dist = ship.radius * 2.4 + 40.0
 		throttle_g = minf(3.0, ship.def.max_g)
 	update_camera(0.0)
+	if camera != null:
+		var hero0: Node = battle.director.active_subject() if (battle.observer and battle.director != null) else battle.player
+		ShipBuilder.set_view_focus(camera.global_position, hero0)
+		RenderLod.update(battle, 0.0, true)
 
 
 ## The ship the camera and HUD readouts are on: the director's subject when
@@ -62,8 +69,9 @@ func view_ship() -> Ship:
 	if battle.ships.is_empty():
 		return ship
 	if battle.observer:
-		if battle.director.subject != null:
-			return battle.director.subject
+		var act: Ship = battle.director.active_subject()
+		if act != null:
+			return act
 		return ship if ship != null else battle.ships[0]
 	if ship == null:
 		return battle.ships[0]
@@ -121,12 +129,19 @@ func _unhandled_input(ev: InputEvent) -> void:
 		aim_basis = (aim_basis * Basis(Vector3.UP, -ev.relative.x * sens) * Basis(Vector3.RIGHT, -dy * sens)).orthonormalized()
 		return
 	var ui_blocking: bool = battle.hud != null and (
-		battle.hud.show_help or battle.hud.show_tactical
+		battle.hud.show_help or battle.hud.show_tactical or battle.hud.show_weapon_config
 		or (battle.hud.mp_hud != null and battle.hud.mp_hud.show_squadrons)
 		or (battle.hud.menus != null and battle.hud.menus.is_any_open())
 	)
+	if InputMap.has_action("free_cursor") and ev.is_action_pressed("free_cursor") and not ui_blocking and not battle.ended and not test_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return
+	if InputMap.has_action("free_cursor") and ev.is_action_released("free_cursor") and not ui_blocking and not battle.ended and not test_mode:
+		battle.capture_flight_input()
+		return
 	if ev is InputEventMouseButton and ev.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not battle.ended and not test_mode and not ui_blocking:
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		if not (InputMap.has_action("free_cursor") and Input.is_action_pressed("free_cursor")):
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		return
 	if flight_assist.handle_input(ev, self, ship, battle.hud):
 		return
@@ -236,15 +251,24 @@ func control(dt: float) -> void:
 	fire_control.update(dt, self, ship, battle, mouse_ok)
 
 
-func _cycle_pdc_mode() -> void:
+func set_pdc_mode_direct(target_mode: int) -> void:
 	if ship == null or ship.is_out():
 		return
-	var next := (ship.pdc_mode + 1) % Ship.PDC_MODE_LABEL.size()
-	ship.set_pdc_mode(next)
+	var n_modes := Ship.PDC_MODE_LABEL.size()
+	var mode := clampi(target_mode, 0, n_modes - 1)
+	if Net.is_client():
+		var steps := (mode - ship.pdc_mode + n_modes) % n_modes
+		if steps > 0:
+			if battle.sfx != null:
+				battle.sfx.play("ui_toggle", -3.0, 0.94 + float(mode) * 0.06)
+			for _k in steps:
+				Net.send_action_to_server("pdc_mode")
+		return
+	ship.set_pdc_mode(mode)
 	if battle.sfx != null:
-		battle.sfx.play("ui_toggle", -2.0, 0.94 + float(next) * 0.06)
+		battle.sfx.play("ui_toggle", -2.0, 0.94 + float(mode) * 0.06)
 	var msg := ""
-	match next:
+	match mode:
 		Ship.PdcMode.NET_AUTO:
 			if ship.pdc_net_node != null:
 				msg = "PDC: Networked (%s)" % ship.pdc_net_node.cmd_ship.ship_name
@@ -259,18 +283,24 @@ func _cycle_pdc_mode() -> void:
 	battle.hud.flash(msg)
 
 
+func _cycle_pdc_mode() -> void:
+	if ship == null or ship.is_out():
+		return
+	set_pdc_mode_direct((ship.pdc_mode + 1) % Ship.PDC_MODE_LABEL.size())
+
+
 func _crosshair_ally_net_id() -> int:
 	if ship == null:
 		return 0
 	var aim := -aim_basis.z
 	var best_id := 0
 	var best_a := 0.16
-	var cam_p := camera.global_position if camera != null else ship.position
+	var cam_p := camera.global_position if camera != null else ship.sim_pos
 	for s in battle.ships:
 		var sh: Ship = s
 		if sh == ship or sh.faction_id != ship.faction_id or sh.is_out():
 			continue
-		var rel := sh.position - cam_p
+		var rel := sh.sim_pos - cam_p
 		if rel.length_squared() < 1.0:
 			continue
 		var a := aim.angle_to(rel.normalized())
@@ -290,12 +320,12 @@ func _command_pdc_vip() -> void:
 	var aim := -aim_basis.z
 	var best: Ship = null
 	var best_a := 0.16
-	var cam_p := camera.global_position if camera != null else ship.position
+	var cam_p := camera.global_position if camera != null else ship.sim_pos
 	for s in battle.ships:
 		var sh: Ship = s
 		if sh.faction_id != ship.faction_id or sh.is_out():
 			continue
-		var rel := sh.position - cam_p
+		var rel := sh.sim_pos - cam_p
 		if rel.length_squared() < 1.0:
 			continue
 		var a := aim.angle_to(rel.normalized())
@@ -312,7 +342,7 @@ func _command_pdc_vip() -> void:
 
 func _update_manual_pdc(mouse_ok: bool) -> void:
 	var aim := -aim_basis.z if not free_look else _locked_face
-	var cam_p := camera.global_position if camera != null else ship.position
+	var cam_p := camera.global_position if camera != null else ship.sim_pos
 	ship.pdc_manual_dir = aim
 	ship.pdc_manual_torp = null
 	ship.pdc_manual_ship = null
@@ -434,7 +464,7 @@ func _enemies() -> Array:
 	for s in battle.ships:
 		if s.faction_id != ship.faction_id and not s.gone():
 			out.append(s)
-	out.sort_custom(func(a, b): return a.position.distance_to(ship.position) < b.position.distance_to(ship.position))
+	out.sort_custom(func(a, b): return a.sim_pos.distance_to(ship.sim_pos) < b.sim_pos.distance_to(ship.sim_pos))
 	return out
 
 
@@ -466,7 +496,7 @@ func _target_under_crosshair() -> void:
 	for s in battle.ships:
 		if s == ship or s.is_out():
 			continue
-		var a := aim.angle_to((s.position - camera.global_position).normalized())
+		var a := aim.angle_to((s.sim_pos - camera.global_position).normalized())
 		if a < best_a:
 			best_a = a
 			best = s
@@ -479,6 +509,9 @@ func _process(dt: float) -> void:
 		var pt := Prof.begin()
 		update_camera(dt)
 		Prof.end(&"frame.camera", pt)
+		var hero: Node = battle.director.active_subject() if (battle.observer and battle.director != null) else battle.player
+		ShipBuilder.set_view_focus(camera.global_position, hero)
+		RenderLod.update(battle, dt)
 
 
 ## Chase camera, updated every rendered frame from interpolated ship

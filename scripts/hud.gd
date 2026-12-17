@@ -22,6 +22,7 @@ var font: Font
 var show_xray := false
 var show_help := false
 var show_tactical := false
+var show_weapon_config := false
 var _log: Array = []       # [original text, color, time, shaped lines]
 var _hits: Array = []      # [original text, color, time, shaped lines]
 var _last_fleet_log_t := -100.0
@@ -104,6 +105,16 @@ var _trp_3 := PackedVector2Array()
 var _rad_lines_0 := PackedVector2Array()
 var _rad_lines_1 := PackedVector2Array()
 var _rad_lines_n := PackedVector2Array()
+var _rad_dots_0s := PackedVector2Array()
+var _rad_dots_0l := PackedVector2Array()
+var _rad_dots_1s := PackedVector2Array()
+var _rad_dots_1l := PackedVector2Array()
+var _rad_dots_ns := PackedVector2Array()
+var _rad_dots_nl := PackedVector2Array()
+var _rad_sh_flags := PackedInt32Array()
+var _rad_sh_len := PackedFloat32Array()
+var _rad_native_checked := false
+var _rad_native_ok := false
 var _rad_trp_e := PackedVector2Array()
 var _rad_trp_f := PackedVector2Array()
 var _rad_self_tri := PackedVector2Array()
@@ -238,18 +249,26 @@ func add_log(text: String, severity: int, fac: int, is_player_ship: bool) -> voi
 		c = FRIEND.lerp(TEXT, 0.4) if fac == pf else ENEMY.lerp(TEXT, 0.3)
 		if severity == 3:
 			c = c.lightened(0.2)
-	# Keep a wrapped alert together when grouping or expiring reports.
-	var lines: Array[TextLine] = []
-	if font != null:
-		for part in _wrap_report(text):
-			var line := TextLine.new()
-			line.add_string(part, font, 14)
-			lines.append(line)
-	_log.append([text, c, now, lines])
+	# Defer TextLine shaping until a log row is actually visible (<= 4 rows in _draw_log),
+	# eliminating multi-millisecond synchronous text-shaping spikes during physics ticks.
+	_log.append([text, c, now, null])
 	if blackout:
 		_blackout_row = _log.back()
 	if _log.size() > 40:
 		_log.pop_front()
+
+
+func _ensure_log_lines(e: Array) -> Array[TextLine]:
+	if e[3] != null:
+		return e[3]
+	var lines: Array[TextLine] = []
+	if font != null:
+		for part in _wrap_report(e[0]):
+			var line := TextLine.new()
+			line.add_string(part, font, 14)
+			lines.append(line)
+	e[3] = lines
+	return lines
 
 
 func hit_report(text: String, color: Color) -> void:
@@ -315,20 +334,43 @@ func _input(ev: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
+func toggle_weapon_config(open_val: Variant = null) -> void:
+	var next := (not show_weapon_config) if open_val == null else bool(open_val)
+	if next == show_weapon_config:
+		return
+	show_weapon_config = next
+	if show_weapon_config:
+		show_help = false
+		show_tactical = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif battle != null and not get_tree().paused and not battle.ended:
+		battle.capture_flight_input()
+	if battle != null and battle.sfx != null:
+		battle.sfx.play("ui_toggle", -3.0, 1.06 if show_weapon_config else 0.92)
+
+
 func _unhandled_input(ev: InputEvent) -> void:
 	var modal_up := menus != null and menus.is_any_open()
 	if ev.is_action_pressed("help"):
 		if menus != null and menus.end_panel.visible:
 			return
 		show_help = not show_help
+		if show_help:
+			show_weapon_config = false
 		if show_help and menus != null and menus.pause_panel.visible:
 			menus.pause_panel.visible = false
 	elif modal_up:
 		return
+	elif InputMap.has_action("weapon_config") and ev.is_action_pressed("weapon_config"):
+		if battle != null and not battle.observer and battle.player != null and not battle.player.is_out():
+			toggle_weapon_config()
+			get_viewport().set_input_as_handled()
 	elif ev.is_action_pressed("toggle_xray"):
 		show_xray = not show_xray
 	elif ev.is_action_pressed("tactical"):
 		show_tactical = not show_tactical
+		if show_tactical:
+			show_weapon_config = false
 	elif ev.is_action_pressed("mp_squadrons") and mp_hud != null and Net.is_multiplayer():
 		mp_hud.toggle_squadrons(self)
 		get_viewport().set_input_as_handled()
@@ -346,11 +388,14 @@ func damage_flash(amount: float, world_push_dir := Vector3.ZERO) -> void:
 		_hit_dir = Vector2.ZERO
 
 
+var _overlay_due := 0.0
+
+
 func _process(dt: float) -> void:
 	if battle == null:
 		return
 	queue_redraw()
-	_overlay.queue_redraw()
+	var bsn: int = battle.ships.size()
 	var vs: Ship = battle.controller.view_ship()
 	var current_target: Ship = vs.target if vs != null else null
 	if current_target != null and not current_target.alive:
@@ -359,9 +404,18 @@ func _process(dt: float) -> void:
 		_last_status_ship = vs
 		_last_status_target = current_target
 		_status_due = 0.0
+		_overlay_due = 0.0
+	if bsn >= 600 and not show_tactical and not show_xray and not show_help:
+		_overlay_due -= dt
+		if _overlay_due <= 0.0:
+			_overlay_due = 0.08 if bsn >= 1200 else 0.05 # 12.5-20 Hz radar/overlay refresh in super-fleets (0-frame on subject cuts)
+			_overlay.queue_redraw()
+	else:
+		_overlay.queue_redraw()
 	_status_due -= dt
 	if _status_due <= 0.0:
-		_status_due = 1.0 / STATUS_HZ
+		var hz := 5.0 if bsn >= 250 else STATUS_HZ
+		_status_due = 1.0 / hz
 		_status.queue_redraw()
 	if battle.player == null or battle.observer:
 		if _vignette.visible:
@@ -673,6 +727,14 @@ func _side_color(fac: int, pl: Ship) -> Color:
 
 ## Render-interpolated position (matches what's on screen between physics ticks).
 func _ipos(n: Node3D) -> Vector3:
+	if n is Ship:
+		var sh := n as Ship
+		if sh._lod_mm_active or sh._proc_interp_hold or sh._xf_stale:
+			return sh.get_interpolated_pose().origin
+		return sh.prev_position.lerp(sh.sim_pos, Engine.get_physics_interpolation_fraction())
+	if n is Torpedo:
+		var tp := n as Torpedo
+		return tp.prev_position.lerp(tp.sim_pos, Engine.get_physics_interpolation_fraction())
 	return n.get_global_transform_interpolated().origin
 
 
@@ -710,14 +772,30 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	_vis_order.clear()
 	_vis_support.clear()
 	var split := not is_obs and n_ships > MAX_WORLD_LABEL_TRIES
-	for i in n_ships:
+	var super_cull := n_ships >= 600
+	var use_vis_list := super_cull and RenderLod._vis_battle_id == battle.get_instance_id()
+	var vis_arr: PackedInt32Array = RenderLod.visible_ships
+	var iter_n := vis_arr.size() if use_vis_list else n_ships
+	var saw_tgt := false
+	for idx_k in iter_n + (1 if (use_vis_list and tgt != null) else 0):
+		var i: int
+		if idx_k < iter_n:
+			i = vis_arr[idx_k] if use_vis_list else idx_k
+		else:
+			if saw_tgt or tgt.battle_idx < 0 or tgt.battle_idx >= n_ships:
+				break
+			i = tgt.battle_idx
 		var sh: Ship = ships[i]
 		if sh == pl or not sh.alive:
 			continue
 		if sh.hidden and sh.faction_id != pl_fac and not game_obs:
 			continue
 		var is_t := sh == tgt
-		if not is_t and cfwd.dot(sh.position - cp) < -sh.radius - 150.0:
+		if is_t:
+			saw_tgt = true
+		if super_cull and not use_vis_list and not is_t and not sh._lod_in_view:
+			continue
+		if not is_t and cfwd.dot(sh.sim_pos - cp) < -sh.radius - 150.0:
 			continue
 		var ip := _ipos(sh)
 		if cfwd.dot(ip - cp) <= 0.0:
@@ -752,7 +830,7 @@ func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	for j in range(_log.size() - 1, maxi(-1, _log.size() - 5), -1):
 		if _now() - float(_log[j][2]) > 9.0:
 			break
-		rows += maxi(1, _log[j][3].size())
+		rows += maxi(1, _ensure_log_lines(_log[j]).size())
 	if rows > 0:
 		_label_rects.append(Rect2(10, _log_top() - 16, REPORT_WIDTH + 12, rows * 19 + 2))
 	# Leave the sight, flight data and stacked action prompts readable.
@@ -1391,7 +1469,26 @@ func _schematic(s: Ship, r: Rect2, view: String, detail := true, highlight_mod: 
 		_ci.draw_rect(rr, Color(0.5, 0.65, 0.8, 0.35), false, 1.0)
 	if not detail:
 		return
+	# Missing hull chunks (exposed armor cavities).
+	if s.structure != null and s.structure.has_lost_chunks():
+		var chunks: Array = s.structure.layout.get("chunks", [])
+		for ci_idx in s.structure.chunk_state.size():
+			if s.structure.chunk_state[ci_idx] == ShipStructure.CHUNK_ATTACHED:
+				continue
+			var ch: Dictionary = chunks[ci_idx]
+			if not s.structure.has_section(int(ch.section)):
+				continue
+			var cb: AABB = ch.aabb
+			var ax0 := cx + cb.position.z * sc
+			var ay0 := cy - (cb.position.y if is_side else cb.position.x) * sc
+			var ax1 := cx + cb.end.z * sc
+			var ay1 := cy - (cb.end.y if is_side else cb.end.x) * sc
+			var cr := Rect2(minf(ax0, ax1), minf(ay0, ay1), maxf(2.5, absf(ax1 - ax0)), maxf(2.5, absf(ay1 - ay0)))
+			_ci.draw_rect(cr, Color(0.95, 0.35, 0.22, 0.24))
+			_ci.draw_rect(cr, Color(0.98, 0.45, 0.25, 0.78), false, 1.1)
 	for m in s.modules:
+		if m.detached:
+			continue
 		var mp := m.aabb.position
 		var me := m.aabb.end
 		var ax0 := cx + mp.z * sc
@@ -1471,13 +1568,13 @@ func _update_radar_range(pl: Ship) -> void:
 	var near12 := 0
 	var near24 := 0
 	var near36 := 0
-	var origin := pl.position
+	var origin := pl.sim_pos
 	for s in battle.ships:
 		var sh: Ship = s
 		if sh == pl or not sh.alive or _concealed(sh, pl):
 			continue
 		_rad_contacts += 1
-		var d2 := origin.distance_squared_to(sh.position)
+		var d2 := origin.distance_squared_to(sh.sim_pos)
 		if d2 <= 36000.0 * 36000.0:
 			near36 += 1
 			if d2 <= 24000.0 * 24000.0:
@@ -1540,8 +1637,8 @@ func _draw_radar(pl: Ship) -> void:
 	_ci.draw_rect(rlbl, Color(bd, 0.60), false, 1.0)
 	_txt_sh(Vector2(ctr.x - R + 6.0, ctr.y + R + 17.0), "RADAR %d km" % _rad_range_km, 12, pal.text)
 
-	var vs_pos := pl.position
-	var b := pl.global_basis
+	var vs_pos := pl.sim_pos
+	var b := pl.sim_basis
 	var bx := b.x
 	var by := b.y
 	var bz := b.z
@@ -1555,51 +1652,122 @@ func _draw_radar(pl: Ship) -> void:
 	_rad_lines_0.clear()
 	_rad_lines_1.clear()
 	_rad_lines_n.clear()
+	_rad_dots_0s.clear()
+	_rad_dots_0l.clear()
+	_rad_dots_1s.clear()
+	_rad_dots_1l.clear()
+	_rad_dots_ns.clear()
+	_rad_dots_nl.clear()
 	# Smaller marks keep neighboring ships distinct at fleet scale.
 	var density := clampf((_rad_contacts + 1.0 - 30.0) / 90.0, 0.0, 1.0)
 	var target_marker := Vector2.INF
-	for s in battle.ships:
-		var sh: Ship = s
-		if not sh.alive:
-			continue
-		if sh.hidden and sh.faction_id != pl_fac and not game_obs:
-			continue
-		if sh == pl:
-			continue
-		var rel := sh.position - vs_pos
-		var px := bx.dot(rel) * sc
-		var pz := bz.dot(rel) * sc
-		var p2 := px * px + pz * pz
-		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
-		if p2 > r_sq:
-			if fleet_scope:
-				# Bearing only. An altitude stem here would suggest a false position.
-				var u := Vector2(px, pz) / sqrt(p2)
-				var rim := ctr + u * R
-				_ci.draw_line(rim - u * 3.0, rim + u * 2.0, col, 1.6)
-				if sh == tgt:
-					target_marker = rim
-				beyond += 1
+	var bships: Array = battle.ships
+	var bsn := bships.size()
+	var used_nat_rad := false
+	if bsn >= 200 and battle._batch != null and battle._batch.fleet_pose_valid and OS.get_environment("FLIP_NO_NATIVE") != "1":
+		if not _rad_native_checked:
+			_rad_native_checked = true
+			_rad_native_ok = ClassDB.class_has_method(&"FleetBroadphase", &"hud_radar_project")
+		if _rad_native_ok:
+			if _rad_sh_flags.size() != bsn:
+				_rad_sh_flags.resize(bsn)
+				_rad_sh_len.resize(bsn)
+				for si in bsn:
+					_rad_sh_len[si] = (bships[si] as Ship).length
+			for si in bsn:
+				var sh: Ship = bships[si]
+				var fl := (1 if sh.alive else 0) | (2 if sh.hidden else 0) | (4 if sh.derelict else 0) | (8 if sh.faction_id == 1 else 0)
+				_rad_sh_flags[si] = fl
+			var res_r: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"hud_radar_project",
+				vs_pos, bx, by, bz, ctr.x, ctr.y, sc, R, 1 if fleet_scope else 0,
+				pl.battle_idx, pl_fac, 1 if game_obs else 0,
+				tgt.battle_idx if (tgt != null and tgt.battle_idx >= 0) else -1,
+				density, _rad_sh_flags, _rad_sh_len)
+			if res_r is PackedFloat32Array and (res_r as PackedFloat32Array).size() >= 4:
+				used_nat_rad = true
+				var arr: PackedFloat32Array = res_r
+				beyond = int(arr[0])
+				if arr[1] > 0.5:
+					target_marker = Vector2(arr[2], arr[3])
+				var nb := (arr.size() - 4) / 6
+				for k in nb:
+					var o := 4 + k * 6
+					var kd := int(arr[o])
+					var p0 := Vector2(arr[o + 1], arr[o + 2])
+					var p1 := Vector2(arr[o + 3], arr[o + 4])
+					if kd == 0:
+						_rad_lines_0.append(p0); _rad_lines_0.append(p1)
+					elif kd == 1:
+						_rad_lines_1.append(p0); _rad_lines_1.append(p1)
+					elif kd == 2:
+						_rad_lines_n.append(p0); _rad_lines_n.append(p1)
+					else:
+						var sz := arr[o + 5]
+						var d0 := Vector2(p1.x - sz, p1.y)
+						var d1 := Vector2(p1.x + sz, p1.y)
+						var is_lg := sz > 1.75
+						if kd == 3:
+							_rad_lines_0.append(p0); _rad_lines_0.append(p1)
+							if is_lg: _rad_dots_0l.append(d0); _rad_dots_0l.append(d1)
+							else: _rad_dots_0s.append(d0); _rad_dots_0s.append(d1)
+						elif kd == 4:
+							_rad_lines_1.append(p0); _rad_lines_1.append(p1)
+							if is_lg: _rad_dots_1l.append(d0); _rad_dots_1l.append(d1)
+							else: _rad_dots_1s.append(d0); _rad_dots_1s.append(d1)
+						else:
+							_rad_lines_n.append(p0); _rad_lines_n.append(p1)
+							if is_lg: _rad_dots_nl.append(d0); _rad_dots_nl.append(d1)
+							else: _rad_dots_ns.append(d0); _rad_dots_ns.append(d1)
+	if not used_nat_rad:
+		for s in bships:
+			var sh: Ship = s
+			if not sh.alive:
 				continue
-			var k := R / sqrt(p2)
-			px *= k
-			pz *= k
-		var h := clampf(-by.dot(rel) * sc, -30.0, 30.0)
-		if fleet_scope and px * px + (pz + h) * (pz + h) > r_sq:
-			var limit := sqrt(maxf(0.0, r_sq - px * px))
-			h = clampf(pz + h, -limit, limit) - pz
-		var base_p := Vector2(ctr.x + px, ctr.y + pz)
-		var top_p := Vector2(base_p.x, base_p.y + h)
-		if sh.derelict:
-			_rad_lines_n.append(base_p); _rad_lines_n.append(top_p)
-		elif sh.faction_id == 0:
-			_rad_lines_0.append(base_p); _rad_lines_0.append(top_p)
-		else:
-			_rad_lines_1.append(base_p); _rad_lines_1.append(top_p)
-		var sz := (2.5 + clampf(sh.length / 120.0, 0.0, 3.0)) * (1.0 - 0.55 * density)
-		_ci.draw_rect(Rect2(top_p.x - sz, top_p.y - sz, sz * 2.0, sz * 2.0), col)
-		if sh == tgt:
-			target_marker = top_p
+			if sh.hidden and sh.faction_id != pl_fac and not game_obs:
+				continue
+			if sh == pl:
+				continue
+			var rel := sh.sim_pos - vs_pos
+			var px := bx.dot(rel) * sc
+			var pz := bz.dot(rel) * sc
+			var p2 := px * px + pz * pz
+			var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
+			if p2 > r_sq:
+				if fleet_scope:
+					# Bearing only. An altitude stem here would suggest a false position.
+					var u := Vector2(px, pz) / sqrt(p2)
+					var rim := ctr + u * R
+					var r0 := rim - u * 3.0
+					var r1 := rim + u * 2.0
+					if sh.derelict:
+						_rad_lines_n.append(r0); _rad_lines_n.append(r1)
+					elif sh.faction_id == 0:
+						_rad_lines_0.append(r0); _rad_lines_0.append(r1)
+					else:
+						_rad_lines_1.append(r0); _rad_lines_1.append(r1)
+					if sh == tgt:
+						target_marker = rim
+					beyond += 1
+					continue
+				var k := R / sqrt(p2)
+				px *= k
+				pz *= k
+			var h := clampf(-by.dot(rel) * sc, -30.0, 30.0)
+			if fleet_scope and px * px + (pz + h) * (pz + h) > r_sq:
+				var limit := sqrt(maxf(0.0, r_sq - px * px))
+				h = clampf(pz + h, -limit, limit) - pz
+			var base_p := Vector2(ctr.x + px, ctr.y + pz)
+			var top_p := Vector2(base_p.x, base_p.y + h)
+			if sh.derelict:
+				_rad_lines_n.append(base_p); _rad_lines_n.append(top_p)
+			elif sh.faction_id == 0:
+				_rad_lines_0.append(base_p); _rad_lines_0.append(top_p)
+			else:
+				_rad_lines_1.append(base_p); _rad_lines_1.append(top_p)
+			var sz := (2.5 + clampf(sh.length / 120.0, 0.0, 3.0)) * (1.0 - 0.55 * density)
+			_ci.draw_rect(Rect2(top_p.x - sz, top_p.y - sz, sz * 2.0, sz * 2.0), col)
+			if sh == tgt:
+				target_marker = top_p
 
 	if not _rad_lines_0.is_empty():
 		_ci.draw_multiline(_rad_lines_0, Color(col0, 0.5 - 0.34 * density), 1.0)
@@ -1607,6 +1775,15 @@ func _draw_radar(pl: Ship) -> void:
 		_ci.draw_multiline(_rad_lines_1, Color(col1, 0.5 - 0.34 * density), 1.0)
 	if not _rad_lines_n.is_empty():
 		_ci.draw_multiline(_rad_lines_n, Color(NEUTRAL, 0.5 - 0.34 * density), 1.0)
+	if used_nat_rad:
+		var w_s := 2.8 * (1.0 - 0.55 * density) * 2.0
+		var w_l := 4.4 * (1.0 - 0.55 * density) * 2.0
+		if not _rad_dots_0s.is_empty(): _ci.draw_multiline(_rad_dots_0s, col0, w_s)
+		if not _rad_dots_0l.is_empty(): _ci.draw_multiline(_rad_dots_0l, col0, w_l)
+		if not _rad_dots_1s.is_empty(): _ci.draw_multiline(_rad_dots_1s, col1, w_s)
+		if not _rad_dots_1l.is_empty(): _ci.draw_multiline(_rad_dots_1l, col1, w_l)
+		if not _rad_dots_ns.is_empty(): _ci.draw_multiline(_rad_dots_ns, NEUTRAL, w_s)
+		if not _rad_dots_nl.is_empty(): _ci.draw_multiline(_rad_dots_nl, NEUTRAL, w_l)
 
 	if beyond > 0:
 		var key := Rect2(rlbl.end.x + 4.0, rlbl.position.y, 110.0, rlbl.size.y)
@@ -1623,7 +1800,7 @@ func _draw_radar(pl: Ship) -> void:
 		var tp: Torpedo = t
 		if not tp.alive:
 			continue
-		var rel := tp.position - vs_pos
+		var rel := tp.sim_pos - vs_pos
 		var lx := bx.dot(rel)
 		var lz := bz.dot(rel)
 		var d2 := lx * lx + lz * lz
@@ -1692,7 +1869,7 @@ func _draw_tactical(pl: Ship) -> void:
 		if sh.faction_id == pl_fac:
 			allied += 1
 		if not sh.is_out() or sh == pl:
-			var l: Vector3 = inv * (sh.position - ctr_w)
+			var l: Vector3 = inv * (sh.sim_pos - ctr_w)
 			ext = maxf(ext, maxf(absf(l.x), absf(l.z)) * 1.15)
 		# O(N) priority bucketing: viewed ship/target, capitals, escorts, out/derelict (no sort/closures).
 		if sh == pl:
@@ -1770,7 +1947,7 @@ func _draw_tactical(pl: Ship) -> void:
 			var cmd_s := cl.cmd_ship
 			if cmd_s == null or not cmd_s.alive or _concealed(cmd_s, pl):
 				continue
-			var cl_l := inv * (cmd_s.position - ctr_w)
+			var cl_l := inv * (cmd_s.sim_pos - ctr_w)
 			var cmd_p := Vector2(clampf(ctr.x + cl_l.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + cl_l.z * sc, inner.position.y, inner.end.y))
 			var cmd_r := (10.5 + clampf(cmd_s.length / 80.0, 0.0, 4.0)) * (1.0 - 0.18 * crowd)
 			for s in battle.ships:
@@ -1779,7 +1956,7 @@ func _draw_tactical(pl: Ship) -> void:
 					continue
 				if sh.hidden and sh.faction_id != pl_fac and not game_obs:
 					continue
-				var ml := inv * (sh.position - ctr_w)
+				var ml := inv * (sh.sim_pos - ctr_w)
 				var mp := Vector2(clampf(ctr.x + ml.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + ml.z * sc, inner.position.y, inner.end.y))
 				# Start outside the command ring. At fleet scale dozens of
 				# overlapping ends otherwise hide the command triangle.
@@ -1792,7 +1969,7 @@ func _draw_tactical(pl: Ship) -> void:
 			# Small VIP ring + tag.
 			var vip_s := cl.primary_vip
 			if vip_s != null and vip_s.alive and not _concealed(vip_s, pl):
-				var vl := inv * (vip_s.position - ctr_w)
+				var vl := inv * (vip_s.sim_pos - ctr_w)
 				var vp := Vector2(clampf(ctr.x + vl.x * sc, inner.position.x, inner.end.x), clampf(ctr.y + vl.z * sc, inner.position.y, inner.end.y))
 				var vr := (13.0 + clampf(vip_s.length / 80.0, 0.0, 4.0)) * (1.0 - 0.18 * crowd)
 				_ci.draw_arc(vp, vr, 0.0, TAU, 24, Color(1.0, 0.84, 0.30, 0.88), 1.3)
@@ -1818,7 +1995,7 @@ func _draw_tactical(pl: Ship) -> void:
 	# Lay down every track before drawing ship symbols or text.
 	for i in count:
 		var sh := _tac_ships[i]
-		var l := inv * (sh.position - ctr_w)
+		var l := inv * (sh.sim_pos - ctr_w)
 		var p := Vector2(ctr.x + l.x * sc, ctr.y + l.z * sc)
 		var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
 		var pinned := not inner.has_point(p)
@@ -2038,7 +2215,7 @@ func _draw_log() -> void:
 			break
 		var a := clampf(1.0 - (age - 6.5) * 0.4, 0.0, 1.0)
 		var c: Color = e[1]
-		var lines: Array[TextLine] = e[3]
+		var lines := _ensure_log_lines(e)
 		if lines.is_empty():
 			_txt_sh(Vector2(16.0, y), e[0], 14, Color(c, a))
 			y += 19.0
@@ -2110,6 +2287,45 @@ func _draw_top(pl: Ship) -> void:
 	var tmin := pl.min_impact_eta() if (pl.alive and pl.incoming > 0) else INF
 	var torp_alert := pl.alive and pl.incoming > 0 and tmin < 30.0
 	var gloc_alert := pl.alive and pl.max_g_stress > 5.0
+	# Detect live incoming enemy railgun slugs or near-discharge capacitor spikes aimed at player.
+	var rail_eta := INF
+	var rail_spike := false
+	if pl == battle.player and pl.alive and not pl.derelict and battle.projectiles != null:
+		var ppos := pl.position
+		var pvel := pl.velocity
+		var rpos: PackedVector3Array = battle.projectiles.rail_pos
+		var rvel: PackedVector3Array = battle.projectiles.rail_vel
+		var rfac: PackedInt32Array = battle.projectiles.rail_fac
+		var pfac := pl.faction_id
+		var warn_r2 := pow(maxf(pl.radius * 3.0, 75.0), 2.0)
+		for ri in rpos.size():
+			if rfac[ri] == pfac:
+				continue
+			var rp := ppos - rpos[ri]
+			var rv := rvel[ri] - pvel
+			var rv2 := rv.length_squared()
+			if rv2 < 1e4:
+				continue
+			var t_cpa := rp.dot(rv) / rv2
+			if t_cpa > 0.04 and t_cpa < 3.5 and t_cpa < rail_eta:
+				if (rp - rv * t_cpa).length_squared() <= warn_r2:
+					rail_eta = t_cpa
+		if rail_eta == INF:
+			for e in battle.ships:
+				var es: Ship = e
+				if es.faction_id == pfac or es.gone() or es.railguns.is_empty():
+					continue
+				if es.target != pl:
+					continue
+				var d2 := es.sim_pos.distance_squared_to(ppos)
+				for rg in es.railguns:
+					if rg.operational() and rg.charge >= 0.82 and d2 <= rg.max_range * rg.max_range:
+						var to_pl := (ppos - es.sim_pos).normalized()
+						if rg.world_dir().dot(to_pl) > 0.985:
+							rail_spike = true
+							break
+				if rail_spike:
+					break
 
 	var alert_txt := ""
 	var alert_col := Color(1.0, 0.35, 0.24)
@@ -2118,11 +2334,25 @@ func _draw_top(pl: Ship) -> void:
 		var why := "PILOT UNCONSCIOUS" if pc != null and pc.unconscious else "HELM UNMANNED"
 		alert_txt = "%s — NO MAIN DRIVE" % why
 		alert_col = Color(1.0, 0.32, 0.24)
+	elif rail_eta < INF:
+		alert_txt = "RAILGUN INCOMING  ·  IMPACT %.1fs — EVADE [A/D/R/F · N]" % rail_eta
+		alert_col = Color(1.0, 0.30, 0.20)
+		alert_dyn = true
+	elif torp_alert and tmin <= 10.0:
+		alert_txt = "INCOMING TORPEDOES: %d  ·  IMPACT %.1fs" % [pl.incoming, tmin]
+		if gloc_alert:
+			alert_txt += "  |  G-LOC RISK"
+		alert_col = Color(1.0, 0.28, 0.22)
+		alert_dyn = true
+	elif rail_spike:
+		alert_txt = "RAILGUN CAPACITOR SPIKE — JINK [A/D/R/F or N]"
+		alert_col = Color(1.0, 0.68, 0.22)
+		alert_dyn = true
 	elif torp_alert:
 		alert_txt = "INCOMING TORPEDOES: %d  ·  IMPACT %.1fs" % [pl.incoming, tmin]
 		if gloc_alert:
 			alert_txt += "  |  G-LOC RISK"
-		alert_col = Color(1.0, 0.28, 0.22) if tmin <= 10.0 else Color(1.0, 0.68, 0.24)
+		alert_col = Color(1.0, 0.68, 0.24)
 		alert_dyn = true
 	elif gloc_alert:
 		alert_txt = "HIGH G-STRESS — EASE THRUST" + ("" if pl.juice else " OR JUICE [J]")
@@ -2157,7 +2387,7 @@ func _draw_top(pl: Ship) -> void:
 		_draw_ship_loss(cx)
 	elif _intro_visible():
 		_draw_intro()
-	if OS.has_feature("web") and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not get_tree().paused and not battle.ended and not Game.autotest and not show_help and not show_tactical and (menus == null or not menus.is_any_open()) and not (battle.tutorial != null and battle.tutorial.demo_ai_active):
+	if OS.has_feature("web") and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not get_tree().paused and not battle.ended and not Game.autotest and not show_help and not show_tactical and not show_weapon_config and (menus == null or not menus.is_any_open()) and not (battle.tutorial != null and battle.tutorial.demo_ai_active):
 		var ctxt := "CLICK VIEWPORT TO CAPTURE MOUSE ORBIT  •  ESC: PAUSE" if is_obs else "CLICK VIEWPORT TO CAPTURE MOUSE AIM  •  ESC: RELEASE / PAUSE"
 		var cw := minf(_str_width(ctxt, 14) + 28.0, 640.0)
 		var cy := (alert_y + 30.0) if has_alert else alert_y
@@ -2170,7 +2400,7 @@ func _draw_top(pl: Ship) -> void:
 		var back := "   •   O: back to your ship" if battle.player != null else ""
 		_txt_sh(Vector2(cx - 450.0, size.y - 12.0), "Mouse: orbit   •   Wheel: zoom   •   T: lock on next ship   •   Y: follow the action" + back + "   •   M: tactical map", 13, DIM, HORIZONTAL_ALIGNMENT_CENTER, 900.0)
 	elif _down_text.is_empty() and battle.time < 14.0 and not Game.autotest and (dock == null or not dock.should_draw(self, pl)):
-		_txt_sh(Vector2(cx - 300.0, size.y - 30.0), "F1: controls   •   Mouse: aim   •   W: burn   •   LMB: railgun   •   Space: torpedo   •   P: fleet autopilot", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 600.0)
+		_txt_sh(Vector2(cx - 340.0, size.y - 30.0), "F1: controls   •   6/7/8: weapon   •   F3: weapon config   •   Alt: cursor   •   LMB: fire   •   Space/G: torpedo", 13, Color(DIM, clampf(14.0 - battle.time, 0.0, 1.0)), HORIZONTAL_ALIGNMENT_CENTER, 680.0)
 
 
 ## Once the player loses a ship, the opening orders are obsolete, even

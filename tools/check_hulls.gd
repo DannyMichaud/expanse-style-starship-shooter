@@ -26,6 +26,7 @@ func _process(_delta: float) -> bool:
 	if _check_director(current_scene) and _check_shadows() and _check_folds() and _check_classes() \
 			and _check_drive_lights(current_scene) and _check_damage(current_scene) and _check_failures(current_scene) \
 			and _check_transmission(current_scene) and _check_release(current_scene) \
+			and _check_chunks(current_scene) \
 			and _check_crew(current_scene) and _check_venting(current_scene) and not _failed:
 		print("Hull, cutaway, damage, joint and crew checks passed.")
 		quit(0)
@@ -270,6 +271,26 @@ func _check_face_ranges(builder: GDScript, spec: Dictionary, geo: Dictionary) ->
 			var first := 3 * spans[j]
 			selected.append_array(vertices.slice(first, first + 3 * spans[j + 1]))
 		if selected != expected:
+			return false
+		# A cover uses surface-local vertex IDs. It must include all
+		# buckets for this section and none from its neighbours.
+		var cover: Array = builder.section_vertices(mesh, spans)
+		if cover.size() != mesh.get_surface_count():
+			return false
+		var start := 0
+		var covered := 0
+		for surface in cover.size():
+			var length := mesh.surface_get_array_len(surface)
+			var limits: Vector2i = cover[surface]
+			if limits.x < 0 or limits.y < limits.x or limits.y > length:
+				return false
+			for j in range(0, spans.size(), 2):
+				var first := 3 * spans[j] - start
+				if first >= 0 and first < length and (first < limits.x or first + 3 * spans[j + 1] > limits.y):
+					return false
+			covered += limits.y - limits.x
+			start += length
+		if covered != selected.size():
 			return false
 		total += selected.size()
 	return total == vertices.size() and total > 0
@@ -822,15 +843,18 @@ func _check_release(battle: Node) -> bool:
 	piece.step(dt)
 	_check(piece.body.global_position.distance_to(ship.global_position) < 0.01, "Early release left the hull")
 	var expected := launch.translated_local(piece._hull_origin)
-	var turn := Basis(spin.normalized(), spin.length() * dt)
+	var exp_w := spin
+	var frag_cls := load("res://scripts/ship_fragment.gd")
 	for tick in range(1, 361):
 		expected.origin += vel * dt
-		expected.basis = (turn * expected.basis).orthonormalized()
+		var sp: Array = frag_cls.advance_spin(expected.basis, exp_w, piece.inertia_body, dt)
+		expected.basis = sp[0]
+		exp_w = sp[1]
 		if tick % 11 == 0 or tick % 17 == 0:
 			var sub_tick := dt * 0.37
 			battle.time = released + tick * dt + sub_tick
 			piece.step(dt)
-			var forward := Basis(spin.normalized(), spin.length() * sub_tick) * expected.basis.z
+			var forward: Vector3 = (frag_cls.advance_spin(expected.basis, exp_w, piece.inertia_body, sub_tick)[0] as Basis).z
 			_check(piece.global_position.distance_to(expected.origin + vel * sub_tick) < 0.012,
 				"Remote wreck drifted off the launch trajectory")
 			_check(piece.global_basis.z.distance_to(forward) < 0.0001,
@@ -958,4 +982,240 @@ func _check_crew(battle: Node) -> bool:
 	if DisplayServer.get_name() != "headless":
 		_check(articulated > 10, "No limb articulation during transit")
 	rig.free()
+	return not _failed
+
+
+func _check_chunks(battle: Node) -> bool:
+	var builder := load("res://scripts/ship_builder.gd")
+	var defs := load("res://scripts/ship_defs.gd")
+	var hf_cls := load("res://scripts/hull_fracture.gd")
+	# 1. Every collidable section across all 20 classes must have >= 1 CHUNK_PLATING chunk.
+	for id: String in defs.all_ids():
+		var def: Dictionary = defs.get_def(id)
+		var g: Dictionary = builder.get_geometry(def)
+		var st_lay: Dictionary = g.struct
+		var chs: Array = st_lay.get("chunks", [])
+		_check(not chs.is_empty(), "%s generated zero hull chunks" % id)
+		for si in st_lay.sections.size():
+			if not st_lay.sec_has[si]:
+				continue
+			var n_plate := 0
+			for ci: int in st_lay.section_chunks[si]:
+				if int(chs[ci].kind) == builder.CHUNK_PLATING:
+					n_plate += 1
+			_check(n_plate > 0, "%s section %s has zero CHUNK_PLATING chunks" % [id, st_lay.sections[si].name])
+	# 2. Zero empty extract_chunk_piece chunks on corvette, amun_ra, and donnager.
+	for id: String in ["corvette", "amun_ra", "donnager"]:
+		var def: Dictionary = defs.get_def(id)
+		var g: Dictionary = builder.get_geometry(def)
+		var chs: Array = g.struct.chunks
+		var empty_n := 0
+		for ci in chs.size():
+			var pc: Dictionary = hf_cls.extract_chunk_piece(def, g.sec_surf, g.struct, chs[ci])
+			if pc.empty:
+				empty_n += 1
+		_check(empty_n == 0, "%s had %d/%d empty chunk extractions" % [id, empty_n, chs.size()])
+	# 3. Donnager interior-vs-exterior field alignment check (must match within bounded tolerance).
+	var don_def: Dictionary = defs.get_def("donnager")
+	var don_g: Dictionary = builder.get_geometry(don_def)
+	var don_cut: Dictionary = hf_cls.chunk_cut(don_def, don_g.struct, don_g.struct.chunks[0], 1.0)
+	var max_div := 0.0
+	for k in 12:
+		var q: Vector3 = don_cut.c + don_cut.u * (float(k - 6) * 0.15 * float(don_cut.hu)) + don_cut.v * (float((k % 5) - 2) * 0.25 * float(don_cut.hv))
+		max_div = maxf(max_div, absf(float(hf_cls._field(don_cut, q, false)) - float(hf_cls._field(don_cut, q, true))))
+	_check(max_div < 3.5, "Interior/exterior fracture field diverged by %.2fm on Donnager" % max_div)
+	# 4. Single and overlapping adjacent chunk wounds must produce zero exact same-normal interior duplicates.
+	var cor_def: Dictionary = defs.get_def("corvette")
+	var cor_g: Dictionary = builder.get_geometry(cor_def)
+	var cor_chs: Array = cor_g.struct.chunks
+	var pair_a := -1
+	var pair_b := -1
+	for ci in cor_chs.size():
+		if int(cor_chs[ci].kind) != builder.CHUNK_PLATING:
+			continue
+		for nb: int in cor_chs[ci].neighbors:
+			if int(cor_chs[nb].section) == int(cor_chs[ci].section) and int(cor_chs[nb].kind) == builder.CHUNK_PLATING:
+				pair_a = ci
+				pair_b = nb
+				break
+		if pair_a >= 0:
+			break
+	if pair_a >= 0 and pair_b >= 0:
+		var full_m: int = (1 << cor_g.struct.sections.size()) - 1
+		var hf_adj = hf_cls.new(cor_def, cor_g.sec_surf, cor_g.struct, full_m, 1.0, PackedInt32Array([pair_a, pair_b]))
+		hf_adj.run(0)
+		var intr: Variant = hf_adj.result.extra.get(hf_cls.INTERIOR)
+		if intr is Array and not (intr[0] as PackedVector3Array).is_empty():
+			var iv: PackedVector3Array = intr[0]
+			var ino: PackedVector3Array = intr[1]
+			var seen := {}
+			var dups := 0
+			for ti in range(0, iv.size(), 3):
+				var p0 := Vector3i((iv[ti] * 1000.0).round())
+				var p1 := Vector3i((iv[ti + 1] * 1000.0).round())
+				var p2 := Vector3i((iv[ti + 2] * 1000.0).round())
+				var n := Vector3i((ino[ti] * 100.0).round())
+				var pts := [p0, p1, p2]
+				pts.sort()
+				var k := [pts, n]
+				if seen.has(k):
+					dups += 1
+				else:
+					seen[k] = true
+			_check(dups == 0, "Overlapping adjacent chunk wounds produced %d duplicate interior triangles" % dups)
+	# 4b. Unrelated chunk loss must never allow armor_hit() to bypass intact plating on opposite flank.
+	var s_bp = _fresh_ship(battle, "corvette")
+	s_bp.structure.damage_chunk(0, s_bp.structure.chunk_bond_max[0] * 2.0, [], Vector3.RIGHT, true)
+	s_bp.structure.flush()
+	var bp_hit: Dictionary = s_bp.armor_hit(Vector3(-8.89, -4.0, 14.0), Vector3(0.0, -4.0, 14.0))
+	_check(not bp_hit.is_empty() and not bool(bp_hit.get("open_breach", false)) and (bp_hit.point as Vector3).x < -4.5,
+		"Unrelated chunk breach bypassed intact opposite-flank armor")
+	# 4c. Detached macro fragment preserves missing plating hole in collision mesh.
+	var bp_fr_before: int = battle.effects.fragments.size()
+	var bp_j0 = s_bp.structure.joints[0]
+	s_bp.structure.damage(bp_j0, bp_j0.hp, [])
+	s_bp.structure.flush()
+	if battle.effects.fragments.size() > bp_fr_before:
+		var bow_f = battle.effects.fragments[bp_fr_before]
+		var ch0_c: Vector3 = s_bp.structure.layout.chunks[0].center
+		var hole_hit: Dictionary = bow_f.hit_test(s_bp.global_transform * (ch0_c + Vector3(8.0, 0, 0)),
+			s_bp.global_transform * (ch0_c - Vector3(1.5, 0, 0)))
+		_check(hole_hit.is_empty(), "Detached bow fragment retained invisible plating collision across missing chunk hole")
+	# 5. Live ship standalone chunk detachment, joint weakening, normal advance() venting, open-breach ballistics.
+	var s = _fresh_ship(battle, "corvette")
+	var orig_mod_count: int = s.modules.size()
+	var chunks: Array = s.structure.layout.chunks
+	var target_ci := -1
+	for ci in chunks.size():
+		var ch: Dictionary = chunks[ci]
+		if int(ch.kind) == builder.CHUNK_PLATING and bool(ch.hab) and not (ch.joint_weights as Dictionary).is_empty():
+			target_ci = ci
+			break
+	_check(target_ci >= 0, "Expected habitable joint-bordering plating chunk on corvette")
+	if target_ci < 0:
+		return false
+	var ch: Dictionary = chunks[target_ci]
+	var si: int = ch.section
+	var linked_ji: int = (ch.joint_weights as Dictionary).keys()[0]
+	var linked_j = null
+	for j in s.structure.joints:
+		if j.index == linked_ji:
+			linked_j = j
+			break
+	s.structure.damage_chunk(target_ci, s.structure.chunk_bond_max[target_ci] * 2.0, [], ch.normal, true)
+	s.structure.flush()
+	_check(not s.structure.has_chunk(target_ci), "Damaged chunk failed to detach")
+	_check((s.structure.chunk_mask[target_ci >> 3] & (1 << (target_ci & 7))) == 0, "chunk_mask bit stayed set")
+	_check(s.modules.size() == orig_mod_count, "ship.modules changed length on chunk loss")
+	_check(s.crew_sys.section_open_area[si] > 0.0, "Habitable plating loss did not open unpatchable vacuum aperture")
+	if linked_j != null:
+		_check(linked_j.structural_cap_frac < 1.0, "Chunk loss did not reduce adjacent joint structural capacity")
+	# Normal crew_sys.advance() ticks must vent a standalone open-chunk compartment all the way to 0.0!
+	s.crew_sys.section_breaches[si] = 0
+	s.crew_sys.section_pressure[si] = 0.55
+	for _t in 180:
+		s.crew_sys.advance(0.1, 0.0, true)
+	_check(s.crew_sys.section_pressure[si] <= 0.001, "Open-chunk compartment failed to vent to 0.0 under normal advance() (p=%.3f)" % s.crew_sys.section_pressure[si])
+	# Short-segment open-breach armor_hit() must NEVER return impacts past lb!
+	var n_out: Vector3 = ch.normal
+	var seg_a: Vector3 = (ch.center as Vector3) + n_out * 3.0
+	var seg_b: Vector3 = (ch.center as Vector3) - n_out * 0.25
+	var short_hit: Dictionary = s.armor_hit(seg_a, seg_b)
+	if not short_hit.is_empty():
+		var along := (short_hit.point as Vector3 - seg_a).dot((seg_b - seg_a).normalized())
+		_check(along <= seg_a.distance_to(seg_b) + 0.05, "Short-segment open-breach armor_hit returned impact beyond lb (%.2f > %.2f)" % [along, seg_a.distance_to(seg_b)])
+	# Laconian self-healing must never regrow detached chunks.
+	s.hull_regen = 2.0
+	s._update_repairs(5.0)
+	_check(not s.structure.has_chunk(target_ci), "hull_regen regrew a detached chunk")
+	# 6. Rider-bearing chunk detachment creates a hittable ShipFragment even on headless!
+	var s2 = _fresh_ship(battle, "corvette")
+	var pdc_ci := -1
+	for ci in s2._pdc_chunk:
+		if ci >= 0:
+			pdc_ci = ci
+			break
+	if pdc_ci >= 0:
+		var fr_before: int = battle.effects.fragments.size()
+		s2.structure.damage_chunk(pdc_ci, s2.structure.chunk_bond_max[pdc_ci] * 2.0, [], Vector3.RIGHT, true)
+		s2.structure.flush()
+		_check(battle.effects.fragments.size() == fr_before + 1, "Rider-bearing chunk did not spawn physical ShipFragment on headless")
+		if battle.effects.fragments.size() > fr_before:
+			var cfrag = battle.effects.fragments.back()
+			var cpos: Vector3 = cfrag.global_position
+			var fhit: Dictionary = cfrag.hit_test(cpos + Vector3.RIGHT * 20.0, cpos - Vector3.RIGHT * 20.0)
+			_check(not fhit.is_empty(), "Chunk ShipFragment with _armor_mesh == null was unhittable")
+	# 7. Simultaneous joint + weakened chunk failure removes PDCs/opens vacuum cleanly.
+	var s3 = _fresh_ship(battle, "corvette")
+	var j0 = s3.structure.joints[0]
+	var jc_entry: Dictionary = s3.structure.layout.joint_chunks[j0.index]
+	var keep_side_c := -1
+	for ci: int in jc_entry.a:
+		if int(s3.structure.layout.chunks[ci].kind) == builder.CHUNK_PLATING and bool(s3.structure.layout.chunks[ci].hab):
+			keep_side_c = ci
+			break
+	if keep_side_c < 0:
+		for ci: int in jc_entry.b:
+			if int(s3.structure.layout.chunks[ci].kind) == builder.CHUNK_PLATING and bool(s3.structure.layout.chunks[ci].hab):
+				keep_side_c = ci
+				break
+	if keep_side_c >= 0:
+		var ksec: int = s3.structure.layout.chunks[keep_side_c].section
+		s3.structure.chunk_bond[keep_side_c] = s3.structure.chunk_bond_max[keep_side_c] * 0.2
+		s3.structure.damage(j0, j0.hp, [])
+		s3.structure.flush()
+		if s3.structure.has_section(ksec):
+			_check(s3.crew_sys.section_open_area[ksec] > 0.0, "Simultaneous joint + seam chunk detachment skipped open_area consequences")
+	# 8. Silent late-join chunk removal must free detached turret riders (no orphan nodes).
+	var s4 = _fresh_ship(battle, "corvette")
+	var s4_ci := -1
+	for ci in s4._pdc_chunk:
+		if ci >= 0:
+			s4_ci = ci
+			break
+	if s4_ci >= 0:
+		var pdcs_before: int = s4.pdcs.size()
+		var mask4: PackedByteArray = s4.structure.chunk_mask.duplicate()
+		mask4[s4_ci >> 3] = mask4[s4_ci >> 3] & ~(1 << (s4_ci & 7))
+		s4.structure.apply_chunk_mask_silent(mask4)
+		_check(s4.pdcs.size() < pdcs_before, "Silent chunk mask did not detach PDC on missing chunk")
+	# 9. Multi-tick split-path ray through an open breach still hits internal components (even 1 mm inside).
+	var s5 = _fresh_ship(battle, "corvette")
+	s5.structure.damage_chunk(0, s5.structure.chunk_bond_max[0] * 2.0, [], Vector3.RIGHT, true)
+	s5.structure.flush()
+	var h5_cont: Dictionary = s5.armor_hit(Vector3(14.0, -1.8, -17.5), Vector3(-14.0, -1.8, -17.5))
+	for split_x: float in [4.5375, 4.7775, 4.7865]:
+		var h5_seg2: Dictionary = s5.armor_hit(Vector3(split_x, -1.8, -17.5), Vector3(-14.0, -1.8, -17.5))
+		_check(not h5_cont.is_empty() and not h5_seg2.is_empty() and bool(h5_seg2.get("open_breach", false))
+			and absf((h5_seg2.point as Vector3).x - (h5_cont.point as Vector3).x) < 0.05,
+			"Split-path projectile at x=%.4f crossing an open breach skipped internal component" % split_x)
+	# 9b. Starting directly ON an unrelated intact exterior surface (6,0,0) must NEVER bypass armor.
+	var h5_surf: Dictionary = s5.armor_hit(Vector3(6.0, 0.0, 0.0), Vector3(-6.0, 0.0, 0.0))
+	_check(not h5_surf.is_empty() and not bool(h5_surf.get("open_breach", false))
+		and absf((h5_surf.point as Vector3).x - 6.0) < 0.05,
+		"Starting directly on intact exterior surface (6,0,0) bypassed armor")
+	# 10. Removing Donnager chunk 22 must NOT bypass visibly intact armor outside its wound.
+	var s6 = _fresh_ship(battle, "donnager")
+	var h6_before: Dictionary = s6.armor_hit(Vector3(475.0, 37.5258, -36.65), Vector3(-475.0, 37.5258, -36.65))
+	s6.structure.damage_chunk(22, s6.structure.chunk_bond_max[22] * 2.0, [], Vector3.UP, true)
+	s6.structure.flush()
+	var h6_after: Dictionary = s6.armor_hit(Vector3(475.0, 37.5258, -36.65), Vector3(-475.0, 37.5258, -36.65))
+	var p6_after: float = s6.plate(h6_after.box_i, h6_after.normal, h6_after.point) if not h6_after.is_empty() else 0.0
+	_check(not h6_after.is_empty() and p6_after >= 100.0
+		and absf((h6_after.point as Vector3).x - (h6_before.point as Vector3).x) < 0.1,
+		"Removing Donnager chunk 22 bypassed intact armor outside its cut volume")
+	# 11. Corvette appendage chunk 9 extracts its full visible outer face (not a tiny sliver).
+	var cor_spec: Dictionary = defs.get_def("corvette")
+	var cor_geo: Dictionary = builder.get_geometry(cor_spec)
+	var pc9: Dictionary = hf_cls.extract_chunk_piece(cor_spec, cor_geo.sec_surf, cor_geo.struct, cor_geo.struct.chunks[9])
+	var ext_area9 := 0.0
+	var intr_mat9: Material = builder.material(cor_spec.livery, hf_cls.INTERIOR)
+	var m9: ArrayMesh = pc9.mesh
+	for si9 in m9.get_surface_count():
+		if m9.surface_get_material(si9) == intr_mat9:
+			continue
+		var vs9: PackedVector3Array = m9.surface_get_arrays(si9)[Mesh.ARRAY_VERTEX]
+		for ti9 in range(0, vs9.size(), 3):
+			ext_area9 += (vs9[ti9 + 1] - vs9[ti9]).cross(vs9[ti9 + 2] - vs9[ti9]).length() * 0.5
+	_check(ext_area9 > 1.5, "Corvette chunk 9 extracted exterior area too small (%.3f m^2)" % ext_area9)
 	return not _failed

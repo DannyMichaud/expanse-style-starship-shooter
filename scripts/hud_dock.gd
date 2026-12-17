@@ -48,8 +48,11 @@ var _caret := PackedVector2Array()
 var _divs := PackedVector2Array()
 # Interactive hitboxes populated during draw_dock (clickable when cursor is visible).
 var _hit_rects: Array = []          # [Rect2, String action_id]
+var _drawer_hits: Array = []        # [Rect2, String cmd, String tip]
+var _tip_rects: Array = []          # [Rect2, String tip]
 var _throttle_rect := Rect2()
 var _dock_rect_cached := Rect2()
+var _drawer_rect_cached := Rect2()
 var _hover_pos := Vector2(-9999.0, -9999.0)
 
 
@@ -251,9 +254,9 @@ func dock_rect(hud: Hud) -> Rect2:
 	var left_edge := 350.0   # 10 px clear of compact Ship Panel (x: 16..340)
 	var crew_w := minf(344.0, maxf(304.0, sx * 0.215))
 	var right_edge := sx - 16.0 - crew_w - 10.0   # 10 px clear of Crew Panel
-	var avail := maxf(520.0, right_edge - left_edge)
-	var w := clampf(avail, 560.0, 820.0)
-	var h := 112.0
+	var avail := maxf(540.0, right_edge - left_edge)
+	var w := clampf(avail, 580.0, 860.0)
+	var h := 126.0
 	var x := clampf((sx - w) * 0.5, left_edge, maxf(left_edge, right_edge - w))
 	return Rect2(x, sy - 16.0 - h, w, h)
 
@@ -267,6 +270,18 @@ func handle_click(hud: Hud, mp: Vector2) -> bool:
 		return false
 	if not should_draw(hud, hud.battle.player):
 		return false
+	# 1. Interactive Weapons Configurator Drawer (above the dock when F3 is open).
+	if hud.show_weapon_config and _drawer_rect_cached.size.x > 0.0:
+		if _drawer_rect_cached.has_point(mp):
+			for entry in _drawer_hits:
+				var dr: Rect2 = entry[0]
+				if dr.has_point(mp):
+					_handle_drawer_cmd(hud, str(entry[1]))
+					return true
+			return true
+		if not _dock_rect_cached.has_point(mp):
+			hud.toggle_weapon_config(false)
+			return true
 	if not _dock_rect_cached.has_point(mp):
 		return false
 	# Direct click on G-Throttle gauge sets exact burn G cleanly!
@@ -283,6 +298,9 @@ func handle_click(hud: Hud, mp: Vector2) -> bool:
 		var er: Rect2 = entry[0]
 		if er.has_point(mp):
 			var act: String = entry[1]
+			if act == "weapon_config":
+				hud.toggle_weapon_config()
+				return true
 			if act == "cycle_preset":
 				var fa := get_flight_assist(hud.battle.controller)
 				var cur_p := int(fa.get(&"active_preset")) if fa != null else 0
@@ -291,6 +309,34 @@ func handle_click(hud: Hud, mp: Vector2) -> bool:
 			_dispatch_action(act)
 			return true
 	return true   # absorb stray click inside dock
+
+
+func _handle_drawer_cmd(hud: Hud, cmd: String) -> void:
+	var pl: Ship = hud.battle.player
+	var ctl: PlayerController = hud.battle.controller
+	var fc: FireControl = get_fire_control(ctl) as FireControl
+	if pl == null or ctl == null:
+		return
+	if cmd == "close":
+		hud.toggle_weapon_config(false)
+	elif cmd.begins_with("pw:") and fc != null:
+		fc.set_primary_weapon(int(cmd.trim_prefix("pw:")), pl, hud)
+	elif cmd == "torp_lmb_toggle" and fc != null:
+		fc.torp_lmb_salvo = not fc.torp_lmb_salvo
+		fc.status["torp_lmb_salvo"] = fc.torp_lmb_salvo
+		hud.flash("Torpedo LMB Trigger: %s" % ("SALVO (%s)" % FireControl.SALVO_LABELS[fc.salvo_mode] if fc.torp_lmb_salvo else "SINGLE BIRD"))
+		if hud.battle.sfx != null:
+			hud.battle.sfx.play("ui_toggle", -3.0, 1.05 if fc.torp_lmb_salvo else 0.94)
+	elif cmd.begins_with("rm:") and fc != null:
+		fc.set_rail_mode(int(cmd.trim_prefix("rm:")), pl, hud)
+	elif cmd.begins_with("sm:") and fc != null:
+		fc.set_salvo_mode(int(cmd.trim_prefix("sm:")), pl, hud)
+	elif cmd.begins_with("pm:"):
+		ctl.set_pdc_mode_direct(int(cmd.trim_prefix("pm:")))
+	elif cmd.begins_with("sub:") and fc != null:
+		fc.set_subsystem(cmd.trim_prefix("sub:"), pl, hud)
+	elif cmd == "launch_torpedo" or cmd == "torpedo_salvo" or cmd == "pdc_vip":
+		_dispatch_action(cmd)
 
 
 func _dispatch_action(action: String) -> void:
@@ -306,9 +352,11 @@ func _dispatch_action(action: String) -> void:
 	Input.parse_input_event(ev_up)
 
 
-func _reg_hit(r: Rect2, action: String) -> void:
+func _reg_hit(r: Rect2, action: String, tip := "") -> void:
 	if not action.is_empty():
 		_hit_rects.append([r, action])
+	if not tip.is_empty():
+		_tip_rects.append([r, tip])
 
 
 func _is_hovered(r: Rect2) -> bool:
@@ -317,7 +365,10 @@ func _is_hovered(r: Rect2) -> bool:
 
 func draw_dock(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	_hit_rects.clear()
+	_drawer_hits.clear()
+	_tip_rects.clear()
 	_throttle_rect = Rect2()
+	_drawer_rect_cached = Rect2()
 	if not should_draw(hud, pl):
 		_dock_rect_cached = Rect2()
 		return
@@ -330,15 +381,15 @@ func draw_dock(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	var fc := get_fire_control(ctl)
 	var fc_st := get_fc_status(fc)
 	var pal: Dictionary = HudTactical.palette(pl)
-	var compact := r.size.x < 710.0
+	var compact := r.size.x < 730.0
 	var now: float = hud._now()
 
-	# Proportional 3-zone split: Drive (34%) | Weapons (38%) | Crew & Systems (28%)
+	# Proportional 3-zone split: Drive (32%) | Weapons (42%) | Crew & Systems (26%)
 	var pad := 10.0 if compact else 12.0
 	var inner_x := r.position.x + pad
 	var inner_w := r.size.x - pad * 2.0
-	var w_drive := floorf(inner_w * 0.34)
-	var w_wpn := floorf(inner_w * 0.38)
+	var w_drive := floorf(inner_w * 0.32)
+	var w_wpn := floorf(inner_w * 0.42)
 	var w_sys := inner_w - w_drive - w_wpn
 
 	var x_drive := inner_x
@@ -357,6 +408,10 @@ func draw_dock(hud: Hud, ci: CanvasItem, pl: Ship) -> void:
 	_draw_drive_zone(hud, ci, Rect2(x_drive, r.position.y + 8.0, w_drive - 5.0, r.size.y - 16.0), pl, ctl, fa, pal, compact, now)
 	_draw_weapons_zone(hud, ci, Rect2(x_wpn, r.position.y + 8.0, w_wpn - 12.0, r.size.y - 16.0), pl, ctl, fc, fc_st, pal, compact, now)
 	_draw_systems_zone(hud, ci, Rect2(x_sys, r.position.y + 8.0, w_sys - 8.0, r.size.y - 16.0), pl, ctl, pal, compact)
+
+	if hud.show_weapon_config:
+		_draw_weapon_config_drawer(hud, ci, r, pl, ctl, fc, fc_st, pal)
+	_draw_hover_tooltip(hud, ci, r, pal)
 
 
 func _draw_drive_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: PlayerController,
@@ -547,29 +602,55 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 	var x := zr.position.x
 	var y := zr.position.y
 	var w := zr.size.x
+	var active_wpn := int(fc_st.get("primary_weapon", FireControl.PrimaryWeapon.RAIL))
 
-	# --- Row 1: [LMB] Railgun charge bar + clear state badge (show [L] for pointer input or a mode change) ---
+	# --- Header strip: WEAPONS + always-visible [U] Target Area + [F3] CFG ---
+	var hdr_h := 17.0
+	hud._txt(Vector2(x, y + 12.5), "WEAPONS", 10, Hud.DIM)
+	var cfg_w := 56.0 if not compact else 48.0
+	var cfg_r := Rect2(x + w - cfg_w, y, cfg_w, hdr_h)
+	_reg_hit(cfg_r, "weapon_config", "Weapons & Mode Configurator [F3] — 1-click setup for LMB weapon, Rail, Torp, PDC & Target Area (Hold Alt for free cursor)")
+	var cfg_hov := _is_hovered(cfg_r)
+	var cfg_lit := hud.show_weapon_config or cfg_hov
+	ci.draw_rect(cfg_r, Color(COL_CYAN, 0.34 if cfg_lit else 0.14))
+	ci.draw_rect(cfg_r, Color(COL_CYAN, 0.92 if cfg_lit else 0.52), false, 1.0)
+	hud._txt(Vector2(cfg_r.position.x + 2.0, y + 12.5), "F3 CFG", 10, Color.WHITE if cfg_lit else COL_CYAN, HORIZONTAL_ALIGNMENT_CENTER, cfg_w - 4.0)
+
+	var sub := get_target_subsystem(pl)
+	var sub_lbl := str(SUBSYS_SHORT.get(sub, "AUTO"))
+	var sub_w := 88.0 if not compact else 72.0
+	var sub_r := Rect2(cfg_r.position.x - sub_w - 5.0, y, sub_w, hdr_h)
+	_reg_hit(sub_r, "cycle_subsystem", "Target Area [U]: %s — Click or press U to cycle aimed subsystem/hull zone" % FireControl.SUBSYSTEM_LABELS.get(sub, "AUTO"))
+	var sub_hov := _is_hovered(sub_r)
+	var sub_col: Color = pal.accent if sub != "auto" else Hud.TEXT
+	ci.draw_rect(sub_r, Color(sub_col, 0.30 if sub_hov else (0.20 if sub != "auto" else 0.08)))
+	ci.draw_rect(sub_r, Color(sub_col, 0.88 if (sub_hov or sub != "auto") else 0.38), false, 1.0)
+	hud._txt(Vector2(sub_r.position.x + 2.0, y + 12.5), "U TGT:%s" % sub_lbl, 10, Color.WHITE if sub_hov else sub_col, HORIZONTAL_ALIGNMENT_CENTER, sub_w - 4.0)
+
+	# --- Row 1: [6] RAIL selector + [L] Mode (always visible!) + Charge Bar + Status ---
 	var rg := primary_railgun(pl)
-	var row1_y := y + 2.0
-	var row_h := 25.0
-	var key_w := 44.0
-	_draw_keycap(hud, ci, Rect2(x, row1_y, key_w, row_h), "LMB", Input.is_action_pressed("fire_railgun"), pal.accent)
+	var row1_y := y + 21.0
+	var row_h := 24.0
+	var sel_w := 56.0 if not compact else 48.0
+	var r_sel_rail := Rect2(x, row1_y, sel_w, row_h)
+	var rail_sel := active_wpn == FireControl.PrimaryWeapon.RAIL
+	_reg_hit(r_sel_rail, "select_weapon_rail", "Select Railgun [6] as active LMB weapon")
+	_draw_weapon_sel(hud, ci, r_sel_rail, "6", "RAIL", rail_sel, pal.accent, _is_hovered(r_sel_rail))
+
 	var rm_short: String = str(fc_st.get("rail_mode_short", "AST"))
 	var rm_id: int = int(fc_st.get("rail_mode", FireControl.RailMode.ASSIST))
-	var bar_x := x + key_w + 6.0
-	if rm_id != FireControl.RailMode.ASSIST or Input.mouse_mode == Input.MOUSE_MODE_VISIBLE:
-		var rm_w := 46.0 if compact else 52.0
-		var rm_col := COL_CYAN if rm_id == FireControl.RailMode.MANUAL else COL_JUICE
-		var rm_r := Rect2(x + key_w + 4.0, row1_y, rm_w, row_h)
-		_reg_hit(rm_r, "rail_mode")
-		var rm_hov := _is_hovered(rm_r)
-		ci.draw_rect(rm_r, Color(rm_col, 0.34 if rm_hov else 0.22))
-		ci.draw_rect(rm_r, Color(rm_col.lightened(0.2) if rm_hov else rm_col, 0.90), false, 1.1)
-		hud._txt(Vector2(rm_r.position.x + 2.0, row1_y + 17.0), "L %s" % rm_short, 10, Color.WHITE if rm_hov else rm_col.lightened(0.18), HORIZONTAL_ALIGNMENT_CENTER, rm_w - 4.0)
-		bar_x = rm_r.end.x + 6.0
+	var rm_w := 48.0 if not compact else 42.0
+	var rm_col: Color = COL_CYAN if rm_id == FireControl.RailMode.MANUAL else (COL_JUICE if rm_id == FireControl.RailMode.AUTO_TRACK else pal.accent)
+	var rm_r := Rect2(r_sel_rail.end.x + 4.0, row1_y, rm_w, row_h)
+	_reg_hit(rm_r, "rail_mode", "Railgun Mode [L]: %s — ASSIST (snap), AUTO-TRACK (turrets lead), MANUAL (pure crosshair)" % FireControl.RAIL_MODE_LABELS[clampi(rm_id, 0, 2)])
+	var rm_hov := _is_hovered(rm_r)
+	ci.draw_rect(rm_r, Color(rm_col, 0.34 if rm_hov else (0.22 if rm_id != FireControl.RailMode.ASSIST else 0.12)))
+	ci.draw_rect(rm_r, Color(rm_col.lightened(0.2) if rm_hov else rm_col, 0.90 if (rm_hov or rm_id != FireControl.RailMode.ASSIST) else 0.56), false, 1.1)
+	hud._txt(Vector2(rm_r.position.x + 2.0, row1_y + 16.0), "L %s" % rm_short, 10, Color.WHITE if rm_hov else rm_col.lightened(0.18), HORIZONTAL_ALIGNMENT_CENTER, rm_w - 4.0)
 
-	var badge_w := 74.0 if compact else 86.0
-	var bar_w := maxf(40.0, w - (bar_x - x) - badge_w - 6.0)
+	var bar_x := rm_r.end.x + 5.0
+	var badge_w := 68.0 if compact else 78.0
+	var bar_w := maxf(34.0, w - (bar_x - x) - badge_w - 5.0)
 
 	var rg_badge := "NO RAIL"
 	var rg_col := COL_MUTED
@@ -580,19 +661,18 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		rg_badge = state_raw[0]
 		rg_col = state_raw[1]
 
-	# Multi-railgun segmented military bar(s) via CicTheme.draw_segmented_bar.
 	var n_rg := pl.railguns.size()
 	var bar_bg := Color(0.05, 0.07, 0.10, 0.90)
 	if n_rg <= 1:
-		var br := Rect2(bar_x, row1_y + 5.0, bar_w, 15.0)
+		var br := Rect2(bar_x, row1_y + 5.0, bar_w, 14.0)
 		CicTheme.draw_segmented_bar(ci, br, rg_charge if rg != null else 0.0, 10, rg_col, bar_bg)
 		ci.draw_rect(br, Color(rg_col, 0.50), false, 1.0)
 	else:
-		var seg_gap := 4.0
+		var seg_gap := 3.0
 		var seg_w := (bar_w - seg_gap * float(n_rg - 1)) / float(n_rg)
 		for i in n_rg:
 			var r_i: Railgun = pl.railguns[i]
-			var br := Rect2(bar_x + float(i) * (seg_w + seg_gap), row1_y + 5.0, seg_w, 15.0)
+			var br := Rect2(bar_x + float(i) * (seg_w + seg_gap), row1_y + 5.0, seg_w, 14.0)
 			var sc := COL_CYAN if r_i.ready_to_fire() else (COL_DANGER if not r_i.module.functional() else COL_WARN)
 			CicTheme.draw_segmented_bar(ci, br, clampf(r_i.charge, 0.0, 1.0), 5, sc, bar_bg)
 			ci.draw_rect(br, Color(sc, 0.50), false, 1.0)
@@ -603,16 +683,16 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		badge_alpha = 0.28 + 0.10 * sin(now * 6.0)
 	ci.draw_rect(badge_r, Color(rg_col, badge_alpha))
 	ci.draw_rect(badge_r, Color(rg_col, 0.85), false, 1.1)
-	hud._txt(Vector2(badge_r.position.x + 2.0, row1_y + 17.0), hud._fit(rg_badge, badge_w - 4.0, 11), 11, rg_col.lightened(0.15), HORIZONTAL_ALIGNMENT_CENTER, badge_w - 4.0)
+	hud._txt(Vector2(badge_r.position.x + 2.0, row1_y + 16.0), hud._fit(rg_badge, badge_w - 4.0, 10), 10, rg_col.lightened(0.15), HORIZONTAL_ALIGNMENT_CENTER, badge_w - 4.0)
 
-	# --- Row 2: [SPC] Torpedo tubes + ammo count + [G] Salvo pill ---
-	var row2_y := y + 33.0
-	var spc_w := 44.0
+	# --- Row 2: [7] TORP selector + Tube pips + Ammo + [G] Launch Salvo + [K] Salvo Size ---
+	var row2_y := y + 49.0
 	var torp_ok := pl.can_launch_torpedo()
 	var torp_col := COL_CYAN if (torp_ok and pl.target != null and not pl.target.is_out()) else (COL_WARN if torp_ok else COL_MUTED)
-	var spc_r := Rect2(x, row2_y, spc_w, row_h)
-	_reg_hit(spc_r, "launch_torpedo")
-	_draw_keycap(hud, ci, spc_r, "SPC", _is_hovered(spc_r), torp_col)
+	var r_sel_torp := Rect2(x, row2_y, sel_w, row_h)
+	var torp_sel := active_wpn == FireControl.PrimaryWeapon.TORP
+	_reg_hit(r_sel_torp, "select_weapon_torp", "Select Torpedoes [7] as active LMB weapon (Space always fires 1, G fires salvo)")
+	_draw_weapon_sel(hud, ci, r_sel_torp, "7", "TORP", torp_sel, torp_col, _is_hovered(r_sel_torp))
 
 	var salvo_n := maxi(pl.tubes.size(), 2)
 	if fc_st.has("salvo_size"):
@@ -623,11 +703,11 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		if not sl.is_empty():
 			salvo_lbl = sl
 	var ammo_txt := "%d/%d" % [pl.torpedoes_left, pl.torpedoes_max]
-	var salvo_txt := ("K SALVO %s" % salvo_lbl) if not compact else ("K %s" % salvo_lbl)
-	var salvo_w := 82.0 if not compact else 50.0
-	var ammo_w := 44.0 if not compact else 38.0
-	var pips_x := x + spc_w + 6.0
-	var pips_w := maxf(36.0, w - spc_w - salvo_w - ammo_w - 20.0)
+	var size_w := 48.0 if not compact else 40.0
+	var fire_g_w := 56.0 if not compact else 44.0
+	var ammo_w := 38.0 if not compact else 32.0
+	var pips_x := r_sel_torp.end.x + 5.0
+	var pips_w := maxf(28.0, w - sel_w - size_w - fire_g_w - ammo_w - 22.0)
 
 	var n_tubes := pl.tubes.size()
 	var torp_st: String = str(fc_st.get("torp_status", ""))
@@ -635,16 +715,16 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		if not torp_ok:
 			var bad_lbl := torp_st if (torp_st == "MAG OUT" or torp_st == "CREW DOWN" or torp_st == "EMPTY" or torp_st == "NO TUBES") else ("EMPTY" if pl.torpedoes_left <= 0 else "OFFLINE")
 			var bad_col := COL_DANGER if bad_lbl != "EMPTY" else COL_WARN
-			var br := Rect2(pips_x, row2_y + 4.0, pips_w, 17.0)
+			var br := Rect2(pips_x, row2_y + 4.0, pips_w, 16.0)
 			ci.draw_rect(br, Color(bad_col, 0.16))
 			ci.draw_rect(br, Color(bad_col, 0.62), false, 1.0)
-			hud._txt(Vector2(br.position.x + 2.0, row2_y + 16.5), hud._fit(bad_lbl, pips_w - 4.0, 10), 10, bad_col.lightened(0.12), HORIZONTAL_ALIGNMENT_CENTER, pips_w - 4.0)
+			hud._txt(Vector2(br.position.x + 2.0, row2_y + 16.0), hud._fit(bad_lbl, pips_w - 4.0, 10), 10, bad_col.lightened(0.12), HORIZONTAL_ALIGNMENT_CENTER, pips_w - 4.0)
 		else:
 			var fc_prog: Variant = fc_st.get("tube_progress")
 			var use_fc_prog := fc_prog is PackedFloat32Array and (fc_prog as PackedFloat32Array).size() == n_tubes
-			var pgap := 4.0
-			var pip_w := minf(26.0, (pips_w - pgap * float(n_tubes - 1)) / float(n_tubes))
-			var pip_h := 17.0
+			var pgap := 3.0
+			var pip_w := minf(22.0, (pips_w - pgap * float(n_tubes - 1)) / float(n_tubes))
+			var pip_h := 16.0
 			var pip_y := row2_y + 4.0
 			for ti in n_tubes:
 				var frac: float
@@ -663,21 +743,28 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 					ci.draw_rect(Rect2(pr.position.x + 1.5, pr.end.y - 1.5 - fill_h, pr.size.x - 3.0, fill_h), COL_WARN)
 					ci.draw_rect(pr, Color(COL_WARN, 0.72), false, 1.0)
 	else:
-		hud._txt(Vector2(pips_x, row2_y + 16.5), "NO TUBES", 11, COL_MUTED)
+		hud._txt(Vector2(pips_x, row2_y + 16.0), "NO TUBES", 10, COL_MUTED)
 
-	# Ammo count + clickable salvo badge.
-	var ammo_x := x + w - salvo_w - ammo_w - 8.0
+	var ammo_x := x + w - size_w - fire_g_w - ammo_w - 10.0
 	var ammo_col := COL_DANGER if pl.torpedoes_left == 0 else (COL_WARN if pl.torpedoes_left <= maxi(2, pl.torpedoes_max / 4) else Hud.TEXT)
-	hud._txt_raw(Vector2(ammo_x, row2_y + 17.0), ammo_txt, 12, ammo_col, HORIZONTAL_ALIGNMENT_RIGHT, ammo_w)
-	var sr := Rect2(x + w - salvo_w, row2_y, salvo_w, row_h)
-	_reg_hit(sr, "torpedo_salvo_size")
-	var sr_hov := _is_hovered(sr)
-	ci.draw_rect(sr, Color(COL_CYAN, 0.30 if sr_hov else (0.16 if torp_ok else 0.06)))
-	ci.draw_rect(sr, Color(COL_CYAN, 0.90 if sr_hov else (0.58 if torp_ok else 0.25)), false, 1.1)
-	hud._txt(Vector2(sr.position.x, row2_y + 17.0), salvo_txt, 10, Color.WHITE if sr_hov else (COL_CYAN if torp_ok else COL_MUTED), HORIZONTAL_ALIGNMENT_CENTER, salvo_w)
+	hud._txt_raw(Vector2(ammo_x, row2_y + 16.0), ammo_txt, 11, ammo_col, HORIZONTAL_ALIGNMENT_RIGHT, ammo_w)
 
-	# --- Row 3: [V] PDC Mode pill (clean single pill unless strafing / manual / custom VIP) ---
-	var row3_h := 32.0
+	var gr := Rect2(x + w - size_w - fire_g_w - 4.0, row2_y, fire_g_w, row_h)
+	_reg_hit(gr, "torpedo_salvo", "Launch Torpedo Salvo [G]: Fires %d birds at locked target (Space fires 1)" % salvo_n)
+	var gr_hov := _is_hovered(gr)
+	ci.draw_rect(gr, Color(torp_col, 0.34 if gr_hov else (0.18 if torp_ok else 0.06)))
+	ci.draw_rect(gr, Color(torp_col, 0.92 if gr_hov else (0.68 if torp_ok else 0.28)), false, 1.1)
+	hud._txt(Vector2(gr.position.x + 1.0, row2_y + 16.0), "G FIRE" if not compact else "G x%d" % salvo_n, 10, Color.WHITE if gr_hov else (torp_col.lightened(0.15) if torp_ok else COL_MUTED), HORIZONTAL_ALIGNMENT_CENTER, fire_g_w - 2.0)
+
+	var sr := Rect2(x + w - size_w, row2_y, size_w, row_h)
+	_reg_hit(sr, "torpedo_salvo_size", "Torpedo Salvo Size [K]: %s (%d birds) — Click or press K to cycle 2 / 4 / MAX" % [salvo_lbl, salvo_n])
+	var sr_hov := _is_hovered(sr)
+	ci.draw_rect(sr, Color(COL_CYAN, 0.32 if sr_hov else (0.14 if torp_ok else 0.06)))
+	ci.draw_rect(sr, Color(COL_CYAN, 0.90 if sr_hov else (0.55 if torp_ok else 0.25)), false, 1.1)
+	hud._txt(Vector2(sr.position.x + 1.0, row2_y + 16.0), "K %s" % salvo_lbl, 10, Color.WHITE if sr_hov else (COL_CYAN if torp_ok else COL_MUTED), HORIZONTAL_ALIGNMENT_CENTER, size_w - 2.0)
+
+	# --- Row 3: [8] PDC selector + [V] PDC Mode + always-visible [H]/[Z] action ---
+	var row3_h := 29.0
 	var row3_y := zr.end.y - row3_h
 	var pdc_ok := pl.functional_pdc_count()
 	var pdc_tot := pl.pdcs.size()
@@ -690,51 +777,207 @@ func _draw_weapons_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, ctl: Play
 		Ship.PdcMode.NET_AUTO:
 			if pl.pdc_net_node != null:
 				var cl: PdcNetwork.Cluster = pl.pdc_net_node
-				pdc_lbl = "PDC: NET  %d/%d" % [pdc_ok, pdc_tot]
+				pdc_lbl = "NET %d/%d" % [pdc_ok, pdc_tot]
 				pdc_col = Color(0.42, 0.96, 0.78)
 				if cl.custom_vip != null:
-					vip_lbl = "VIP:" + PdcNetwork.short_name(cl.custom_vip).left(5)
+					vip_lbl = "VIP:" + PdcNetwork.short_name(cl.custom_vip).left(4)
 					vip_active = true
 				elif cl.cover_policy != "auto":
 					vip_lbl = cl.policy_short()
 					vip_active = true
+				else:
+					vip_lbl = "COVER"
 			else:
-				pdc_lbl = "PDC: AUTO  %d/%d" % [pdc_ok, pdc_tot]
+				pdc_lbl = "AUTO %d/%d" % [pdc_ok, pdc_tot]
 				pdc_col = Color(0.76, 0.88, 1.0)
+				vip_lbl = "STRAFE"
 		Ship.PdcMode.FULL_AUTO:
-			pdc_lbl = "PDC: FREE FIRE  %d/%d" % [pdc_ok, pdc_tot]
+			pdc_lbl = "FREE %d/%d" % [pdc_ok, pdc_tot]
 			pdc_col = Color(0.76, 0.88, 1.0)
+			vip_lbl = "STRAFE"
 		Ship.PdcMode.DEFENSIVE:
-			pdc_lbl = "PDC: DEFENSE  %d/%d" % [pdc_ok, pdc_tot]
+			pdc_lbl = "DEF %d/%d" % [pdc_ok, pdc_tot]
 			pdc_col = Color(0.50, 0.84, 1.0)
+			vip_lbl = "STRAFE"
 		Ship.PdcMode.MANUAL:
-			pdc_lbl = "PDC: MANUAL  %d/%d" % [pl.pdc_manual_arcs, pdc_ok]
+			pdc_lbl = "MAN %d/%d" % [pl.pdc_manual_arcs, pdc_ok]
 			pdc_col = COL_CYAN
 			vip_lbl = "FIRING" if pl.pdc_manual_fire else "HOLD Z"
 			vip_active = pl.pdc_manual_fire
 
+	var r_sel_pdc := Rect2(x, row3_y, sel_w, row3_h)
+	var pdc_sel := active_wpn == FireControl.PrimaryWeapon.PDC
+	_reg_hit(r_sel_pdc, "select_weapon_pdc", "Select Manual PDC [8] as active LMB weapon (keeps passive PDC mode when not firing)")
+	_draw_weapon_sel(hud, ci, r_sel_pdc, "8", "PDC", pdc_sel, COL_CYAN, _is_hovered(r_sel_pdc))
+
 	var strafing := pl.pdc_manual_override
 	var can_select_vip := pl.pdc_mode == Ship.PdcMode.NET_AUTO and pl.pdc_net_node != null
-	var show_sub := strafing or vip_active or pl.pdc_mode == Ship.PdcMode.MANUAL or (can_select_vip and Input.mouse_mode == Input.MOUSE_MODE_VISIBLE)
-	if can_select_vip and vip_lbl.is_empty():
-		vip_lbl = "AUTO"
-	if show_sub:
-		var vip_w := floorf(w * 0.36)
-		var pdc_w := w - vip_w - 5.0
-		var r_pdc := Rect2(x, row3_y, pdc_w, row3_h)
-		_reg_hit(r_pdc, "pdc_mode")
-		_draw_pill(hud, ci, r_pdc, "V", pdc_lbl, true, pdc_col, compact, _is_hovered(r_pdc))
-		var h_key := "Z" if (pl.pdc_mode == Ship.PdcMode.MANUAL or strafing) else "H"
-		var h_txt := "STRAFE %d/%d" % [pl.pdc_manual_arcs, pdc_ok] if strafing else vip_lbl
-		var h_col := COL_CYAN if (strafing or pl.pdc_mode == Ship.PdcMode.MANUAL) else COL_WARN
-		var r_vip := Rect2(x + pdc_w + 5.0, row3_y, vip_w, row3_h)
-		if can_select_vip and not strafing:
-			_reg_hit(r_vip, "pdc_vip")
-		_draw_pill(hud, ci, r_vip, h_key, h_txt, strafing or vip_active, h_col, compact, _is_hovered(r_vip))
+	var rem_x := r_sel_pdc.end.x + 4.0
+	var rem_w := w - sel_w - 4.0
+	var vip_w := floorf(rem_w * 0.42)
+	var pdc_w := rem_w - vip_w - 4.0
+	var r_pdc := Rect2(rem_x, row3_y, pdc_w, row3_h)
+	_reg_hit(r_pdc, "pdc_mode", "PDC Mode [V]: Cycle Networked / Free Fire / Defense Only / Manual")
+	_draw_pill(hud, ci, r_pdc, "V", pdc_lbl, true, pdc_col, compact, _is_hovered(r_pdc))
+	var h_key := "Z" if (not can_select_vip or strafing or pl.pdc_mode == Ship.PdcMode.MANUAL) else "H"
+	var h_txt := ("STRAFE %d" % pl.pdc_manual_arcs) if strafing else vip_lbl
+	var h_col := COL_CYAN if (strafing or pl.pdc_mode == Ship.PdcMode.MANUAL) else (COL_WARN if can_select_vip else Hud.TEXT)
+	var r_vip := Rect2(r_pdc.end.x + 4.0, row3_y, vip_w, row3_h)
+	if can_select_vip and not strafing:
+		_reg_hit(r_vip, "pdc_vip", "PDC Net Cover Policy [H]: Aim at friendly for VIP screen, or cycle Fleet Cover policy")
 	else:
-		var r_pdc := Rect2(x, row3_y, w, row3_h)
-		_reg_hit(r_pdc, "pdc_mode")
-		_draw_pill(hud, ci, r_pdc, "V", pdc_lbl, true, pdc_col, compact, _is_hovered(r_pdc))
+		_tip_rects.append([r_vip, "Hold [Z] anytime for instant manual PDC strafe at crosshair"])
+	_draw_pill(hud, ci, r_vip, h_key, h_txt, strafing or vip_active, h_col, compact, _is_hovered(r_vip))
+
+
+func _draw_weapon_sel(hud: Hud, ci: CanvasItem, r: Rect2, key: String, label: String,
+		selected: bool, col: Color, hovered: bool) -> void:
+	var lit := selected or hovered
+	ci.draw_rect(Rect2(r.position.x, r.position.y + 1.4, r.size.x, r.size.y), Color(0.0, 0.0, 0.0, 0.56))
+	ci.draw_rect(r, Color(col, 0.34 if hovered else 0.24) if lit else COL_PILL_BG)
+	ci.draw_rect(r, Color(col.lightened(0.22) if hovered else col, 0.96) if lit else COL_PILL_BORDER, false, 1.4 if selected else 1.0)
+	if selected:
+		# Crisp left active-trigger accent bar showing LMB routes to this weapon!
+		ci.draw_rect(Rect2(r.position.x + 1.0, r.position.y + 1.0, 3.0, r.size.y - 2.0), col.lightened(0.25))
+	hud._txt(Vector2(r.position.x + 5.0, r.position.y + r.size.y * 0.5 + 4.0), key, 10, Color.WHITE if lit else Color(0.98, 0.82, 0.48, 0.92))
+	hud._txt(Vector2(r.position.x + 15.0, r.position.y + r.size.y * 0.5 + 4.0), label, 10, Color.WHITE if selected else (col.lightened(0.15) if hovered else Hud.TEXT), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 17.0)
+
+
+func _draw_weapon_config_drawer(hud: Hud, ci: CanvasItem, dock_r: Rect2, pl: Ship, _ctl: PlayerController,
+		fc: Object, fc_st: Dictionary, pal: Dictionary) -> void:
+	var dw := minf(dock_r.size.x, 760.0)
+	var dh := 178.0
+	var dx := dock_r.position.x + (dock_r.size.x - dw) * 0.5
+	var dy := dock_r.position.y - dh - 10.0
+	var dr := Rect2(dx, dy, dw, dh)
+	_drawer_rect_cached = dr
+	ci.draw_rect(dr, Color(pal.bg_deep, 0.95))
+	CicTheme.draw_cic_panel(ci, dr, pal, "WEAPONS & FIRE-CONTROL CONFIGURATOR", pal.accent_hi)
+
+	var close_r := Rect2(dr.end.x - 86.0, dr.position.y + 4.0, 62.0, 16.0)
+	_drawer_hits.append([close_r, "close", "Close Weapons Configurator [F3 / Esc] and return to flight"])
+	var c_hov := _is_hovered(close_r)
+	ci.draw_rect(close_r, Color(COL_DANGER, 0.34 if c_hov else 0.16))
+	ci.draw_rect(close_r, Color(COL_DANGER, 0.85), false, 1.0)
+	hud._txt(Vector2(close_r.position.x, close_r.position.y + 12.0), "F3 CLOSE", 9, Color.WHITE if c_hov else COL_DANGER.lightened(0.2), HORIZONTAL_ALIGNMENT_CENTER, close_r.size.x)
+
+	var lx := dr.position.x + 12.0
+	var lbl_w := 124.0
+	var bx0 := lx + lbl_w + 6.0
+	var bw_tot := dr.end.x - bx0 - 12.0
+	var rh := 24.0
+	var ry := dr.position.y + 28.0
+	var gap := 5.0
+
+	# Row 1: Active LMB Weapon [6 / 7 / 8] + Torpedo LMB Single/Salvo toggle
+	hud._txt(Vector2(lx, ry + 16.0), "LMB WEAPON [6-8]", 10, Hud.DIM)
+	var active_wpn := int(fc_st.get("primary_weapon", 0))
+	var pw_names := ["6 RAILGUN", "7 TORPEDO", "8 PDC MANUAL"]
+	var pw_tips := [
+		"LMB fires Railguns (Space/G still fire torpedoes, Z strafes PDCs)",
+		"LMB launches Torpedoes directly (choose Single or Salvo on right)",
+		"LMB manually aims & fires PDCs (auto-PDC stays active when released)",
+	]
+	var pw_n := 4 if active_wpn == FireControl.PrimaryWeapon.TORP else 3
+	var pw_w := (bw_tot - gap * float(pw_n - 1)) / float(pw_n)
+	for i in 3:
+		var br := Rect2(bx0 + float(i) * (pw_w + gap), ry, pw_w, rh)
+		var avail := (i == 0 and not pl.railguns.is_empty()) or (i == 1 and not pl.tubes.is_empty()) or (i == 2 and not pl.pdcs.is_empty())
+		_draw_cfg_btn(hud, ci, br, pw_names[i], active_wpn == i, COL_CYAN if avail else COL_MUTED, "pw:%d" % i, pw_tips[i])
+	if active_wpn == FireControl.PrimaryWeapon.TORP:
+		var tr := Rect2(bx0 + 3.0 * (pw_w + gap), ry, pw_w, rh)
+		var lmb_salvo := bool(fc_st.get("torp_lmb_salvo", false))
+		_draw_cfg_btn(hud, ci, tr, "LMB: SALVO" if lmb_salvo else "LMB: SINGLE", lmb_salvo, COL_WARN, "torp_lmb_toggle", "Toggle whether LMB launches a single torpedo or your selected salvo")
+
+	# Row 2: Railgun Aim Mode [L]
+	ry += rh + 5.0
+	hud._txt(Vector2(lx, ry + 16.0), "RAILGUN AIM [L]", 10, Hud.DIM)
+	var rm_id := int(fc_st.get("rail_mode", 0))
+	var rm_names := ["ASSIST (SNAP)", "AUTO-TRACK", "MANUAL"]
+	var rm_tips := [
+		"ASSIST: Crosshair aim with smooth lead-pip snap when close to solution",
+		"AUTO-TRACK: Railgun turrets continuously lead the locked target area",
+		"MANUAL: Zero aim-assist — fires strictly along your crosshair",
+	]
+	var rm_w := (bw_tot - gap * 2.0) / 3.0
+	for i in 3:
+		var br := Rect2(bx0 + float(i) * (rm_w + gap), ry, rm_w, rh)
+		_draw_cfg_btn(hud, ci, br, rm_names[i], rm_id == i, pal.accent if i == 0 else (COL_JUICE if i == 1 else COL_CYAN), "rm:%d" % i, rm_tips[i])
+
+	# Row 3: Torpedo Salvo Size [K] + Immediate Launch [SPC / G]
+	ry += rh + 5.0
+	hud._txt(Vector2(lx, ry + 16.0), "TORPEDO [K/G]", 10, Hud.DIM)
+	var cur_sm := int(fc.get(&"salvo_mode")) if fc != null else 2
+	var sm_names := ["2 BIRDS", "4 BIRDS", "MAX TUBES", "FIRE 1 [SPC]", "SALVO [G]"]
+	var sm_cmds := ["sm:0", "sm:1", "sm:2", "launch_torpedo", "torpedo_salvo"]
+	var sm_tips := [
+		"Set torpedo salvo preset to 2 birds",
+		"Set torpedo salvo preset to 4 birds",
+		"Set torpedo salvo preset to all launch tubes",
+		"Launch a single torpedo at locked target immediately",
+		"Launch a full configured salvo at locked target immediately",
+	]
+	var sm_w := (bw_tot - gap * 4.0) / 5.0
+	for i in 5:
+		var br := Rect2(bx0 + float(i) * (sm_w + gap), ry, sm_w, rh)
+		var is_act := i < 3 and cur_sm == i
+		var col := COL_WARN if i >= 3 else COL_CYAN
+		_draw_cfg_btn(hud, ci, br, sm_names[i], is_act, col, sm_cmds[i], sm_tips[i])
+
+	# Row 4: PDC Defense Mode [V]
+	ry += rh + 5.0
+	hud._txt(Vector2(lx, ry + 16.0), "PDC MODE [V]", 10, Hud.DIM)
+	var pm_names := ["NET AUTO", "FREE FIRE", "DEFENSE ONLY", "MANUAL"]
+	var pm_tips := [
+		"NET AUTO: Fleet-coordinated anti-torpedo & hull defense network",
+		"FREE FIRE: Independent intercept of enemy torpedoes and close hulls",
+		"DEFENSE ONLY: Conserve ammo strictly for incoming enemy torpedoes",
+		"MANUAL: Aim and fire PDCs directly at crosshair (Z or LMB)",
+	]
+	var pm_w := (bw_tot - gap * 3.0) / 4.0
+	for i in 4:
+		var br := Rect2(bx0 + float(i) * (pm_w + gap), ry, pm_w, rh)
+		_draw_cfg_btn(hud, ci, br, pm_names[i], pl.pdc_mode == i, Color(0.42, 0.96, 0.78) if i == 0 else COL_CYAN, "pm:%d" % i, pm_tips[i])
+
+	# Row 5: Target Subsystem / Hull Zone [U]
+	ry += rh + 5.0
+	hud._txt(Vector2(lx, ry + 16.0), "TARGET AREA [U]", 10, Hud.DIM)
+	var cur_sub := get_target_subsystem(pl)
+	var sub_ids := ["auto", "reactor", "drive", "weapons", "cic", "bow", "aft", "joints"]
+	var sub_w := (bw_tot - gap * float(sub_ids.size() - 1)) / float(sub_ids.size())
+	for i in sub_ids.size():
+		var sid: String = sub_ids[i]
+		var br := Rect2(bx0 + float(i) * (sub_w + gap), ry, sub_w, rh)
+		var tip := "Target %s (%s)" % [FireControl.SUBSYSTEM_LABELS.get(sid, "AUTO"), FireControl.SUBSYSTEM_HINTS.get(sid, "")]
+		_draw_cfg_btn(hud, ci, br, str(SUBSYS_SHORT.get(sid, "AUTO")), cur_sub == sid, pal.accent, "sub:" + sid, tip)
+
+
+func _draw_cfg_btn(hud: Hud, ci: CanvasItem, r: Rect2, label: String, active: bool, col: Color, cmd: String, tip: String) -> void:
+	_drawer_hits.append([r, cmd, tip])
+	_tip_rects.append([r, tip])
+	var hov := _is_hovered(r)
+	var lit := active or hov
+	ci.draw_rect(r, Color(col, 0.36 if hov else (0.26 if active else 0.08)))
+	ci.draw_rect(r, Color(col.lightened(0.22) if hov else col, 0.95 if lit else 0.40), false, 1.3 if active else 1.0)
+	hud._txt(Vector2(r.position.x + 2.0, r.position.y + r.size.y * 0.5 + 4.0), hud._fit(label, r.size.x - 4.0, 10), 10, Color.WHITE if lit else Hud.TEXT, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 4.0)
+
+
+func _draw_hover_tooltip(hud: Hud, ci: CanvasItem, dock_r: Rect2, pal: Dictionary) -> void:
+	if Input.mouse_mode != Input.MOUSE_MODE_VISIBLE:
+		return
+	var tip := ""
+	for entry in _tip_rects:
+		if (entry[0] as Rect2).has_point(_hover_pos):
+			tip = str(entry[1])
+			break
+	if tip.is_empty():
+		return
+	var top_y := (_drawer_rect_cached.position.y - 26.0) if _drawer_rect_cached.size.x > 0.0 else (dock_r.position.y - 28.0)
+	var tw := minf(hud._str_width(tip, 11) + 22.0, dock_r.size.x)
+	var tr := Rect2(dock_r.position.x + (dock_r.size.x - tw) * 0.5, top_y, tw, 22.0)
+	ci.draw_rect(tr, Color(pal.bg_deep, 0.94))
+	ci.draw_rect(tr, Color(COL_CYAN, 0.72), false, 1.0)
+	hud._txt(Vector2(tr.position.x + 6.0, tr.position.y + 15.0), hud._fit(tip, tw - 12.0, 11), 11, Color(0.88, 0.96, 1.0), HORIZONTAL_ALIGNMENT_CENTER, tw - 12.0)
 
 
 func _draw_systems_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, _ctl: PlayerController,
@@ -759,22 +1002,15 @@ func _draw_systems_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, _ctl: Pla
 	# Row 1: [J] JUICE | [B] BRACE | [P] AUTO
 	# Row 2: [M] MAP   | [TAB] X-RAY | [F1] KEYS
 	var gap := 5.0
-	var ph := 34.0
+	var ph := 38.0
 	var pw3 := (w - gap * 2.0) / 3.0
-	var r1_y := y + 21.0
-	var pointer := Input.mouse_mode == Input.MOUSE_MODE_VISIBLE
-	var pw := (w - gap * 3.0) * 0.25 if pointer else pw3
-	var r_j := Rect2(x, r1_y, pw, ph)
-	var r_b := Rect2(x + pw + gap, r1_y, pw, ph)
-	var r_p := Rect2(x + w - pw, r1_y, pw, ph)
-	if pointer:
-		var r_u := Rect2(x + (pw + gap) * 2.0, r1_y, pw, ph)
-		var sub := get_target_subsystem(pl)
-		_reg_hit(r_u, "cycle_subsystem")
-		_draw_sys_pill(hud, ci, r_u, "U", str(SUBSYS_SHORT.get(sub, "AUTO")), sub != "auto", pal.accent, _is_hovered(r_u))
-	_reg_hit(r_j, "juice")
-	_reg_hit(r_b, "brace_crew")
-	_reg_hit(r_p, "fleet_autopilot")
+	var r1_y := y + 24.0
+	var r_j := Rect2(x, r1_y, pw3, ph)
+	var r_b := Rect2(x + pw3 + gap, r1_y, pw3, ph)
+	var r_p := Rect2(x + (pw3 + gap) * 2.0, r1_y, w - (pw3 + gap) * 2.0, ph)
+	_reg_hit(r_j, "juice", "Toggle Juice [J] — High-G combat drugs (raises safe G limit to 8.5g)")
+	_reg_hit(r_b, "brace_crew", "Brace Crew [B] — Strap all crew into crash couches for hard burns")
+	_reg_hit(r_p, "fleet_autopilot", "Toggle Fleet Autopilot [P] — Hand ship flight & combat over to AI")
 	_draw_sys_pill(hud, ci, r_j, "J", "JUICE", pl.juice, COL_JUICE, _is_hovered(r_j))
 	_draw_sys_pill(hud, ci, r_b, "B", "BRACE", brace_on, COL_WARN, _is_hovered(r_b))
 	_draw_sys_pill(hud, ci, r_p, "P", "AUTO", hud.battle.player_autopilot, COL_CYAN, _is_hovered(r_p))
@@ -783,9 +1019,9 @@ func _draw_systems_zone(hud: Hud, ci: CanvasItem, zr: Rect2, pl: Ship, _ctl: Pla
 	var r_m := Rect2(x, r2_y, pw3, ph)
 	var r_t := Rect2(x + pw3 + gap, r2_y, pw3, ph)
 	var r_h := Rect2(x + (pw3 + gap) * 2.0, r2_y, w - (pw3 + gap) * 2.0, ph)
-	_reg_hit(r_m, "tactical")
-	_reg_hit(r_t, "toggle_xray")
-	_reg_hit(r_h, "help")
+	_reg_hit(r_m, "tactical", "Tactical Fleet Map [M] — 3D/2D battlefield overview & squadron orders")
+	_reg_hit(r_t, "toggle_xray", "Internal X-Ray [Tab] — Live deck schematic, hull breaches & crew status")
+	_reg_hit(r_h, "help", "Controls Reference [F1] — Full keyboard & mouse binding guide")
 	_draw_sys_pill(hud, ci, r_m, "M", "MAP", hud.show_tactical, COL_CYAN, _is_hovered(r_m))
 	_draw_sys_pill(hud, ci, r_t, "TAB", "X-RAY", hud.show_xray, COL_CYAN, _is_hovered(r_t))
 	_draw_sys_pill(hud, ci, r_h, "F1", "KEYS", hud.show_help, pal.accent, _is_hovered(r_h))

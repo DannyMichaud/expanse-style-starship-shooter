@@ -55,6 +55,7 @@ battle_now={
 renderer/rendering_method.web="gl_compatibility"
 ; Keep view culling on the same thread in the single-threaded browser build.
 limits/spatial_indexer/threaded_cull_minimum_instances.web=65536
+limits/global_shader_variables/buffer_size=1048576
 anti_aliasing/quality/msaa_3d=2
 anti_aliasing/quality/msaa_3d.mobile=1
 anti_aliasing/quality/msaa_3d.web=1

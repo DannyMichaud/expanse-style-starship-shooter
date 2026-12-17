@@ -21,7 +21,7 @@ const BURSTS := ["explosion_small", "explosion_sharp", "explosion_heavy", "explo
 # Cached PCM is peak-normalized. Restore the difference in delivered
 # energy between a scrape, a light strike and a full load on the frame.
 const TAKE_DB := {"railgun": -1.4, "railgun_b": -3.2, "railgun_d": -0.8,
-	"rail_pen_skin": -2.7, "rail_pen_seam": -1.1, "explosion_sharp": -2.0, "explosion_vent": -2.8}
+	"rail_pen_skin": -2.7, "rail_pen_seam": -1.1, "explosion_sharp": -2.5, "explosion_vent": -1.8}
 const PULLS := ["tester_draw", "tester_draw_b", "tester_draw_c"]
 const LIFT_SLIDE := "tester_draw_b"
 const HALF_PULLS := ["tester_short", "tester_short_b", "tester_short_c"]
@@ -69,8 +69,8 @@ const KIND_DB := {
 	"tester_clip": -14.0, "tester_draw": -14.0, "tester_seat": -14.5, "sleeve": -18.0,
 	"brace_ratchet": -9.0, "seal_roller": -15.0, "slate_click": -15.0, "cuff_press": -14.5,
 	"glove_rub": -15.0,
-	"joint_tear": -1.0, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
-	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -6.0, "explosion_large": -1.0,
+	"joint_tear": -1.0, "chunk_tear": -3.5, "frame_shock": -3.5, "boot": -15.5, "boot_r": -15.5,
+	"railgun": -2.0, "torpedo_launch": -5.0, "explosion_small": -11.5, "explosion_large": -5.5,
 	"hull_hit": 0.0, "hit_confirm": -10.0, "ui_click": -14.0, "ui_toggle": -13.0,
 	"ui_lock": -12.0, "ui_warn": -10.5, "pdc_single": -10.0,
 	"rcs_burst": -22.0, "hull_groan": -9.5, "torp_ping": -12.0,
@@ -79,8 +79,8 @@ const KIND_DB := {
 ## Max plays per kind per second, to keep dense fights from turning to mud.
 const RATE_LIMIT := {
 	"mount_settle": 2,
-	"joint_tear": 4, "frame_shock": 3, "boot": 5, "boot_r": 5,
-	"railgun": 8, "torpedo_launch": 8, "explosion_small": 12, "explosion_large": 4,
+	"joint_tear": 4, "chunk_tear": 10, "frame_shock": 3, "boot": 5, "boot_r": 5,
+	"railgun": 8, "torpedo_launch": 8, "explosion_small": 5, "explosion_large": 3,
 	"hull_hit": 6, "hit_confirm": 6, "ui_click": 20, "ui_toggle": 16,
 	"ui_lock": 12, "ui_warn": 8, "pdc_single": 30,
 	"rcs_burst": 3, "hull_groan": 2, "torp_ping": 4,
@@ -102,7 +102,7 @@ const UI_KINDS := ["ui_click", "ui_toggle", "ui_lock", "ui_warn"]
 const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS + STOPS + FOLDS + GLOVES + KEYS + CUFFS + ROLLS + LEFT_STEPS + RIGHT_STEPS + [
 	"lining_loop", "mount_loop", "mount_settle", "release_long", "release_open",
 	"tester_clip",
-	"frame_shock", "cabin_loop", "joint_tear",
+	"frame_shock", "cabin_loop", "joint_tear", "chunk_tear",
 	"ui_click", "ui_toggle", "ui_lock", "ui_warn",
 	"pdc_single", "railgun", "torpedo_launch", "hit_confirm", "rcs_burst", "torp_ping", "pdc_hull_hit",
 	"pdc_loop", "alarm_loop", "drive_loop", "flow_loop", "rcs_loop", "rail_charge_loop", "vent_loop", "heartbeat_loop",
@@ -113,9 +113,9 @@ const ALL_KINDS := JACK_LONG + JACK_SHORT + SHORT_BREATHS + HALF_PULLS + PULLS +
 ]
 
 # Keep these generators in their original order. They consume simulation
-# randomness and the large explosion even draws a variable number of times.
+# randomness during preloading.
 const RNG_CUES := ["ui_click", "pdc_single", "pdc_hull_hit", "drive_loop", "rcs_burst", "rcs_loop",
-	"hull_groan", "vent_loop", "heartbeat_loop", "explosion_small", "explosion_large"]
+	"hull_groan", "vent_loop", "heartbeat_loop"]
 const WEB_BANK := "res://web_cache/sfx.res"
 static var _streams: Dictionary = _web_streams() if OS.has_feature("web") else {}
 static var _warm_idx := 0
@@ -521,7 +521,7 @@ func play(kind: String, volume_db := 0.0, pitch := 1.0) -> void:
 	_play(kind, volume_db, pitch, MIX_BUS if private else HULL_BUS)
 
 
-func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist := 30000.0, right := Vector3.ZERO, source_pitch := 1.0) -> void:
+func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist := 30000.0, right := Vector3.ZERO, source_pitch := 1.0, volume_db := 0.0) -> void:
 	# Once the cabin is silent, distant events must not advance the suit
 	# variation sequence or restart halfway through a tail on a camera cut.
 	if _inside and (_detached or _pressure <= 0.0):
@@ -535,7 +535,7 @@ func play_at(kind: String, world_pos: Vector3, listener_pos: Vector3, max_dist :
 		return
 	var pitch := lerpf(1.0, 0.8, d / max_dist) * _variation.randf_range(0.96, 1.04)
 	var bearing := listener_pos.direction_to(world_pos).dot(right)
-	_play(kind, linear_to_db(gain), pitch * source_pitch, SPACE_BUS, bearing, d)
+	_play(kind, linear_to_db(gain) + volume_db, pitch * source_pitch, SPACE_BUS, bearing, d)
 
 
 func set_pdc_firing(active: bool, intensity := 1.0) -> void:
@@ -1124,7 +1124,7 @@ static func _web_streams(path := WEB_BANK) -> Dictionary:
 			var clip := clips.get(kind) as AudioStreamWAV
 			if clip == null or clip.format != AudioStreamWAV.FORMAT_16_BITS or clip.mix_rate != RATE:
 				continue
-			var stereo := kind in BURSTS or kind in PUNCHES or kind in DISCHARGES
+			var stereo := kind in BURSTS or kind in PUNCHES or kind in DISCHARGES or kind == "explosion_large"
 			var loop := AudioStreamWAV.LOOP_FORWARD if kind in LOOP_NAMES else AudioStreamWAV.LOOP_DISABLED
 			if clip.stereo == stereo and clip.loop_mode == loop and clip.get_length() > 0.0:
 				waves[kind] = clip
@@ -1149,6 +1149,7 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"release_long", "release_open", "release_soft", "release_caught":
 			st = _to_stream(_gen_exhale(EXHALES.find(kind)))
 		"joint_tear": st = _to_stream(_gen_tear())
+		"chunk_tear": st = _to_stream(_gen_chunk_tear())
 		"cabin_loop": st = _to_stream(_gen_cabin(), true)
 		"boot", "boot_b", "boot_c": st = _to_stream(_gen_boot(2 * LEFT_STEPS.find(kind)))
 		"boot_r", "boot_r_b", "boot_r_c": st = _to_stream(_gen_boot(2 * RIGHT_STEPS.find(kind) + 1))
@@ -1177,8 +1178,8 @@ static func _ensure_stream(kind: String) -> AudioStreamWAV:
 		"torpedo_launch", "torpedo_launch_b", "torpedo_launch_c": st = _to_stream(_gen_torpedo(LAUNCHES.find(kind)))
 		"explosion_small", "explosion_sharp", "explosion_heavy", "explosion_vent":
 			var take := BURSTS.find(kind)
-			st = _impact_stream(_gen_explosion_small(take), take)
-		"explosion_large": st = _impact_stream(_gen_explosion_large(), 4)
+			st = _explosion_stream(_gen_explosion_small(take), take, false)
+		"explosion_large": st = _explosion_stream(_gen_explosion_large(), 4, true)
 		"hull_hit", "hull_hit_skin", "hull_hit_brace": st = _to_stream(_gen_hull_hit(HITS.find(kind)))
 		"hit_confirm": st = _to_stream(_gen_hit_confirm())
 		"ui_click": st = _to_stream(_gen_ui_click())
@@ -1614,63 +1615,219 @@ static func _impact_stream(body: PackedFloat32Array, take: int, puncture := fals
 	return _to_stream(body, false, right)
 
 
-## A short crack for light plating, a slower pressure wave for the heavier
-## take. The first uses the original noise sequence so adding the others
-## doesn't move the simulation's random sequence during preloading.
-static func _gen_explosion_small(take: int) -> PackedFloat32Array:
-	var size: float = [1.0, 0.56, 1.27, 0.87][take]
-	var snap: float = [0.26, 0.67, 0.14, 0.08][take]
-	var width: float = [1140.0, 1800.0, 530.0, 1460.0][take]
-	var rise: float = [121.0, 450.0, 56.0, 31.0][take]
-	var fall: float = [5.2, 6.7, 4.1, 3.8][take]
+## Vacuum-muffled stereo expansion for space detonations. Keeps the initial
+## pressure front dead-centre (first 10 ms pure mono), then lets deeply
+## low-passed plasma turbulence and slowed-down rumble bloom outward cleanly
+## without metallic clanks or harsh high-frequency grit.
+static func _explosion_stream(body: PackedFloat32Array, take: int, large: bool) -> AudioStreamWAV:
+	var n := body.size()
+	var left := body.duplicate()
+	var right := body.duplicate()
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 9142 + 583 * take
-	var b := _buf(1.3 * size)
-	var y := 0.0
-	var y2 := 0.0
-	var ph := 0.0
-	var a := _lp_coef(2000.0)
+	rng.seed = 31847 + take * 193 + (401 if large else 0)
+	var flow := preload("res://assets/hull/flow.wav").data
+	var flow_samples := flow.size() >> 1
 	var inv_r := 1.0 / RATE
-	for i in b.size():
-		var t := float(i) * inv_r / size
+	var dur := float(n) * inv_r
+	var width_gain: float = 0.42 if large else [0.28, 0.24, 0.34, 0.38][take]
+	var tail_decay: float = 0.88 if large else [3.3, 4.8, 2.5, 2.7][take]
+	var lp_hi: float = 460.0 if large else [520.0, 620.0, 340.0, 540.0][take]
+	var lp_lo: float = 82.0 if large else [95.0, 115.0, 74.0, 105.0][take]
+	var mono_samples := int(0.010 * RATE)  # >= 6 ms pure centered front
+	for c in 2:
+		var side: PackedFloat32Array = left if c == 0 else right
+		var f_pos := rng.randf_range(0.4, 5.8) * RATE
+		var f_speed := rng.randf_range(0.36, 0.52) if large else rng.randf_range(0.42, 0.66)
+		var f_lp1 := 0.0
+		var f_lp2 := 0.0
+		var n_lp1 := 0.0
+		var n_lp2 := 0.0
+		var mod_lp := 0.0
+		var dc := 0.0
+		var a := _lp_coef(lp_hi)
+		var a_mod := _lp_coef(4.8 if large else 7.5)
+		var a_dc := _lp_coef(22.0)
+		var sec_at := rng.randf_range(0.18, 0.34) if large else -1.0
+		var sec_at2 := rng.randf_range(0.56, 0.92) if large else -1.0
+		for i in range(mono_samples, n):
+			var t := float(i) * inv_r
+			var u := t / dur
+			if (i & 15) == 0:
+				a = _lp_coef(lp_lo + (lp_hi - lp_lo) * exp(-t * (1.45 if large else 4.2)))
+			var w := rng.randf_range(-1.0, 1.0)
+			mod_lp += a_mod * (rng.randf_range(-1.0, 1.0) - mod_lp)
+			n_lp1 += a * (w - n_lp1)
+			n_lp2 += a * (n_lp1 - n_lp2)
+			# Slowed-down turbine/vent recording adds organic cinematic plasma rumble.
+			var fi := int(f_pos) % (flow_samples - 1)
+			var fv := lerpf(flow.decode_s16(fi * 2), flow.decode_s16((fi + 1) * 2), f_pos - floorf(f_pos)) / 32768.0
+			f_pos += f_speed
+			f_lp1 += a * (fv - f_lp1)
+			f_lp2 += a * (f_lp1 - f_lp2)
+			var bloom := smoothstep(0.010, 0.085 if large else 0.050, t)
+			var env := bloom * exp(-t * tail_decay) * (1.0 - smoothstep(0.75, 1.0, u))
+			var swirl := 1.0 + clampf(mod_lp * 2.4, -0.38, 0.38)
+			var expand := (n_lp2 * 2.5 + f_lp2 * (1.35 if large else 0.95)) * swirl * env * width_gain
+			if large:
+				# Deeply muffled secondary internal plasma swells on large ship breakups.
+				var s1 := maxf(0.0, t - sec_at)
+				var s2 := maxf(0.0, t - sec_at2)
+				var e1 := (1.0 - exp(-s1 * 24.0)) * exp(-s1 * 2.3) if s1 > 0.0 else 0.0
+				var e2 := (1.0 - exp(-s2 * 16.0)) * exp(-s2 * 1.7) if s2 > 0.0 else 0.0
+				expand += (n_lp2 * 2.1 + f_lp2 * 0.9) * (e1 * 0.34 + e2 * 0.24)
+			var v := tanh((side[i] + expand) * (1.28 if large else 1.22))
+			dc += a_dc * (v - dc)
+			side[i] = v - dc
+	# Match the DC-blocked saturation on the mono front so there is no step at 10 ms.
+	var dc0 := 0.0
+	var a_dc0 := _lp_coef(22.0)
+	for i in mono_samples:
+		var v := tanh(left[i] * (1.28 if large else 1.22))
+		dc0 += a_dc0 * (v - dc0)
+		left[i] = v - dc0
+		right[i] = left[i]
+	return _to_stream(left, false, right)
+
+
+## Muffled vacuum-space detonations in the style of The Expanse:
+## organic concussive plasma bloom over a restrained sub-pressure foundation,
+## with zero tinny metal clanks, kick-drum sine tones, or harsh static fizz.
+static func _gen_explosion_small(take: int) -> PackedFloat32Array:
+	# 0: balanced warhead bwoomf, 1: tight plasma flash-pop,
+	# 2: deep heavy hull-muffled blast, 3: muffled rupture & vapor rush.
+	var dur: float = [1.05, 0.72, 1.38, 1.15][take]
+	var sub_hi: float = [72.0, 88.0, 56.0, 62.0][take]
+	var sub_lo: float = [32.0, 40.0, 26.0, 30.0][take]
+	var sub_drop: float = [22.0, 32.0, 14.0, 18.0][take]
+	var sub_decay: float = [11.5, 16.0, 7.5, 9.5][take]
+	var sub_gain: float = [0.22, 0.20, 0.26, 0.18][take]
+	var fc_hi: float = [760.0, 1500.0, 330.0, 580.0][take]
+	var fc_lo: float = [92.0, 118.0, 72.0, 112.0][take]
+	var fc_drop: float = [9.5, 16.5, 6.2, 5.2][take]
+	var rise: float = [210.0, 440.0, 78.0, 62.0][take]
+	var fall: float = [4.0, 6.2, 2.7, 2.9][take]
+	var flash_gain: float = [0.22, 0.56, 0.0, 0.08][take]
+	var flash_decay: float = [58.0, 52.0, 90.0, 46.0][take]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 49142 + 787 * take
+	var b := _buf(dur)
+	var n := b.size()
+	var inv_r := 1.0 / RATE
+	var y1 := 0.0
+	var y2 := 0.0
+	var sub1 := 0.0
+	var sub2 := 0.0
+	var fl_hi := 0.0
+	var fl_lo := 0.0
+	var turb := 0.0
+	var ph := 0.0
+	var a := _lp_coef(fc_hi)
+	var a_sub := _lp_coef(105.0 if take == 2 else 125.0)
+	var a_fl_hi := _lp_coef(2500.0 if take == 1 else 1850.0)
+	var a_fl_lo := _lp_coef(540.0)
+	var a_turb := _lp_coef(13.0)
+	var a_dc := _lp_coef(22.0)
+	var dc := 0.0
+	for i in n:
+		var t := float(i) * inv_r
+		var u := t / dur
 		if (i & 15) == 0:
-			a = _lp_coef((116.0 + width * exp(-t * 12.0)) / size)
-		var air := randf_range(-1.0, 1.0) if take == 0 else rng.randf_range(-1.0, 1.0)
-		y += a * (air - y)
-		y2 += a * (y - y2)
-		ph += TAU * (36.0 + 48.0 * exp(-t * 18.0)) * inv_r / size
-		var env := (1.0 - exp(-t * rise)) * exp(-t * fall)
-		var crack := (air - y) * snap * exp(-t * 112.0)
-		b[i] = y2 * env * 3.4 + sin(ph) * env * 0.29 + crack
-	if take == 3:
-		_fragment(b, preload("res://assets/hull/flow.wav").data, 0.044, 3.12, 0.7, 2.73, 1.35)
-	else:
-		_fragment(b, CONTACTS[take].data, 0.0, 0.0, 0.29 * size, 0.92 / size, 1.15 * snap)
+			a = _lp_coef(fc_lo + (fc_hi - fc_lo) * exp(-t * fc_drop))
+		var w := rng.randf_range(-1.0, 1.0)
+		turb += a_turb * (rng.randf_range(-1.0, 1.0) - turb)
+		# 2-pole swept lowpass gives warm, full concussive body without harsh grit.
+		y1 += a * (w - y1)
+		y2 += a * (y1 - y2)
+		# Independent deep sub-rumble noise gives organic weight instead of a pure sine kick.
+		sub1 += a_sub * (w - sub1)
+		sub2 += a_sub * (sub1 - sub2)
+		# Band-limited warm ignition puff on the attack (never raw white noise).
+		fl_hi += a_fl_hi * (w - fl_hi)
+		fl_lo += a_fl_lo * (fl_hi - fl_lo)
+		var f_sub := sub_lo + (sub_hi - sub_lo) * exp(-t * sub_drop)
+		ph += TAU * f_sub * (1.0 + 0.18 * turb) * inv_r
+		var att := 1.0 - exp(-t * rise)
+		var fade := 1.0 - smoothstep(0.74, 1.0, u)
+		var body_env := att * exp(-t * fall) * fade
+		var punch_env := (1.0 - exp(-t * (rise * 0.85))) * exp(-t * sub_decay) * fade
+		var sub_bed := sub2 * 5.2 * att * exp(-t * (fall * 0.78)) * fade
+		var punch := sin(ph) * punch_env * sub_gain
+		var swirl := 1.0 + clampf(turb * 2.3, -0.35, 0.35)
+		var plasma := y2 * 3.1 * body_env * swirl
+		var flash := (fl_hi - fl_lo) * flash_gain * (1.0 - exp(-t * 440.0)) * exp(-t * flash_decay)
+		var v := tanh((sub_bed + plasma + punch + flash) * 1.18)
+		dc += a_dc * (v - dc)
+		b[i] = v - dc
+	# Blend a touch of deeply low-passed, slowed turbine flow for real acoustic texture.
+	var flow := preload("res://assets/hull/flow.wav").data
+	var fl := _buf(dur)
+	var f_off: float = [1.15, 4.30, 2.85, 0.65][take]
+	var f_spd: float = [0.56, 0.72, 0.44, 0.64][take]
+	var f_lvl: float = [0.58, 0.42, 0.78, 1.15][take]
+	_fragment(fl, flow, 0.012 if take != 3 else 0.018, f_off, dur - 0.04, f_spd, f_lvl)
+	var lp1 := 0.0
+	var lp2 := 0.0
+	var af := _lp_coef(310.0 if take != 2 else 210.0)
+	for i in n:
+		var t := float(i) * inv_r
+		lp1 += af * (fl[i] - lp1)
+		lp2 += af * (lp1 - lp2)
+		b[i] += lp2 * smoothstep(0.008, 0.065, t) * exp(-t * (fall * 0.68))
 	return b
 
 
+## Massive vacuum-muffled capital-ship / reactor detonation. Deep sub-pressure
+## drop, rolling low-passed plasma shockwave and slow dark dissipation.
 static func _gen_explosion_large() -> PackedFloat32Array:
-	var b := _buf(3.6)
-	var brown := 0.0
-	var y := 0.0
-	var y2 := 0.0
-	var ph := 0.0
-	var a := _lp_coef(1020.0)
+	var dur := 3.4
+	var b := _buf(dur)
+	var n := b.size()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 84219
 	var inv_r := 1.0 / RATE
-	for i in b.size():
+	var y1 := 0.0
+	var y2 := 0.0
+	var sub1 := 0.0
+	var sub2 := 0.0
+	var fl_hi := 0.0
+	var fl_lo := 0.0
+	var turb := 0.0
+	var ph := 0.0
+	var a := _lp_coef(620.0)
+	var a_sub := _lp_coef(88.0)
+	var a_fl_hi := _lp_coef(1650.0)
+	var a_fl_lo := _lp_coef(340.0)
+	var a_turb := _lp_coef(5.2)
+	var a_dc := _lp_coef(18.0)
+	var dc := 0.0
+	for i in n:
 		var t := float(i) * inv_r
-		var w := randf_range(-1.0, 1.0)
-		# Early crackle.
-		if t < 2.5 and randf() < 0.02 * exp(-t * 2.0):
-			w += randf_range(-6.0, 6.0)
-		brown = brown * 0.985 + w * 0.15
+		var u := t / dur
 		if (i & 15) == 0:
-			a = _lp_coef(120.0 + 900.0 * exp(-t * 2.0))
-		y += a * (brown - y)
-		y2 += a * (y - y2)
-		ph += TAU * (28.0 + 25.0 * exp(-t * 3.0)) * inv_r
-		var env := (1.0 - exp(-t * 70.0)) * exp(-t * 1.1)
-		b[i] = y2 * env * 2.0 + sin(ph) * (1.0 - exp(-t * 60.0)) * exp(-t * 1.5) * 0.8
+			a = _lp_coef(66.0 + 550.0 * exp(-t * 1.65))
+		var w := rng.randf_range(-1.0, 1.0)
+		turb += a_turb * (rng.randf_range(-1.0, 1.0) - turb)
+		y1 += a * (w - y1)
+		y2 += a * (y1 - y2)
+		sub1 += a_sub * (w - sub1)
+		sub2 += a_sub * (sub1 - sub2)
+		fl_hi += a_fl_hi * (w - fl_hi)
+		fl_lo += a_fl_lo * (fl_hi - fl_lo)
+		# Restrained deep sub-pressure drop (58 Hz -> 23 Hz) under organic sub-noise.
+		var f_sub := 23.0 + 35.0 * exp(-t * 5.2)
+		ph += TAU * f_sub * (1.0 + 0.18 * turb) * inv_r
+		var fade := 1.0 - smoothstep(0.72, 1.0, u)
+		var sub_env := (1.0 - exp(-t * 72.0)) * exp(-t * 2.2) * fade
+		var sub_bed := sub2 * 5.4 * (1.0 - exp(-t * 50.0)) * exp(-t * 1.05) * fade
+		var sub := sin(ph) * 0.34 * sub_env + sub_bed
+		var wave_env := (1.0 - exp(-t * 48.0)) * exp(-t * 1.0) * fade
+		var swirl := 1.0 + clampf(turb * 2.5, -0.38, 0.38)
+		var wave := y2 * 2.8 * wave_env * swirl
+		# Brief warm plasma ignition bloom on the leading edge (no harsh crackle).
+		var flash := (fl_hi - fl_lo) * 0.28 * (1.0 - exp(-t * 280.0)) * exp(-t * 20.0)
+		var v := tanh((sub + wave + flash) * 1.18)
+		dc += a_dc * (v - dc)
+		b[i] = v - dc
 	return b
 
 
@@ -2641,6 +2798,26 @@ static func _gen_boot(take: int) -> PackedFloat32Array:
 ## Strained sheet metal releases in short clusters. Each successive group
 ## excites a different partial of the remaining frame. A slower, deeper
 ## impulse follows as the last support lets go.
+static func _gen_chunk_tear() -> PackedFloat32Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42197
+	var b := _buf(0.68)
+	var low := 0.0
+	var mid := 0.0
+	var phase := 0.0
+	for i in b.size():
+		var t := float(i) / RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		low += 0.09 * (noise - low)
+		mid += 0.58 * (noise - mid)
+		var pop := exp(-t * 36.0) * sin(t * TAU * 420.0) * 0.75
+		var rip := smoothstep(0.0, 0.04, t) * (1.0 - smoothstep(0.18, 0.66, t))
+		phase += TAU / RATE * (340.0 + 180.0 * rip + 95.0 * low)
+		b[i] = pop + (low * 1.65 + (mid - low) * 0.42 + sin(phase) * 0.065) * rip
+	_contact(b, STRAIN, 0.72)
+	return b
+
+
 static func _gen_tear() -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 31991

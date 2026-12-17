@@ -98,7 +98,7 @@ for peer in server client; do
     grep -q '^SYNC before 12 ' "$log"
     grep -q '^SYNC aboard 11 ' "$log"
     grep -q '^SYNC outside 1 \["11/' "$log"
-    grep -q '^SYNC wreck false 119 1 0\.0 350\.0 ' "$log"
+    grep -q '^SYNC wreck false 3 0 0\.0 350\.0 ' "$log"
 done
 diff -u "$work/server.txt" "$work/client.txt"
-echo "Both peers agree on the full roster, the person overboard, damage and one detached section."
+echo "Both peers agree on the full roster, the person overboard, damage and vaporized reactor wreck."

@@ -79,7 +79,7 @@ func step_menu(host: Node, priority_ids: Array[String] = [], budget_usec := 4000
 		return false
 	_init_queues(priority_ids)
 
-	# 1. Pre-compile WebGL2 shaders one small batch per frame (13 frames total).
+	# 1. Pre-compile WebGL2 shaders one small batch per frame.
 	if not shaders_warmed:
 		_step_shader_stage(host)
 		return false
@@ -320,38 +320,40 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 				mi.material_override = ShipBuilder.material("MCRN", key)
 				root.add_child(mi)
 		1:
-			# Match the ship drive path, including the WebGL 2 material uniforms.
-			var p := MeshInstance3D.new()
-			p.mesh = ShipBuilder.plume_mesh(1.0, false)
-			p.material_override = ShipBuilder.epstein_plume_material()
-			ShipBuilder.set_effect_parameter(p, &"params", Vector4(0.6, 0.5, 0.0, 0.1))
-			root.add_child(p)
-			var f := MeshInstance3D.new()
-			f.mesh = ShipBuilder.unit_quad()
-			f.material_override = ShipBuilder.drive_flare_material()
-			ShipBuilder.set_effect_parameter(f, &"tint", Vector3(0.5, 0.7, 1.0))
-			root.add_child(f)
+			# Match the ship drive path (instance uniforms on Forward+, MultiMesh pools on WebGL 2).
+			if ShipBuilder.compatibility_effects:
+				var pm_mat := ShaderMaterial.new()
+				pm_mat.shader = preload("res://shaders/epstein_plume_pool.gdshader")
+				pm_mat.set_shader_parameter(&"flow", preload("res://scripts/hull_finish.gd").noise_map())
+				root.add_child(_mm_node(ShipBuilder.plume_mesh(1.0, false), pm_mat, true))
+				var fl_mat := ShaderMaterial.new()
+				fl_mat.shader = preload("res://shaders/drive_flare_pool.gdshader")
+				fl_mat.set_shader_parameter(&"glow", ShipBuilder.glow_texture())
+				fl_mat.set_shader_parameter(&"flow", preload("res://scripts/hull_finish.gd").noise_map())
+				root.add_child(_mm_node(ShipBuilder.unit_quad(), fl_mat, true))
+			else:
+				var p := MeshInstance3D.new()
+				p.mesh = ShipBuilder.plume_mesh(1.0, false)
+				p.material_override = ShipBuilder.epstein_plume_material()
+				ShipBuilder.set_effect_parameter(p, &"params", Vector4(0.6, 0.5, 0.0, 0.1))
+				root.add_child(p)
+				var f := MeshInstance3D.new()
+				f.mesh = ShipBuilder.unit_quad()
+				f.material_override = ShipBuilder.drive_flare_material()
+				ShipBuilder.set_effect_parameter(f, &"tint", Vector3(0.5, 0.7, 1.0))
+				root.add_child(f)
 		2:
-			# Torpedo plume + wake head shaders.
+			# Torpedo plume + wake head MultiMesh pool shaders.
 			var pm := CylinderMesh.new()
 			pm.top_radius = 0.2; pm.bottom_radius = 0.5; pm.height = 1.0
 			pm.radial_segments = 6; pm.cap_top = false; pm.cap_bottom = false
 			var sm := ShaderMaterial.new()
 			sm.shader = preload("res://shaders/plume.gdshader")
-			var mi := MeshInstance3D.new()
-			mi.mesh = pm
-			mi.material_override = sm
-			_flash_pair(root, mi)
-			var wm := QuadMesh.new()
-			wm.size = Vector2.ONE
+			root.add_child(_mm_node(pm, sm, false))
 			var ws := ShaderMaterial.new()
-			ws.shader = preload("res://shaders/torp_wake_head.gdshader")
-			wm.material = ws
-			var whi := MeshInstance3D.new()
-			whi.mesh = wm
-			ShipBuilder.set_effect_parameter(whi, &"drift", Vector3.ZERO)
-			ShipBuilder.set_effect_parameter(whi, &"tail", Vector4(0.0, 0.0, -4.0, 0.0))
-			_flash_pair(root, whi)
+			ws.shader = preload("res://shaders/torp_wake_head_pool.gdshader")
+			ws.set_shader_parameter(&"life", Torpedo.WAKE_LIFE)
+			root.add_child(_mm_node(ShipBuilder.unit_quad(), ws, true))
 		3:
 			# RCS cold-gas plume MultiMesh shader.
 			var rm := ShaderMaterial.new()
@@ -359,19 +361,6 @@ static func _populate_stage(root: Node3D, vp: SubViewport, stage: int) -> void:
 			var qm := QuadMesh.new()
 			qm.size = Vector2.ONE
 			root.add_child(_mm_node(qm, rm, true))
-			if _lazy_web():
-				# The shearing skin first appears inside a flash.
-				var cover := MeshInstance3D.new()
-				var mat := ShaderMaterial.new()
-				mat.shader = preload("res://shaders/shearing_skin.gdshader")
-				mat.set_shader_parameter(&"duration", 1.0)
-				mat.set_shader_parameter(&"depth", 1.0)
-				mat.set_shader_parameter(&"extent", Vector2.ONE)
-				cover.mesh = _vc_tri_mesh()
-				cover.material_override = mat
-				cover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				cover.layers = 2
-				root.add_child(cover)
 		4:
 			# PDC tracer MultiMesh shader.
 			var tm := ShaderMaterial.new()

@@ -156,13 +156,13 @@ func _manual_inputs() -> void:
 	if t == null:
 		return
 	var rg: Railgun = pl.railguns[0] if not pl.railguns.is_empty() else null
-	var dir := (t.position - pl.position).normalized()
+	var dir := (t.sim_pos - pl.sim_pos).normalized()
 	if rg != null:
-		var lead := Ballistics.lead_dir(rg.muzzle_world(), pl.velocity, t.position, t.velocity, t.accel, rg.muzzle_speed)
+		var lead := Ballistics.lead_dir(rg.muzzle_world(), pl.velocity, t.sim_pos, t.velocity, t.accel, rg.muzzle_speed)
 		if lead != Vector3.ZERO:
 			dir = lead
-	var d := pl.position.distance_to(t.position)
-	var closing := -(t.velocity - pl.velocity).dot((t.position - pl.position).normalized())
+	var d := pl.sim_pos.distance_to(t.sim_pos)
+	var closing := -(t.velocity - pl.velocity).dot((t.sim_pos - pl.sim_pos).normalized())
 	if ctl.throttle_g > 3.0:
 		# High-g phase: burn straight at the target's lead.
 		Input.action_release("flip_burn")

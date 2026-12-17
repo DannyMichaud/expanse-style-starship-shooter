@@ -13,7 +13,9 @@ const SECTIONS := [
 		["J  /  B", "Toggle Juice (high-G drugs) / Brace crew in couches"],
 	]],
 	["ESSENTIAL WEAPONS & TARGETING", [
-		["LMB (hold)", "Fire railgun / manual PDCs"],
+		["LMB (hold)", "Fire active weapon (default Railgun; 6/7/8 switches)"],
+		["6 / 7 / 8", "Select active LMB weapon (Railgun / Torpedo / Manual PDC)"],
+		["F3  /  Alt (hold)", "Open Weapons Config drawer / free cursor for dock clicks"],
 		["RMB (hold)", "5x gyro-stabilized zoom optics"],
 		["Space  /  G", "Fire single torpedo / launch selected salvo"],
 		["T  /  Y  /  MMB", "Cycle target / nearest enemy / lock under crosshair"],

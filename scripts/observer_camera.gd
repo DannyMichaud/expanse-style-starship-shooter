@@ -94,6 +94,15 @@ func _init(p_battle: Node) -> void:
 	battle = p_battle
 
 
+## The ship currently framed by the camera: `_linger_subject` during a breakup
+## linger, otherwise `subject`. Used for LOD, view-focus, and fracture priority.
+func active_subject() -> Ship:
+	if _linger_subject != null and is_instance_valid(_linger_subject) \
+			and float(battle.time) < _linger_until and _idle > 1.5:
+		return _linger_subject
+	return subject
+
+
 ## Starts over on `s` (or the director's pick) with a hard cut.
 func reset(s: Ship) -> void:
 	subject = s
@@ -154,10 +163,10 @@ func auto() -> void:
 ## A ship blew up: the fight around it heats up (no cut: a scene elsewhere
 ## stays on screen). A ship lost in the current shot gets a dramatic linger.
 func on_ship_lost(s: Ship) -> void:
-	var sp := s.position
+	var sp := s.sim_pos
 	for f in 2:
 		for o: Ship in battle.index.live[f]:
-			if o != s and o.position.distance_squared_to(sp) < SCENE_RADIUS_SQ:
+			if o != s and o.sim_pos.distance_squared_to(sp) < SCENE_RADIUS_SQ:
 				_heat[o] = _heat.get(o, 0.0) + LOSS_HEAT
 	if s == subject or _scene.has(s):
 		_start_linger(s, 1.0)
@@ -199,15 +208,17 @@ func _set_subject(s: Ship) -> void:
 
 
 func _pos(s: Ship) -> Vector3:
-	return s.get_global_transform_interpolated().origin
+	s.sync_node_pose()
+	return s.prev_position.lerp(s.sim_pos, Engine.get_physics_interpolation_fraction())
 
 
 ## How much is happening around `s` right now.
 func _activity(s: Ship, btime: float) -> float:
 	var a := 2.0 * s.incoming
-	for p in s.pdcs:
-		if p.firing:
-			a += 1.0
+	if s.lod_near:
+		for p in s.pdcs:
+			if p.firing:
+				a += 1.0
 	for r in s.railguns:
 		if r.charge < 0.25:
 			a += 3.0
@@ -219,8 +230,9 @@ func _activity(s: Ship, btime: float) -> float:
 
 func _update_director(dt: float) -> void:
 	var btime: float = battle.time
+	var heat_p := 0.25 if battle.ships.size() >= 600 else HEAT_PERIOD
 	_heat_accum += dt
-	if _heat_accum >= HEAT_PERIOD or _heat.is_empty():
+	if _heat_accum >= heat_p or _heat.is_empty():
 		var hdt := _heat_accum
 		_heat_accum = 0.0
 		var decay := exp(-hdt / HEAT_DECAY)
@@ -301,7 +313,7 @@ func _heat_near_cells(p: Vector3, cells: Dictionary) -> float:
 				if bucket == null:
 					continue
 				for s: Ship in bucket:
-					if s.position.distance_squared_to(p) < SCENE_RADIUS_SQ:
+					if s.sim_pos.distance_squared_to(p) < SCENE_RADIUS_SQ:
 						h += float(_heat[s])
 	return h
 
@@ -311,17 +323,21 @@ func _heat_near_cells(p: Vector3, cells: Dictionary) -> float:
 func _pick_scene() -> void:
 	if _heat.is_empty():
 		return
-	# Build a 10 km spatial hash of hot ships in O(N) and track hottest ship per cell.
+	# Build a 10 km spatial hash of hot ships in O(N), accumulating total heat
+	# per cell so neighbor-heat evaluation is O(cells) instead of O(cells * N).
 	var cells: Dictionary = {}      # Vector3i -> Array[Ship]
+	var cell_heat: Dictionary = {}  # Vector3i -> float
 	var cell_top: Dictionary = {}   # Vector3i -> Ship
 	for s in _heat:
 		var hs: float = _heat[s]
 		var sh: Ship = s
-		var key := _cell_of(sh.position)
+		var key := _cell_of(sh.sim_pos)
 		if cells.has(key):
 			(cells[key] as Array).append(sh)
+			cell_heat[key] = float(cell_heat[key]) + hs
 		else:
 			cells[key] = [sh]
+			cell_heat[key] = hs
 		if hs >= 0.05:
 			var prev: Variant = cell_top.get(key)
 			if prev == null or hs > float(_heat[prev]):
@@ -330,12 +346,17 @@ func _pick_scene() -> void:
 	var best_p := Vector3.ZERO
 	var best_h := -1.0
 	for key in cell_top:
-		var sh: Ship = cell_top[key]
-		var p := sh.position
-		var h := _heat_near_cells(p, cells)
+		var ck: Vector3i = key
+		var h := 0.0
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				for dz in range(-1, 2):
+					var ch: Variant = cell_heat.get(Vector3i(ck.x + dx, ck.y + dy, ck.z + dz))
+					if ch != null:
+						h += float(ch)
 		if h > best_h:
 			best_h = h
-			best_p = p
+			best_p = (cell_top[key] as Ship).sim_pos
 	if best_h < 0.0:
 		# Nothing going on anywhere: stay put, or start on the biggest ship.
 		if subject == null or subject.is_out():
@@ -368,7 +389,7 @@ func _pick_scene() -> void:
 				if bucket == null:
 					continue
 				for sh: Ship in bucket:
-					if sh.position.distance_squared_to(here) < SCENE_RADIUS_SQ:
+					if sh.sim_pos.distance_squared_to(here) < SCENE_RADIUS_SQ:
 						_scene.append(sh)
 						var sh_h: float = _heat[sh]
 						if top == null or sh_h > top_h:
@@ -436,10 +457,10 @@ func _opponent(s: Ship) -> Ship:
 		return s.target
 	var best: Ship = null
 	var best_d := INF
-	var sp := s.position
+	var sp := s.sim_pos
 	for e in battle.index.live[1 - s.faction_id]:
 		var o: Ship = e
-		var d := o.position.distance_squared_to(sp)
+		var d := o.sim_pos.distance_squared_to(sp)
 		if d < best_d:
 			best_d = d
 			best = o
@@ -521,46 +542,64 @@ func _choose_pass(aim: Vector3, extent: float, aspect: float) -> void:
 		tangent = Vector2(aspect, 1.0) * tan(deg_to_rad(OPENING_FOV * 0.5))
 	var lead := CLOSE_HOLD * 0.435
 	var sp := _pos(subject)
+	var subj_vel := subject.velocity
 	for escort: Ship in battle.ships:
 		if escort == subject or not is_instance_valid(escort) or escort.is_out():
 			continue
-		var delta := _pos(escort) - sp + (escort.velocity - subject.velocity) * lead
-		# Skip hulls too far away to resolve even broadside.
 		var limit := escort.length * 54.0
+		var approx := escort.sim_pos - sp + (escort.velocity - subj_vel) * lead
+		var lim_pad := limit + 500.0
+		if approx.length_squared() > lim_pad * lim_pad:
+			continue
+		var delta := _pos(escort) - sp + (escort.velocity - subj_vel) * lead
+		# Skip hulls too far away to resolve even broadside.
 		if delta.length_squared() > limit * limit:
 			continue
 		centers.append(delta)
-		travel.append((escort.velocity - subject.velocity) * 1.9)
-		spans.append(escort.global_basis.z * escort.length)
+		travel.append((escort.velocity - subj_vel) * 1.9)
+		spans.append(escort.sim_basis.z * escort.length)
 	var best := -INF
 	var elevations := [-0.52, -0.29, -0.12, 0.16, 0.35] if _pass_reverse else [-0.68, -0.58, -0.48, -0.41]
 	if _opening:
 		elevations = [-0.47, -0.37, -0.34, -0.315, -0.30]
 	var angles := 96 if _opening else 48
-	for i in angles:
-		var h := heading + TAU * (i + 0.5) / angles
-		for elev: float in elevations:
-			var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
-			var local := hull.transposed() * view
-			var score := -absf(view.dot(sun) + 0.33)
-			# Leave room for rotation over the take. A ship seen tail-on
-			# obscures its own plating for much of the following pass.
-			score -= 2.1 * absf(absf(local.z) - (0.35 if _pass_reverse else 0.32))
-			if not _opening:
-				score -= 1.2 * maxf(0.0, absf(local.y) - 0.62)
-			score -= 0.79 * absf(absf(local.y) - 0.37)
-			score -= 0.28 * absf(view.dot(aim))
-			score += (0.92 if _opening else 1.62) * plating_light(hull, -view, sun)
-			score -= 1.3 * maxf(0.34 + view.dot(sun), 0.0)
-			# Skip projecting every escort when even two ideal silhouettes
-			# cannot make up for poor light or an end-on angle.
-			if score + COMPANION_WEIGHT * (1.0 + SECOND_COMPANION) <= best:
-				continue
-			score += COMPANION_WEIGHT * companion_score(Basis.looking_at(view, Vector3.UP),
-					distance, tangent, centers, spans, travel)
-			if score > best:
-				best = score
-				_pass_axis = view
+	var used_nat_pass := false
+	if OS.get_environment("FLIP_NO_NATIVE") != "1" and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"observer_choose_pass"):
+		var elev_pk := PackedFloat32Array(elevations)
+		var res_p: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"observer_choose_pass",
+			hull.x, hull.y, hull.z, aim, sun, heading, distance, tangent.x, tangent.y,
+			elev_pk, angles, 1 if _opening else 0, 1 if _pass_reverse else 0,
+			centers, spans, travel)
+		if res_p is PackedFloat32Array and (res_p as PackedFloat32Array).size() == 3:
+			var r3: PackedFloat32Array = res_p
+			_pass_axis = Vector3(r3[0], r3[1], r3[2])
+			used_nat_pass = true
+	if not used_nat_pass:
+		for i in angles:
+			var h := heading + TAU * (i + 0.5) / angles
+			for elev: float in elevations:
+				var view := Vector3(sin(h) * cos(elev), sin(elev), cos(h) * cos(elev))
+				var local := hull.transposed() * view
+				var score := -absf(view.dot(sun) + 0.33)
+				# Leave room for rotation over the take. A ship seen tail-on
+				# obscures its own plating for much of the following pass.
+				score -= 2.1 * absf(absf(local.z) - (0.35 if _pass_reverse else 0.32))
+				if not _opening:
+					score -= 1.2 * maxf(0.0, absf(local.y) - 0.62)
+				score -= 0.79 * absf(absf(local.y) - 0.37)
+				score -= 0.28 * absf(view.dot(aim))
+				score += (0.92 if _opening else 1.62) * plating_light(hull, -view, sun)
+				score -= 1.3 * maxf(0.34 + view.dot(sun), 0.0)
+				# Skip projecting every escort when even two ideal silhouettes
+				# cannot make up for poor light or an end-on angle.
+				if score + COMPANION_WEIGHT * (1.0 + SECOND_COMPANION) <= best:
+					continue
+				score += COMPANION_WEIGHT * companion_score(Basis.looking_at(view, Vector3.UP),
+						distance, tangent, centers, spans, travel)
+				if score > best:
+					best = score
+					_pass_axis = view
 	# Cancel the accumulated automatic orbit at the cut. Otherwise the
 	# selected angle can be up to 17 degrees away from the rendered one.
 	_pass_axis = _pass_axis.rotated(Vector3.UP, -sin(_drift + lead * DRIFT_RATE) * DRIFT_YAW)
@@ -633,7 +672,7 @@ func _choose_formation(sp: Vector3, depth: float, tangent: Vector2) -> void:
 				continue
 			var seen := basis * ray
 			var distance := -(foreground + basis.transposed() * delta).z
-			var length_on_screen := escort.length * seen.cross(escort.global_basis.z).length() / (2.0 * tangent.x * distance)
+			var length_on_screen := escort.length * seen.cross(escort.sim_basis.z).length() / (2.0 * tangent.x * distance)
 			var light := absf((-basis.z).dot(sun) + 0.42)
 			var end_on := (basis * foreground.normalized()).dot(axis)
 			var score := minf(length_on_screen, 0.24) * 7.0 - 0.8 * end_on * end_on - 0.36 * light
@@ -713,7 +752,7 @@ func update_camera(cam: Camera3D, dt: float) -> void:
 		_idle += dt
 		return
 	var near := subject.radius * 3.0 + 150.0
-	var want_dir := -subject.global_basis.z
+	var want_dir := -subject.sim_basis.z
 	var want_off := Vector3.ZERO
 	var want_dist := near * 1.3
 	var base_yaw := BASE_YAW

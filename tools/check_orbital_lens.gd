@@ -119,8 +119,22 @@ func _process(_dt: float) -> bool:
 			var lit := img.get_pixel(343,180).r
 			print("Step contact ",contact," open ",open," raised ",raised," shaded ",shaded," lit ",lit)
 			ok = open - contact > 0.04 and absf(raised - open) < 0.03 and lit - shaded > 0.04
+			# Reproduce a below-black channel beside a faint blue return
+			# on a torn edge. It must not amplify the blue into a flare.
+			var test := ShaderMaterial.new()
+			test.shader = Shader.new()
+			test.shader.code = """
+				shader_type spatial;
+				render_mode unshaded;
+				void fragment() { ALBEDO = vec3(0.0, -0.01, 0.01); }
+			"""
+			subject.material_override = test
+		28:
+			var edge := vp.get_texture().get_image().get_pixel(240, 180)
+			print("Dim edge ", edge)
+			ok = edge.b > 0.08 and edge.b < 0.45 and edge.g < 0.02
 			if ok:
-				print("Shutter, stationary edges, cut, HUD, resize and contact passed.")
+				print("Shutter, stationary edges, cut, HUD, resize, contact and dim edges passed.")
 				quit()
 	if not ok:
 		push_error("Lens regression at frame %s" % frame)

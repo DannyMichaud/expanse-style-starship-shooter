@@ -421,6 +421,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 		hud.mp_hud.toggle_squadrons(hud)
 	elif hud.show_tactical:
 		hud.show_tactical = false
+	elif hud.show_weapon_config:
+		hud.toggle_weapon_config(false)
 	else:
 		_sync_faction()
 		if not Net.is_multiplayer():

@@ -678,8 +678,30 @@ func _draw_xray_view(hud: Hud, s: Ship, r: Rect2, is_side: bool, show_sec_labels
 				var x := cx + deck * pitch * sc
 				ci.draw_line(Vector2(x, ay0), Vector2(x, ay1), Color(0.6, 0.8, 1.0, 0.22))
 
+	# 1b. Torn-off hull chunks (unpatchable open cavities).
+	if s.structure != null and s.structure.has_lost_chunks():
+		var chunks: Array = s.structure.layout.get("chunks", [])
+		for ci_idx in s.structure.chunk_state.size():
+			if s.structure.chunk_state[ci_idx] == ShipStructure.CHUNK_ATTACHED:
+				continue
+			var ch: Dictionary = chunks[ci_idx]
+			if not s.structure.has_section(int(ch.section)):
+				continue
+			var cb: AABB = ch.aabb
+			var ax0 := cx + cb.position.z * sc
+			var ay0 := cy - (cb.position.y if is_side else cb.position.x) * sc
+			var ax1 := cx + cb.end.z * sc
+			var ay1 := cy - (cb.end.y if is_side else cb.end.x) * sc
+			var cr := Rect2(minf(ax0, ax1), minf(ay0, ay1), maxf(3.0, absf(ax1 - ax0)), maxf(3.0, absf(ay1 - ay0)))
+			var open_col := Color(0.96, 0.24, 0.18, 0.26) if bool(ch.hab) else Color(0.85, 0.52, 0.20, 0.20)
+			ci.draw_rect(cr, open_col)
+			_draw_hatch(ci, cr, Color(open_col.r, open_col.g, open_col.b, 0.55), 5.0)
+			ci.draw_rect(cr, Color(open_col.r, open_col.g, open_col.b, 0.85), false, 1.2)
+
 	# 2. Internal modules.
 	for m in s.modules:
+		if m.detached:
+			continue
 		var mp := m.aabb.position
 		var me := m.aabb.end
 		var ax0 := cx + mp.z * sc

@@ -113,6 +113,12 @@ Check fleet geometry, cutaways, impact resolution and joint failures with
 godot --headless --fixed-fps 60 -s tools/check_hulls.gd -- --autotest --seed=3 --ship=corvette
 ```
 
+Check the first visible frame of a breakup, staggered mesh uploads and successive breaks on a moving Corvette. This test needs a renderer. Repeat it with `--fixed-fps 120` to cover frames between physics ticks.
+
+```sh
+godot --audio-driver Dummy --fixed-fps 60 -s tools/check_breakup_view.gd -- --autotest --seed=3 --player-manual --ship=corvette
+```
+
 Run a headless battle with the AI flying the player ship using
 
 ```sh
