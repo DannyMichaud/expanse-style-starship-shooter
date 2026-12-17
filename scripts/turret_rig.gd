@@ -10,12 +10,14 @@ var yaw: MeshInstance3D     # add to the ship
 var pitch: MeshInstance3D
 var muzzle := Vector3.ZERO  # muzzle point in `pitch` space
 var _rest: Basis            # carriage basis at zero traverse (mount basis, scaled)
+var _mount_pos := Vector3.ZERO
 var _pivot: Vector3         # barrel pivot in ship space
 var _barrel: float          # pivot-to-muzzle length in ship space
 var _mount_inv: Basis
 var _posed := Vector3.ZERO  # aim the nodes were last posed for
 var _vis_enabled := true
 var _pose_dirty := false
+var _world_hold := false
 
 
 func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: float) -> void:
@@ -23,6 +25,7 @@ func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: f
 	var mb := ShipBuilder.mount_basis(normal)
 	_mount_inv = mb.inverse()
 	_rest = mb.scaled(Vector3.ONE * scale)
+	_mount_pos = pos
 	_posed = -mb.z
 	yaw = MeshInstance3D.new()
 	yaw.mesh = meshes[0]
@@ -54,7 +57,7 @@ func pose(aim_local: Vector3) -> void:
 	if aim_local == _posed:
 		return
 	_posed = aim_local
-	if not _vis_enabled:
+	if not _vis_enabled or _world_hold:
 		_pose_dirty = true
 		return
 	_apply_pose(aim_local)
@@ -73,6 +76,25 @@ func _apply_pose(aim_local: Vector3) -> void:
 ## physics interpolation while LOD-hidden (slashes SceneTree churn on 100v100
 ## fleets), syncing any deferred aim pose immediately when re-shown.
 func set_lod_visible(vis: bool) -> void:
+	if _world_hold:
+		_world_hold = false
+		_vis_enabled = vis
+		if not is_instance_valid(yaw):
+			return
+		if vis:
+			yaw.top_level = false
+			yaw.position = _mount_pos
+			_apply_pose(_posed)
+			yaw.visible = true
+			yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+			yaw.reset_physics_interpolation()
+		else:
+			yaw.visible = false
+			yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+			yaw.top_level = true
+			yaw.transform = Transform3D(_rest, _mount_pos)
+			_pose_dirty = true
+		return
 	if _vis_enabled == vis:
 		return
 	_vis_enabled = vis
@@ -86,11 +108,47 @@ func set_lod_visible(vis: bool) -> void:
 		yaw.reset_physics_interpolation()
 
 
+## Displays the turret immediately during a mid-tick _process() frame at the
+## ship's exact interpolated world pose (top_level + interpolation OFF), avoiding
+## both bare-hull pop-in and Godot 4.7's one-frame child visibility jump until
+## end_world_hold() restores parent interpolation cleanly on the next physics tick.
+func hold_world_pose(ship_interp_xf: Transform3D, aim_local: Vector3) -> void:
+	_posed = aim_local
+	_pose_dirty = false
+	_vis_enabled = true
+	_world_hold = true
+	if not is_instance_valid(yaw) or not is_instance_valid(pitch):
+		return
+	var dm := _mount_inv * aim_local
+	var yb := _rest * Basis(Vector3.UP, atan2(-dm.x, -dm.z))
+	pitch.basis = Basis(Vector3.RIGHT, atan2(dm.y, Vector2(dm.x, dm.z).length()))
+	yaw.top_level = true
+	yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	yaw.visible = true
+	yaw.global_transform = ship_interp_xf * Transform3D(yb, _mount_pos)
+
+
+## Hands a mid-tick world-held turret back to normal parent physics interpolation
+## at the physics tick boundary (zero jump, zero reversal).
+func end_world_hold(aim_local: Vector3) -> void:
+	_world_hold = false
+	_vis_enabled = true
+	_posed = aim_local
+	if not is_instance_valid(yaw) or not is_instance_valid(pitch):
+		return
+	yaw.top_level = false
+	yaw.position = _mount_pos
+	_apply_pose(aim_local)
+	yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+	yaw.visible = true
+	yaw.reset_physics_interpolation()
+
+
 ## Forces the visual pose to match `aim_local` (useful if a caller skipped pose()
 ## while the ship was far away and just re-entered near range).
 func sync_pose(aim_local: Vector3) -> void:
 	_posed = aim_local
-	if _vis_enabled:
+	if _vis_enabled and not _world_hold:
 		_apply_pose(aim_local)
 	else:
 		_pose_dirty = true
@@ -99,6 +157,9 @@ func sync_pose(aim_local: Vector3) -> void:
 ## A hidden mount may have moved since its last rendered pose. Freeze
 ## the current simulation pose as its section leaves the ship.
 func release_pose(aim_local: Vector3) -> Node3D:
+	if _world_hold:
+		end_world_hold(aim_local)
+		return yaw
 	set_lod_visible(true)
 	sync_pose(aim_local)
 	return yaw

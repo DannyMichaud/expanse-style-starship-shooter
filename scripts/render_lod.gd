@@ -42,6 +42,8 @@ static var _hull_mmis: Array[MultiMeshInstance3D] = []
 static var _hull_mms: Array[MultiMesh] = []
 static var _dirty_ships: Array[Ship] = []
 static var _dirty_set: Dictionary = {}
+static var _pending_turret_shows: Array[Ship] = []
+static var _pending_turret_mask: Dictionary = {}
 static var _sync_ids := PackedInt32Array()
 static var _sync_fl := PackedInt32Array()
 static var _sync_dmg := PackedFloat32Array()
@@ -81,6 +83,8 @@ static func _reset(battle_id: int) -> void:
 	_hull_mms.clear()
 	_dirty_ships.clear()
 	_dirty_set.clear()
+	_pending_turret_shows.clear()
+	_pending_turret_mask.clear()
 	_glow_mmi = null
 	_glow_mm = null
 	_torp_body_mmi = null
@@ -112,6 +116,8 @@ static func cleanup() -> void:
 	_hull_mms.clear()
 	_dirty_ships.clear()
 	_dirty_set.clear()
+	_pending_turret_shows.clear()
+	_pending_turret_mask.clear()
 	_glow_mmi = null
 	_glow_mm = null
 	_glow_mat = null
@@ -358,6 +364,116 @@ static func track_parent(node: Node3D, enabled: bool) -> void:
 		node.reset_physics_interpolation()
 
 
+## Shows or hides a ship's PDC/railgun turret rigs. When showing turrets on an
+## already-interpolating Ship mid-tick (during _process), display them immediately
+## via TurretRig.hold_world_pose() at the ship's exact interpolated pose (zero
+## bare-hull pop-in) and hand them back to normal parent interpolation at the
+## next physics boundary in flush_pending_turrets() (zero Godot 4.7 child jump).
+static func _set_ship_pdc_vis(ship: Ship, want: bool) -> void:
+	ship._lod_pdc = want
+	if want and ship.is_physics_interpolated_and_enabled() and not Engine.is_in_physics_frame():
+		var m: int = _pending_turret_mask.get(ship, 0)
+		if m == 0:
+			_pending_turret_shows.append(ship)
+		_pending_turret_mask[ship] = m | 1
+		var sxf := ship.get_global_transform_interpolated()
+		for p in ship.pdcs:
+			if p._rig != null and is_instance_valid(p._rig.yaw) and p._rig.yaw.get_parent() == ship:
+				p._rig.hold_world_pose(sxf, p.aim_local)
+		return
+	if _pending_turret_mask.has(ship):
+		var nm: int = int(_pending_turret_mask[ship]) & ~1
+		if nm == 0:
+			_pending_turret_mask.erase(ship)
+		else:
+			_pending_turret_mask[ship] = nm
+	for p in ship.pdcs:
+		if p._rig != null and is_instance_valid(p._rig.yaw) and p._rig.yaw.get_parent() == ship:
+			if p._rig._world_hold:
+				p._rig.set_lod_visible(want)
+			else:
+				track_parent(p._rig.yaw, want)
+				p._rig.set_lod_visible(want)
+			if want:
+				p._rig.sync_pose(p.aim_local)
+
+
+static func _set_ship_rail_vis(ship: Ship, want: bool) -> void:
+	ship._lod_rail = want
+	if want and ship.is_physics_interpolated_and_enabled() and not Engine.is_in_physics_frame():
+		var m: int = _pending_turret_mask.get(ship, 0)
+		if m == 0:
+			_pending_turret_shows.append(ship)
+		_pending_turret_mask[ship] = m | 2
+		var sxf := ship.get_global_transform_interpolated()
+		for r in ship.railguns:
+			var rig: TurretRig = r.rig()
+			if rig != null and is_instance_valid(rig.yaw) and rig.yaw.get_parent() == ship:
+				rig.hold_world_pose(sxf, r.aim_local)
+		return
+	if _pending_turret_mask.has(ship):
+		var nm: int = int(_pending_turret_mask[ship]) & ~2
+		if nm == 0:
+			_pending_turret_mask.erase(ship)
+		else:
+			_pending_turret_mask[ship] = nm
+	for r in ship.railguns:
+		var rig: TurretRig = r.rig()
+		if rig != null and is_instance_valid(rig.yaw) and rig.yaw.get_parent() == ship:
+			if rig._world_hold:
+				rig.set_lod_visible(want)
+			else:
+				track_parent(rig.yaw, want)
+				rig.set_lod_visible(want)
+			if want:
+				rig.sync_pose(r.aim_local)
+
+
+## Updates any mid-tick world-held turrets on intervening _process() draws so
+## they track the ship's exact interpolated pose continuously before handoff.
+static func _update_pending_turrets() -> void:
+	if _pending_turret_shows.is_empty():
+		return
+	for ship in _pending_turret_shows:
+		if not is_instance_valid(ship) or not ship.is_inside_tree() or ship._lod_mm_active:
+			continue
+		var mask: int = _pending_turret_mask.get(ship, 0)
+		if mask == 0:
+			continue
+		var sxf: Transform3D = ship.get_global_transform_interpolated() if ship.is_physics_interpolated_and_enabled() else ship.global_transform
+		if (mask & 1) != 0 and ship._lod_pdc:
+			for p in ship.pdcs:
+				if p._rig != null and p._rig._world_hold and is_instance_valid(p._rig.yaw) and p._rig.yaw.get_parent() == ship:
+					p._rig.hold_world_pose(sxf, p.aim_local)
+		if (mask & 2) != 0 and ship._lod_rail:
+			for r in ship.railguns:
+				var rig: TurretRig = r.rig()
+				if rig != null and rig._world_hold and is_instance_valid(rig.yaw) and rig.yaw.get_parent() == ship:
+					rig.hold_world_pose(sxf, r.aim_local)
+
+
+## Hands mid-tick world-held turrets back to parent interpolation on the physics
+## tick boundary (zero jump, zero reversal).
+static func flush_pending_turrets() -> void:
+	if _pending_turret_shows.is_empty():
+		return
+	for ship in _pending_turret_shows:
+		if not is_instance_valid(ship) or not ship.is_inside_tree():
+			continue
+		var mask: int = _pending_turret_mask.get(ship, 0)
+		if (mask & 1) != 0 and ship._lod_pdc and not ship._lod_mm_active:
+			for p in ship.pdcs:
+				if p._rig != null and p._rig._world_hold and is_instance_valid(p._rig.yaw) and p._rig.yaw.get_parent() == ship:
+					p._rig.end_world_hold(p.aim_local)
+		if (mask & 2) != 0 and ship._lod_rail and not ship._lod_mm_active:
+			for r in ship.railguns:
+				var rig: TurretRig = r.rig()
+				if rig != null and rig._world_hold and is_instance_valid(rig.yaw) and rig.yaw.get_parent() == ship:
+					rig.end_world_hold(r.aim_local)
+	_pending_turret_shows.clear()
+	_pending_turret_mask.clear()
+
+
 ## The normal 75 m cascade is too coarse to resolve a centimeter-wide
 ## shadow at arm's length. Concentrate the existing maps near the lens
 ## on close passes. Leave the far limit and the fleet view unchanged.
@@ -566,17 +682,9 @@ static func update(battle: Node, dt: float, force := false) -> void:
 						if is_instance_valid(s.hull_mesh):
 							s.hull_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					if s._lod_pdc:
-						s._lod_pdc = false
-						for p in s.pdcs:
-							track_parent(p._rig.yaw, false)
-							p._rig.set_lod_visible(false)
+						_set_ship_pdc_vis(s, false)
 					if s._lod_rail:
-						s._lod_rail = false
-						for r in s.railguns:
-							var rig: TurretRig = r.rig()
-							if rig != null:
-								track_parent(rig.yaw, false)
-								rig.set_lod_visible(false)
+						_set_ship_rail_vis(s, false)
 					if s._lod_rcs:
 						s._lod_rcs = false
 						if s._rcs_fx != null:
@@ -707,23 +815,11 @@ static func update(battle: Node, dt: float, force := false) -> void:
 				var pdc_r := (clampf(ship.length * 10.0, 1800.0, 2800.0) if mega_lod else clampf(ship.length * 14.0, 2600.0, 4200.0)) * zoom_scale * (1.08 if ship._lod_pdc else 1.0)
 				var want_pdc := shown and in_view and dist_sq <= pdc_r * pdc_r
 				if want_pdc != ship._lod_pdc:
-					ship._lod_pdc = want_pdc
-					for p in ship.pdcs:
-						track_parent(p._rig.yaw, want_pdc)
-						p._rig.set_lod_visible(want_pdc)
-						if want_pdc:
-							p._rig.sync_pose(p.aim_local)
+					_set_ship_pdc_vis(ship, want_pdc)
 				var rail_r := (clampf(ship.length * 18.0, 4200.0, 8500.0) if mega_lod else clampf(ship.length * 28.0, 6000.0, OUTER_RANGE)) * zoom_scale * (1.08 if ship._lod_rail else 1.0)
 				var want_rail := shown and in_view and dist_sq <= rail_r * rail_r
 				if want_rail != ship._lod_rail:
-					ship._lod_rail = want_rail
-					for r in ship.railguns:
-						var rig: TurretRig = r.rig()
-						if rig != null:
-							track_parent(rig.yaw, want_rail)
-							rig.set_lod_visible(want_rail)
-							if want_rail:
-								rig.sync_pose(r.aim_local)
+					_set_ship_rail_vis(ship, want_rail)
 				var rcs_r := clampf(ship.length * 24.0, 3200.0, 6000.0) * zoom_scale * (1.08 if ship._lod_rcs else 1.0)
 				var want_rcs := ship.alive and shown and in_view and dist_sq <= rcs_r * rcs_r
 				if want_rcs != ship._lod_rcs:
@@ -747,6 +843,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 						ship.set_lod(ship_near, false, 0.0, dt)
 				elif ship.lod_near != ship_near or ship.lod_drive_light or ship._drive_light_fade > 0.0:
 					ship.set_lod(ship_near, false, 0.0, dt)
+			_update_pending_turrets()
 			if sun != null:
 				_fit_shadows(sun, nearest, shadow_zoom)
 			var nc_n := _light_cands.size()
@@ -837,25 +934,13 @@ static func update(battle: Node, dt: float, force := false) -> void:
 		var pdc_r := clampf(ship.length * 14.0, 2600.0, 4200.0) * zoom_scale * (1.08 if ship._lod_pdc else 1.0)
 		var want_pdc := shown and in_view and dist_sq <= pdc_r * pdc_r
 		if want_pdc != ship._lod_pdc:
-			ship._lod_pdc = want_pdc
-			for p in ship.pdcs:
-				track_parent(p._rig.yaw, want_pdc)
-				p._rig.set_lod_visible(want_pdc)
-				if want_pdc:
-					p._rig.sync_pose(p.aim_local)
+			_set_ship_pdc_vis(ship, want_pdc)
 
 		# 3. Railgun turret rig culling at longer range (large capital mounts).
 		var rail_r := clampf(ship.length * 28.0, 6000.0, OUTER_RANGE) * zoom_scale * (1.08 if ship._lod_rail else 1.0)
 		var want_rail := shown and in_view and dist_sq <= rail_r * rail_r
 		if want_rail != ship._lod_rail:
-			ship._lod_rail = want_rail
-			for r in ship.railguns:
-				var rig: TurretRig = r.rig()
-				if rig != null:
-					track_parent(rig.yaw, want_rail)
-					rig.set_lod_visible(want_rail)
-					if want_rail:
-						rig.sync_pose(r.aim_local)
+			_set_ship_rail_vis(ship, want_rail)
 
 		# 4. Cold-gas RCS MultiMesh culling beyond ~3.2-6 km * zoom or off-screen.
 		var rcs_r := clampf(ship.length * 24.0, 3200.0, 6000.0) * zoom_scale * (1.08 if ship._lod_rcs else 1.0)
@@ -922,6 +1007,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 		elif ship.lod_near != ship_near or ship.lod_drive_light or ship._drive_light_fade > 0.0:
 			ship.set_lod(ship_near, false, 0.0, dt)
 
+	_update_pending_turrets()
 	if sun != null:
 		_fit_shadows(sun, nearest, shadow_zoom)
 	if is_instance_valid(_glow_mmi):

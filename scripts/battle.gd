@@ -1148,10 +1148,12 @@ func _physics_process(dt: float) -> void:
 		for t in torpedoes:
 			t.step(dt)
 	var dn := _dead_torp_nodes.size()
-	while _dead_torp_head < dn and _dead_torp_times[_dead_torp_head] < time:
+	var freed_t := 0
+	while _dead_torp_head < dn and _dead_torp_times[_dead_torp_head] < time and freed_t < 8:
 		_dead_torp_nodes[_dead_torp_head].queue_free()
 		_dead_torp_nodes[_dead_torp_head] = null
 		_dead_torp_head += 1
+		freed_t += 1
 	if _dead_torp_head >= dn:
 		if dn > 0:
 			_dead_torp_nodes.clear()
@@ -1166,6 +1168,7 @@ func _physics_process(dt: float) -> void:
 	pt = Prof.end(&"proj", pt)
 	effects.step(dt)
 	pt = Prof.end(&"fx", pt)
+	RenderLod.flush_pending_turrets()
 	_update_audio(dt)
 	if net_sync != null and Net.is_server():
 		net_sync.server_post_tick(dt)
