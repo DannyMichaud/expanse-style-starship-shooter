@@ -37,6 +37,7 @@ var _focus_distance := 0.0
 var _orbit_sign := 1.0
 var _build: HullFracture
 var _mask := 0
+var _chunk_ver := -1
 var _suits := {}
 var _focus: CrewMember
 var _listener: CrewMember
@@ -808,9 +809,10 @@ func _process(dt: float) -> void:
 		return
 	if not roster.has(_focus):
 		_focus = roster[0]
-	if _mask != _subject.structure.attached:
+	if _mask != _subject.structure.attached or _chunk_ver != _subject.structure.chunk_ver:
 		_mask = _subject.structure.attached
-		_build = CUTAWAY.new(_subject.def, ShipBuilder.get_geometry(_subject.def), _mask)
+		_chunk_ver = _subject.structure.chunk_ver
+		_build = CUTAWAY.new(_subject.def, ShipBuilder.get_geometry(_subject.def), _mask, _subject.structure.attached_lost_chunks())
 		_mesh.visible = false
 	if _build != null and _build.run(4700):
 		var geo := ShipBuilder.get_geometry(_subject.def)
@@ -844,7 +846,8 @@ func _process(dt: float) -> void:
 		_battle.sfx.play("frame_shock", -1.0 if body != null else -4.0)
 	_aboard = body == null
 	_last_pressure = pressure
-	var close := not outside and _span < 4.0
+	var in_void := body == null and not _subject.structure.is_point_intact(_focus.pos)
+	var close := not outside and not in_void and _span < 4.0
 	var delta := _focus.waypoint() - _focus.pos
 	var climbing := _focus.task in ["transit","brace"] and not _focus.buckled and absf(delta.z) > 0.02 and Vector2(delta.x,delta.y).length() < 0.02
 	if body == null:

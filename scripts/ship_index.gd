@@ -19,6 +19,7 @@ var live_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Ar
 var seen_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var seen_vel: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var seen_rad: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
+var seen_bidx: Array[PackedInt32Array] = [PackedInt32Array(), PackedInt32Array()]
 var alive_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
 var alive_rad: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 var rail_ships: Array = [[], []] # per faction: seen ships with >=1 operational railgun
@@ -44,8 +45,17 @@ var max_speed := 0.0             # fastest hull (m/s)
 var _cells: Dictionary = {}      # int packed cell key -> Array of hulls in that cell (main-thread queries)
 var _cell_pool: Array[Array] = []
 var _cell_used := 0
+var _cells_dirty := false
+var _last_ships: Array = []
+var _filter_motions_checked := false
+var _has_filter_motions := false
 # Lock-free flat Packed*Array mirror of alive ships, wreckage & cells for zero-contention parallel avoidance_push().
 var _all_cnt := 0
+var _all_ship_n := 0
+var _all_pv_deferred := false
+var _fr_pos := PackedVector3Array()
+var _fr_vel := PackedVector3Array()
+var _EMPTY_V3 := PackedVector3Array()
 var _avoid_rad := 0.0            # largest radius in the mirror (ships and wreckage)
 var _hash_mask := HASH_SIZE - 1
 var _h_key := PackedInt64Array()
@@ -55,6 +65,17 @@ var _all_pos := PackedVector3Array()
 var _all_vel := PackedVector3Array()
 var _all_rad := PackedFloat32Array()
 var _all_id := PackedInt64Array()
+var _all_bid := PackedInt32Array()
+var _q_pos := PackedVector3Array()
+var _q_vel := PackedVector3Array()
+var _q_rad := PackedFloat32Array()
+var _q_bid := PackedInt32Array()
+var _q_ai: Array[ShipAI] = []
+var _h_built := false
+var _has_batch_avoid := false
+var _batch_avoid_checked := false
+var _stealth_tick := 0
+var _deferred_pv_buf := PackedVector3Array()
 
 
 func _init() -> void:
@@ -83,62 +104,124 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 	rail_ships[0].clear()
 	rail_ships[1].clear()
 	for f in 2:
-		alive_pos[f].clear()
-		alive_rad[f].clear()
-		live_pos[f].clear()
+		alive_pos[f].resize(ships.size())
+		alive_rad[f].resize(ships.size())
+		live_pos[f].resize(ships.size())
+	var al_n0 := 0
+	var al_n1 := 0
+	var lv_n0 := 0
+	var lv_n1 := 0
+	var al0: Array = alive[0]; var al1: Array = alive[1]
+	var ap0: PackedVector3Array = alive_pos[0]; var ap1: PackedVector3Array = alive_pos[1]
+	var ar0: PackedFloat32Array = alive_rad[0]; var ar1: PackedFloat32Array = alive_rad[1]
+	var lv0: Array = live[0]; var lv1: Array = live[1]
+	var lp0: PackedVector3Array = live_pos[0]; var lp1: PackedVector3Array = live_pos[1]
 	max_radius = 0.0
 	var max_speed2 := 0.0
-	_cells.clear()
-	for i in _cell_used:
-		_cell_pool[i].clear()
-	_cell_used = 0
+	_cells_dirty = true
+	_last_ships = ships
 	var total_n := ships.size() + wreck.size()
-	# Reserve a spare slot even if every piece lands in a distinct cell.
-	# Clear both packed arrays in bulk instead of maintaining a touched list.
-	if total_n * 2 > _h_key.size():
-		var capacity := nearest_po2(total_n * 2)
-		_h_key.resize(capacity)
-		_h_head.resize(capacity)
-		_hash_mask = capacity - 1
-	_h_key.fill(-1)
-	_h_head.fill(-1)
+	if not _batch_avoid_checked:
+		_batch_avoid_checked = true
+		_has_batch_avoid = OS.get_environment("FLIP_NO_NATIVE") != "1" and ClassDB.class_has_method(&"FleetBroadphase", &"batch_avoidance")
+	var build_hash := not _has_batch_avoid
+	_h_built = build_hash
+	if build_hash:
+		if total_n * 2 > _h_key.size():
+			var capacity := nearest_po2(total_n * 2)
+			_h_key.resize(capacity)
+			_h_head.resize(capacity)
+			_hash_mask = capacity - 1
+		_h_key.fill(-1)
+		_h_head.fill(-1)
 	if _all_pos.size() < total_n:
 		_h_next.resize(total_n)
 		_all_pos.resize(total_n)
 		_all_vel.resize(total_n)
 		_all_rad.resize(total_n)
 		_all_id.resize(total_n)
+		_all_bid.resize(total_n)
 	_all_cnt = 0
 
 	# One pass fills both grids and the packed team snapshots. Hulls must
 	# precede all fragments to preserve the query order and cell buckets.
 	var num_ships := ships.size()
+	_all_ship_n = num_ships
+	_fr_pos.resize(0)
+	_fr_vel.resize(0)
 	var wreck_max := 0.0
+	var use_pose_idx := false
+	var pv_buf := PackedVector3Array()
+	var has_pv_buf := false
+	if num_ships > 0:
+		var s0: Ship = ships[0]
+		if s0.battle != null and s0.battle._batch != null and s0.battle._batch.fleet_pose_valid:
+			pv_buf = s0.battle._batch.fetch_all_pos_vel(num_ships)
+			has_pv_buf = pv_buf.size() == num_ships * 2
+			if not has_pv_buf:
+				s0.battle._batch.sync_all_sim_poses(ships)
+			use_pose_idx = not build_hash
+	var defer_pv := use_pose_idx and has_pv_buf
+	_all_pv_deferred = defer_pv
+	if defer_pv:
+		_deferred_pv_buf = pv_buf
+	else:
+		_deferred_pv_buf.resize(0)
+	var has_st0 := false
+	var has_st1 := false
 	for i in total_n:
 		var o: Ship = null
 		var p: Vector3
 		var velocity: Vector3
 		var radius: float
-		var id: int
+		var id := 0
+		var bid := 0
 		if i < num_ships:
 			o = ships[i]
-			id = o.get_instance_id()
-			p = o.position
-			var b := o.global_basis
-			o.sim_pos = p
-			o.sim_basis = b
-			o.sim_inv_basis = b.transposed()
+			if build_hash:
+				id = o.get_instance_id()
+			bid = o.battle_idx + 1 if o.battle_idx >= 0 else 0
+			if has_pv_buf:
+				p = pv_buf[i]
+				velocity = pv_buf[num_ships + i]
+				o.sim_pos = p
+				o.velocity = velocity
+				o._sim_synced = true
+			elif o._sim_synced:
+				p = o.sim_pos
+				velocity = o.velocity
+			else:
+				p = o.position
+				var b := o.basis
+				o.sim_pos = p
+				o.sim_basis = b
+				o.sim_inv_basis = b.transposed()
+				velocity = o.velocity
 			radius = o.radius
-			velocity = o.velocity
 			# Pack live and alive snapshots in fleet order on this pass.
 			if o.alive:
-				var f := o.faction_id
-				alive[f].append(o)
-				alive_pos[f].append(p)
-				alive_rad[f].append(radius)
-				if not o.derelict:
-					live[f].append(o)
-					live_pos[f].append(p)
+				if o.faction_id == 0:
+					al0.append(o)
+					ap0[al_n0] = p
+					ar0[al_n0] = radius
+					al_n0 += 1
+					if not o.derelict:
+						lv0.append(o)
+						lp0[lv_n0] = p
+						lv_n0 += 1
+						if o.stealth_range > 0.0:
+							has_st0 = true
+				else:
+					al1.append(o)
+					ap1[al_n1] = p
+					ar1[al_n1] = radius
+					al_n1 += 1
+					if not o.derelict:
+						lv1.append(o)
+						lp1[lv_n1] = p
+						lv_n1 += 1
+						if o.stealth_range > 0.0:
+							has_st1 = true
 			max_radius = maxf(max_radius, radius)
 			max_speed2 = maxf(max_speed2, velocity.length_squared())
 		else:
@@ -150,44 +233,43 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 			radius = fr.radius
 			wreck_max = maxf(wreck_max, radius)
 			# While the piece still overlaps its source, only that ship ignores it.
-			id = fr.parent.get_instance_id() if fr.parent != null else 0
+			if build_hash:
+				id = fr.parent.get_instance_id() if fr.parent != null else 0
+			bid = (fr.parent.battle_idx + 1) if (fr.parent != null and fr.parent.battle_idx >= 0) else 0
+			if use_pose_idx:
+				_fr_pos.append(p)
+				_fr_vel.append(velocity)
 
-		var cx := floori(p.x * INV_CELL)
-		var cy := floori(p.y * INV_CELL)
-		var cz := floori(p.z * INV_CELL)
-		var key := ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
 		var ai := _all_cnt
 		_all_cnt += 1
-		_all_pos[ai] = p
-		_all_vel[ai] = velocity
+		if not defer_pv or i >= num_ships:
+			_all_pos[ai] = p
+			_all_vel[ai] = velocity
 		_all_rad[ai] = radius
-		_all_id[ai] = id
-		var h := ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & _hash_mask
-		while _h_key[h] != -1 and _h_key[h] != key:
-			h = (h + 1) & _hash_mask
-		if _h_key[h] == -1:
-			_h_key[h] = key
-		_h_next[ai] = _h_head[h]
-		_h_head[h] = ai
-		# Public queries return only hulls, in insertion order. Wreckage
-		# shares the same coordinate calculation and the avoidance grid.
-		if o != null:
-			var bucket: Array
-			if _h_next[ai] < 0:
-				if _cell_used < _cell_pool.size():
-					bucket = _cell_pool[_cell_used]
-				else:
-					bucket = []
-					_cell_pool.append(bucket)
-				_cell_used += 1
-				_cells[key] = bucket
-			else:
-				bucket = _cells[key]
-			bucket.append(o)
+		if build_hash:
+			_all_id[ai] = id
+			var cx := floori(p.x * INV_CELL)
+			var cy := floori(p.y * INV_CELL)
+			var cz := floori(p.z * INV_CELL)
+			var key := ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
+			var h := ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & _hash_mask
+			while _h_key[h] != -1 and _h_key[h] != key:
+				h = (h + 1) & _hash_mask
+			if _h_key[h] == -1:
+				_h_key[h] = key
+			_h_next[ai] = _h_head[h]
+			_h_head[h] = ai
+		_all_bid[ai] = bid
 
+	ap0.resize(al_n0); ar0.resize(al_n0); lp0.resize(lv_n0)
+	ap1.resize(al_n1); ar1.resize(al_n1); lp1.resize(lv_n1)
 	max_speed = sqrt(max_speed2)
 	_avoid_rad = maxf(max_radius, wreck_max)
 
+	var use_nat_stealth: bool = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+		and ClassDB.class_exists(&"FleetBroadphase") and ClassDB.class_has_method(&"FleetBroadphase", &"index_stealth_detect")
+	_stealth_tick += 1
+	var st_t := _stealth_tick
 	for f in 2:
 		var lf: Array = live[f]
 		var lp := live_pos[f]
@@ -197,37 +279,71 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		var sp: PackedVector3Array = seen_pos[f]
 		var sv: PackedVector3Array = seen_vel[f]
 		var sr: PackedFloat32Array = seen_rad[f]
+		var sb: PackedInt32Array = seen_bidx[f]
 		var rp: PackedVector3Array = rail_pos[f]
 		var rm: PackedFloat32Array = rail_muzzle[f]
 		var ln := lf.size()
 		sp.resize(ln)
 		sv.resize(ln)
 		sr.resize(ln)
+		sb.resize(ln)
 		rp.resize(ln)
 		rm.resize(ln)
+		var f_has_st := has_st0 if f == 0 else has_st1
+		var st_seen := PackedInt32Array()
+		if f_has_st and use_nat_stealth and ln >= 16 and not enemy_lp.is_empty():
+			var st_ranges := PackedFloat32Array(); st_ranges.resize(ln)
+			var any_st := false
+			for i in ln:
+				var o: Ship = lf[i]
+				if o.stealth_range > 0.0 and now >= o.revealed_until:
+					st_ranges[i] = o.stealth_range
+					any_st = true
+				else:
+					st_ranges[i] = 0.0
+			if any_st:
+				var res_st: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"index_stealth_detect",
+					lp, st_ranges, enemy_lp)
+				if res_st is PackedInt32Array and (res_st as PackedInt32Array).size() == ln:
+					st_seen = res_st
+		var has_st_nat := st_seen.size() == ln
 		var sn := 0
 		var rn := 0
 		for i in ln:
 			var o: Ship = lf[i]
 			var op := lp[i]
-			o.hidden = o.stealth_range > 0.0 and now >= o.revealed_until and not _enemy_near_pos(op, o.stealth_range, enemy_lp)
+			if f_has_st and o.stealth_range > 0.0:
+				if now < o.revealed_until:
+					o.hidden = false
+				elif has_st_nat:
+					o.hidden = st_seen[i] == 0
+				elif st_t == 1 or ((st_t + i) & 3) == 0 or ln < 60:
+					o.hidden = not _enemy_near_pos(op, o.stealth_range, enemy_lp)
+			else:
+				o.hidden = false
 			if not o.hidden:
 				sf.append(o)
 				sp[sn] = op
 				sv[sn] = o.velocity
 				sr[sn] = o.radius
+				sb[sn] = o.battle_idx
 				sn += 1
 				if not o.railguns.is_empty():
-					# The maximum is known at construction unless that
-					# particular component has been disabled since then.
-					var top := o.ai.fastest_mount if o.ai != null else null
-					var mz := 0.0
-					if top != null and top.module.functional():
-						mz = maxf(top.muzzle_speed, 9500.0)
+					var mz: float
+					var wv := o._wpn_eff_ver ^ (o._mod_detach_ver << 12)
+					if o._idx_mz_ver == wv:
+						mz = o._idx_mz_cached
 					else:
-						for r in o.railguns:
-							if r.module.functional():
-								mz = maxf(mz, maxf(r.muzzle_speed, 9500.0))
+						o._idx_mz_ver = wv
+						var top := o.ai.fastest_mount if o.ai != null else null
+						mz = 0.0
+						if top != null and top.module.functional():
+							mz = maxf(top.muzzle_speed, 9500.0)
+						else:
+							for r in o.railguns:
+								if r.module.functional():
+									mz = maxf(mz, maxf(r.muzzle_speed, 9500.0))
+						o._idx_mz_cached = mz
 					if mz > 0.0:
 						rf.append(o)
 						rp[rn] = op
@@ -236,6 +352,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		sp.resize(sn)
 		sv.resize(sn)
 		sr.resize(sn)
+		sb.resize(sn)
 		rp.resize(rn)
 		rm.resize(rn)
 
@@ -251,7 +368,10 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 
 
 func _pack_motions(pm: ProjectileManager) -> void:
-	filter_motions = pm._native_scan and ClassDB.class_has_method(&"FleetBroadphase", &"filter_motions")
+	if not _filter_motions_checked:
+		_filter_motions_checked = true
+		_has_filter_motions = ClassDB.class_has_method(&"FleetBroadphase", &"filter_motions")
+	filter_motions = pm._native_scan and _has_filter_motions
 	var vel := pm.rail_vel
 	var fac := pm.rail_fac
 	motion_dir.resize(vel.size())
@@ -307,9 +427,61 @@ func enemy_within(faction_id: int, p: Vector3, r: float, railgun_armed := false)
 	return false
 
 
+func _materialize_all_pv() -> void:
+	if not _all_pv_deferred:
+		return
+	_all_pv_deferred = false
+	var ns := mini(_all_ship_n, _last_ships.size())
+	if _deferred_pv_buf.size() >= ns * 2:
+		var pv := _deferred_pv_buf
+		for i in ns:
+			_all_pos[i] = pv[i]
+			_all_vel[i] = pv[ns + i]
+		_deferred_pv_buf.resize(0)
+	else:
+		for i in ns:
+			var os: Ship = _last_ships[i]
+			if is_instance_valid(os):
+				_all_pos[i] = os.sim_pos
+				_all_vel[i] = os.velocity
+
+
+func _ensure_cells() -> void:
+	if not _cells_dirty:
+		return
+	_cells_dirty = false
+	_cells.clear()
+	for i in _cell_used:
+		_cell_pool[i].clear()
+	_cell_used = 0
+	var ns := _last_ships.size()
+	_materialize_all_pv()
+	for i in ns:
+		var o: Ship = _last_ships[i]
+		var p := _all_pos[i]
+		var cx := floori(p.x * INV_CELL)
+		var cy := floori(p.y * INV_CELL)
+		var cz := floori(p.z * INV_CELL)
+		var key := ((cx + CELL_BIAS) << 40) | ((cy + CELL_BIAS) << 20) | (cz + CELL_BIAS)
+		var bucket: Variant = _cells.get(key)
+		if bucket == null:
+			var bkt: Array
+			if _cell_used < _cell_pool.size():
+				bkt = _cell_pool[_cell_used]
+			else:
+				bkt = []
+				_cell_pool.append(bkt)
+			_cell_used += 1
+			bkt.append(o)
+			_cells[key] = bkt
+		else:
+			(bucket as Array).append(o)
+
+
 ## Hulls (including wrecks) whose position may lie within `r` of `p` (a superset: every
 ## ship in a grid cell the sphere touches). Callers do the exact test.
 func near(p: Vector3, r: float) -> Array:
+	_ensure_cells()
 	var lx := floori((p.x - r) * INV_CELL)
 	var ly := floori((p.y - r) * INV_CELL)
 	var lz := floori((p.z - r) * INV_CELL)
@@ -334,6 +506,7 @@ func near(p: Vector3, r: float) -> Array:
 ## Zero-allocation version of near(): clears `out` and appends ships in all
 ## cells touched by the sphere `(p, r)`. Returns true if at least one ship was found.
 func query_near(p: Vector3, r: float, out: Array) -> bool:
+	_ensure_cells()
 	var lx := floori((p.x - r) * INV_CELL)
 	var ly := floori((p.y - r) * INV_CELL)
 	var lz := floori((p.z - r) * INV_CELL)
@@ -364,6 +537,8 @@ func query_near(p: Vector3, r: float, out: Array) -> bool:
 
 ## Zero-allocation, lock-free collision-avoidance velocity nudge for `ship` (100% Packed*Array).
 func avoidance_push(ship: Ship) -> Vector3:
+	if not _h_built:
+		return Vector3.ZERO
 	var pos := ship.sim_pos
 	var vel := ship.velocity
 	var sr := ship.radius
@@ -409,3 +584,83 @@ func avoidance_push(ship: Ship) -> Vector3:
 							push += n * ((min_d - d) * 0.14 + maxf(closing, 0.0) * 1.15)
 					ai = h_next[ai]
 	return push
+
+
+var _stride_id := PackedInt32Array([-999999, 0, 1])
+var _stride_dt := PackedFloat32Array([0.0])
+
+## Zero-GDScript-loop C++ stride collision avoidance for large fleets (uses cached
+## spatial hash & persistent g_pilot_cache/g_pilot_avoid directly in native memory).
+func batch_avoidance_stride(parity: int, stride: int, dt: float) -> bool:
+	if not _batch_avoid_checked:
+		_batch_avoid_checked = true
+		_has_batch_avoid = OS.get_environment("FLIP_NO_NATIVE") != "1" and ClassDB.class_has_method(&"FleetBroadphase", &"batch_avoidance")
+	if not _has_batch_avoid or _all_cnt == 0:
+		return false
+	var m := _all_cnt
+	var ar := _all_rad if _all_rad.size() == m else _all_rad.slice(0, m)
+	var ab := _all_bid if _all_bid.size() == m else _all_bid.slice(0, m)
+	_stride_id[0] = -999999
+	_stride_id[1] = parity
+	_stride_id[2] = stride
+	_stride_dt[0] = dt
+	ClassDB.class_call_static(&"FleetBroadphase", &"batch_avoidance",
+		_fr_pos, _fr_vel, ar, ab, _avoid_rad, _EMPTY_V3, _EMPTY_V3, _stride_dt, _stride_id)
+	return true
+
+
+## Batch-computes collision avoidance for all ships in `ai_list` whose avoid timer
+## expires this tick, using the native C++/WASM spatial hash kernel in 1 call.
+func batch_avoidance_push(ai_list: Array[Ship], dt: float) -> bool:
+	if not _batch_avoid_checked:
+		_batch_avoid_checked = true
+		_has_batch_avoid = OS.get_environment("FLIP_NO_NATIVE") != "1" and ClassDB.class_has_method(&"FleetBroadphase", &"batch_avoidance")
+	if not _has_batch_avoid or _all_cnt == 0:
+		return false
+	_q_ai.clear()
+	for s in ai_list:
+		var ai: ShipAI = s.ai
+		ai._avoid_timer -= dt
+		if ai._avoid_timer <= 0.0 or ai._cached_avoid != Vector3.ZERO:
+			ai._avoid_timer = ShipAI.AVOID_PERIOD
+			_q_ai.append(ai)
+		ai._avoid_batch_done = true
+	var qn := _q_ai.size()
+	if qn == 0:
+		return true
+	var b0: Node = _q_ai[0].ship.battle
+	var use_pose: bool = b0 != null and b0._batch != null and b0._batch.fleet_pose_valid and _all_ship_n == b0.ships.size() and (_all_ship_n + _fr_pos.size() == _all_cnt)
+	_q_rad.resize(qn)
+	_q_bid.resize(qn)
+	if use_pose:
+		for i in qn:
+			var s: Ship = _q_ai[i].ship
+			_q_rad[i] = s.radius
+			_q_bid[i] = s.battle_idx + 1
+	else:
+		_q_pos.resize(qn)
+		_q_vel.resize(qn)
+		for i in qn:
+			var s: Ship = _q_ai[i].ship
+			_q_pos[i] = s.sim_pos
+			_q_vel[i] = s.velocity
+			_q_rad[i] = s.radius
+			_q_bid[i] = s.battle_idx + 1
+	var m := _all_cnt
+	if not use_pose:
+		_materialize_all_pv()
+	var ap: PackedVector3Array = _fr_pos if use_pose else (_all_pos if _all_pos.size() == m else _all_pos.slice(0, m))
+	var av: PackedVector3Array = _fr_vel if use_pose else (_all_vel if _all_vel.size() == m else _all_vel.slice(0, m))
+	var ar := _all_rad if _all_rad.size() == m else _all_rad.slice(0, m)
+	var ab := _all_bid if _all_bid.size() == m else _all_bid.slice(0, m)
+	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"batch_avoidance",
+		ap, av, ar, ab, _avoid_rad, _EMPTY_V3 if use_pose else _q_pos, _EMPTY_V3 if use_pose else _q_vel, _q_rad, _q_bid)
+	if res is PackedVector3Array and res.size() == qn:
+		for i in qn:
+			_q_ai[i]._cached_avoid = res[i]
+		_q_ai.clear()
+		return true
+	for ai in _q_ai:
+		ai._avoid_batch_done = false
+	_q_ai.clear()
+	return false

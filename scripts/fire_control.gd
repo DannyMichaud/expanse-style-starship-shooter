@@ -10,6 +10,10 @@ enum RailMode { ASSIST, AUTO_TRACK, MANUAL }
 const RAIL_MODE_LABELS: PackedStringArray = ["ASSIST", "AUTO-TRACK", "MANUAL"]
 const RAIL_MODE_SHORT: PackedStringArray = ["AST", "TRK", "MAN"]
 
+enum PrimaryWeapon { RAIL, TORP, PDC }
+const PRIMARY_WEAPON_LABELS: PackedStringArray = ["RAILGUN", "TORPEDO", "PDC MANUAL"]
+const PRIMARY_WEAPON_SHORT: PackedStringArray = ["RAIL", "TORP", "PDC"]
+
 const SUBSYSTEMS: PackedStringArray = ["auto", "reactor", "drive", "weapons", "cic", "bow", "midship", "aft", "joints"]
 const SUBSYSTEM_LABELS: Dictionary = {
 	"auto": "AUTO",
@@ -48,6 +52,9 @@ const SENSOR_SUBSYS_MIN := 0.35
 const RAD_TO_DEG := 57.29577951308232
 
 var rail_mode: int = RailMode.ASSIST
+var primary_weapon: int = PrimaryWeapon.RAIL
+var torp_lmb_salvo: bool = false
+var _auto_weapon_inited: bool = false
 var salvo_mode: int = 2   # default to MAX tubes
 var rail_armed: bool = false
 var _trigger_buffer: float = 0.0
@@ -71,6 +78,11 @@ var _threat_eta: Dictionary = {}
 
 func _init() -> void:
 	status = {
+		# Active LMB weapon selection
+		"primary_weapon": PrimaryWeapon.RAIL,
+		"primary_weapon_label": "RAILGUN",
+		"primary_weapon_short": "RAIL",
+		"torp_lmb_salvo": false,
 		# Railguns
 		"rail_mode": RailMode.ASSIST,
 		"rail_mode_label": "ASSIST",
@@ -154,6 +166,9 @@ func _init() -> void:
 
 func reset() -> void:
 	rail_mode = RailMode.ASSIST
+	primary_weapon = PrimaryWeapon.RAIL
+	torp_lmb_salvo = false
+	_auto_weapon_inited = false
 	salvo_mode = 2
 	rail_armed = false
 	_trigger_buffer = 0.0
@@ -175,6 +190,24 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 	var hud: Hud = battle.hud as Hud
 	if InputMap.has_action("fire_railgun") and ev.is_action_pressed("fire_railgun"):
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or (ctl != null and ctl.test_mode):
+			if primary_weapon == PrimaryWeapon.TORP and ship != null and not ship.is_out():
+				_ensure_torpedo_target(ctl, ship, battle, hud)
+				if Net.is_client():
+					if not _torpedo_ready(ship, hud):
+						_play_ui_sfx(ship, "ui_warn", false, -2.0)
+					else:
+						var act := "torpedo_salvo" if torp_lmb_salvo else "launch_torpedo"
+						if battle.sfx != null:
+							battle.sfx.play("ui_lock", -2.5, 0.94 if torp_lmb_salvo else 1.08)
+						var tid := ship.target.net_id if (ship.target != null and is_instance_valid(ship.target)) else 0
+						Net.send_action_to_server(act, tid)
+				elif torp_lmb_salvo:
+					launch_salvo(ship, hud)
+				else:
+					launch_single(ship, hud)
+				return true
+			if primary_weapon == PrimaryWeapon.PDC:
+				return false
 			_trigger_buffer = TRIGGER_BUFFER_SEC
 			var manual_pdc_active: bool = ship != null and (ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override) and ship.pdc_manual_arcs > 0
 			if not manual_pdc_active and bool(status["rail_blocked"]) and str(status["rail_status"]) != "ARMED · SLEWING":
@@ -190,6 +223,15 @@ func handle_input(ev: InputEvent, ctl: PlayerController, ship: Ship, battle: Nod
 		return true
 	if ship.is_out():
 		return false
+	if InputMap.has_action("select_weapon_rail") and ev.is_action_pressed("select_weapon_rail"):
+		set_primary_weapon(PrimaryWeapon.RAIL, ship, hud)
+		return true
+	if InputMap.has_action("select_weapon_torp") and ev.is_action_pressed("select_weapon_torp"):
+		set_primary_weapon(PrimaryWeapon.TORP, ship, hud)
+		return true
+	if InputMap.has_action("select_weapon_pdc") and ev.is_action_pressed("select_weapon_pdc"):
+		set_primary_weapon(PrimaryWeapon.PDC, ship, hud)
+		return true
 	if InputMap.has_action("rail_mode") and ev.is_action_pressed("rail_mode"):
 		cycle_rail_mode(ship, hud)
 		return true
@@ -249,6 +291,11 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 		_reset_intel()
 		return
 
+	if not _auto_weapon_inited:
+		_auto_weapon_inited = true
+		if ship.railguns.is_empty():
+			primary_weapon = PrimaryWeapon.TORP if not ship.tubes.is_empty() else PrimaryWeapon.PDC
+
 	var tgt: Ship = ship.target
 	var has_tgt: bool = tgt != null and not tgt.is_out()
 	var sq: float = ship.sensor_quality()
@@ -261,14 +308,14 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	var closing: float = 0.0
 	if has_tgt:
 		aim_pt = target_aim_point(ship, tgt)
-		var rel: Vector3 = tgt.position - ship.position
+		var rel: Vector3 = tgt.sim_pos - ship.sim_pos
 		tgt_dist = rel.length()
 		if tgt_dist > 1.0:
 			closing = -((tgt.velocity - ship.velocity).dot(rel) / tgt_dist)
 
 	var autopilot: bool = battle != null and bool(battle.player_autopilot)
-	var firing_held: bool = not autopilot and mouse_ok and InputMap.has_action("fire_railgun") and Input.is_action_pressed("fire_railgun")
-	rail_armed = firing_held or (not autopilot and mouse_ok and _trigger_buffer > 0.0)
+	var firing_held: bool = not autopilot and mouse_ok and primary_weapon == PrimaryWeapon.RAIL and InputMap.has_action("fire_railgun") and Input.is_action_pressed("fire_railgun")
+	rail_armed = firing_held or (not autopilot and mouse_ok and primary_weapon == PrimaryWeapon.RAIL and _trigger_buffer > 0.0)
 
 	# 1. Railgun fire control, trigger queueing, and primary status selection.
 	var aim_dir: Vector3 = _player_aim_dir(ctl, ship)
@@ -439,13 +486,15 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 			_play_ui_sfx(ship, "ui_lock", false, -4.0)
 	_was_locked = now_locked
 
-	# 2. Manual PDC aiming/firing: always active in MANUAL mode, or instant
-	#    override whenever the player holds Z (fire_pdc) in ANY PDC mode.
+	# 2. Manual PDC aiming/firing: active in MANUAL mode, when PDC is selected
+	#    as the active LMB weapon, or when holding Z (fire_pdc) in ANY PDC mode.
 	if not autopilot:
 		var fire_pdc_held: bool = InputMap.has_action("fire_pdc") and Input.is_action_pressed("fire_pdc")
-		ship.pdc_manual_override = fire_pdc_held and ship.pdc_mode != Ship.PdcMode.MANUAL
+		var lmb_pdc_mode: bool = primary_weapon == PrimaryWeapon.PDC
+		var lmb_pdc_held: bool = lmb_pdc_mode and mouse_ok and InputMap.has_action("fire_railgun") and Input.is_action_pressed("fire_railgun")
+		ship.pdc_manual_override = (fire_pdc_held or lmb_pdc_held) and ship.pdc_mode != Ship.PdcMode.MANUAL
 		if not Net.is_client():
-			if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override:
+			if ship.pdc_mode == Ship.PdcMode.MANUAL or ship.pdc_manual_override or lmb_pdc_mode:
 				update_manual_pdc(ctl, ship, battle, mouse_ok)
 			else:
 				ship.pdc_manual_fire = false
@@ -478,6 +527,8 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	var torp_status_str: String = "READY"
 	if tubes_total <= 0:
 		torp_status_str = "NO TUBES"
+	elif ship.power() <= 0.0:
+		torp_status_str = "NO POWER"
 	elif ship.weapons_station_factor() <= 0.0:
 		torp_status_str = "CREW DOWN"
 	elif not _has_functional_magazine(ship):
@@ -498,7 +549,7 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	for pi in pdc_total:
 		var p: PDC = ship.pdcs[pi]
 		pdc_ammo += p.ammo
-		if p.module.functional() and p.ammo > 0:
+		if p.module.functional() and p.ammo > 0 and ship.has_reactor_power(p.mount_section):
 			pdc_ok += 1
 	var net_cl: PdcNetwork.Cluster = ship.pdc_net_node
 	var net_linked: bool = net_cl != null
@@ -512,6 +563,10 @@ func update(dt: float, ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 			net_pol = net_cl.policy_short()
 
 	# 5. Write preallocated status dictionary in-place.
+	status["primary_weapon"] = primary_weapon
+	status["primary_weapon_label"] = PRIMARY_WEAPON_LABELS[primary_weapon]
+	status["primary_weapon_short"] = PRIMARY_WEAPON_SHORT[primary_weapon]
+	status["torp_lmb_salvo"] = torp_lmb_salvo
 	status["rail_mode"] = rail_mode
 	status["rail_mode_label"] = RAIL_MODE_LABELS[rail_mode]
 	status["rail_mode_short"] = RAIL_MODE_SHORT[rail_mode]
@@ -717,14 +772,14 @@ func update_manual_pdc(ctl: PlayerController, ship: Ship, battle: Node, mouse_ok
 	var fire_pdc: bool = InputMap.has_action("fire_pdc") and Input.is_action_pressed("fire_pdc")
 	var fire_rail: bool = InputMap.has_action("fire_railgun") and Input.is_action_pressed("fire_railgun")
 	# Keyboard Z fires PDCs regardless of mouse pointer-lock state (critical on Web);
-	# LMB only doubles as PDC trigger when in explicit MANUAL mode with mouse captured.
-	ship.pdc_manual_fire = fire_pdc or (fire_rail and mouse_ok and ship.pdc_mode == Ship.PdcMode.MANUAL)
+	# LMB fires PDCs when in explicit MANUAL mode OR when PDC is selected as active LMB weapon.
+	ship.pdc_manual_fire = fire_pdc or (fire_rail and mouse_ok and (ship.pdc_mode == Ship.PdcMode.MANUAL or primary_weapon == PrimaryWeapon.PDC))
 
 
 func pdc_lead_point(ship: Ship) -> Vector3:
 	if ship == null or ship.is_out():
 		return Vector3.INF
-	var spos: Vector3 = ship.position
+	var spos: Vector3 = ship.sim_pos
 	var svel: Vector3 = ship.velocity
 	var tp: Torpedo = ship.pdc_manual_torp
 	if tp != null and tp.alive:
@@ -734,7 +789,7 @@ func pdc_lead_point(ship: Ship) -> Vector3:
 		if tt >= 0.0:
 			return spos + Ballistics.aim_offset(rp, rv, tp.accel_vec, tt)
 	var tgt: Ship = ship.pdc_manual_ship if (ship.pdc_manual_ship != null and not ship.pdc_manual_ship.is_out()) else ship.target
-	if tgt != null and not tgt.is_out() and spos.distance_squared_to(tgt.position) < (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35):
+	if tgt != null and not tgt.is_out() and spos.distance_squared_to(tgt.sim_pos) < (PDC.RANGE_SHIP * 1.35) * (PDC.RANGE_SHIP * 1.35):
 		var ap: Vector3 = target_aim_point(ship, tgt) if tgt == ship.target else tgt.aim_point()
 		var rp: Vector3 = ap - spos
 		var rv: Vector3 = tgt.velocity - svel
@@ -746,8 +801,42 @@ func pdc_lead_point(ship: Ship) -> Vector3:
 
 # --- Railgun Aim Mode & Area / Subsystem Priority Targeting ------------------
 
-func cycle_rail_mode(ship: Ship, hud: Hud) -> int:
-	rail_mode = (rail_mode + 1) % RAIL_MODE_LABELS.size()
+func set_primary_weapon(weapon: int, ship: Ship, hud: Hud) -> int:
+	var w := clampi(weapon, 0, PRIMARY_WEAPON_LABELS.size() - 1)
+	if ship != null:
+		if w == PrimaryWeapon.RAIL and ship.railguns.is_empty():
+			if hud != null:
+				hud.flash("No railguns fitted on %s" % ship.ship_name)
+			_play_ui_sfx(ship, "ui_warn", false, -3.0)
+			return primary_weapon
+		if w == PrimaryWeapon.TORP and ship.tubes.is_empty():
+			if hud != null:
+				hud.flash("No torpedo tubes fitted on %s" % ship.ship_name)
+			_play_ui_sfx(ship, "ui_warn", false, -3.0)
+			return primary_weapon
+		if w == PrimaryWeapon.PDC and ship.pdcs.is_empty():
+			if hud != null:
+				hud.flash("No PDC mounts fitted on %s" % ship.ship_name)
+			_play_ui_sfx(ship, "ui_warn", false, -3.0)
+			return primary_weapon
+	primary_weapon = w
+	status["primary_weapon"] = primary_weapon
+	status["primary_weapon_label"] = PRIMARY_WEAPON_LABELS[primary_weapon]
+	status["primary_weapon_short"] = PRIMARY_WEAPON_SHORT[primary_weapon]
+	if hud != null:
+		match primary_weapon:
+			PrimaryWeapon.RAIL:
+				hud.flash("Active LMB Weapon: RAILGUN (%s)" % RAIL_MODE_LABELS[rail_mode])
+			PrimaryWeapon.TORP:
+				hud.flash("Active LMB Weapon: TORPEDO (%s)" % ("SALVO " + SALVO_LABELS[salvo_mode] if torp_lmb_salvo else "SINGLE"))
+			PrimaryWeapon.PDC:
+				hud.flash("Active LMB Weapon: PDC MANUAL (hold LMB to fire; auto-defense preserved when released)")
+	_play_ui_sfx(ship, "ui_toggle", true)
+	return primary_weapon
+
+
+func set_rail_mode(mode: int, ship: Ship, hud: Hud) -> int:
+	rail_mode = clampi(mode, 0, RAIL_MODE_LABELS.size() - 1)
 	status["rail_mode"] = rail_mode
 	status["rail_mode_label"] = RAIL_MODE_LABELS[rail_mode]
 	status["rail_mode_short"] = RAIL_MODE_SHORT[rail_mode]
@@ -763,14 +852,17 @@ func cycle_rail_mode(ship: Ship, hud: Hud) -> int:
 	return rail_mode
 
 
-func cycle_subsystem(ship: Ship, hud: Hud) -> String:
+func cycle_rail_mode(ship: Ship, hud: Hud) -> int:
+	return set_rail_mode((rail_mode + 1) % RAIL_MODE_LABELS.size(), ship, hud)
+
+
+func set_subsystem(next_id: String, ship: Ship, hud: Hud) -> String:
 	if ship == null or ship.is_out():
 		return "auto"
+	if not (next_id in SUBSYSTEMS):
+		next_id = "auto"
 	ship.target_has_custom_aim = false
 	ship.target_aim_label = ""
-	var cur_idx: int = SUBSYSTEMS.find(ship.target_subsystem)
-	var next_idx: int = 0 if cur_idx < 0 else (cur_idx + 1) % SUBSYSTEMS.size()
-	var next_id: String = SUBSYSTEMS[next_idx]
 	ship.target_subsystem = next_id
 	status["subsys_id"] = next_id
 	status["subsys_label"] = SUBSYSTEM_LABELS.get(next_id, "AUTO")
@@ -784,13 +876,21 @@ func cycle_subsystem(ship: Ship, hud: Hud) -> String:
 	return next_id
 
 
+func cycle_subsystem(ship: Ship, hud: Hud) -> String:
+	if ship == null or ship.is_out():
+		return "auto"
+	var cur_idx: int = SUBSYSTEMS.find(ship.target_subsystem)
+	var next_idx: int = 0 if cur_idx < 0 else (cur_idx + 1) % SUBSYSTEMS.size()
+	return set_subsystem(SUBSYSTEMS[next_idx], ship, hud)
+
+
 ## Pins autotargeting to the exact 3D hull point under the player's crosshair on `tgt`.
 func pin_hull_area(ctl: PlayerController, ship: Ship, tgt: Ship, hud: Hud) -> bool:
 	if ship == null or tgt == null or tgt.is_out() or tgt.hull_boxes.is_empty():
 		return false
 	var aim: Vector3 = -ctl.aim_basis.z if ctl != null else ship.forward()
-	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.position
-	var inv: Transform3D = tgt.global_transform.affine_inverse()
+	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.sim_pos
+	var inv: Transform3D = Transform3D(tgt.sim_basis, tgt.sim_pos).affine_inverse()
 	var la: Vector3 = inv * cam_p
 	var ld: Vector3 = (inv.basis * aim).normalized()
 	var best_t: float = INF
@@ -848,8 +948,8 @@ func resolved_salvo_size(ship: Ship) -> int:
 	return preset
 
 
-func cycle_salvo_size(ship: Ship, hud: Hud) -> int:
-	salvo_mode = (salvo_mode + 1) % SALVO_PRESETS.size()
+func set_salvo_mode(mode: int, ship: Ship, hud: Hud) -> int:
+	salvo_mode = clampi(mode, 0, SALVO_PRESETS.size() - 1)
 	var count: int = resolved_salvo_size(ship)
 	status["salvo_size"] = count
 	status["salvo_label"] = SALVO_LABELS[salvo_mode]
@@ -859,10 +959,19 @@ func cycle_salvo_size(ship: Ship, hud: Hud) -> int:
 	return count
 
 
+func cycle_salvo_size(ship: Ship, hud: Hud) -> int:
+	return set_salvo_mode((salvo_mode + 1) % SALVO_PRESETS.size(), ship, hud)
+
+
 func launch_single(ship: Ship, hud: Hud) -> bool:
 	if not _torpedo_ready(ship, hud):
 		_play_ui_sfx(ship, "ui_warn", false, -2.0)
 		return false
+	if not _auto_weapon_inited:
+		_auto_weapon_inited = true
+		if ship.railguns.is_empty():
+			primary_weapon = PrimaryWeapon.TORP if not ship.tubes.is_empty() else PrimaryWeapon.PDC
+
 	var tgt: Ship = ship.target
 	if ship.launch_torpedo(tgt):
 		if hud != null:
@@ -1086,7 +1195,7 @@ func cycle_target(ctl: PlayerController, ship: Ship, battle: Node, hud: Hud) -> 
 	ship.target = next_t
 	_play_ui_sfx(ship, "ui_lock", true)
 	if hud != null:
-		hud.flash("Target: %s (%.1f km)" % [next_t.ship_name, spos.distance_to(next_t.position) * 0.001])
+		hud.flash("Target: %s (%.1f km)" % [next_t.ship_name, spos.distance_to(next_t.sim_pos) * 0.001])
 
 
 ## Returns combat intel on `tgt` for the HUD Target Panel (mutates and returns
@@ -1095,7 +1204,7 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 	if ship == null or tgt == null or tgt.is_out():
 		_reset_intel()
 		return intel
-	var rel: Vector3 = tgt.position - ship.position
+	var rel: Vector3 = tgt.sim_pos - ship.sim_pos
 	var dist: float = rel.length()
 	var closing: float = -((tgt.velocity - ship.velocity).dot(rel) / dist) if dist > 1.0 else 0.0
 	var rail_total: int = tgt.railguns.size()
@@ -1129,7 +1238,7 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 			if lp != Vector3.INF and ((is_opt and ship.sensor_quality() > 0.05) or (not degraded)):
 				sub_active = true
 				sub_local = lp
-				sub_world = tgt.position + tgt.global_basis * lp
+				sub_world = tgt.sim_pos + tgt.sim_basis * lp
 				if sub_id == "joints" and tgt.structure != null:
 					var min_jf: float = INF
 					for j in tgt.structure.joints:
@@ -1145,7 +1254,7 @@ func target_intel(ship: Ship, tgt: Ship) -> Dictionary:
 					sub_active = true
 					sub_mod = sm
 					sub_local = sm.aabb.get_center()
-					sub_world = tgt.position + tgt.global_basis * sub_local
+					sub_world = tgt.sim_pos + tgt.sim_basis * sub_local
 			elif _target_has_category(tgt, sub_id):
 				sub_hp = 0.0
 
@@ -1197,7 +1306,7 @@ func _ensure_torpedo_target(ctl: PlayerController, ship: Ship, battle: Node, _hu
 	if ship.target != null and not ship.target.is_out() and ship.target.faction_id != ship.faction_id:
 		return
 	var aim: Vector3 = -ctl.aim_basis.z if ctl != null else ship.forward()
-	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.position
+	var cam_p: Vector3 = ctl.camera.global_position if (ctl != null and ctl.camera != null) else ship.sim_pos
 	var fid: int = ship.faction_id
 	var best: Ship = null
 	var best_a: float = 0.42   # ~24 deg forgiving auto-lock cone
@@ -1205,7 +1314,7 @@ func _ensure_torpedo_target(ctl: PlayerController, ship: Ship, battle: Node, _hu
 		var e: Ship = s
 		if e == ship or e.faction_id == fid or e.gone():
 			continue
-		var rel: Vector3 = e.position - cam_p
+		var rel: Vector3 = e.sim_pos - cam_p
 		if rel.length_squared() < 1.0:
 			continue
 		var a: float = aim.angle_to(rel.normalized())
@@ -1247,7 +1356,7 @@ func _play_ui_sfx(ship: Ship, kind: String, fallback_click: bool = false, db_off
 func _torpedo_eta_for(ship: Ship, tgt: Ship) -> float:
 	if ship == null or tgt == null:
 		return 0.0
-	var rel: Vector3 = tgt.position - ship.position
+	var rel: Vector3 = tgt.sim_pos - ship.sim_pos
 	var d: float = rel.length()
 	var closing: float = -((tgt.velocity - ship.velocity).dot(rel) / d) if d > 1.0 else 0.0
 	return estimate_torpedo_eta(d, closing)
@@ -1262,7 +1371,8 @@ func _min_tube_cd(ship: Ship) -> float:
 
 func _has_functional_magazine(ship: Ship) -> bool:
 	for i in ship.magazines.size():
-		if ship.magazines[i].functional():
+		var m: ShipModule = ship.magazines[i]
+		if m.functional() and ship.has_reactor_power(int(ship.structure.layout.module_section.get(m.id, -1))):
 			return true
 	return false
 

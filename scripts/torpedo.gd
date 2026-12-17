@@ -13,8 +13,8 @@ const WAKE_STEP := 0.08          # s between wake samples (Effects.torpedo_wake)
 const WAKE_LIFE := 1.2           # s a stretch of wake glows
 const ARM := 2.5
 const PROX := 14.0
-const BLAST_R := 32.0
-const BLAST_DMG := 950.0
+const BLAST_R := 48.0
+const BLAST_DMG := 2800.0
 const MASS_T := 0.4            # what it hands wreckage it slams into
 const LIFETIME := 150.0
 const MAX_CLOSING := 4500.0      # guidance stops accelerating along the LOS past this
@@ -39,6 +39,7 @@ var sim_pos := Vector3.ZERO      # thread-safe cached position updated on main t
 var age := 0.0
 var fuel := FUEL
 var alive := true
+var burning := false
 var uid := 0   # unique per torpedo; PDC rounds fired at it refer to it by this
 
 static var _next_uid := 0
@@ -60,6 +61,7 @@ static var _body_mesh: Mesh
 static var _plume_mesh: Mesh
 static var _plume_mat: Material
 static var _wake_head_mesh: Mesh
+static var _wake_head_pool_mat: ShaderMaterial
 
 
 ## Share the same resources across local and remote instances. Initialize
@@ -104,6 +106,10 @@ static func prepare_meshes() -> void:
 	ws.set_shader_parameter(&"life", WAKE_LIFE)
 	wm.material = ws
 	_wake_head_mesh = wm
+	var wp := ShaderMaterial.new()
+	wp.shader = preload("res://shaders/torp_wake_head_pool.gdshader")
+	wp.set_shader_parameter(&"life", WAKE_LIFE)
+	_wake_head_pool_mat = wp
 	# Force lazy mesh uploads and the material variants during loading.
 	if DisplayServer.get_name() != "headless":
 		cm.get_rid()
@@ -112,6 +118,7 @@ static func prepare_meshes() -> void:
 		sm.get_rid()
 		m.get_rid()
 		ws.get_rid()
+		wp.get_rid()
 
 
 func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: Vector3) -> void:
@@ -127,29 +134,11 @@ func setup(p_battle: Node, p_shooter: Ship, p_target: Ship, pos: Vector3, vel: V
 	sim_pos = pos
 	velocity = vel
 	_wake_drift = shooter.velocity
+	burning = false
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	prepare_meshes()
-	var body := MeshInstance3D.new()
-	body.mesh = _body_mesh
-	body.rotation.x = PI * 0.5
-	add_child(body)
-	_plume = MeshInstance3D.new()
-	_plume.mesh = _plume_mesh
-	_plume.material_override = _plume_mat
-	_plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# Unit cone along +Y (nozzle end) turned to trail behind (+Z), stretched.
-	_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, PLUME_LENGTH, 1)),
-		Vector3(0, 0, BODY_LENGTH * 0.5 + PLUME_LENGTH * 0.5))
-	add_child(_plume)
-	_plume.visible = false
-	# The wake from its last sample up to the torpedo (placed on the GPU; the
-	# older wake is in Effects).
-	_wake_head = MeshInstance3D.new()
-	_wake_head.mesh = _wake_head_mesh
-	_wake_head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_wake_head.extra_cull_margin = 16384.0
-	_wake_head.visible = false
-	ShipBuilder.set_effect_parameter(_wake_head, &"drift", _wake_drift)
-	add_child(_wake_head)
+	# Rendered via RenderLod's 3 shared MultiMesh pools (body, plume, wake head)
+	# using interpolated prev_position -> position: 0 child nodes and 3 draws total.
 	# Cold-launch pressurized gas puff out of the torpedo tube.
 	var rel_v := vel - shooter.velocity
 	var launch_dir := rel_v.normalized() if rel_v.length_squared() > 1.0 else shooter.forward()
@@ -165,19 +154,9 @@ func setup_visual_remote(p_battle: Node, p_uid: int, p_fac: int, pos: Vector3, v
 	prev_position = pos
 	sim_pos = pos
 	velocity = vel
+	burning = true
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	prepare_meshes()
-	var body := MeshInstance3D.new()
-	body.mesh = _body_mesh
-	body.rotation.x = PI * 0.5
-	add_child(body)
-	_plume = MeshInstance3D.new()
-	_plume.mesh = _plume_mesh
-	_plume.material_override = _plume_mat
-	_plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_plume.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3(1, PLUME_LENGTH, 1)),
-		Vector3(0, 0, BODY_LENGTH * 0.5 + PLUME_LENGTH * 0.5))
-	add_child(_plume)
-	_plume.visible = true
 
 
 func step(dt: float) -> void:
@@ -207,16 +186,16 @@ func step(dt: float) -> void:
 			_last_look = look_dir
 			var up := Vector3.UP if absf(look_dir.y) < 0.95 else Vector3.RIGHT
 			global_basis = Basis.looking_at(look_dir, up)
-	var burning := a2 > 0.0
-	if not _ignited and not burning and not _coast_puff_done and age >= IGNITION * 0.5:
+	var is_burning := a2 > 0.0
+	if not _ignited and not is_burning and not _coast_puff_done and age >= IGNITION * 0.5:
 		_coast_puff_done = true
 		battle.effects.torpedo_coast_puff(pos, velocity, global_basis.y)
-	if burning != _plume.visible:
-		_plume.visible = burning
-		if burning and not _ignited:
+	if is_burning != burning:
+		burning = is_burning
+		if is_burning and not _ignited:
 			_ignited = true
 			battle.effects.torpedo_ignition(pos, velocity, global_basis.z)
-	_lay_wake(burning, dt)
+	_lay_wake(is_burning, dt)
 	if age > ARM:
 		_check_hits(pos, dt)
 	if alive and age > LIFETIME:
@@ -227,19 +206,18 @@ func step(dt: float) -> void:
 ## the drive cuts. Samples are taken at the tick's start (prev_position): the
 ## rendered frame lies between the tick's start and end, so a sample never
 ## shows ahead of the torpedo.
-func _lay_wake(burning: bool, dt: float) -> void:
+func _lay_wake(is_burning: bool, dt: float) -> void:
 	var t: float = battle.time - dt
-	if burning and _wake_t >= 0.0 and t - _wake_t < WAKE_STEP:
+	if is_burning and _wake_t >= 0.0 and t - _wake_t < WAKE_STEP:
 		return
+	var nozzle := prev_position + global_basis * Vector3(0.0, 0.0, BODY_LENGTH * 0.5)
 	if _wake_t >= 0.0:
-		battle.effects.torpedo_wake(_wake_at, _wake_t, prev_position, t, _wake_drift)
-	if burning:
-		_wake_at = prev_position
+		battle.effects.torpedo_wake(_wake_at, _wake_t, nozzle, t, _wake_drift)
+	if is_burning:
+		_wake_at = nozzle
 		_wake_t = t
-		ShipBuilder.set_effect_parameter(_wake_head, &"tail", Vector4(_wake_at.x, _wake_at.y, _wake_at.z, _wake_t))
 	else:
 		_wake_t = -1.0
-	_wake_head.visible = burning
 
 
 func _guidance(pos: Vector3, dt: float) -> Vector3:
@@ -280,7 +258,7 @@ func _seeker_locked(pos: Vector3, dt: float) -> bool:
 	if lost_lock > 0.0:
 		lost_lock -= dt
 		return false
-	var d2 := pos.distance_squared_to(target.position)
+	var d2 := pos.distance_squared_to(target.sim_pos)
 	if target.hidden and d2 > STEALTH_SEEK_SQ:
 		return false
 	if d2 < ECM_RANGE_SQ and d2 > BURN_THROUGH_SQ and randf() < target.ecm_strength() * ECM_BREAK_RATE * dt:
@@ -310,14 +288,67 @@ func _reacquire(pos: Vector3) -> Ship:
 	return best
 
 
+## Fast-path step using precomputed C++17 ZEM guidance, ECM/jink rolls,
+## kinematics, and ship+wreck broadphase results from `FleetBatch.run_torpedoes()`.
+func step_from_batch(dt: float, new_pos: Vector3, new_vel: Vector3, new_acc: Vector3,
+		new_jink: Vector3, new_fuel: float, new_jink_t: float, new_lost_lock: float, flags: int) -> void:
+	if not alive:
+		return
+	var prev_p := sim_pos
+	prev_position = prev_p
+	age += dt
+	lost_lock = new_lost_lock
+	if (flags & 4) != 0 and not _spoofed:
+		_spoofed = true
+		battle.on_torpedo_spoofed(self)
+	if (flags & 8) != 0:
+		_jink = new_jink
+	fuel = new_fuel
+	_jink_t = new_jink_t
+	accel_vec = new_acc
+	velocity = new_vel
+	position = new_pos
+	sim_pos = new_pos
+	var a2 := new_acc.length_squared()
+	var look := new_acc if a2 > 1.0 else new_vel
+	var look2 := a2 if a2 > 1.0 else look.length_squared()
+	if look2 > 1e-4:
+		var look_dir := look / sqrt(look2)
+		if look_dir.dot(_last_look) < 0.9998:
+			_last_look = look_dir
+			var up := Vector3.UP if absf(look_dir.y) < 0.95 else Vector3.RIGHT
+			basis = Basis.looking_at(look_dir, up)
+	var is_burning := a2 > 0.0
+	if not _ignited and not is_burning and not _coast_puff_done and age >= IGNITION * 0.5:
+		_coast_puff_done = true
+		battle.effects.torpedo_coast_puff(new_pos, new_vel, basis.y)
+	if is_burning != burning:
+		burning = is_burning
+		if is_burning and not _ignited:
+			_ignited = true
+			battle.effects.torpedo_ignition(new_pos, new_vel, basis.z)
+	_lay_wake(is_burning, dt)
+	if age > ARM:
+		var hit_wreck := ((flags & 16) != 0) and _check_wreck_hits(new_pos)
+		if not hit_wreck and (flags & 2) != 0:
+			_check_ship_hits(new_pos, dt)
+	if alive and age > LIFETIME:
+		kill(false)
+
+
 func _check_hits(pos: Vector3, dt: float) -> void:
 	if _check_wreck_hits(pos):
 		return
+	_check_ship_hits(pos, dt)
+
+
+func _check_ship_hits(pos: Vector3, dt: float) -> void:
 	# Candidates from the tick-start index: widen its radius by how far ships
 	# (and this torpedo) can have moved since, and by the largest reach below.
 	var index: ShipIndex = battle.index
 	var v_len := velocity.length()
-	var ship_step := index.max_speed * dt
+	var idx_age := maxf(dt, (battle.time - index._last_tick) + dt) if index._last_tick > 0.0 else dt
+	var ship_step := index.max_speed * idx_age
 	var seg_len := (pos - prev_position).length()
 	var seg := seg_len + ship_step
 	var r := index.max_radius + PROX + (v_len + index.max_speed) * 0.02 + seg + ship_step
@@ -328,7 +359,9 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 		var o: Ship = s
 		if o.alive and o.faction_id == faction_id:
 			continue
-		var op := o.position
+		if battle._batch != null and battle._batch.fleet_pose_valid and o._pose_tick != battle._batch._kin_tick:
+			battle._batch.sync_ship_pose(o)
+		var op := o.sim_pos
 		# Cheap squared-distance reject before computing relative velocity sqrt or segment distance.
 		var broad := o.radius + base_pad + (v_len + index.max_speed) * 0.02
 		if op.distance_squared_to(pos) > broad * broad:
@@ -339,7 +372,7 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 		var h := o.hit_test(prev_position, pos)
 		if not h.is_empty():
 			_hit_cands.clear()
-			_detonate(o, h.point)
+			_detonate(o, h.point, bool(h.get("open_breach", false)))
 			return
 		if o.alive and o == target:
 			var pr := o.proximity(prev_position, pos)
@@ -353,32 +386,52 @@ func _check_hits(pos: Vector3, dt: float) -> void:
 ## Torn-off wreckage in its path stops it (either fleet's): it detonates
 ## against the piece. Returns true if it did.
 func _check_wreck_hits(pos: Vector3) -> bool:
-	var seg_len := (pos - prev_position).length()
-	for fr: ShipFragment in battle.effects.wreck_near(pos):
-		if not fr.alive:
-			continue
-		var reach := fr.radius + seg_len + (fr.position - fr.prev_position).length()
-		if fr.position.distance_squared_to(pos) > reach * reach:
-			continue
-		var h := fr.hit_test(prev_position, pos)
-		if h.is_empty():
-			continue
-		var wp: Vector3 = fr.position + fr.basis * (h.point as Vector3)
-		fr.impulse((velocity - fr.velocity) * MASS_T, wp)
-		battle.effects.warhead(wp, fr.velocity)
-		battle.effects.debris(wp, fr.velocity, 10, 1.2, fr.livery)
-		kill(true)
-		return true
+	var fx: Effects = battle.effects
+	var has_wrecks := not fx._wreck_cells.is_empty()
+	var has_tears := fx._tear_free_count > 0
+	if not has_wrecks and not has_tears:
+		return false
+	if has_wrecks:
+		var seg_len := (pos - prev_position).length()
+		for fr: ShipFragment in fx.wreck_near(pos):
+			if not fr.alive:
+				continue
+			var reach := fr.radius + seg_len + (fr.position - fr.prev_position).length()
+			if fr.position.distance_squared_to(pos) > reach * reach:
+				continue
+			var h := fr.hit_test(prev_position, pos)
+			if h.is_empty():
+				continue
+			var wp: Vector3 = fr.position + fr.basis * (h.point as Vector3)
+			fr.impulse((velocity - fr.velocity) * MASS_T, wp)
+			fx.warhead(wp, fr.velocity)
+			fx.debris(wp, fr.velocity, 10, 1.2, fr.livery)
+			kill(true)
+			return true
+	if has_tears:
+		var tb_lo: Vector3 = fx._tear_free_bounds.position - Vector3(2.5, 2.5, 2.5)
+		var tb_hi: Vector3 = fx._tear_free_bounds.end + Vector3(2.5, 2.5, 2.5)
+		if maxf(prev_position.x, pos.x) >= tb_lo.x and minf(prev_position.x, pos.x) <= tb_hi.x \
+				and maxf(prev_position.y, pos.y) >= tb_lo.y and minf(prev_position.y, pos.y) <= tb_hi.y \
+				and maxf(prev_position.z, pos.z) >= tb_lo.z and minf(prev_position.z, pos.z) <= tb_hi.z:
+			var tc_wp: Vector3 = fx.hit_tear_chunk(prev_position, pos, -1, velocity, 1.0 / Engine.physics_ticks_per_second, shooter, true)
+			if tc_wp != Vector3.INF:
+				kill(true)
+				return true
 	return false
 
 
-func _detonate(o: Ship, local_point: Vector3) -> void:
-	var wp := o.global_transform * local_point
-	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter)
+func _detonate(o: Ship, local_point: Vector3, open_breach := false) -> void:
+	if battle._batch != null and battle._batch.fleet_pose_valid and (o._xf_stale or o._pose_tick != battle._batch._kin_tick):
+		battle._batch.sync_ship_pose(o, true)
+	var wp := o.sim_pos + o.sim_basis * local_point
+	var rep := o.take_blast(local_point, BLAST_R, BLAST_DMG, shooter, open_breach)
 	battle.effects.warhead(wp, o.velocity)
-	battle.effects.debris(wp, o.velocity, 10, 1.2, o.def.livery)
+	battle.effects.debris(wp, o.velocity, 20, 1.45, o.def.livery)
+	if is_instance_valid(o):
+		var scar_sz := clampf(maxf(BLAST_R * 0.78, o.length * 0.15), 12.0, 48.0)
+		battle.effects.blast_scars(o, local_point, scar_sz, 1.0)
 	if o.alive:
-		battle.effects.blast_scars(o, local_point, clampf(o.length * 0.1, 7.0, 36.0), 0.6)
 		battle.on_torpedo_hit(self, o, rep, local_point)
 	kill(true)
 
@@ -388,9 +441,10 @@ func kill(detonated: bool) -> void:
 	if not alive:
 		return
 	alive = false
+	burning = false
 	visible = false
 	if _wake_t >= 0.0:   # the wake up to here outlives the torpedo
-		battle.effects.torpedo_wake(_wake_at, _wake_t, position, battle.time, _wake_drift)
+		battle.effects.torpedo_wake(_wake_at, _wake_t, position + global_basis * Vector3(0.0, 0.0, BODY_LENGTH * 0.5), battle.time, _wake_drift)
 		_wake_t = -1.0
 	if not detonated:
 		battle.effects.torpedo_puff(position, velocity)

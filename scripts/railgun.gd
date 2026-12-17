@@ -13,6 +13,7 @@ var kind: String
 var mount_pos: Vector3
 var normal: Vector3
 var module: ShipModule
+var mount_section := -1
 var pen: float
 var dmg: float
 var muzzle_speed: float
@@ -20,7 +21,11 @@ var reload: float
 var max_range: float
 var charge := 1.0
 var aim_local := Vector3.FORWARD
-var cmd_dir := Vector3.ZERO      # desired world direction, ZERO = stow
+var cmd_dir := Vector3.ZERO:      # desired world direction, ZERO = stow
+	set(v):
+		if cmd_dir != v:
+			cmd_dir = v
+			_rg_dirty_mask |= 8
 var coast_only := false          # can't traverse under thrust (underpowered mounts)
 var superweapon := false         # Laconian Magnetar Axial Magnetic Field Projector
 var _rig: TurretRig
@@ -30,6 +35,9 @@ var _last_posed := Vector3.ZERO
 var _pose_dirty_vis := false
 var _is_turret := false
 var _inv_reload := 0.25
+var _rg_id := -1
+var _rg_dirty_mask := 0
+var _rg_queued := false
 var shots := 0
 
 
@@ -63,7 +71,11 @@ func rig() -> TurretRig:
 
 
 func operational() -> bool:
-	return module.functional() and ship.alive and not ship.derelict
+	if not (module.functional() and ship.alive and not ship.derelict and ship.has_reactor_power(mount_section)):
+		return false
+	if superweapon and ship.class_id == "magnetar":
+		return ship.has_reactor_power(1) and ship.has_reactor_power(2)
+	return true
 
 
 ## A coast-only turret is frozen on its bearing while the drive is lit.
@@ -81,14 +93,21 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Bas
 	var sh := guns[0].ship
 	if not sh.alive or sh.derelict:
 		return
-	var p := -1.0
-	var gf := -1.0
+	var p := sh._kin_power if sh._kin_cache_tick >= 0 else sh.power()
+	var gf := sh.crew_sys._gunner_factor if (p > 0.0 and sh.crew_sys != null) else (sh.weapons_station_factor() if p > 0.0 else 0.0)
 	var have_inv := inv_gb != Basis.IDENTITY
 	var pose_vis := sh.lod_near
 	var is_pl := sh.is_player
 	var dg := sh.drive_g
+	var intact_bus := sh.structure != null and sh.structure.attached == sh._full_mask
 	var all_keel_charged := true
 	for r in guns:
+		var powered := p > 0.0 and (intact_bus or sh.has_reactor_power(r.mount_section))
+		if not powered:
+			if r.charge > 0.0:
+				r.charge = maxf(0.0, r.charge - dt * 0.5)
+				all_keel_charged = false
+			continue
 		var charging := r.charge < 1.0
 		if not r._is_turret and not charging:
 			continue
@@ -100,12 +119,9 @@ static func update_all(guns: Array[Railgun], dt: float, gb: Basis, inv_gb := Bas
 		if eff <= 0.0:
 			continue
 		if charging:
-			if p < 0.0:
-				p = sh.power()
-				gf = sh.weapons_station_factor() if p > 0.0 else 0.0
-			if p > 0.0 and gf > 0.0:
+			if gf > 0.0:
 				r.charge = minf(1.0, r.charge + dt * r._inv_reload * p * eff * (0.5 + 0.5 * gf))
-				if r.charge >= Effects.RAIL_ARC_CHARGE:
+				if r.charge >= Effects.RAIL_ARC_CHARGE and pose_vis:
 					if parallel:
 						sh._pending_rail_arcs.append(r)
 					else:
@@ -196,14 +212,16 @@ func aim_error(dir: Vector3) -> float:
 	return e
 
 
-func fire(desired_dir := Vector3.ZERO) -> bool:
+func fire(desired_dir := Vector3.ZERO, extra_sigma := 0.0) -> bool:
 	if not ready_to_fire() or not aim_clear():
 		return false
+	if ship.battle != null and ship.battle._batch != null and ship.battle._batch.fleet_pose_valid:
+		ship.battle._batch.sync_ship_pose(ship)
 	var dir := world_dir()
 	if desired_dir != Vector3.ZERO and aim_error(desired_dir) < 0.002:
 		dir = desired_dir
 	var sigma := 0.00015 * float(ship.def.tech.rail_spread) * (1.0 + (1.0 - ship.sensor_quality()) * 5.0) / maxf(ship.weapons_station_factor(), 0.3)
-	sigma += (1.0 - module.efficiency()) * 0.0006
+	sigma += (1.0 - module.efficiency()) * 0.0006 + maxf(0.0, extra_sigma)
 	dir = Ballistics.perturb(dir, sigma)
 	var mp := muzzle_world()
 	ship.battle.projectiles.spawn_rail(mp, ship.velocity + dir * muzzle_speed, ship, pen, dmg, superweapon)
@@ -215,6 +233,9 @@ func fire(desired_dir := Vector3.ZERO) -> bool:
 		ship.battle.controller.add_shake(0.65 if superweapon else 0.25)
 	charge = 0.0
 	ship._rails_idle = false
+	_rg_dirty_mask |= 2
+	if _rg_id >= 0 and ship.battle != null and ship.battle._batch != null:
+		ship.battle._batch.mark_rail_dirty(self)
 	shots += 1
 	ship.reveal()
 	return true

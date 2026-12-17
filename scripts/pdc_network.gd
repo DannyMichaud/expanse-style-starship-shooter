@@ -147,11 +147,33 @@ func _init(p_faction: String, p_team_id := -1) -> void:
 
 
 static func can_command(s: Ship) -> bool:
-	return s != null and not s.is_out() and s.power() > 0.0 and s.module_eff("cic") > 0.1 and s.module_eff("sensors") > 0.1
+	if s == null or not s.alive or s.derelict or s.reactor_scrammed:
+		return false
+	var rm := s._mod_reactor
+	if rm == null or rm.detached or rm.offline or rm.hp <= 0.0:
+		return false
+	var cm := s._mod_cic
+	if cm != null and cm.efficiency() <= 0.1:
+		return false
+	var sm := s._mod_sensors
+	if sm != null and sm.efficiency() <= 0.1:
+		return false
+	return true
 
 
 static func can_link(s: Ship) -> bool:
-	return s != null and not s.is_out() and s.power() > 0.0 and s.module_eff("sensors") > 0.1 and s.module_eff("cic") > 0.05
+	if s == null or not s.alive or s.derelict or s.reactor_scrammed:
+		return false
+	var rm := s._mod_reactor
+	if rm == null or rm.detached or rm.offline or rm.hp <= 0.0:
+		return false
+	var sm := s._mod_sensors
+	if sm != null and sm.efficiency() <= 0.1:
+		return false
+	var cm := s._mod_cic
+	if cm != null and cm.efficiency() <= 0.05:
+		return false
+	return true
 
 
 ## Rebuilds local command-ship clusters, datalink membership, and VIP weights.
@@ -177,10 +199,13 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 
 	# Drop clusters whose command ship is no longer able to command.
 	if not _by_cmd.is_empty():
+		var cmd_set: Dictionary = {}
+		for cs in _cmd_ships:
+			cmd_set[cs] = true
 		var stale: Array[Ship] = []
 		for cmd_s in _by_cmd:
 			var sh: Ship = cmd_s
-			if not _cmd_ships.has(sh):
+			if not cmd_set.has(sh):
 				stale.append(sh)
 		for sh in stale:
 			var old_cl: Cluster = _by_cmd[sh]
@@ -193,7 +218,7 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 	var any_mounts := false
 	for ci in n_cmd:
 		var cmd_s: Ship = _cmd_ships[ci]
-		_cmd_pos[ci] = cmd_s.position
+		_cmd_pos[ci] = cmd_s.sim_pos
 		var cl: Cluster = _by_cmd.get(cmd_s, null)
 		if cl == null:
 			cl = Cluster.new(cmd_s, faction, faction_id, spread_penalty, torp_totals)
@@ -221,33 +246,67 @@ func refresh(own: Array, flagship: Ship, own_rescue: PackedByteArray, torps: Arr
 	# Assign each own ship to its nearest operational command ship within range.
 	var own_n := own.size()
 	var has_rescue := own_rescue.size() == own_n
-	for i in own_n:
-		var sh: Ship = own[i]
-		if n_cmd == 0 or not can_link(sh):
-			sh.pdc_net_node = null
-			continue
-		var best_ci := -1
-		var best_d2 := datalink_range_sq
-		var spos := sh.position
+	var use_native := own_n * n_cmd >= 256 and OS.get_environment("FLIP_NO_NATIVE") != "1" \
+		and ClassDB.class_exists(&"FleetBroadphase") and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_net_assign")
+	if use_native:
+		var o_pos := PackedVector3Array(); o_pos.resize(own_n)
+		var o_link := PackedInt32Array(); o_link.resize(own_n)
+		var own_idx_map: Dictionary = {}
+		for i in own_n:
+			var sh: Ship = own[i]
+			o_pos[i] = sh.sim_pos
+			o_link[i] = 1 if can_link(sh) else 0
+			own_idx_map[sh] = i
+		var c_idx := PackedInt32Array(); c_idx.resize(n_cmd)
 		for ci in n_cmd:
-			if _cmd_ships[ci] == sh:
-				best_ci = ci
-				best_d2 = 0.0
-				break
-			var d2 := spos.distance_squared_to(_cmd_pos[ci])
-			if d2 <= best_d2:
-				best_d2 = d2
-				best_ci = ci
-		if best_ci < 0:
-			sh.pdc_net_node = null
-			continue
-		var cl: Cluster = clusters[best_ci]
-		sh.pdc_net_node = cl
-		cl.member_count += 1
-		var is_rescue := has_rescue and own_rescue[i] != 0
-		var w := _compute_vip_weight(sh, cl, flagship, is_rescue)
-		if w > 1.001:
-			cl.vip_weights[sh] = w
+			c_idx[ci] = int(own_idx_map.get(_cmd_ships[ci], -1))
+		var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"pdc_net_assign",
+			o_pos, o_link, _cmd_pos, c_idx, datalink_range_sq)
+		if res is PackedInt32Array and (res as PackedInt32Array).size() == own_n:
+			var picks: PackedInt32Array = res
+			for i in own_n:
+				var sh: Ship = own[i]
+				var best_ci := picks[i]
+				if best_ci < 0:
+					sh.pdc_net_node = null
+					continue
+				var cl: Cluster = clusters[best_ci]
+				sh.pdc_net_node = cl
+				cl.member_count += 1
+				var is_rescue := has_rescue and own_rescue[i] != 0
+				var w := _compute_vip_weight(sh, cl, flagship, is_rescue)
+				if w > 1.001:
+					cl.vip_weights[sh] = w
+		else:
+			use_native = false
+	if not use_native:
+		for i in own_n:
+			var sh: Ship = own[i]
+			if n_cmd == 0 or not can_link(sh):
+				sh.pdc_net_node = null
+				continue
+			var best_ci := -1
+			var best_d2 := datalink_range_sq
+			var spos := sh.sim_pos
+			for ci in n_cmd:
+				if _cmd_ships[ci] == sh:
+					best_ci = ci
+					best_d2 = 0.0
+					break
+				var d2 := spos.distance_squared_to(_cmd_pos[ci])
+				if d2 <= best_d2:
+					best_d2 = d2
+					best_ci = ci
+			if best_ci < 0:
+				sh.pdc_net_node = null
+				continue
+			var cl: Cluster = clusters[best_ci]
+			sh.pdc_net_node = cl
+			cl.member_count += 1
+			var is_rescue := has_rescue and own_rescue[i] != 0
+			var w := _compute_vip_weight(sh, cl, flagship, is_rescue)
+			if w > 1.001:
+				cl.vip_weights[sh] = w
 
 	# Pick primary VIP label per cluster for HUD readouts.
 	for cl in clusters:

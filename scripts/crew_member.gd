@@ -278,7 +278,10 @@ func step_aboard(system, dt: float, g: float, juiced: bool,
 		morale = minf(1.0, morale + morale_rec)
 		changed = true
 	if not buckled or pos != dest_pos or task == "brace":
+		var prev_pos := pos
 		system._step_movement(self, dt, g)
+		if pos != prev_pos:
+			system._crew_ver += 1
 		if task == "brace" or task == "transit" or task == "station":
 			system._seated = false
 			changed = true

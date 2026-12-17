@@ -35,14 +35,12 @@ func _init(kind: String, livery: String, pos: Vector3, normal: Vector3, scale: f
 		# shadow at battle scale; cull cleanly without touching tracers.
 		yaw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pitch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var vr := clampf(scale * 2400.0, 2600.0, 4200.0)
-		yaw.visibility_range_end = vr
-		pitch.visibility_range_end = vr
+		yaw.visibility_range_end = 18000.0
+		pitch.visibility_range_end = 18000.0
 	else:
 		pitch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var vr := clampf(scale * 4500.0, 6000.0, 12000.0)
-		yaw.visibility_range_end = vr
-		pitch.visibility_range_end = vr
+		yaw.visibility_range_end = 45000.0
+		pitch.visibility_range_end = 45000.0
 	yaw.add_child(pitch)
 	muzzle = Vector3(0, 0, -1.6 if kind == "pdc" else -3.7)
 	_pivot = pos + _rest * pitch.position
@@ -64,6 +62,8 @@ func pose(aim_local: Vector3) -> void:
 
 func _apply_pose(aim_local: Vector3) -> void:
 	_pose_dirty = false
+	if not is_instance_valid(yaw) or not is_instance_valid(pitch):
+		return
 	var dm := _mount_inv * aim_local
 	yaw.basis = _rest * Basis(Vector3.UP, atan2(-dm.x, -dm.z))
 	pitch.basis = Basis(Vector3.RIGHT, atan2(dm.y, Vector2(dm.x, dm.z).length()))
@@ -76,6 +76,8 @@ func set_lod_visible(vis: bool) -> void:
 	if _vis_enabled == vis:
 		return
 	_vis_enabled = vis
+	if not is_instance_valid(yaw):
+		return
 	yaw.visible = vis
 	yaw.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_INHERIT if vis else Node.PHYSICS_INTERPOLATION_MODE_OFF
 	if vis:

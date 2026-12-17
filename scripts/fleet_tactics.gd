@@ -336,7 +336,7 @@ func _forward() -> void:
 static func compute_threat_axis(protect: Ship, enemies: Array, torpedoes: Array,
 		fallback_axis: Vector3, prev_axis: Vector3) -> Vector3:
 	var vec := Vector3.ZERO
-	var ppos := protect.position
+	var ppos := protect.sim_pos
 	var pvel := protect.velocity
 	var fac := protect.faction_id
 
@@ -365,7 +365,7 @@ static func compute_threat_axis(protect: Ship, enemies: Array, torpedoes: Array,
 		var sh: Ship = e
 		if sh.gone():
 			continue
-		var rel := sh.position - ppos
+		var rel := sh.sim_pos - ppos
 		var d := rel.length()
 		if d < 10.0:
 			continue
@@ -387,7 +387,7 @@ static func compute_threat_axis_fast(protect: Ship, en_pos: PackedVector3Array,
 		torp_vel: PackedVector3Array, torp_tgt: Array,
 		fallback_axis: Vector3, prev_axis: Vector3) -> Vector3:
 	var vec := Vector3.ZERO
-	var ppos := protect.position
+	var ppos := protect.sim_pos
 	var pvel := protect.velocity
 
 	for i in torp_pos.size():
@@ -485,7 +485,7 @@ static func rescue_cover_offset_inv(slot_idx: int, threat_axis: Vector3, fleet_f
 ##   4. Constant-speed cruise phase past MAX_CLOSING
 ##   5. Midpoint offset of a `burst_count`-bird 0.4s staggered launch queue
 static func estimate_torp_flight_time(shooter: Ship, target: Ship, burst_count := 1) -> float:
-	var r := target.position - shooter.position
+	var r := target.sim_pos - shooter.sim_pos
 	var d := r.length()
 	if d < 50.0:
 		return Torpedo.IGNITION + 0.5
@@ -528,7 +528,7 @@ static func distinct_bearings(shooters: Array, target: Ship) -> int:
 	var dirs: Array[Vector3] = []
 	for sh in shooters:
 		var s: Ship = sh
-		var rel := s.position - target.position
+		var rel := s.sim_pos - target.sim_pos
 		if rel.length_squared() < 1.0:
 			continue
 		var d := rel.normalized()

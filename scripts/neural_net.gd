@@ -24,6 +24,12 @@ var _weights: Array[PackedFloat32Array] = []
 var _biases: Array[PackedFloat32Array] = []
 var _bufs: Array[PackedFloat32Array] = []
 var _in_buf := PackedFloat32Array()
+var _flat_dims := PackedInt32Array()
+var _flat_w := PackedFloat32Array()
+var _flat_b := PackedFloat32Array()
+var _allow_native := true
+static var _native_checked := false
+static var _native_ok := false
 
 
 ## Builds a network from compact layer specs:
@@ -54,6 +60,39 @@ func setup(layers: Array) -> void:
 		output_size = _out_dims[layer_count - 1]
 		_in_buf.resize(input_size)
 		_in_buf.fill(0.0)
+	_pack_native()
+
+
+func _pack_native() -> void:
+	if not _native_checked or (not _native_ok and ClassDB.class_exists(&"FleetBroadphase")):
+		_native_checked = true
+		_native_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" and ClassDB.class_has_method(&"FleetBroadphase", &"mlp_forward")
+	if layer_count <= 0:
+		_flat_dims.clear()
+		_flat_w.clear()
+		_flat_b.clear()
+		return
+	_flat_dims.resize(layer_count + 1)
+	_flat_dims[0] = _in_dims[0]
+	var w_total := 0
+	var b_total := 0
+	for l in layer_count:
+		_flat_dims[l + 1] = _out_dims[l]
+		w_total += _weights[l].size()
+		b_total += _biases[l].size()
+	_flat_w.resize(w_total)
+	_flat_b.resize(b_total)
+	var wo := 0
+	var bo := 0
+	for l in layer_count:
+		var w := _weights[l]
+		for i in w.size():
+			_flat_w[wo + i] = w[i]
+		wo += w.size()
+		var b := _biases[l]
+		for i in b.size():
+			_flat_b[bo + i] = b[i]
+		bo += b.size()
 
 
 ## Builds a network from flat dimension list, activations, and a single packed
@@ -108,12 +147,22 @@ func clone_buffers() -> NeuralNet:
 		c._bufs[l] = buf
 	c._in_buf.resize(input_size)
 	c._in_buf.fill(0.0)
+	c._flat_dims = _flat_dims.duplicate()
+	c._flat_w = _flat_w.duplicate()
+	c._flat_b = _flat_b.duplicate()
+	# Worker-thread clones run lock-free unrolled forward() to avoid global ClassDB
+	# mutex contention and per-call PackedFloat32Array allocations across threads.
+	c._allow_native = false
 	return c
 
 
 ## Runs a deterministic forward pass with zero heap allocations.
 ## Returns the internal output buffer (read before the next forward() call on this instance).
 func forward(inp: PackedFloat32Array) -> PackedFloat32Array:
+	if _allow_native and _native_ok and layer_count > 0:
+		var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"mlp_forward", inp, _flat_dims, _acts, _flat_w, _flat_b)
+		if res is PackedFloat32Array and (res as PackedFloat32Array).size() == output_size:
+			return res
 	var src := inp
 	for l in layer_count:
 		var in_n := _in_dims[l]

@@ -306,6 +306,8 @@ func _create_server_ship(cid: String, sname: String, fid: int, sq_idx: int, sq_n
 
 
 func _bind_owner_server(peer_id: int, s: Ship) -> void:
+	if battle._batch != null:
+		battle._batch.sync_pdc_ownership(s, true)
 	s.owner_peer_id = peer_id
 	s.juice = true
 	peer_ships[peer_id] = s
@@ -317,7 +319,7 @@ func _bind_owner_server(peer_id: int, s: Ship) -> void:
 		_local_ship_net_id = s.net_id
 		if battle.controller != null:
 			battle.controller.ship = s
-			battle.controller.aim_basis = s.global_basis
+			battle.controller.aim_basis = s.sim_basis
 			battle.controller.throttle_g = minf(3.0, float(s.def.max_g))
 			battle.controller.flight_assist.reset()
 			battle.controller.fire_control.reset()
@@ -352,6 +354,7 @@ func _ship_spawn_dict(s: Ship) -> Dictionary:
 		"rot": s.global_basis.get_rotation_quaternion(),
 		"alive": s.alive,
 		"attached": s.structure.attached,
+		"chunks": s.structure.chunk_mask,
 		"manifest": _manifest(s),
 		"identities": identities,
 		"derelict": s.derelict,
@@ -404,6 +407,8 @@ func on_peer_disconnected(peer_id: int) -> void:
 		s.is_player = false
 		s.pdc_manual_fire = false
 		s.pdc_manual_override = false
+		if battle._batch != null:
+			battle._batch.sync_pdc_ownership(s, false)
 		Net.broadcast_battle_event("ownership", {"net_id": s.net_id, "owner_peer": 0, "old_owner": peer_id})
 		battle.log_event("%s returned to AI command (pilot disconnected)" % s.ship_name, 4, s)
 
@@ -430,6 +435,8 @@ func handle_take_ship(peer_id: int, target_net_id: int) -> void:
 		old_ship.is_player = false
 		old_ship.pdc_manual_fire = false
 		old_ship.pdc_manual_override = false
+		if battle._batch != null:
+			battle._batch.sync_pdc_ownership(old_ship, false)
 		Net.broadcast_battle_event("ownership", {"net_id": old_ship.net_id, "owner_peer": 0, "old_owner": peer_id})
 	_bind_owner_server(peer_id, target)
 	Net.broadcast_battle_event("ownership", {"net_id": target.net_id, "owner_peer": peer_id, "old_owner": 0})
@@ -750,10 +757,40 @@ func server_on_ejection(s: Ship, launch: Dictionary) -> void:
 	Net.broadcast_battle_event("crew_overboard", {"nid": s.net_id, "launch": launch})
 
 
-func server_on_breakup(s: Ship, motion: Dictionary, flare := {}) -> void:
+func server_on_frag_impulse(fr: ShipFragment) -> void:
+	if not Net.is_server() or fr == null or fr.net_key.x <= 0:
+		return
+	Net.broadcast_battle_event("frag_impulse", {
+		"key": fr.net_key, "pose": fr.global_transform,
+		"vel": fr.velocity, "ang_vel": fr.ang_vel, "at": battle.fragment_time,
+	})
+
+
+func server_on_chunk_break(s: Ship, chunks_lost: PackedInt32Array, break_seed: int, hit_dirs := {}) -> void:
+	if not Net.is_server() or s == null or chunks_lost.is_empty():
+		return
+	var event := {
+		"nid": s.net_id, "chunks": chunks_lost, "seed": break_seed,
+		"manifest": _manifest(s),
+		"release": {"at": battle.fragment_time, "pose": s.global_transform, "vel": s.velocity, "ang_vel": s.ang_vel},
+	}
+	if not hit_dirs.is_empty():
+		event["hit_dirs"] = hit_dirs
+	Net.broadcast_battle_event("chunk_break", event)
+
+
+func server_on_breakup(s: Ship, motion: Dictionary, flare := {},
+		seam_chunks := PackedInt32Array(), break_seed := 0, hit_locals := {}, hit_dirs := {}) -> void:
 	var event := {"nid": s.net_id, "attached": s.structure.attached,
 		"motion": motion, "manifest": _manifest(s),
-		"release": {"at": battle.fragment_time, "pose": s.global_transform}}
+		"seed": break_seed,
+		"release": {"at": battle.fragment_time, "pose": s.global_transform, "vel": s.velocity, "ang_vel": s.ang_vel}}
+	if not seam_chunks.is_empty():
+		event["seam_chunks"] = seam_chunks
+	if not hit_locals.is_empty():
+		event["hit_locals"] = hit_locals
+	if not hit_dirs.is_empty():
+		event["hit_dirs"] = hit_dirs
 	# Live events only. A roster snapshot intentionally skips old debris.
 	if not flare.is_empty():
 		event.flare = flare
@@ -1068,6 +1105,7 @@ func client_step(dt: float) -> void:
 				_fl_rt_steps.append(drt)
 		_prev_render_time = _render_time
 		battle.time = _render_time
+		battle.fragment_time = _render_time
 		_apply_interpolated_world(dt)
 
 	# 3. Step visual-only GPU tracers, effects, and audio.
@@ -1466,8 +1504,9 @@ func _apply_interpolated_world(dt: float) -> void:
 			var ldir := iv.normalized()
 			var up := Vector3.UP if absf(ldir.y) < 0.95 else Vector3.RIGHT
 			tp.global_basis = Basis.looking_at(ldir, up)
+		tp.burning = (tf & 4) != 0
 		if tp._plume != null:
-			tp._plume.visible = (tf & 4) != 0
+			tp._plume.visible = tp.burning
 
 	# Coast torpedoes briefly during grace window if a torpedo chunk was dropped, then retire cleanly.
 	var remove_uids: Array = []
@@ -1550,13 +1589,14 @@ func on_peer_detail(pkt: PackedByteArray) -> void:
 			s.modules[i].hp = fr * s.modules[i].max_hp
 	var n_cr := buf.get_u8()
 	var worst_g := 0.0
+	var crew_match := n_cr == s.crew.size()
 	for i in n_cr:
 		var hp := float(buf.get_u8())
 		var gs := float(buf.get_u8()) / 20.0
 		var tx := float(buf.get_u8()) / 255.0
 		var ox := float(buf.get_u8()) / 255.0
 		var cfl := buf.get_u8()
-		if i < s.crew.size():
+		if crew_match and i < s.crew.size():
 			var c := s.crew[i]
 			c.hp = hp
 			c.g_stress = gs
@@ -1570,7 +1610,8 @@ func on_peer_detail(pkt: PackedByteArray) -> void:
 			c.suit_integrity = 0.5 if (cfl & 32) != 0 else 1.0
 			if hp > 0.0:
 				worst_g = maxf(worst_g, gs)
-	s.max_g_stress = worst_g
+	if crew_match:
+		s.max_g_stress = worst_g
 	if s.crew_sys != null:
 		s.crew_sys._refresh_cache()
 	var n_sec := buf.get_u8()
@@ -1739,7 +1780,8 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 			if battle.effects != null:
 				battle.effects.warhead(hp, data.get("vel", Vector3.ZERO))
 				if tgt != null and data.has("local_p"):
-					battle.effects.blast_scars(tgt, data.local_p, clampf(tgt.length * 0.1, 7.0, 36.0), 0.6)
+					var scar_sz := clampf(maxf(Torpedo.BLAST_R * 0.78, tgt.length * 0.15), 12.0, 48.0)
+					battle.effects.blast_scars(tgt, data.local_p, scar_sz, 1.0)
 			battle.play_sound("hull_hit", hp, tgt == battle.player)
 			if src != null and src == battle.player and battle.hud != null:
 				battle.hud.hit_report("TORPEDO HIT %s: %s" % [tgt.ship_name if tgt else "?", rep], Color(1.0, 0.85, 0.4))
@@ -1754,13 +1796,29 @@ func on_battle_event(ev_type: String, data: Dictionary) -> void:
 					if c.slot == data.launch.slot:
 						s.crew_sys.leave_ship(c, data.launch)
 						break
+		"chunk_break":
+			var s: Ship = _ships_by_id.get(data.nid)
+			if s != null:
+				if data.has("manifest"):
+					_sync_manifest(s, data.manifest)
+				s.structure.apply_remote_chunks(data.get("chunks", PackedInt32Array()),
+					int(data.get("seed", 0)), data.get("release", {}), data.get("hit_dirs", {}))
 		"breakup":
 			var s: Ship = _ships_by_id.get(data.nid)
 			if s != null:
 				if data.has("manifest"):
 					_sync_manifest(s, data.manifest)
 				s.structure.apply_remote_break(data.attached, data.motion,
-					data.get("flare", {}), data.get("release", {}))
+					data.get("flare", {}), data.get("release", {}),
+					data.get("seam_chunks", PackedInt32Array()), int(data.get("seed", 0)),
+					data.get("hit_locals", {}), data.get("hit_dirs", {}))
+		"frag_impulse":
+			var key: Vector3i = data.get("key", Vector3i.ZERO)
+			if key.x > 0 and battle.effects != null:
+				for fr: ShipFragment in battle.effects.fragments:
+					if fr != null and is_instance_valid(fr) and fr.net_key == key:
+						fr.sync_impulse(data.pose, data.vel, data.ang_vel, float(data.at), battle.time)
+						break
 		"ship_destroyed":
 			var nid: int = int(data.get("nid", 0))
 			var kind: String = String(data.get("kind", "hull"))
@@ -1861,6 +1919,8 @@ func _spawn_client_ship(sd: Dictionary) -> Ship:
 			c.skill = traits.w
 		s.crew_sys._refresh_cache()
 	s.structure.apply_remote_break(sd.get("attached", s.structure.attached), {})
+	if sd.has("chunks"):
+		s.structure.apply_chunk_mask_silent(sd.chunks)
 	if not s.alive:
 		s.power_down_wreck()
 	return s

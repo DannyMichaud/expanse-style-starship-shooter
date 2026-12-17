@@ -99,6 +99,32 @@ var _replan_own_torps := 0
 var _replan_en_torps := 0
 var _replan_own_reach := 0.0
 var _replan_en_reach := 0.0
+# Persistent state for 2-tick split of _assign_orders in big fleets (>=600 ships)
+var _ord_ordered: Array[Ship] = []
+var _ord_capitals: Array[Ship] = []
+var _ord_cover_map: Dictionary = {}
+var _ord_cover_slots: Dictionary = {}
+var _ord_leader_orders: Dictionary = {}
+var _ord_screen_slots_used: Dictionary = {}
+var _ord_cap_base := PackedFloat64Array()
+var _ord_cap_used := PackedInt32Array()
+var _ord_cap_sc := PackedFloat64Array()
+var _ord_cap_heap := PackedInt32Array()
+var _ord_cap_n := 0
+var _ord_screen_quota := 0
+var _ord_esc_screened := 0
+var _ord_esc_roving := 0
+var _ord_strike_i := 0
+var _ord_eff_play := ""
+var _ord_aggro := 0.5
+var _ord_cap_range := 8000.0
+var _ord_esc_range := 5000.0
+var _ord_strike_range := 3500.0
+var _ord_brawl := false
+var _ord_flag_threat := Vector3.FORWARD
+var _ord_fleet_dist := 0.0
+var _ord_small_lbl := false
+var _ord_half := 0
 
 
 func _init(p_battle: Node, p_faction: String, p_team_id := -1) -> void:
@@ -145,20 +171,66 @@ func update(dt: float) -> void:
 	_salvo_timer -= dt
 	_flank_timer -= dt
 
-	# Stage 1 (runs 1 tick after Stage 0): assign wingmen, orders, and ToT salvos.
+	# Stage 1 (final): plan ToT salvos (orders already assigned in Stage 2 for large fleets).
 	if _replan_stage == 1:
 		_replan_stage = 0
 		var own := own_ships()
 		var enemies := enemy_ships()
 		if own.is_empty() or enemies.is_empty():
 			return
-		# Refresh index map in case a ship died between tick T and T+1.
-		var valid_cache := own.size() == _own_cond.size() and enemies.size() == _en_pos.size()
-		if not valid_cache:
-			_cache_and_gather_state(own, enemies, _replan_dist)
-		_update_wingmen(own)
-		_assign_targets(own)
+		var big_fleet: bool = battle.ships.size() >= 600
+		if not big_fleet:
+			var valid_cache := own.size() == _own_cond.size() and enemies.size() == _en_pos.size()
+			if not valid_cache:
+				_cache_and_gather_state(own, enemies, _replan_dist)
+			_update_wingmen(own)
+			_assign_targets(own)
+			if _flank_timer <= 0.0:
+				_flank_timer = randf_range(30.0, 50.0)
+				_flank_flip = -_flank_flip
+				if phase == "engage" and play == "pincer" and not _wing_pairs.is_empty() and battle.time - _pincer_announce_t > 55.0:
+					var pair: Array = _wing_pairs[0]
+					var tgt: Ship = _assigned.get(pair[0], priority_target)
+					if tgt != null and not tgt.gone():
+						_pincer_announce_t = battle.time
+						var side_nm := "starboard-dorsal" if _flank_flip > 0.0 else "port-ventral"
+						_announce("Hammer & Anvil — %s and %s reversing onto %s pincer on %s" % [
+							pair[0].ship_name, pair[1].ship_name, side_nm, tgt.ship_name])
+			if own.size() != _own_cond.size() or enemies.size() != _en_pos.size():
+				if not _compact_replan_cache(own, enemies):
+					_cache_and_gather_state(own, enemies, _replan_dist)
+			_assign_orders(own, enemies, _replan_dist)
 
+		if phase == "engage" and _salvo_timer <= 0.0 and not targets.is_empty():
+			var cfg := tactics.config()
+			var period_mult: float = float(doctrine.salvo_period) * float(cfg.salvo_period)
+			_salvo_timer = randf_range(18.0, 28.0) / sqrt(float(targets.size())) * period_mult
+			var tn := targets.size()
+			var tries := mini(tn, 8)
+			for _ti in tries:
+				var ok := _plan_salvo(own, enemies, targets[_salvo_next % tn])
+				_salvo_next += 1
+				if ok:
+					break
+		return
+	elif _replan_stage == 2:
+		_replan_stage = 1
+		if not _ord_ordered.is_empty():
+			_assign_orders_slice(_ord_half, _ord_ordered.size())
+			_ord_ordered.clear()
+			_ord_capitals.clear()
+			_ord_cover_map.clear()
+			_ord_cover_slots.clear()
+			_ord_leader_orders.clear()
+			_ord_screen_slots_used.clear()
+		return
+	elif _replan_stage == 3:
+		_replan_stage = 2
+		var own := own_ships()
+		var enemies := enemy_ships()
+		if own.is_empty() or enemies.is_empty():
+			_replan_stage = 0
+			return
 		if _flank_timer <= 0.0:
 			_flank_timer = randf_range(30.0, 50.0)
 			_flank_flip = -_flank_flip
@@ -170,15 +242,49 @@ func update(dt: float) -> void:
 					var side_nm := "starboard-dorsal" if _flank_flip > 0.0 else "port-ventral"
 					_announce("Hammer & Anvil — %s and %s reversing onto %s pincer on %s" % [
 						pair[0].ship_name, pair[1].ship_name, side_nm, tgt.ship_name])
-
-		_assign_orders(own, enemies, _replan_dist)
-
-		if phase == "engage" and _salvo_timer <= 0.0 and not targets.is_empty():
-			var cfg := tactics.config()
-			var period_mult: float = float(doctrine.salvo_period) * float(cfg.salvo_period)
-			_salvo_timer = randf_range(18.0, 28.0) / sqrt(float(targets.size())) * period_mult
-			_plan_salvo(own, enemies, targets[_salvo_next % targets.size()])
-			_salvo_next += 1
+		if own.size() != _own_cond.size() or enemies.size() != _en_pos.size():
+			if not _compact_replan_cache(own, enemies):
+				_cache_and_gather_state(own, enemies, _replan_dist)
+		_assign_orders_begin(own, enemies, _replan_dist)
+		_ord_half = _ord_ordered.size() >> 1
+		_assign_orders_slice(0, _ord_half)
+		return
+	elif _replan_stage == 4:
+		_replan_stage = 3
+		var own := own_ships()
+		var enemies := enemy_ships()
+		if own.is_empty() or enemies.is_empty():
+			_replan_stage = 0
+			return
+		if own.size() != _own_cond.size() or enemies.size() != _en_pos.size():
+			if not _compact_replan_cache(own, enemies):
+				_cache_and_gather_state(own, enemies, _replan_dist)
+		_assign_targets(own)
+		return
+	elif _replan_stage == 5:
+		_replan_stage = 4
+		var own := own_ships()
+		var enemies := enemy_ships()
+		if own.is_empty() or enemies.is_empty():
+			_replan_stage = 0
+			return
+		if own.size() != _own_cond.size() or enemies.size() != _en_pos.size():
+			if not _compact_replan_cache(own, enemies):
+				_cache_and_gather_state(own, enemies, _replan_dist)
+		_choose_targets(own, enemies)
+		_update_wingmen(own)
+		return
+	elif _replan_stage == 6:
+		_replan_stage = 5
+		var own := own_ships()
+		var enemies := enemy_ships()
+		if own.is_empty() or enemies.is_empty():
+			_replan_stage = 0
+			return
+		if own.size() != _own_rescue.size():
+			if not _compact_replan_cache(own, enemies):
+				_cache_and_gather_state(own, enemies, _replan_dist)
+		pdc_net.refresh(own, flagship, _own_rescue, battle.torpedoes)
 		return
 
 	_timer -= dt
@@ -188,7 +294,7 @@ func update(dt: float) -> void:
 			if not own_init.is_empty():
 				pdc_net.refresh(own_init, flagship, _own_rescue, battle.torpedoes)
 		return
-	_timer = 1.0
+	_timer = 2.5 if battle.ships.size() >= 600 else 1.0
 	var own := own_ships()
 	var enemies := enemy_ships()
 	if own.is_empty() or enemies.is_empty():
@@ -204,10 +310,26 @@ func update(dt: float) -> void:
 	var dist := to_enemy.length()
 	if dist > 1.0:
 		_set_axis(to_enemy / dist)
-	_replan_dist = dist
+	# In deep multi-echelon fleets (>=30 ships/side), vanguard ships close into
+	# weapons range long before the 1,000-ship centroids do. Measure vanguard
+	# separation along the fleet axis so torpedoes engage on contact.
+	var contact_dist := dist
+	if own.size() >= 30 or enemies.size() >= 30:
+		var own_front := 0.0
+		for s in own:
+			var proj := ((s as Ship).sim_pos - own_center).dot(axis)
+			if proj > own_front:
+				own_front = proj
+		var en_front := 0.0
+		for s in enemies:
+			var proj := (enemy_center - (s as Ship).sim_pos).dot(axis)
+			if proj > en_front:
+				en_front = proj
+		contact_dist = maxf(0.0, dist - own_front - en_front)
+	_replan_dist = contact_dist
 
 	# Single-pass stat cache for own ships, enemy ships, gun reach, and live enemy torpedoes.
-	var state := _cache_and_gather_state(own, enemies, dist)
+	var state := _cache_and_gather_state(own, enemies, contact_dist)
 
 	# Flagship: biggest healthy hull that can still maneuver.
 	var prev_flag := flagship
@@ -229,9 +351,10 @@ func update(dt: float) -> void:
 			prev_flag.set_meta("withdrawn", true)
 		_announce("%s %s — %s takes command of the fleet" % [prev_flag.ship_name, why, flagship.ship_name])
 
-	pdc_net.refresh(own, flagship, _own_rescue, battle.torpedoes)
+	if battle.ships.size() < 600:
+		pdc_net.refresh(own, flagship, _own_rescue, battle.torpedoes)
 
-	var new_phase := "approach" if dist > ENGAGE_RANGE else "engage"
+	var new_phase := "approach" if contact_dist > ENGAGE_RANGE else "engage"
 	var entered_engage := false
 	if new_phase != phase:
 		phase = new_phase
@@ -241,7 +364,7 @@ func update(dt: float) -> void:
 	# Evaluate neural fleet doctrine once entering weapons range (or if stealth
 	# ambush staging applies during late approach).
 	var play_changed := false
-	if phase == "engage" or (state.hidden_stealth > 0 and dist < ENGAGE_RANGE * 1.25):
+	if phase == "engage" or (state.hidden_stealth > 0 and contact_dist < ENGAGE_RANGE * 1.25):
 		play_changed = tactics.evaluate_play(state, battle.time)
 		play = tactics.active_play
 
@@ -255,9 +378,66 @@ func update(dt: float) -> void:
 		_announce(FleetTactics.play_announcement(play, faction, state.enemy_pdc_deg))
 		_play_announce_t = battle.time
 
-	_choose_targets(own, enemies)
-	# Defer order assignment & salvo planning to the next physics tick (16 ms) to halve peak cmd spike.
-	_replan_stage = 1
+	if battle.ships.size() >= 600:
+		# 7-stage split in large fleets: gather(0) -> pdc_net(6) -> targets+wingmen(5) -> assign_targets(4) -> orders_a(3) -> orders_b(2) -> salvo(1)
+		_replan_stage = 6
+	else:
+		_choose_targets(own, enemies)
+		_replan_stage = 1
+
+
+func _compact_replan_cache(own: Array, enemies: Array) -> bool:
+	var own_n := own.size()
+	var en_n := enemies.size()
+	if _own_cond.size() < own_n or _en_pos.size() < en_n:
+		return false
+	var new_oc := PackedFloat32Array(); new_oc.resize(own_n)
+	var new_op := PackedInt32Array(); new_op.resize(own_n)
+	var new_od := PackedFloat32Array(); new_od.resize(own_n)
+	var new_ocr := PackedByteArray(); new_ocr.resize(own_n)
+	var new_or := PackedByteArray(); new_or.resize(own_n)
+	var new_oi := {}
+	for i in own_n:
+		var s: Ship = own[i]
+		var old_i: int = _own_idx.get(s, -1)
+		if old_i < 0 or old_i >= _own_cond.size():
+			return false
+		new_oi[s] = i
+		new_oc[i] = _own_cond[old_i]
+		new_op[i] = _own_pdc[old_i]
+		new_od[i] = _own_drive[old_i]
+		new_ocr[i] = _own_crippled[old_i]
+		new_or[i] = _own_rescue[old_i]
+	var new_ep := PackedVector3Array(); new_ep.resize(en_n)
+	var new_ev := PackedFloat32Array(); new_ev.resize(en_n)
+	var new_ec := PackedFloat32Array(); new_ec.resize(en_n)
+	var new_epdc := PackedInt32Array(); new_epdc.resize(en_n)
+	var new_etw := PackedFloat32Array(); new_etw.resize(en_n)
+	var new_ei := {}
+	for i in en_n:
+		var es: Ship = enemies[i]
+		var old_i: int = _en_idx.get(es, -1)
+		if old_i < 0 or old_i >= _en_pos.size():
+			return false
+		new_ei[es] = i
+		new_ep[i] = es.sim_pos
+		new_ev[i] = _en_val[old_i]
+		new_ec[i] = _en_cond[old_i]
+		new_epdc[i] = _en_pdc[old_i]
+		new_etw[i] = _en_threat_w[old_i]
+	_own_idx = new_oi
+	_own_cond = new_oc
+	_own_pdc = new_op
+	_own_drive = new_od
+	_own_crippled = new_ocr
+	_own_rescue = new_or
+	_en_idx = new_ei
+	_en_pos = new_ep
+	_en_val = new_ev
+	_en_cond = new_ec
+	_en_pdc = new_epdc
+	_en_threat_w = new_etw
+	return true
 
 
 func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Dictionary:
@@ -278,41 +458,75 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 	var strike_avail := 0
 	var crippled_n := 0
 	var incoming_torps := 0
-	var own_guns: Array = []
+	var own_gun_bins: Dictionary = {}
 	var own_gun_dps := 0.0
 
-	# efficiency() already checks functional() and returns zero only for a
-	# disabled module. Reuse that result for both fleets below.
+	# Cached per-ship weapon & structural summary (recomputed only when damage/repairs/PDC change).
 	for i in own_n_i:
 		var sh: Ship = own[i]
 		_own_idx[sh] = i
-		var cond := sh.condition()
-		var drv := sh.drive_capability()
-		var w_sum := 0.0
-		var has_w := sh.torpedoes_left > 0 and not sh.tubes.is_empty()
-		for r in sh.railguns:
-			var eff := r.module.efficiency()
-			w_sum += 2.0 * eff
-			if eff > 0.0:
-				has_w = true
-				var dps := r.dmg / r.reload
-				own_guns.append([r.max_range, dps])
-				own_gun_dps += dps
-		var pdc_c := 0
-		for p in sh.pdcs:
-			var eff := p.module.efficiency()
-			w_sum += 0.3 * eff
-			if eff > 0.0 and p.ammo > 0:
-				pdc_c += 1
-				has_w = true
-		w_sum += minf(float(sh.torpedoes_left), 12.0) * 0.25
+		var cond := 0.0 if (not sh.alive or sh.derelict) else sh._condition
+		var drv := 0.0
+		if sh.alive and not sh.derelict and not sh.reactor_scrammed and sh._mod_reactor != null:
+			var rm := sh._mod_reactor
+			var p_eff := (0.35 + 0.65 * (rm.hp / rm.max_hp)) if (rm.hp > 0.0 and not rm.offline and not rm.detached) else 0.0
+			if p_eff > 0.0:
+				var eng := (0.92 + 0.08 * sh.crew_sys._eng_factor) if sh.crew_sys != null else 1.0
+				var dm := sh._mod_drive
+				var deff := ((0.35 + 0.65 * (dm.hp / dm.max_hp)) if (dm.hp > 0.0 and not dm.offline and not dm.detached) else 0.0) if dm != null else 1.0
+				drv = deff * minf(1.0, p_eff * 1.2) * sh.thrust_left * eng
+		var sh_dmg_t := sh.last_damage_time
+		var wpn_key := sh._wpn_eff_ver ^ (sh._mod_detach_ver << 12)
+		if sh._cmd_cache_wpn_v != wpn_key or sh._cmd_cache_pdc_v != sh._pdc_eff_ver:
+			sh._cmd_cache_wpn_v = wpn_key
+			sh._cmd_cache_pdc_v = sh._pdc_eff_ver
+			var wb := 0.0
+			var hg := false
+			var rr := PackedFloat32Array()
+			var rd := PackedFloat32Array()
+			for r in sh.railguns:
+				var eff := r.module.efficiency()
+				wb += 2.0 * eff
+				if eff > 0.0:
+					hg = true
+					rr.append(r.max_range)
+					rd.append(r.dmg / r.reload)
+			var pc := 0
+			for p in sh.pdcs:
+				var eff := p.module.efficiency()
+				wb += 0.3 * eff
+				if eff > 0.0 and p.ammo > 0:
+					pc += 1
+					hg = true
+			sh._cmd_w_base = wb
+			sh._cmd_pdc_c = pc
+			sh._cmd_has_gun = hg
+			sh._cmd_rail_ranges = rr
+			sh._cmd_rail_dps = rd
+		var pdc_c := sh._cmd_pdc_c
+		var has_w := sh._cmd_has_gun or (sh.torpedoes_left > 0 and not sh.tubes.is_empty())
+		var r_rngs := sh._cmd_rail_ranges
+		var r_dpss := sh._cmd_rail_dps
+		for ri in r_rngs.size():
+			var rm_r := r_rngs[ri]
+			var dps := r_dpss[ri]
+			own_gun_bins[rm_r] = float(own_gun_bins.get(rm_r, 0.0)) + dps
+			own_gun_dps += dps
+		var w_sum := sh._cmd_w_base + minf(float(sh.torpedoes_left), 12.0) * 0.25
 		var cval := (cond * 0.5 + 0.5) * w_sum * (sh.length * 0.01 + 0.5)
 
 		_own_cond[i] = cond
 		_own_pdc[i] = pdc_c
 		_own_drive[i] = drv
 		var crip := cond < 0.3 or not has_w or drv < 0.15
-		var resc := crip or sh.reactor_scrammed or _has_critical_joint(sh)
+		var crit_j := false
+		if not crip and not sh.reactor_scrammed and sh_dmg_t >= 0.0:
+			var jnt_key := sh._cmd_jnt_ver ^ (sh.structure.attached << 12)
+			if sh._cmd_crit_jnt_v != jnt_key:
+				sh._cmd_crit_jnt_v = jnt_key
+				sh._cmd_crit_jnt = _has_critical_joint(sh)
+			crit_j = sh._cmd_crit_jnt
+		var resc := crip or sh.reactor_scrammed or crit_j
 		_own_crippled[i] = 1 if crip else 0
 		_own_rescue[i] = 1 if resc else 0
 		own_val += cval
@@ -338,32 +552,53 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 	var en_cond_sum := 0.0
 	var en_pdc_sum := 0
 	var en_torps := 0
-	var en_guns: Array = []
+	var en_gun_bins: Dictionary = {}
 	var en_gun_dps := 0.0
 
-	# Single fused pass over enemy ships: computes position, combat_value, PDC count, and gun_reach!
+	# Single fused pass over enemy ships using cached weapon summary!
 	for i in en_n_i:
 		var es: Ship = enemies[i]
 		_en_idx[es] = i
-		var ec := es.condition()
-		var w_sum := 0.0
-		for r in es.railguns:
-			var eff := r.module.efficiency()
-			w_sum += 2.0 * eff
-			if eff > 0.0:
-				var dps := r.dmg / r.reload
-				en_guns.append([r.max_range, dps])
-				en_gun_dps += dps
-		var ep := 0
-		for p in es.pdcs:
-			var eff := p.module.efficiency()
-			w_sum += 0.3 * eff
-			if eff > 0.0 and p.ammo > 0:
-				ep += 1
-		w_sum += minf(float(es.torpedoes_left), 12.0) * 0.25
+		var ec := 0.0 if (not es.alive or es.derelict) else es._condition
+		var es_wpn_key := es._wpn_eff_ver ^ (es._mod_detach_ver << 12)
+		if es._cmd_cache_wpn_v != es_wpn_key or es._cmd_cache_pdc_v != es._pdc_eff_ver:
+			es._cmd_cache_wpn_v = es_wpn_key
+			es._cmd_cache_pdc_v = es._pdc_eff_ver
+			var wb := 0.0
+			var hg := false
+			var rr := PackedFloat32Array()
+			var rd := PackedFloat32Array()
+			for r in es.railguns:
+				var eff := r.module.efficiency()
+				wb += 2.0 * eff
+				if eff > 0.0:
+					hg = true
+					rr.append(r.max_range)
+					rd.append(r.dmg / r.reload)
+			var pc := 0
+			for p in es.pdcs:
+				var eff := p.module.efficiency()
+				wb += 0.3 * eff
+				if eff > 0.0 and p.ammo > 0:
+					pc += 1
+					hg = true
+			es._cmd_w_base = wb
+			es._cmd_pdc_c = pc
+			es._cmd_has_gun = hg
+			es._cmd_rail_ranges = rr
+			es._cmd_rail_dps = rd
+		var ep := es._cmd_pdc_c
+		var er_rngs := es._cmd_rail_ranges
+		var er_dpss := es._cmd_rail_dps
+		for ri in er_rngs.size():
+			var rm := er_rngs[ri]
+			var dps := er_dpss[ri]
+			en_gun_bins[rm] = float(en_gun_bins.get(rm, 0.0)) + dps
+			en_gun_dps += dps
+		var w_sum := es._cmd_w_base + minf(float(es.torpedoes_left), 12.0) * 0.25
 		var ev := (ec * 0.5 + 0.5) * w_sum * (es.length * 0.01 + 0.5)
 
-		_en_pos[i] = es.position
+		_en_pos[i] = es.sim_pos
 		_en_val[i] = ev
 		_en_cond[i] = ec
 		_en_pdc[i] = ep
@@ -400,8 +635,8 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 
 	_replan_own_torps = own_torps
 	_replan_en_torps = en_torps
-	_replan_own_reach = _median_gun_reach(own_guns, own_gun_dps)
-	_replan_en_reach = _median_gun_reach(en_guns, en_gun_dps)
+	_replan_own_reach = _median_gun_reach_binned(own_gun_bins, own_gun_dps)
+	_replan_en_reach = _median_gun_reach_binned(en_gun_bins, en_gun_dps)
 
 	var own_n := maxf(float(own_n_i), 1.0)
 	var en_n := maxf(float(en_n_i), 1.0)
@@ -467,6 +702,20 @@ static func _median_gun_reach(guns: Array, total: float) -> float:
 	return 0.0
 
 
+static func _median_gun_reach_binned(bins: Dictionary, total_dps: float) -> float:
+	if total_dps <= 0.0 or bins.is_empty():
+		return 0.0
+	var keys := bins.keys()
+	keys.sort_custom(func(a, b): return float(a) > float(b))
+	var half := total_dps * 0.5
+	var acc := 0.0
+	for k in keys:
+		acc += float(bins[k])
+		if acc >= half:
+			return float(k)
+	return float(keys[keys.size() - 1])
+
+
 func _centroid(ships: Array) -> Array:
 	var p := Vector3.ZERO
 	var v := Vector3.ZERO
@@ -474,7 +723,7 @@ func _centroid(ships: Array) -> Array:
 	for s in ships:
 		var sh: Ship = s
 		var m: float = sh.length
-		p += sh.position * m
+		p += sh.sim_pos * m
 		v += sh.velocity * m
 		w += m
 	return [p / w, v / w]
@@ -482,17 +731,19 @@ func _centroid(ships: Array) -> Array:
 
 func _choose_targets(own: Array, enemies: Array) -> void:
 	_scores.clear()
-	var ranked: Array = []   # [score, Ship], best first
+	var en_n := enemies.size()
+	var sc_arr := PackedFloat64Array()
+	sc_arr.resize(en_n)
 	var best: Ship = null
 	var best_score := -1.0
 	var cur_score := -1.0
-	for i in enemies.size():
+	for i in en_n:
 		var s: Ship = enemies[i]
 		var d := _en_pos[i].distance_to(own_center)
 		var pdc_weak := 1.18 if _en_pdc[i] <= 2 and s.role == "capital" else 1.0
 		var score := _en_val[i] * (1.6 - _en_cond[i]) * pdc_weak / (1.0 + d * 0.00004)
 		_scores[s] = score
-		ranked.append([score, s])
+		sc_arr[i] = score
 		if score > best_score:
 			best_score = score
 			best = s
@@ -506,18 +757,38 @@ func _choose_targets(own: Array, enemies: Array) -> void:
 			if phase == "engage":
 				_announce("focus fire on %s" % best.ship_name)
 		priority_target = best
-	var k := clampi(ceili(own.size() / float(SHIPS_PER_TARGET)), 1, enemies.size())
-	ranked.sort_custom(func(x, y): return x[0] > y[0])
+	var k := clampi(ceili(own.size() / float(SHIPS_PER_TARGET)), 1, en_n)
+	var ranked_ships: Array[Ship] = []
+	ranked_ships.resize(en_n)
+	var used_nat_rank := false
+	if en_n >= 32 and _has_native_cmd() and ClassDB.class_has_method(&"FleetBroadphase", &"cmd_rank_scores"):
+		var res_rk: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"cmd_rank_scores", sc_arr)
+		if res_rk is PackedInt32Array and (res_rk as PackedInt32Array).size() == en_n:
+			var r_idx: PackedInt32Array = res_rk
+			for i in en_n:
+				ranked_ships[i] = enemies[r_idx[i]]
+			used_nat_rank = true
+	if not used_nat_rank:
+		var ranked: Array = []
+		ranked.resize(en_n)
+		for i in en_n:
+			ranked[i] = [sc_arr[i], enemies[i]]
+		ranked.sort_custom(func(x, y): return x[0] > y[0])
+		for i in en_n:
+			ranked_ships[i] = ranked[i][1]
 	var contenders := {}
-	for i in mini(ranked.size(), 2 * k):
-		contenders[ranked[i][1]] = true
+	for i in mini(en_n, 2 * k):
+		contenders[ranked_ships[i]] = true
 	var keep: Array[Ship] = [priority_target]
+	var keep_set := {priority_target: true}
 	for t in targets:
-		if keep.size() < k and t != priority_target and contenders.has(t):
+		if keep.size() < k and t != priority_target and contenders.has(t) and not keep_set.has(t):
 			keep.append(t)
-	for r in ranked:
-		if keep.size() < k and not keep.has(r[1]):
-			keep.append(r[1])
+			keep_set[t] = true
+	for rs in ranked_ships:
+		if keep.size() < k and not keep_set.has(rs):
+			keep.append(rs)
+			keep_set[rs] = true
 	targets = keep
 
 
@@ -571,21 +842,68 @@ func _update_wingmen(own: Array) -> void:
 		_wing_role[w] = "wingman"
 
 
+static var _native_cmd_checked := false
+static var _native_cmd_ok := false
+
+static func _has_native_cmd() -> bool:
+	if not _native_cmd_checked or (not _native_cmd_ok and ClassDB.class_exists(&"FleetBroadphase")):
+		_native_cmd_checked = true
+		_native_cmd_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"cmd_pair_pool") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"cmd_assign_targets") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"cmd_assign_rescue") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"cmd_threat_axes")
+	return _native_cmd_ok
+
+
 func _pair_pool(pool: Array[Ship], out_pairs: Array, paired: Dictionary) -> void:
+	var pn := pool.size()
+	if pn < 2:
+		return
+	if pn >= 16 and _has_native_cmd():
+		var p_pos := PackedVector3Array(); p_pos.resize(pn)
+		var p_cls := PackedInt32Array(); p_cls.resize(pn)
+		var p_st := PackedInt32Array(); p_st.resize(pn)
+		var cls_map: Dictionary = {}
+		var next_cid := 0
+		for i in pn:
+			var s := pool[i]
+			p_pos[i] = s.sim_pos
+			var cid: int = cls_map.get(s.class_id, -1)
+			if cid < 0:
+				cid = next_cid
+				next_cid += 1
+				cls_map[s.class_id] = cid
+			p_cls[i] = cid
+			p_st[i] = 1 if s.stealth_range > 0.0 else 0
+		var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"cmd_pair_pool", p_pos, p_cls, p_st)
+		if res is PackedInt32Array:
+			var arr: PackedInt32Array = res
+			var k := 0
+			while k + 1 < arr.size():
+				var a := pool[arr[k]]
+				var b := pool[arr[k + 1]]
+				var leader := a if a.condition() >= b.condition() else b
+				var wing := b if leader == a else a
+				out_pairs.append([leader, wing])
+				paired[a] = true
+				paired[b] = true
+				k += 2
+			return
 	var used := {}
-	for i in pool.size():
+	for i in pn:
 		var a: Ship = pool[i]
 		if used.has(a):
 			continue
 		var best_b: Ship = null
 		var best_cost := INF
 		var a_stealth := a.stealth_range > 0.0
-		var apos := a.position
-		for j in range(i + 1, pool.size()):
+		var apos := a.sim_pos
+		for j in range(i + 1, pn):
 			var b: Ship = pool[j]
 			if used.has(b):
 				continue
-			var cost := apos.distance_to(b.position)
+			var cost := apos.distance_to(b.sim_pos)
 			if a_stealth != (b.stealth_range > 0.0):
 				cost += 80000.0
 			elif a.class_id != b.class_id:
@@ -607,39 +925,72 @@ func _pair_pool(pool: Array[Ship], out_pairs: Array, paired: Dictionary) -> void
 ## Splits the fleet across `targets` in balanced groups while keeping 2-ship
 ## hunter-killer elements focused on the exact same target.
 func _assign_targets(own: Array) -> void:
-	var cap := ceili(own.size() / float(targets.size()))
+	var tn := targets.size()
+	var cap := ceili(own.size() / float(tn))
 	var count := {}
 	var prev := _assigned
 	_assigned = {}
 	var free: Array = []
 
+	var target_set := {}
+	for t in targets:
+		target_set[t] = true
 	for s in own:
 		var ship: Ship = s
 		if _wing_role.get(ship, "") == "wingman":
 			continue   # assigned with leader below
 		var t: Ship = prev.get(ship)
-		if t != null and targets.has(t) and count.get(t, 0) < cap:
+		if t != null and target_set.has(t) and count.get(t, 0) < cap:
 			_assigned[ship] = t
 			count[t] = count.get(t, 0) + 1
 		else:
 			free.append(ship)
 
-	for s in free:
-		var ship: Ship = s
-		var spos := ship.position
-		var pick: Ship = null
-		var pick_v := -1.0
-		for t in targets:
-			if count.get(t, 0) >= cap:
-				continue
-			var v: float = _scores.get(t, 1.0) / (1.0 + spos.distance_to(t.position) * 0.00004)
-			if v > pick_v:
-				pick_v = v
-				pick = t
-		if pick == null:
-			pick = priority_target
-		_assigned[ship] = pick
-		count[pick] = count.get(pick, 0) + 1
+	if not free.is_empty():
+		var fn := free.size()
+		if fn * tn >= 256 and _has_native_cmd():
+			var f_pos := PackedVector3Array(); f_pos.resize(fn)
+			for fi in fn:
+				f_pos[fi] = (free[fi] as Ship).sim_pos
+			var t_pos := PackedVector3Array(); t_pos.resize(tn)
+			var t_sc := PackedFloat64Array(); t_sc.resize(tn)
+			var t_cnt := PackedInt32Array(); t_cnt.resize(tn)
+			for ti in tn:
+				var t: Ship = targets[ti]
+				t_pos[ti] = t.sim_pos
+				t_sc[ti] = float(_scores.get(t, 1.0))
+				t_cnt[ti] = int(count.get(t, 0))
+			var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"cmd_assign_targets",
+				f_pos, t_pos, t_sc, t_cnt, cap)
+			if res is PackedInt32Array and (res as PackedInt32Array).size() == fn:
+				var picks: PackedInt32Array = res
+				for fi in fn:
+					var ship: Ship = free[fi]
+					var pi := picks[fi]
+					var pick: Ship = targets[pi] if pi >= 0 else priority_target
+					_assigned[ship] = pick
+					count[pick] = int(count.get(pick, 0)) + 1
+				for pair in _wing_pairs:
+					var l: Ship = pair[0]
+					var w: Ship = pair[1]
+					_assigned[w] = _assigned.get(l, priority_target)
+				return
+		for s in free:
+			var ship: Ship = s
+			var spos := ship.sim_pos
+			var pick: Ship = null
+			var pick_v := -1.0
+			for t in targets:
+				if count.get(t, 0) >= cap:
+					continue
+				var v: float = _scores.get(t, 1.0) / (1.0 + spos.distance_to((t as Ship).sim_pos) * 0.00004)
+				if v > pick_v:
+					pick_v = v
+					pick = t
+			if pick == null:
+				pick = priority_target
+			_assigned[ship] = pick
+			count[pick] = count.get(pick, 0) + 1
 
 	# Lock every wingman onto its leader's target for coordinated hunter-killer focus.
 	for pair in _wing_pairs:
@@ -668,8 +1019,17 @@ func _torp_range() -> float:
 
 
 func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
-	var fr := _cached_frame
-	var fr_inv := _cached_frame_inv
+	_assign_orders_begin(own, _enemies, fleet_dist)
+	_assign_orders_slice(0, _ord_ordered.size())
+	_ord_ordered.clear()
+	_ord_capitals.clear()
+	_ord_cover_map.clear()
+	_ord_cover_slots.clear()
+	_ord_leader_orders.clear()
+	_ord_screen_slots_used.clear()
+
+
+func _assign_orders_begin(own: Array, _enemies: Array, fleet_dist: float) -> void:
 	var cfg := tactics.config()
 	var knife := _replan_own_torps < 4
 	var brawl := knife and _replan_en_torps < 4
@@ -704,14 +1064,15 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 	var escort_idx: PackedInt32Array = PackedInt32Array()
 	for i in own.size():
 		var sh: Ship = own[i]
-		var resc := _own_rescue[i] != 0
+		var oi_c: int = _own_idx.get(sh, -1)
+		var resc := (_own_rescue[oi_c] != 0) if (oi_c >= 0 and oi_c < _own_rescue.size()) else _needs_rescue(sh)
 		if sh.role == "capital" or sh == flagship:
 			capitals.append(sh)
 		if resc and sh.breach_timer < 0.0:
 			patients.append(sh)
 		if sh.role == "escort" and sh != flagship and not resc:
 			escorts.append(sh)
-			escort_idx.append(i)
+			escort_idx.append(oi_c)
 	if patients.size() > 1:
 		patients.sort_custom(func(a: Ship, b: Ship): return a.length > b.length)
 
@@ -720,45 +1081,117 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 		protected_set[c] = true
 	for p in patients:
 		protected_set[p] = true
-	for p in protected_set.keys():
-		var sh: Ship = p
-		var prev_ax: Vector3 = _threat_axes.get(sh, axis)
-		_threat_axes[sh] = FleetTactics.compute_threat_axis_fast(
-			sh, _en_pos, _en_threat_w, _etorp_pos, _etorp_vel, _etorp_tgt, axis, prev_ax)
+	var prot_list := protected_set.keys()
+	var prot_n := prot_list.size()
+	if prot_n >= 4 and _has_native_cmd():
+		var p_pos := PackedVector3Array(); p_pos.resize(prot_n)
+		var p_vel := PackedVector3Array(); p_vel.resize(prot_n)
+		var p_prev := PackedVector3Array(); p_prev.resize(prot_n)
+		var p_bidx := PackedInt32Array(); p_bidx.resize(prot_n)
+		for pi in prot_n:
+			var sh: Ship = prot_list[pi]
+			p_pos[pi] = sh.sim_pos
+			p_vel[pi] = sh.velocity
+			p_prev[pi] = _threat_axes.get(sh, axis)
+			p_bidx[pi] = sh.battle_idx
+		var tn_et := _etorp_tgt.size()
+		var tp_tgt_b := PackedInt32Array(); tp_tgt_b.resize(tn_et)
+		for ti in tn_et:
+			var tsh: Ship = _etorp_tgt[ti]
+			tp_tgt_b[ti] = tsh.battle_idx if tsh != null else -1
+		var res_ax: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"cmd_threat_axes",
+			p_pos, p_vel, p_prev, p_bidx, _en_pos, _en_threat_w, _etorp_pos, _etorp_vel, tp_tgt_b, axis)
+		if res_ax is PackedVector3Array and (res_ax as PackedVector3Array).size() == prot_n:
+			var axes: PackedVector3Array = res_ax
+			for pi in prot_n:
+				_threat_axes[prot_list[pi]] = axes[pi]
+		else:
+			for p in prot_list:
+				var sh: Ship = p
+				var prev_ax: Vector3 = _threat_axes.get(sh, axis)
+				_threat_axes[sh] = FleetTactics.compute_threat_axis_fast(
+					sh, _en_pos, _en_threat_w, _etorp_pos, _etorp_vel, _etorp_tgt, axis, prev_ax)
+	else:
+		for p in prot_list:
+			var sh: Ship = p
+			var prev_ax: Vector3 = _threat_axes.get(sh, axis)
+			_threat_axes[sh] = FleetTactics.compute_threat_axis_fast(
+				sh, _en_pos, _en_threat_w, _etorp_pos, _etorp_vel, _etorp_tgt, axis, prev_ax)
 	var flag_threat: Vector3 = _threat_axes.get(flagship, axis) if flagship != null else axis
 
 	# 2. Assign rescue-cover escorts for any crippled, scrammed, or structurally
 	#    critical ship (one healthy PDC-capable escort per patient).
 	var flag_oi: int = _own_idx.get(flagship, -1) if flagship != null else -1
-	var flag_rescued := flag_oi >= 0 and _own_rescue[flag_oi] != 0
+	var flag_rescued := flag_oi >= 0 and flag_oi < _own_rescue.size() and _own_rescue[flag_oi] != 0
 	var cover_map: Dictionary = {}    # escort Ship -> patient Ship
 	var cover_count: Dictionary = {}  # patient Ship -> count assigned
-	for patient in patients:
-		var best_esc: Ship = null
-		var best_score := -1e9
-		var ppos := patient.position
-		for ei in escorts.size():
-			var esc: Ship = escorts[ei]
-			if cover_map.has(esc):
-				continue
-			if escorts.size() - cover_map.size() <= 1 and flagship != null and not flag_rescued and patient != flagship:
-				continue
+	var pat_n := patients.size()
+	var esc_n := escorts.size()
+	var used_native_resc := false
+	if pat_n > 0 and esc_n > 0 and pat_n * esc_n >= 128 and _has_native_cmd():
+		var pp_arr := PackedVector3Array(); pp_arr.resize(pat_n)
+		var pf_arr := PackedInt32Array(); pf_arr.resize(pat_n)
+		for pi in pat_n:
+			pp_arr[pi] = patients[pi].sim_pos
+			pf_arr[pi] = 1 if patients[pi] == flagship else 0
+		var ep_arr := PackedVector3Array(); ep_arr.resize(esc_n)
+		var eb_arr := PackedFloat64Array(); eb_arr.resize(esc_n)
+		for ei in esc_n:
+			ep_arr[ei] = escorts[ei].sim_pos
 			var oi := escort_idx[ei]
-			var d := esc.position.distance_to(ppos)
-			var sc := float(_own_pdc[oi]) * 3.0 + _own_cond[oi] * 4.0 - d * 0.0002
-			if sc > best_score:
-				best_score = sc
-				best_esc = esc
-		if best_esc != null:
-			cover_map[best_esc] = patient
-			cover_count[patient] = cover_count.get(patient, 0) + 1
-			var reason := "reactor SCRAM" if patient.reactor_scrammed else (
-				"critical hull stress" if _has_critical_joint(patient) else "heavy damage")
-			var key := "%s|%s" % [best_esc.ship_name, reason]
-			if _rescue_announced.get(patient, "") != key:
-				_rescue_announced[patient] = key
-				_announce("%s %s — %s interposing on threat axis to screen fire and torpedoes" % [
-					patient.ship_name, reason, best_esc.ship_name])
+			if oi >= 0 and oi < _own_pdc.size():
+				eb_arr[ei] = float(_own_pdc[oi]) * 3.0 + _own_cond[oi] * 4.0
+			else:
+				eb_arr[ei] = float(escorts[ei].functional_pdc_count()) * 3.0 + escorts[ei].condition() * 4.0
+		var rflag := 1 if (flagship != null and not flag_rescued) else 0
+		var res_r: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"cmd_assign_rescue",
+			pp_arr, pf_arr, ep_arr, eb_arr, rflag)
+		if res_r is PackedInt32Array and (res_r as PackedInt32Array).size() == pat_n:
+			used_native_resc = true
+			var epicks: PackedInt32Array = res_r
+			for pi in pat_n:
+				var best_ei := epicks[pi]
+				if best_ei < 0:
+					continue
+				var patient := patients[pi]
+				var best_esc := escorts[best_ei]
+				cover_map[best_esc] = patient
+				cover_count[patient] = cover_count.get(patient, 0) + 1
+				var reason := "reactor SCRAM" if patient.reactor_scrammed else (
+					"critical hull stress" if _has_critical_joint(patient) else "heavy damage")
+				var key := "%s|%s" % [best_esc.ship_name, reason]
+				if _rescue_announced.get(patient, "") != key:
+					_rescue_announced[patient] = key
+					_announce("%s %s — %s interposing on threat axis to screen fire and torpedoes" % [
+						patient.ship_name, reason, best_esc.ship_name])
+	if not used_native_resc:
+		for patient in patients:
+			var best_esc: Ship = null
+			var best_score := -1e9
+			var ppos := patient.sim_pos
+			for ei in esc_n:
+				var esc: Ship = escorts[ei]
+				if cover_map.has(esc):
+					continue
+				if esc_n - cover_map.size() <= 1 and flagship != null and not flag_rescued and patient != flagship:
+					continue
+				var oi := escort_idx[ei]
+				var d := esc.sim_pos.distance_to(ppos)
+				var base_sc := (float(_own_pdc[oi]) * 3.0 + _own_cond[oi] * 4.0) if (oi >= 0 and oi < _own_pdc.size()) else (float(esc.functional_pdc_count()) * 3.0 + esc.condition() * 4.0)
+				var sc := base_sc - d * 0.0002
+				if sc > best_score:
+					best_score = sc
+					best_esc = esc
+			if best_esc != null:
+				cover_map[best_esc] = patient
+				cover_count[patient] = cover_count.get(patient, 0) + 1
+				var reason := "reactor SCRAM" if patient.reactor_scrammed else (
+					"critical hull stress" if _has_critical_joint(patient) else "heavy damage")
+				var key := "%s|%s" % [best_esc.ship_name, reason]
+				if _rescue_announced.get(patient, "") != key:
+					_rescue_announced[patient] = key
+					_announce("%s %s — %s interposing on threat axis to screen fire and torpedoes" % [
+						patient.ship_name, reason, best_esc.ship_name])
 
 	# Determine how many non-rescue escorts stay in the overlapping PDC umbrella.
 	var avail_esc := escorts.size() - cover_map.size()
@@ -769,29 +1202,110 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 			share = maxf(share, 0.8)
 		screen_quota = clampi(int(roundf(float(avail_esc) * share)), mini(1, avail_esc), avail_esc)
 
-	# 3. Assign per-ship orders (leaders before wingmen so pairs stay locked).
-	var leader_orders: Dictionary = {}     # leader Ship -> Dictionary
-	var screen_slots_used: Dictionary = {} # capital Ship -> int
-	var esc_screened := 0
-	var esc_roving := 0
-	var strike_i := 0
-	var cover_slots: Dictionary = {}
+	# 3. Prepare per-ship order heap and leader-first list.
+	var cap_n := capitals.size()
+	_ord_cap_base.resize(cap_n)
+	_ord_cap_used.resize(cap_n)
+	_ord_cap_sc.resize(cap_n)
+	_ord_cap_heap.resize(cap_n)
+	for ci in cap_n:
+		var c: Ship = capitals[ci]
+		var flag_bonus := 1.8 if c == flagship else 1.0
+		var threat_bonus := 1.0 + minf(float(c.incoming) * 0.25, 1.5)
+		var base_w := (c.length * 0.01) * flag_bonus * threat_bonus
+		_ord_cap_base[ci] = base_w
+		_ord_cap_used[ci] = 0
+		_ord_cap_sc[ci] = base_w
+		_ord_cap_heap[ci] = ci
+	for hi in range((cap_n >> 1) - 1, -1, -1):
+		_cap_heap_sift_down(_ord_cap_heap, _ord_cap_sc, hi, cap_n)
 
-	var ordered: Array[Ship] = []
+	_ord_ordered.clear()
 	for s in own:
 		if _wing_role.get(s, "") != "wingman":
-			ordered.append(s)
+			_ord_ordered.append(s)
 	for s in own:
 		if _wing_role.get(s, "") == "wingman":
-			ordered.append(s)
+			_ord_ordered.append(s)
 
-	for ship in ordered:
+	_ord_capitals = capitals
+	_ord_cover_map = cover_map
+	_ord_cover_slots.clear()
+	_ord_leader_orders.clear()
+	_ord_screen_slots_used.clear()
+	_ord_cap_n = cap_n
+	_ord_screen_quota = screen_quota
+	_ord_esc_screened = 0
+	_ord_esc_roving = 0
+	_ord_strike_i = 0
+	_ord_eff_play = eff_play
+	_ord_aggro = aggro
+	_ord_cap_range = cap_range
+	_ord_esc_range = esc_range
+	_ord_strike_range = strike_range
+	_ord_brawl = brawl
+	_ord_flag_threat = flag_threat
+	_ord_fleet_dist = fleet_dist
+	_ord_small_lbl = own.size() < 100
+
+
+func _assign_orders_slice(start_i: int, end_i: int) -> void:
+	var fr := _cached_frame
+	var fr_inv := _cached_frame_inv
+	var ordered := _ord_ordered
+	var capitals := _ord_capitals
+	var cover_map := _ord_cover_map
+	var cover_slots := _ord_cover_slots
+	var leader_orders := _ord_leader_orders
+	var screen_slots_used := _ord_screen_slots_used
+	var cap_base := _ord_cap_base
+	var cap_used := _ord_cap_used
+	var cap_sc := _ord_cap_sc
+	var cap_heap := _ord_cap_heap
+	var cap_n := _ord_cap_n
+	var screen_quota := _ord_screen_quota
+	var eff_play := _ord_eff_play
+	var aggro := _ord_aggro
+	var cap_range := _ord_cap_range
+	var esc_range := _ord_esc_range
+	var strike_range := _ord_strike_range
+	var brawl := _ord_brawl
+	var flag_threat := _ord_flag_threat
+	var fleet_dist := _ord_fleet_dist
+	var small_lbl := _ord_small_lbl
+	var esc_screened := _ord_esc_screened
+	var esc_roving := _ord_esc_roving
+	var strike_i := _ord_strike_i
+	var fallback_tgt: Ship = null
+	var fallback_checked := false
+	if flagship != null and (not is_instance_valid(flagship) or flagship.is_out()):
+		flagship = null
+
+	for si_o in range(start_i, mini(end_i, ordered.size())):
+		var ship: Ship = ordered[si_o]
+		if not is_instance_valid(ship) or ship.is_out():
+			continue
+		var need_lbl := small_lbl or ship.is_player or ship == flagship
 		var oi: int = _own_idx.get(ship, -1)
-		var crippled := _own_crippled[oi] != 0 if oi >= 0 else _is_crippled(ship)
+		var crippled := (_own_crippled[oi] != 0) if (oi >= 0 and oi < _own_crippled.size()) else _is_crippled(ship)
 		var tgt: Ship = _assigned.get(ship, priority_target)
+		if tgt != null and (not is_instance_valid(tgt) or tgt.is_out()):
+			if not fallback_checked:
+				fallback_checked = true
+				if priority_target != null and is_instance_valid(priority_target) and not priority_target.is_out():
+					fallback_tgt = priority_target
+				else:
+					for en_cand: Ship in enemy_ships():
+						if is_instance_valid(en_cand) and not en_cand.is_out():
+							fallback_tgt = en_cand
+							break
+			tgt = fallback_tgt
 		var o: Dictionary = {}
 		var is_wingman: bool = _wing_role.get(ship, "") == "wingman"
 		var partner: Ship = _wing_of.get(ship, null)
+		var patient: Ship = cover_map.get(ship, null)
+		if patient != null and (not is_instance_valid(patient) or patient.is_out()):
+			patient = null
 
 		# --- Case 1: Crippled non-flagship withdraws behind the fleet ---
 		if crippled and ship != flagship:
@@ -800,15 +1314,14 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 				"threat_axis": _threat_axes.get(ship, flag_threat),
 				"play": eff_play,
 				"aggression": 0.1,
-				"label": "Withdraw behind %s" % _nm(flagship),
+				"label": ("Withdraw behind %s" % _nm(flagship)) if need_lbl else "",
 			})
 			if not ship.has_meta("withdrawn"):
 				ship.set_meta("withdrawn", true)
 				_announce("%s is crippled — falling back behind %s" % [ship.ship_name, _nm(flagship)])
 
 		# --- Case 2: Rescue / Covering Screen escort ---
-		elif cover_map.has(ship):
-			var patient: Ship = cover_map[ship]
+		elif patient != null:
 			var pt_ax: Vector3 = _threat_axes.get(patient, flag_threat)
 			var cidx: int = cover_slots.get(patient, 0)
 			cover_slots[patient] = cidx + 1
@@ -821,7 +1334,7 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 				"target": tgt,
 				"play": eff_play,
 				"aggression": 0.35,
-				"label": "Cover %s on threat axis" % _nm(patient),
+				"label": ("Cover %s on threat axis" % _nm(patient)) if need_lbl else "",
 			})
 
 		# --- Case 3: Capitals & Flagship ---
@@ -835,7 +1348,7 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 					"threat_axis": cap_ax,
 					"play": eff_play,
 					"aggression": aggro,
-					"label": "Advance on enemy fleet (%s)" % FleetTactics.PLAY_LABEL.get(play, play),
+					"label": ("Advance on enemy fleet (%s)" % FleetTactics.PLAY_LABEL.get(play, play)) if need_lbl else "",
 				})
 			elif play == "standoff" or (play == "withdraw_screen" and not brawl):
 				var kite_rng := cap_range if play == "standoff" else maxf(cap_range, 24000.0)
@@ -848,7 +1361,7 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 					"threat_axis": cap_ax,
 					"play": eff_play,
 					"aggression": aggro,
-					"label": "Kite %s at %s km (%s)" % [_nm(tgt), _km(kite_rng), FleetTactics.PLAY_LABEL[play]],
+					"label": ("Kite %s at %s km (%s)" % [_nm(tgt), _km(kite_rng), FleetTactics.PLAY_LABEL[play]]) if need_lbl else "",
 				})
 			else:
 				o = _make_order(ship, "standoff", "standoff", {
@@ -858,16 +1371,37 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 					"threat_axis": cap_ax,
 					"play": eff_play,
 					"aggression": aggro,
-					"label": "Hold %s km line on %s (%s)" % [_km(cap_range), _nm(tgt), FleetTactics.PLAY_LABEL.get(play, play)],
+					"label": ("Hold %s km line on %s (%s)" % [_km(cap_range), _nm(tgt), FleetTactics.PLAY_LABEL.get(play, play)]) if need_lbl else "",
 				})
 
 		# --- Case 4: Escorts (dynamic threat-axis PDC umbrella OR roving hunter-killer) ---
 		elif ship.role == "escort":
 			var should_screen: bool = (phase == "approach") or (esc_screened < screen_quota and not is_wingman)
 			if should_screen:
-				var prot := _pick_screen_anchor(capitals, screen_slots_used)
-				var slot_i: int = screen_slots_used.get(prot, 0)
-				screen_slots_used[prot] = slot_i + 1
+				var prot: Ship = flagship
+				var slot_i := 0
+				while cap_n > 0:
+					var top_ci := cap_heap[0]
+					var top_c: Ship = capitals[top_ci]
+					if is_instance_valid(top_c) and not top_c.is_out():
+						break
+					cap_n -= 1
+					if cap_n > 0:
+						cap_heap[0] = cap_heap[cap_n]
+						_cap_heap_sift_down(cap_heap, cap_sc, 0, cap_n)
+				if cap_n > 0:
+					var best_ci := cap_heap[0]
+					prot = capitals[best_ci]
+					slot_i = cap_used[best_ci]
+					cap_used[best_ci] = slot_i + 1
+					cap_sc[best_ci] = cap_base[best_ci] / float(1 + slot_i + 1)
+					screen_slots_used[prot] = slot_i + 1
+					_cap_heap_sift_down(cap_heap, cap_sc, 0, cap_n)
+				else:
+					if prot == null:
+						prot = ship
+					slot_i = screen_slots_used.get(prot, 0)
+					screen_slots_used[prot] = slot_i + 1
 				var prot_ax: Vector3 = _threat_axes.get(prot, flag_threat)
 				var tight := play == "phalanx" or play == "withdraw_screen" or prot.incoming > 0
 				var off := FleetTactics.threat_screen_offset_inv(slot_i, prot_ax, fr_inv, tight)
@@ -878,34 +1412,46 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 					"target": tgt,
 					"play": eff_play,
 					"aggression": aggro,
-					"label": "Threat-axis PDC screen for %s" % _nm(prot),
+					"label": ("Threat-axis PDC screen for %s" % _nm(prot)) if need_lbl else "",
 				})
 				esc_screened += 1
 			else:
 				o = _build_flanker_order(ship, tgt, fr, esc_range, esc_roving, eff_play, aggro,
-					is_wingman, partner, leader_orders, fleet_dist)
+					is_wingman, partner, leader_orders, fleet_dist, need_lbl)
 				esc_roving += 1
 
 		# --- Case 5: Strike Craft (Stealth EMCON Ambush, 3D Pincers, Wolfpack Slashes) ---
 		else:
 			if ship.stealth_range > 0.0 and not brawl:
 				o = _build_stealth_order(ship, tgt, fr, strike_range, strike_i, eff_play, aggro,
-					is_wingman, partner, leader_orders, fleet_dist)
+					is_wingman, partner, leader_orders, fleet_dist, need_lbl)
 			elif phase == "approach":
-				var sx := 4500.0 * (1.0 if strike_i % 2 == 0 else -1.0)
-				var sy := 850.0 * (1.0 if strike_i % 3 == 0 else -1.0) * (1 + strike_i / 2)
+				var sx: float
+				var sy: float
+				var sz := -1500.0
+				if strike_i < 8:
+					sx = 4500.0 * (1.0 if strike_i % 2 == 0 else -1.0)
+					sy = 850.0 * (1.0 if strike_i % 3 == 0 else -1.0) * (1 + strike_i / 2)
+				else:
+					# Spread large-fleet strike wings across wide 3D orbital echelons.
+					var ring_s := (strike_i - 8) / 16
+					var slot_s := (strike_i - 8) % 16
+					var ang_s := TAU * (float(slot_s) + 0.5 * float(ring_s & 1)) / 16.0
+					sx = cos(ang_s) * (11000.0 + float(ring_s) * 6500.0)
+					sy = sin(ang_s) * (6500.0 + float(ring_s) * 3800.0)
+					sz = -1500.0 - float(ring_s) * 3200.0
 				o = _make_order(ship, "formation", "formation", {
 					"anchor": flagship,
-					"offset": Vector3(sx, sy, -1500.0),
+					"offset": Vector3(sx, sy, sz),
 					"target": tgt,
 					"threat_axis": flag_threat,
 					"play": eff_play,
 					"aggression": aggro,
-					"label": "Hold strike wing on %s" % _nm(flagship),
+					"label": ("Hold strike wing on %s" % _nm(flagship)) if need_lbl else "",
 				})
 			else:
 				o = _build_flanker_order(ship, tgt, fr, strike_range, strike_i, eff_play, aggro,
-					is_wingman, partner, leader_orders, fleet_dist)
+					is_wingman, partner, leader_orders, fleet_dist, need_lbl)
 			strike_i += 1
 
 		# Attach wingman pairing metadata cleanly on both leader & wingman.
@@ -922,7 +1468,36 @@ func _assign_orders(own: Array, _enemies: Array, fleet_dist: float) -> void:
 		if ship.ai != null:
 			ship.ai.order = o
 			ship.ai.commander = self
-		ship.set_meta("fleet_order", o.get("label", ""))
+		if need_lbl:
+			ship.set_meta("fleet_order", o.get("label", ""))
+
+	_ord_esc_screened = esc_screened
+	_ord_esc_roving = esc_roving
+	_ord_strike_i = strike_i
+
+
+static func _cap_heap_sift_down(heap: PackedInt32Array, sc: PackedFloat64Array, i: int, n: int) -> void:
+	while true:
+		var l := (i << 1) + 1
+		if l >= n:
+			return
+		var r := l + 1
+		var best := i
+		var bi := heap[best]
+		var li := heap[l]
+		if sc[li] > sc[bi] or (sc[li] == sc[bi] and li < bi):
+			best = l
+			bi = li
+		if r < n:
+			var ri := heap[r]
+			if sc[ri] > sc[bi] or (sc[ri] == sc[bi] and ri < bi):
+				best = r
+		if best == i:
+			return
+		var tmp := heap[i]
+		heap[i] = heap[best]
+		heap[best] = tmp
+		i = best
 
 
 func _pick_screen_anchor(capitals: Array[Ship], slots_used: Dictionary) -> Ship:
@@ -943,7 +1518,7 @@ func _pick_screen_anchor(capitals: Array[Ship], slots_used: Dictionary) -> Ship:
 
 func _build_flanker_order(ship: Ship, tgt: Ship, fr: Basis, base_range: float, idx: int,
 		eff_play: String, aggro: float, is_wingman: bool, partner: Ship,
-		leader_orders: Dictionary, _fleet_dist: float) -> Dictionary:
+		leader_orders: Dictionary, _fleet_dist: float, need_lbl := true) -> Dictionary:
 	var rng := maxf(base_range, ship.stealth_range * 1.15 if ship.stealth_range > 0.0 and ship.hidden else base_range)
 
 	if is_wingman and partner != null and leader_orders.has(partner):
@@ -961,7 +1536,7 @@ func _build_flanker_order(ship: Ship, tgt: Ship, fr: Basis, base_range: float, i
 			"play": eff_play,
 			"aggression": aggro,
 			"emcon": lo.get("emcon", false),
-			"label": "Wingman (%s) on %s" % [_nm(partner), _nm(tgt)],
+			"label": ("Wingman (%s) on %s" % [_nm(partner), _nm(tgt)]) if need_lbl else "",
 		})
 
 	var sgn := _flank_flip * (1.0 if idx % 2 == 0 else -1.0)
@@ -976,23 +1551,35 @@ func _build_flanker_order(ship: Ship, tgt: Ship, fr: Basis, base_range: float, i
 			maneuver = "pincer"
 			side = (fr.x * sgn * 0.85 + fr.y * v_sgn * 0.52 + axis * 0.28).normalized()
 			spd = 1750.0
-			var quad := "%s-%s" % ["starboard" if sgn > 0.0 else "port", "dorsal" if v_sgn > 0.0 else "ventral"]
-			lbl = "3D Pincer (%s) on %s" % [quad, _nm(tgt)]
+			if need_lbl:
+				var quad := "%s-%s" % ["starboard" if sgn > 0.0 else "port", "dorsal" if v_sgn > 0.0 else "ventral"]
+				lbl = "3D Pincer (%s) on %s" % [quad, _nm(tgt)]
 		"wolfpack", "brawl":
 			maneuver = "slash"
 			side = (fr.x * sgn * 0.72 + fr.y * v_sgn * 0.35 - axis * 0.30).normalized()
 			spd = 1900.0
-			lbl = "Wolfpack slashing pass on %s" % _nm(tgt)
+			if need_lbl:
+				lbl = "Wolfpack slashing pass on %s" % _nm(tgt)
 		"standoff":
 			maneuver = "kite"
 			side = (fr.x * sgn * 0.65 + fr.y * v_sgn * 0.25 - axis * 0.72).normalized()
 			spd = 1250.0
-			lbl = "Standoff skirmish on %s (%s km)" % [_nm(tgt), _km(rng)]
+			if need_lbl:
+				lbl = "Standoff skirmish on %s (%s km)" % [_nm(tgt), _km(rng)]
 		_:
 			maneuver = "flank"
 			side = (fr.x * sgn * 0.82 + fr.y * v_sgn * 0.35 - axis * 0.25).normalized()
 			spd = 1550.0
-			lbl = "Flanking run on %s (%s)" % [_nm(tgt), "starboard" if sgn > 0.0 else "port"]
+			if need_lbl:
+				lbl = "Flanking run on %s (%s)" % [_nm(tgt), "starboard" if sgn > 0.0 else "port"]
+
+	# Fan large-fleet flankers smoothly around the 3D sphere so hundreds of ships
+	# envelop cleanly instead of converging down 4 narrow lanes.
+	if idx >= 8:
+		var fan_a := float(idx) * 2.3999632 # golden angle
+		var fan_el := ((float(idx % 7) / 3.0) - 1.0) * 0.55
+		side = (fr.x * cos(fan_a) + fr.y * (sin(fan_a) * 0.75 + fan_el * 0.35) - axis * (0.25 if maneuver != "pincer" else -0.25)).normalized()
+		rng += float((idx - 8) % 6) * 900.0
 
 	return _make_order(ship, maneuver, "standoff" if maneuver == "kite" else "flank", {
 		"target": tgt,
@@ -1008,7 +1595,7 @@ func _build_flanker_order(ship: Ship, tgt: Ship, fr: Basis, base_range: float, i
 
 func _build_stealth_order(ship: Ship, tgt: Ship, fr: Basis, strike_range: float, idx: int,
 		eff_play: String, aggro: float, is_wingman: bool, partner: Ship,
-		leader_orders: Dictionary, fleet_dist: float) -> Dictionary:
+		leader_orders: Dictionary, fleet_dist: float, need_lbl := true) -> Dictionary:
 	if is_wingman and partner != null and leader_orders.has(partner):
 		var lo: Dictionary = leader_orders[partner]
 		var l_emcon: bool = lo.get("emcon", false)
@@ -1026,7 +1613,7 @@ func _build_stealth_order(ship: Ship, tgt: Ship, fr: Basis, strike_range: float,
 			"threat_axis": _threat_axes.get(flagship, axis),
 			"play": eff_play,
 			"aggression": 0.25 if l_emcon else 0.95,
-			"label": "EMCON dark drift (wing %s)" % _nm(partner) if l_emcon else "Ambush sprint on %s" % _nm(tgt),
+			"label": (("EMCON dark drift (wing %s)" % _nm(partner)) if l_emcon else ("Ambush sprint on %s" % _nm(tgt))) if need_lbl else "",
 		})
 
 	var sgn := _flank_flip * (1.0 if idx % 2 == 0 else -1.0)
@@ -1034,10 +1621,10 @@ func _build_stealth_order(ship: Ship, tgt: Ship, fr: Basis, strike_range: float,
 	var side := (fr.x * sgn * 0.88 + fr.y * v_sgn * 0.44 + axis * 0.18).normalized()
 
 	var sprung: bool = _ambush_sprung.get(ship, false)
-	var d_tgt := ship.position.distance_to(tgt.position) if tgt != null else fleet_dist
+	var d_tgt := ship.sim_pos.distance_to(tgt.sim_pos) if tgt != null else fleet_dist
 	var off_axis := 0.0
 	if tgt != null and d_tgt > 10.0:
-		off_axis = (ship.position - tgt.position).normalized().dot(-axis)
+		off_axis = (ship.sim_pos - tgt.sim_pos).normalized().dot(-axis)
 
 	var can_hold_emcon := ship.hidden and not sprung and eff_play != "wolfpack"
 	var ready_to_spring: bool = (
@@ -1061,7 +1648,7 @@ func _build_stealth_order(ship: Ship, tgt: Ship, fr: Basis, strike_range: float,
 
 	var hold_emcon := can_hold_emcon
 	var rng := maxf(ship.stealth_range * 1.18, 12500.0) if hold_emcon else minf(strike_range, 3800.0)
-	var lbl := ("EMCON dark drift — ambush %s" % _nm(tgt)) if hold_emcon else ("Ambush strike on %s" % _nm(tgt))
+	var lbl := (("EMCON dark drift — ambush %s" % _nm(tgt)) if hold_emcon else ("Ambush strike on %s" % _nm(tgt))) if need_lbl else ""
 
 	return _make_order(ship, "ambush", "flank", {
 		"target": tgt,
@@ -1087,7 +1674,7 @@ func _launch_ambush_burst(leader: Ship, partner: Ship, tgt: Ship) -> void:
 		var s: Ship = sh
 		if s.is_player and not battle.player_autopilot:
 			continue
-		if not s.can_launch_torpedo() or s.position.distance_to(tgt.position) > _torp_range():
+		if not s.can_launch_torpedo() or s.sim_pos.distance_to(tgt.sim_pos) > _torp_range():
 			continue
 		var want := mini(3, s.torpedoes_left - s.torp_queue.size())
 		if want > 0:
@@ -1130,14 +1717,14 @@ func _nm(s: Ship) -> String:
 	return s.ship_name if s != null else "enemy"
 
 
-func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
+func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> bool:
 	if tgt == null or tgt.gone():
-		return
+		return false
 	var ti: int = _en_idx.get(tgt, -1)
-	var defense := float(_en_pdc[ti] if ti >= 0 else tgt.functional_pdc_count())
-	var tpos := tgt.position
+	var defense := float(_en_pdc[ti] if (ti >= 0 and ti < _en_pdc.size()) else tgt.functional_pdc_count())
+	var tpos := tgt.sim_pos
 	var screen_r2 := 5500.0 * 5500.0
-	for i in enemies.size():
+	for i in _en_pos.size():
 		if i != ti and _en_pos[i].distance_squared_to(tpos) < screen_r2:
 			defense += float(_en_pdc[i]) * 0.5
 	defense += tgt.ecm_strength() * 2.5
@@ -1159,7 +1746,7 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 		var avail := sh.torpedoes_left - sh.torp_queue.size()
 		if avail <= 0 or sh.tubes.is_empty():
 			continue
-		if sh.position.distance_squared_to(tpos) > tr2:
+		if sh.sim_pos.distance_squared_to(tpos) > tr2:
 			continue
 		if sh.station_factor("gunner") <= 0.0:
 			continue
@@ -1174,10 +1761,10 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 		for bf in bonus_flankers:
 			if added >= 2:
 				break
-			var bdir := (bf.position - tpos).normalized()
+			var bdir := (bf.sim_pos - tpos).normalized()
 			var fresh := true
 			for ps in shooters:
-				if (ps.position - tpos).normalized().dot(bdir) > 0.72:
+				if (ps.sim_pos - tpos).normalized().dot(bdir) > 0.72:
 					fresh = false
 					break
 			if fresh:
@@ -1185,7 +1772,7 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 				added += 1
 
 	if shooters.is_empty():
-		return
+		return false
 
 	var counts := {}
 	var assigned := 0
@@ -1202,7 +1789,7 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 				progress = true
 
 	if assigned <= 0:
-		return
+		return false
 
 	var active_shooters: Array[Ship] = []
 	for k in counts.keys():
@@ -1212,7 +1799,7 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 	var use_bait_hammer := defense >= 6.5 and assigned >= 6 and active_shooters.size() >= 2
 	if use_bait_hammer:
 		_execute_bait_and_hammer(active_shooters, counts, tgt, bearings)
-		return
+		return true
 
 	var flight := {}
 	var max_t := 0.0
@@ -1237,14 +1824,16 @@ func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> void:
 			_announce("multi-axis ToT salvo: %d %s on %s across %d bearings (ETA %ds)" % [total, b_word, tgt.ship_name, bearings, eta])
 		else:
 			_announce("time-on-target salvo: %d %s on %s from %d %s (ETA %ds)" % [total, b_word, tgt.ship_name, active_shooters.size(), s_word, eta])
+		return true
+	return false
 
 
 func _execute_bait_and_hammer(active_shooters: Array[Ship], counts: Dictionary, tgt: Ship, bearings: int) -> void:
 	var bait_shooter: Ship = active_shooters[0]
 	var best_front := -2.0
-	var tpos := tgt.position
+	var tpos := tgt.sim_pos
 	for sh in active_shooters:
-		var rel := (sh.position - tpos).normalized()
+		var rel := (sh.sim_pos - tpos).normalized()
 		var frontness := rel.dot(-axis)
 		if frontness > best_front:
 			best_front = frontness

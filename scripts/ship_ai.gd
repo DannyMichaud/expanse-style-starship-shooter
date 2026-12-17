@@ -148,6 +148,10 @@ var _tc_in := PackedFloat32Array()
 var _shooter: Ship = null
 var _shooter_dist := INF
 var _shooter_muzzle := 9500.0
+var _batched_shooter_i := -2
+var _batched_force_ratio := -2.0
+var _batched_enemy_near := -1
+var _batched_fallback_tgt: Ship = null
 var _torp_dir_world := Vector3.ZERO
 var _min_torp_eta := INF
 var _pdc_best_xy := Vector2.ZERO     # ship-local XY direction of densest intact PDCs
@@ -171,11 +175,33 @@ var _enemy_near := false
 var _max_tox := 0.0
 var _low_g_repair := false
 var _want_pdc_mode := -1
-var _pending_fires: Array = []       # [[Railgun, Vector3 lead], ...] deferred during parallel AI pass
+var _pending_fires: Array = []       # [[Railgun, Vector3 lead, float extra_sigma], ...] deferred during parallel AI pass
+const TRACK_ACCEL_TAU := 0.45        # seconds for AI LIDAR fire-control filter to settle on target accel
+var _track_tgt: Ship = null
+var _track_accel := Vector3.ZERO
+var _track_jerk_ema := 0.0           # smoothed target acceleration change (m/s^2)
+var _aim_seed := 0
+var _avoid_batch_done := false
+var _defer_rail_evade := false
+var _defer_pilot := false
+var _plt_ready := false
+var _plt_ctl_cached := false
+var _pe_dirty := true
+var _plt_gun_face := Vector3.ZERO
+var _plt_amax := 0.0
+var _plt_stealth_amax := 0.0
+var _plt_g_limit := 0.0
+var _plt_urgent_torp := false
+var _plt_coast_block := false
+var _ev_need := false
+var _ev_amax := 0.0
+var _ev_g_limit := 0.0
+var _ev_urgent_torp := false
 
 
 func _init(p_ship: Ship) -> void:
 	ship = p_ship
+	warm_native()
 	# These objects live for the entire battle. Avoid dynamic Node
 	# property lookups from every worker on every simulation tick.
 	_index = ship.battle.index
@@ -223,6 +249,7 @@ func _init(p_ship: Ship) -> void:
 	# Preserve exact deterministic RNG sequence from baseline.
 	_orbit_sign = 1.0 if randf() < 0.5 else -1.0
 	_rail_phase = randf() * TAU
+	_aim_seed = int(hash(ship.ship_name)) & 0x7FFFFFFF
 	_corkscrew_phase = randf() * TAU
 	_ev_timer = randf() * EVASION_URGENT_PERIOD
 	_tc_timer = randf() * TACTICAL_PERIOD
@@ -236,7 +263,7 @@ func _init(p_ship: Ship) -> void:
 	for i in rn:
 		_turret_tgt_t[i] = fmod(_tc_timer + i * 0.07, TURRET_TGT_PERIOD)
 		_turret_lead_t[i] = fmod(_ev_timer + i * 0.03, TURRET_SLEW_LEAD)
-	_desired_up = ship.global_basis.y
+	_desired_up = ship.sim_basis.y
 	_cached_max_accel = ship.max_accel_now()
 	_cached_flip_t = Pilot.flip_time(ship, PI)
 	_perf_scram = ship.reactor_scrammed
@@ -335,16 +362,20 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 	if tgt == null or tgt.gone():
 		tgt = commander.priority_target if commander else null
 		if tgt == null or tgt.gone():
-			var efac := 1 - fac
-			var epos: PackedVector3Array = index.seen_pos[efac]
-			var best_d2 := INF
-			var best_i := -1
-			for i in epos.size():
-				var d2 := epos[i].distance_squared_to(pos)
-				if d2 < best_d2:
-					best_d2 = d2
-					best_i = i
-			tgt = index.seen[efac][best_i] if best_i >= 0 else null
+			if _batched_fallback_tgt != null and not _batched_fallback_tgt.gone():
+				tgt = _batched_fallback_tgt
+			else:
+				var efac := 1 - fac
+				var epos: PackedVector3Array = index.seen_pos[efac]
+				var best_d2 := INF
+				var best_i := -1
+				for i in epos.size():
+					var d2 := epos[i].distance_squared_to(pos)
+					if d2 < best_d2:
+						best_d2 = d2
+						best_i = i
+				tgt = index.seen[efac][best_i] if best_i >= 0 else null
+	_batched_fallback_tgt = null
 	ship.target = tgt
 	var otype := _ord_type
 
@@ -358,7 +389,11 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 			_hemi_dmg_t = ship.last_damage_time
 			_hemi_force_timer = HEMI_FORCE_PERIOD
 			_update_hemispheres()
-		_enemy_near = index.enemy_within(fac, pos, 90000.0)
+		if _batched_enemy_near >= 0:
+			_enemy_near = _batched_enemy_near != 0
+			_batched_enemy_near = -1
+		else:
+			_enemy_near = index.enemy_within(fac, pos, 90000.0)
 		_max_tox = _max_crew_toxicity()
 		_low_g_repair = _needs_low_g_repair()
 		_cached_max_accel = ship.max_accel_now()
@@ -453,10 +488,31 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 		_move_pos += _move_vel * dt
 
 	# Refresh collision avoidance at 10 Hz when clear, 60 Hz when another ship is nearby.
-	_avoid_timer -= dt
-	if _avoid_timer <= 0.0 or _cached_avoid != Vector3.ZERO:
-		_avoid_timer = AVOID_PERIOD
-		_cached_avoid = index.avoidance_push(ship)
+	if _avoid_batch_done:
+		_avoid_batch_done = false
+	else:
+		_avoid_timer -= dt
+		if _avoid_timer <= 0.0 or _cached_avoid != Vector3.ZERO:
+			_avoid_timer = AVOID_PERIOD
+			_cached_avoid = index.avoidance_push(ship)
+
+	# Update lagged LIDAR acceleration tracker for realistic railgun lead
+	# (maneuvering / RCS jinking / throttle changes genuinely defeat omniscient lead).
+	if tgt != null and not tgt.gone():
+		if tgt != _track_tgt:
+			_track_tgt = tgt
+			_track_accel = tgt.accel * 0.5
+			_track_jerk_ema = 0.0
+		else:
+			var tau := TRACK_ACCEL_TAU * lerpf(1.65, 1.0, ship.sensor_quality())
+			var alpha := clampf(dt / maxf(tau, dt), 0.0, 1.0)
+			var accel_err := (tgt.accel - _track_accel).length()
+			_track_jerk_ema = lerpf(_track_jerk_ema, accel_err, clampf(dt * 2.4, 0.0, 1.0))
+			_track_accel = _track_accel.lerp(tgt.accel, alpha)
+	else:
+		_track_tgt = null
+		_track_accel = Vector3.ZERO
+		_track_jerk_ema = 0.0
 
 	# Keel railgun steering lead: 15 Hz while >8 deg off target, 60 Hz once bow swings within 8 deg.
 	var gun_face := Vector3.ZERO
@@ -473,11 +529,11 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 				_keel_lead_timer = KEEL_SLEW_LEAD
 				_cached_keel_tgt = tgt
 				keel_mp = _keel.muzzle_world()
-				var tap := tgt.aim_point()
+				var tap := _ai_aim_point(tgt, 0, _keel.shots)
 				var kd2 := keel_mp.distance_squared_to(tap)
 				if kd2 < _keel.max_range * _keel.max_range:
 					keel_dist = sqrt(kd2)
-					var lead := Ballistics.lead_dir(keel_mp, vel, tap, tgt.velocity, tgt.accel, _keel.muzzle_speed)
+					var lead := Ballistics.lead_dir(keel_mp, vel, tap, tgt.velocity, _track_accel, _keel.muzzle_speed)
 					_cached_keel_lead = lead
 					keel_lead_fresh = true
 					gun_face = lead
@@ -494,56 +550,76 @@ func update(dt: float, ev_net: NeuralNet = null, tc_net: NeuralNet = null, paral
 
 	# Flight execution: EMCON ballistic drift vs high-g slash vs keel-gun aim vs standard fly_to.
 	var amax := minf(g_limit * G, _cached_max_accel)
-	if _emcon_active:
-		var stealth_amax := minf(minf(g_limit, 2.5) * G, _cached_max_accel)
-		Pilot.drift_to_cached(ship, pos, vel, basis, fwd, stealth_amax, _cached_avoid,
-			_move_pos, _move_vel, _move_speed, gun_face, want_up)
-	elif _move_slash:
-		Pilot.slash_to_cached(ship, pos, vel, basis, fwd, amax, _cached_avoid,
-			_move_vel, _move_pos, _move_speed, gun_face, want_up)
+	if _defer_pilot:
+		_plt_ready = true
+		_pe_dirty = true
+		_plt_gun_face = gun_face
+		_plt_amax = amax
+		_plt_stealth_amax = minf(minf(g_limit, 2.5) * G, _cached_max_accel)
+		_plt_g_limit = g_limit
+		_plt_urgent_torp = urgent_torp
+		_plt_coast_block = _has_coast_turrets and otype != "withdraw" and _min_torp_eta > 4.5 and _turret_needs_coast()
+		_ev_need = false
 	else:
-		var aim_cone := lerpf(0.65, 1.05, _fire_commit)
-		var gun_mode := gun_face != Vector3.ZERO and (_move_urgency < lerpf(0.85, 0.96, _fire_commit) or fwd.angle_to(gun_face) < aim_cone)
-		if gun_mode:
-			var r := _move_pos - pos
-			var rl := r.length()
-			var v_des := (r / rl) * minf(_move_speed, rl * 0.025) if rl > 1e-4 else Vector3.ZERO
-			var dv := (v_des - (vel - _move_vel)) + _cached_avoid
-			Pilot.burn_toward_cached(ship, dv.limit_length(ship.rcs_accel * 2.0), 0.0, basis, fwd, gun_face, want_up)
-			ship.ctl_face = gun_face
-			ship.ctl_steer = true
+		_plt_ready = false
+		if _emcon_active:
+			var stealth_amax := minf(minf(g_limit, 2.5) * G, _cached_max_accel)
+			Pilot.drift_to_cached(ship, pos, vel, basis, fwd, stealth_amax, _cached_avoid,
+				_move_pos, _move_vel, _move_speed, gun_face, want_up)
+		elif _move_slash:
+			Pilot.slash_to_cached(ship, pos, vel, basis, fwd, amax, _cached_avoid,
+				_move_vel, _move_pos, _move_speed, gun_face, want_up)
 		else:
-			Pilot.fly_to_cached(ship, pos, vel, basis, fwd, amax, _cached_flip_t, _cached_avoid,
-				_move_pos, _move_vel, _move_speed, 360.0, gun_face, want_up)
+			var aim_cone := lerpf(0.65, 1.05, _fire_commit)
+			var gun_mode := gun_face != Vector3.ZERO and (_move_urgency < lerpf(0.85, 0.96, _fire_commit) or fwd.angle_to(gun_face) < aim_cone)
+			if gun_mode:
+				var r := _move_pos - pos
+				var rl := r.length()
+				var v_des := (r / rl) * minf(_move_speed, rl * 0.025) if rl > 1e-4 else Vector3.ZERO
+				var dv := (v_des - (vel - _move_vel)) + _cached_avoid
+				Pilot.burn_toward_cached(ship, dv.limit_length(ship.rcs_accel * 2.0), 0.0, basis, fwd, gun_face, want_up)
+				ship.ctl_face = gun_face
+				ship.ctl_steer = true
+			else:
+				Pilot.fly_to_cached(ship, pos, vel, basis, fwd, amax, _cached_flip_t, _cached_avoid,
+					_move_pos, _move_vel, _move_speed, 360.0, gun_face, want_up)
 
-	# Coast-only turrets cannot traverse while the Epstein drive is lit.
-	if _has_coast_turrets and otype != "withdraw" and _min_torp_eta > 4.5 and _turret_needs_coast():
-		ship.ctl_burn_g = 0.0
+		# Coast-only turrets cannot traverse while the Epstein drive is lit.
+		if _has_coast_turrets and otype != "withdraw" and _min_torp_eta > 4.5 and _turret_needs_coast():
+			ship.ctl_burn_g = 0.0
 
-	# Apply neural phase-locked 3D evasive jinking & Epstein burn modulation (fast-out inlined).
-	if not _emcon_active and ((_shooter != null and _shooter_dist <= 52000.0) or ship.incoming > 0):
-		var amp := _jink_amp * _size_scale
-		if gun_face != Vector3.ZERO and fwd.dot(gun_face) > 0.9982005:
-			amp *= 0.35
-		if amp >= 0.05:
-			var jink := _jink_local * amp
-			if ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
-				jink.z = sin(_rail_phase * 1.618) * 0.42 * amp
-			ship.ctl_rcs = (ship.ctl_rcs + jink).limit_length(1.0)
-			if ship.ctl_burn_g > 0.35 and ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
-				var pulse := 1.0 + 0.42 * cos(_rail_phase) * amp
-				ship.ctl_burn_g = clampf(ship.ctl_burn_g * pulse, 0.0, def_max_g)
-		elif _shooter != null and _shooter_dist <= 48000.0 and ship.ctl_burn_g > 0.6:
-			# Even heavy capitals modulate Epstein throttle under long-range railgun threat
-			# so they don't ride a textbook constant-acceleration parabola for 4 seconds.
-			var cap_pulse := 1.0 + 0.35 * sin(_rail_phase * 1.37)
-			ship.ctl_burn_g = clampf(ship.ctl_burn_g * cap_pulse, 0.0, def_max_g)
+		# Apply neural phase-locked 3D evasive jinking & Epstein burn modulation (fast-out inlined).
+		if not _emcon_active and ((_shooter != null and _shooter_dist <= 52000.0) or ship.incoming > 0):
+			var amp := _jink_amp * _size_scale
+			if gun_face != Vector3.ZERO and fwd.dot(gun_face) > 0.9982005:
+				amp *= 0.35
+			if amp >= 0.05:
+				var jink := _jink_local * amp
+				if ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
+					jink.z = sin(_rail_phase * 1.618) * 0.42 * amp
+				ship.ctl_rcs = (ship.ctl_rcs + jink).limit_length(1.0)
+				if ship.ctl_burn_g > 0.35 and ship.length < 220.0 and _shooter != null and _shooter_dist < 46000.0:
+					var pulse := 1.0 + 0.42 * cos(_rail_phase) * amp
+					ship.ctl_burn_g = clampf(ship.ctl_burn_g * pulse, 0.0, def_max_g)
+			elif _shooter != null and _shooter_dist <= 48000.0 and ship.ctl_burn_g > 0.6:
+				# Even heavy capitals modulate Epstein throttle under long-range railgun threat
+				# so they don't ride a textbook constant-acceleration parabola for 4 seconds.
+				var cap_pulse := 1.0 + 0.35 * sin(_rail_phase * 1.37)
+				ship.ctl_burn_g = clampf(ship.ctl_burn_g * cap_pulse, 0.0, def_max_g)
 
-	# Reactive incoming-slug evasion: detect railgun slugs on a collision course
-	# (after realistic flash/LIDAR reaction delay) and execute an immediate
-	# Newtonian break (full perpendicular RCS + drive cut/surge/lateral snap-burn).
-	if not _emcon_active:
-		_evade_incoming_rail(pos, vel, basis, fwd, fac, _cached_max_accel, g_limit, def_max_g, urgent_torp)
+		# Reactive incoming-slug evasion: detect railgun slugs on a collision course
+		# (after realistic flash/LIDAR reaction delay) and execute an immediate
+		# Newtonian break (full perpendicular RCS + drive cut/surge/lateral snap-burn).
+		if not _emcon_active:
+			if _defer_rail_evade:
+				_ev_need = true
+				_ev_amax = _cached_max_accel
+				_ev_g_limit = g_limit
+				_ev_urgent_torp = urgent_torp
+			else:
+				_evade_incoming_rail(pos, vel, basis, fwd, fac, _cached_max_accel, g_limit, def_max_g, urgent_torp)
+		else:
+			_ev_need = false
 
 	# Fire railguns with neural patience/commitment threshold & EMCON gating.
 	if _has_railguns:
@@ -817,8 +893,18 @@ func commit_parallel() -> void:
 		for f: Array in _pending_fires:
 			var r: Railgun = f[0]
 			var lead: Vector3 = f[1]
-			_dbg("fired" if r.fire(lead) else "masked")
+			var extra_sig: float = float(f[2]) if f.size() > 2 else 0.0
+			if f.size() >= 5:
+				if not _line_clear(f[3] as Vector3, f[4] as Vector3, _index, ship.faction_id, true):
+					_dbg("blocked")
+					continue
+			_dbg("fired" if r.fire(lead, extra_sig) else "masked")
 		_pending_fires.clear()
+	if not ship.railguns.is_empty() and ship.battle != null and ship.battle._batch != null and ship.battle._batch.rail_fleet_ready:
+		var bt: FleetBatch = ship.battle._batch
+		for r in ship.railguns:
+			if r._rg_dirty_mask != 0:
+				bt.mark_rail_dirty(r)
 
 
 # --- Order & Target Helpers -------------------------------------------------
@@ -861,22 +947,32 @@ func _update_local_threats(pos: Vector3, vel: Vector3, index: ShipIndex, fac: in
 		_shooter_timer = SHOOTER_SCAN_PERIOD
 		var efac := 1 - fac
 		var rpos: PackedVector3Array = index.rail_pos[efac]
-		var best_d2 := INF
+		var rn := rpos.size()
 		var best_i := -1
-		for i in rpos.size():
-			var d2 := rpos[i].distance_squared_to(pos)
-			if d2 < best_d2:
-				best_d2 = d2
-				best_i = i
-		if best_i >= 0:
+		if _batched_shooter_i != -2:
+			best_i = _batched_shooter_i
+			_batched_shooter_i = -2
+		elif rn >= 24 and _has_native_ai():
+			var res_n: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos", pos, rpos)
+			if res_n is PackedInt32Array and (res_n as PackedInt32Array).size() == 1:
+				best_i = res_n[0]
+		else:
+			var best_d2 := INF
+			for i in rn:
+				var d2 := rpos[i].distance_squared_to(pos)
+				if d2 < best_d2:
+					best_d2 = d2
+					best_i = i
+		if best_i >= 0 and best_i < rn:
 			_shooter = index.rail_ships[efac][best_i]
-			_shooter_dist = sqrt(best_d2)
+			_shooter_dist = rpos[best_i].distance_to(pos)
 			_shooter_muzzle = index.rail_muzzle[efac][best_i]
 		else:
 			_shooter = null
 			_shooter_dist = INF
 			_shooter_muzzle = 9500.0
 	else:
+		_batched_shooter_i = -2
 		_shooter_dist = _shooter.sim_pos.distance_to(pos)
 
 	# Dominant incoming torpedo wave direction & minimum impact ETA.
@@ -934,6 +1030,17 @@ func _update_hemispheres() -> void:
 					var jxy := Vector2(jc.x, jc.y)
 					if jxy.length_squared() > 0.25:
 						dmg_v += jxy.normalized() * (loss * 2.5)
+			# Missing hull chunks expose interior systems: roll torn cavities away from threats!
+			if ship.structure.has_lost_chunks():
+				var chunks: Array = ship.structure.layout.get("chunks", [])
+				for ci in ship.structure.chunk_state.size():
+					if ship.structure.chunk_state[ci] != ShipStructure.CHUNK_ATTACHED:
+						var ch: Dictionary = chunks[ci]
+						if ship.structure.has_section(int(ch.section)):
+							var cn: Vector3 = ch.normal
+							var cxy := Vector2(cn.x, cn.y)
+							if cxy.length_squared() > 0.04:
+								dmg_v += cxy.normalized() * 3.0
 	_dmg_armor_xy = dmg_v.normalized() if dmg_v.length_squared() > 0.04 else Vector2.ZERO
 
 	# 3. Intact railgun turret hemisphere (helps capital ships roll surviving dorsal/ventral turret onto target).
@@ -950,6 +1057,8 @@ func _update_hemispheres() -> void:
 # --- Neural Network Inference (Zero Allocation) -----------------------------
 
 func _max_crew_toxicity() -> float:
+	if ship.crew_sys != null:
+		return ship.crew_sys._max_tox_cached
 	var mx := 0.0
 	for c in ship.crew:
 		if not c.dead():
@@ -1024,19 +1133,24 @@ func _eval_tactical_net(pos: Vector3, vel: Vector3, index: ShipIndex, fac: int, 
 		t_pdc = float(tgt.functional_pdc_count()) * 0.0625
 		t_size = clampf(tgt.length * 0.002, 0.05, 1.0)
 
-	# Local numerical balance within 35 km (fast PackedVector3Array scan).
-	var local_f := 0.0
-	var local_e := 0.0
-	var r2 := 35000.0 * 35000.0
-	var fpos: PackedVector3Array = index.live_pos[fac]
-	for i in fpos.size():
-		if fpos[i].distance_squared_to(pos) < r2:
-			local_f += 1.0
-	var epos: PackedVector3Array = index.seen_pos[1 - fac]
-	for i in epos.size():
-		if epos[i].distance_squared_to(pos) < r2:
-			local_e += 1.0
-	var force_ratio := (local_f - local_e) / maxf(local_f + local_e, 1.0)
+	# Local numerical balance within 35 km (pre-batched in C++ when available).
+	var force_ratio := 0.0
+	if _batched_force_ratio > -1.5:
+		force_ratio = _batched_force_ratio
+		_batched_force_ratio = -2.0
+	else:
+		var local_f := 0.0
+		var local_e := 0.0
+		var r2 := 35000.0 * 35000.0
+		var fpos: PackedVector3Array = index.live_pos[fac]
+		for i in fpos.size():
+			if fpos[i].distance_squared_to(pos) < r2:
+				local_f += 1.0
+		var epos: PackedVector3Array = index.seen_pos[1 - fac]
+		for i in epos.size():
+			if epos[i].distance_squared_to(pos) < r2:
+				local_e += 1.0
+		force_ratio = (local_f - local_e) / maxf(local_f + local_e, 1.0)
 
 	var tc := _tc_in
 	tc[0] = 1.0 if _is_strike else 0.0
@@ -1116,19 +1230,20 @@ func _compute_defensive_up(dt: float, pos: Vector3, fwd: Vector3, cur_up: Vector
 		return cur_up
 
 	# Project target direction onto the plane perpendicular to ship forward (-Z).
-	var proj := target_world - fwd * target_world.dot(fwd)
+	var fwd_n := fwd.normalized()
+	var proj := target_world - fwd_n * target_world.dot(fwd_n)
 	var proj2 := proj.length_squared()
 	if proj2 < 1e-4:
 		return cur_up
 	var t_dir := proj / sqrt(proj2)
 	var ang := -atan2(local_align_xy.x, local_align_xy.y)
-	var ideal_up := t_dir.rotated(fwd, ang).normalized()
-	var cur_proj := _desired_up - fwd * _desired_up.dot(fwd)
+	var ideal_up := t_dir.rotated(fwd_n, ang).normalized()
+	var cur_proj := _desired_up - fwd_n * _desired_up.dot(fwd_n)
 	var cp2 := cur_proj.length_squared()
 	cur_proj = cur_proj / sqrt(cp2) if cp2 > 1e-4 else cur_up
-	var roll_diff := cur_proj.signed_angle_to(ideal_up, fwd)
+	var roll_diff := cur_proj.signed_angle_to(ideal_up, fwd_n)
 	var max_step := dt * (2.5 + 3.0 * strength)
-	return cur_proj.rotated(fwd, clampf(roll_diff, -max_step, max_step)).normalized()
+	return cur_proj.rotated(fwd_n, clampf(roll_diff, -max_step, max_step)).normalized()
 
 
 # --- Movement Archetypes (Classic + Extended Fleet Orders) ------------------
@@ -1142,7 +1257,7 @@ func _movement_goal() -> Dictionary:
 		tgt = ship.target
 	if tgt != null and tgt.gone():
 		tgt = null
-	_movement_goal_into(0.0, ship.position, ship.velocity, ship.global_basis, _ord_type, tgt)
+	_movement_goal_into(0.0, ship.sim_pos, ship.velocity, ship.sim_basis, _ord_type, tgt)
 	return {"pos": _move_pos, "vel": _move_vel, "speed": _move_speed, "urgency": _move_urgency}
 
 
@@ -1365,6 +1480,37 @@ func _movement_goal_into(dt: float, pos: Vector3, vel: Vector3, basis: Basis, ot
 
 # --- Gunnery with Neural Patience & EMCON Discipline ------------------------
 
+## Realistic hull-silhouette aim point for AI railguns: distributes shots across
+## the target's hull profile instead of drilling (0,0,0) reactor core every time,
+## and widens further when the target is actively maneuvering.
+func _ai_aim_point(t: Ship, gun_idx: int, shot_num: int) -> Vector3:
+	var base_ap := t.aim_point()
+	if t.hull_bounds.size.length_squared() < 1.0:
+		return base_ap
+	var h0 := hash(_aim_seed ^ (gun_idx * 7919) ^ (shot_num * 104729) ^ (maxi(t.battle_idx, 0) * 65537))
+	var ux := (float(h0 & 1023) / 1023.0) * 2.0 - 1.0
+	var uy := (float((h0 >> 10) & 1023) / 1023.0) * 2.0 - 1.0
+	var uz := (float((h0 >> 20) & 1023) / 1023.0) * 2.0 - 1.0
+	var jerk := _track_jerk_ema if t == _track_tgt else (t.accel.length() * 0.35)
+	var evade_scale := clampf(0.32 + jerk * 0.008 + t.ang_vel.length() * 0.12, 0.32, 0.56)
+	var sz := t.hull_bounds.size
+	var local_off := Vector3(ux * sz.x * 0.38, uy * sz.y * 0.38, uz * sz.z * 0.44) * evade_scale
+	return base_ap + t.sim_basis * local_off
+
+
+## Maneuver-responsive angular tracking error (rad) added to AI railgun shots:
+## straight-line flight stays punishable, while active RCS/throttle/roll evasion
+## degrades the AI's firing solution realistically.
+func _ai_rail_sigma(t: Ship, dist: float, muzzle: float) -> float:
+	var jerk := _track_jerk_ema if t == _track_tgt else (t.accel.length() * 0.45)
+	var tof := dist / maxf(muzzle, 1000.0)
+	var lateral_uncert := 0.5 * jerk * tof * tof
+	var maneuver_rad := clampf((lateral_uncert / maxf(dist, 250.0)) * 0.42, 0.0, 0.0042)
+	var turn_rad := minf(t.ang_vel.length() * 0.00048, 0.0010)
+	var base_rad := 0.00024
+	return base_rad + maneuver_rad + turn_rad
+
+
 func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIndex, fac: int,
 		keel_face: Vector3, keel_mp: Vector3, keel_dist: float, keel_lead_fresh: bool, keel_off_bow: bool, parallel := false) -> void:
 	var inv_basis := ship.sim_inv_basis
@@ -1399,19 +1545,20 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			var mp: Vector3
 			var dist: float
 			var lead: Vector3
+			var t_acc: Vector3 = _track_accel if t == _track_tgt else (t.accel * 0.55)
 			if r == _keel and keel_lead_fresh:
 				mp = keel_mp
 				dist = keel_dist
 				lead = keel_face
 			else:
 				mp = r.muzzle_world()
-				var ap := t.aim_point()
+				var ap := _ai_aim_point(t, ri, r.shots)
 				var d2 := mp.distance_squared_to(ap)
 				if d2 > r.max_range * r.max_range:
 					_dbg("range")
 					continue
 				dist = sqrt(d2)
-				lead = Ballistics.lead_dir(mp, vel, ap, t.velocity, t.accel, r.muzzle_speed)
+				lead = Ballistics.lead_dir(mp, vel, ap, t.velocity, t_acc, r.muzzle_speed)
 			if lead == Vector3.ZERO:
 				continue
 			if dist > r.max_range:
@@ -1422,13 +1569,15 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			if r.aim_error(lead) >= tol:
 				_dbg("aim")
 				continue
-			if not _line_clear(mp, t.aim_point(), index, fac):
-				_dbg("blocked")
-				continue
 			if parallel:
-				_pending_fires.append([r, lead])
+				var extra_sig := _ai_rail_sigma(t, dist, r.muzzle_speed)
+				_pending_fires.append([r, lead, extra_sig, mp, t.aim_point()])
 			else:
-				_dbg("fired" if r.fire(lead) else "masked")
+				if not _line_clear(mp, t.aim_point(), index, fac):
+					_dbg("blocked")
+					continue
+				var extra_sig := _ai_rail_sigma(t, dist, r.muzzle_speed)
+				_dbg("fired" if r.fire(lead, extra_sig) else "masked")
 		else:
 			# Turret railgun: cache target selection (~3 Hz, invalidated immediately if dead/hidden).
 			var t: Ship = _turret_tgts[ri]
@@ -1446,6 +1595,7 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			var approx_d2 := pos.distance_squared_to(t.sim_pos)
 			var margin_r := max_r + ship.radius + t.radius
 			var out_of_range := approx_d2 > margin_r * margin_r
+			var t_acc: Vector3 = _track_accel if t == _track_tgt else (t.accel * 0.55)
 
 			# While out of range, charging (<78%), under EMCON, or slewing >3.4 deg off target:
 			# update turret lead at 7-12 Hz instead of 60 Hz (0.4 rad/s traverse is completely smooth!).
@@ -1457,11 +1607,11 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 				if _turret_lead_t[ri] <= 0.0:
 					_turret_lead_t[ri] = TURRET_OOR_LEAD if out_of_range else TURRET_SLEW_LEAD
 					var mp_c := r.muzzle_world()
-					var ap_c := t.aim_point()
+					var ap_c := _ai_aim_point(t, ri, r.shots)
 					var d2_c := mp_c.distance_squared_to(ap_c)
 					var pre_r := max_r * 1.25
 					if d2_c <= pre_r * pre_r:
-						var ld_c := Ballistics.lead_dir(mp_c, vel, ap_c, t.velocity, t.accel, r.muzzle_speed)
+						var ld_c := Ballistics.lead_dir(mp_c, vel, ap_c, t.velocity, t_acc, r.muzzle_speed)
 						if ld_c != Vector3.ZERO:
 							r.cmd_dir = ld_c
 					elif d2_c > 1.0:
@@ -1476,12 +1626,12 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 					_dbg("aim")
 				continue
 
-			# Near firing solution (within 3.4 deg, in range, >=78% charge): full 60 Hz exact lead!
+			# Near firing solution (within 3.4 deg, in range, >=78% charge): full 60 Hz lagged lead!
 			var mp := r.muzzle_world()
-			var ap := t.aim_point()
+			var ap := _ai_aim_point(t, ri, r.shots)
 			var d2 := mp.distance_squared_to(ap)
 			var dist := sqrt(d2)
-			var lead := Ballistics.lead_dir(mp, vel, ap, t.velocity, t.accel, r.muzzle_speed)
+			var lead := Ballistics.lead_dir(mp, vel, ap, t.velocity, t_acc, r.muzzle_speed)
 			if lead == Vector3.ZERO:
 				continue
 			r.cmd_dir = lead
@@ -1498,13 +1648,15 @@ func _gunnery(dt: float, pos: Vector3, vel: Vector3, basis: Basis, index: ShipIn
 			if r.aim_error(lead) >= tol:
 				_dbg("aim")
 				continue
-			if not _line_clear(mp, ap, index, fac):
-				_dbg("blocked")
-				continue
 			if parallel:
-				_pending_fires.append([r, lead])
+				var extra_sig := _ai_rail_sigma(t, dist, r.muzzle_speed)
+				_pending_fires.append([r, lead, extra_sig, mp, ap])
 			else:
-				_dbg("fired" if r.fire(lead) else "masked")
+				if not _line_clear(mp, ap, index, fac):
+					_dbg("blocked")
+					continue
+				var extra_sig := _ai_rail_sigma(t, dist, r.muzzle_speed)
+				_dbg("fired" if r.fire(lead, extra_sig) else "masked")
 
 
 func _dbg(k: String) -> void:
@@ -1512,7 +1664,23 @@ func _dbg(k: String) -> void:
 		dbg[k] = dbg.get(k, 0) + 1
 
 
-func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac: int) -> Ship:
+static var _native_ai_checked := false
+static var _native_ai_ok := false
+
+static func warm_native() -> void:
+	if not _native_ai_checked or (not _native_ai_ok and ClassDB.class_exists(&"FleetBroadphase")):
+		_native_ai_checked = true
+		_native_ai_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"ai_line_clear") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"ai_turret_cands") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"ai_nearest_pos")
+
+
+static func _has_native_ai() -> bool:
+	return _native_ai_ok
+
+
+func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac: int, allow_native := false) -> Ship:
 	var pt := ship.target
 	var mp := r.muzzle_world()
 	if pt != null and not pt.gone():
@@ -1522,13 +1690,28 @@ func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac:
 			var d := sqrt(d2)
 			if r.turret_can_engage(inv * (rel / d), d):
 				return pt
-	var best: Ship = null
-	var best_d2 := r.max_range * r.max_range
 	var efac := 1 - fac
 	var epos: PackedVector3Array = index.seen_pos[efac]
 	var eships: Array = index.seen[efac]
 	var rnorm := r.normal
-	for i in epos.size():
+	var en := epos.size()
+	if en >= 24 and (allow_native or not _defer_pilot) and _has_native_ai():
+		var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_turret_cands",
+			pos, mp, inv.x, inv.y, inv.z, rnorm, Railgun.TURRET_ARC_COS, r.max_range, epos)
+		if res is PackedInt32Array:
+			var cands: PackedInt32Array = res
+			for k in cands.size():
+				var idx_e := cands[k]
+				var rel := epos[idx_e] - mp
+				var rd := rel.length()
+				if rd > 1.0:
+					var ldir := inv * (rel / rd)
+					if ldir.dot(rnorm) >= Railgun.TURRET_ARC_COS and r.turret_can_engage(ldir, rd):
+						return eships[idx_e]
+			return pt
+	var best: Ship = null
+	var best_d2 := r.max_range * r.max_range
+	for i in en:
 		var op := epos[i]
 		var d2 := op.distance_squared_to(pos)
 		if d2 < best_d2:
@@ -1544,17 +1727,32 @@ func _turret_target(r: Railgun, pos: Vector3, inv: Basis, index: ShipIndex, fac:
 
 
 ## Don't shoot through friendlies (100% Packed*Array zero-contention segment reject).
-func _line_clear(from: Vector3, to: Vector3, index: ShipIndex, fac: int) -> bool:
+func _line_clear(from: Vector3, to: Vector3, index: ShipIndex, fac: int, allow_native := false) -> bool:
+	var apos: PackedVector3Array = index.alive_pos[fac]
+	var arad: PackedFloat32Array = index.alive_rad[fac]
+	var an := apos.size()
+	if an >= 24 and (allow_native or not _defer_pilot) and _has_native_ai():
+		var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_line_clear",
+			from, to, ship.sim_pos, index.max_radius, apos, arad)
+		if res is PackedInt32Array and (res as PackedInt32Array).size() == 1:
+			return res[0] != 0
 	var ab := to - from
 	var l2 := ab.length_squared()
 	if l2 < 1e-6:
 		return true
 	var inv_l2 := 1.0 / l2
-	var apos: PackedVector3Array = index.alive_pos[fac]
-	var arad: PackedFloat32Array = index.alive_rad[fac]
 	var self_p := ship.sim_pos
-	for i in apos.size():
+	var pad := index.max_radius * 1.25
+	var lo_x := minf(from.x, to.x) - pad
+	var hi_x := maxf(from.x, to.x) + pad
+	var lo_y := minf(from.y, to.y) - pad
+	var hi_y := maxf(from.y, to.y) + pad
+	var lo_z := minf(from.z, to.z) - pad
+	var hi_z := maxf(from.z, to.z) + pad
+	for i in an:
 		var op := apos[i]
+		if op.x < lo_x or op.x > hi_x or op.y < lo_y or op.y > hi_y or op.z < lo_z or op.z > hi_z:
+			continue
 		if op == self_p:
 			continue
 		var ap := op - from

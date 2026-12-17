@@ -209,7 +209,7 @@ static func _sweep_boxes(la: Vector3, lb: Vector3, boxes: Array[AABB], bounds: A
 				best_b = boxes[i]
 				best_i = i
 				break
-	return {"point": p, "dir": dir, "normal": -n if n.dot(dir) > 0.0 else n,
+	return {"point": p, "dir": dir, "normal": -n if n.dot(dir) > 0.0 else n, "face_normal": n,
 		"frac": la.distance_to(p) / la.distance_to(lb), "box": best_b, "box_i": best_i}
 
 

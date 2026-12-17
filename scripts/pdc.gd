@@ -24,8 +24,14 @@ var mount_idx := 0
 var mount_pos: Vector3
 var normal: Vector3
 var module: ShipModule
+var mount_section := -1
 var aim_local := Vector3.FORWARD
-var ammo := 3000
+var ammo := 3000:
+	set(v):
+		var was_pos := ammo > 0
+		ammo = v
+		if (v > 0) != was_pos and ship != null:
+			ship._pdc_eff_ver += 1
 var target_torp: Torpedo = null
 var target_ship: Ship = null
 var firing := false
@@ -222,7 +228,7 @@ func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -
 			release_network_claim()
 	target_torp = null
 	target_ship = null
-	if not module.functional() or ship.is_out():
+	if not module.functional() or ship.is_out() or not ship.has_reactor_power(mount_section):
 		return
 	var mp := xf * _rig.muzzle_local(aim_local)
 	var sh_vel := ship.velocity
@@ -290,7 +296,7 @@ func _update_manual(dt: float, xf: Transform3D, inv: Basis, parallel := false) -
 func _update_gun(dt: float, xf: Transform3D, inv: Basis, parallel: bool, out: bool) -> void:
 	firing = false
 	var eff := module.efficiency()
-	if eff <= 0.0 or out:
+	if eff <= 0.0 or out or not ship.has_reactor_power(mount_section):
 		if _claimed_uid >= 0:
 			if parallel:
 				ship._pending_pdc_claims.append([self, -1, null])

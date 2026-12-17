@@ -104,7 +104,9 @@ var controller: PlayerController
 var camera: Camera3D
 var detail_sun: DirectionalLight3D
 var director: ObserverCamera
+const _FleetBatch := preload("res://scripts/fleet_batch.gd")
 var index := ShipIndex.new()     # per-tick proximity snapshot of the fleets
+var _batch := _FleetBatch.new()  # native C++/WASM batch simulation kernels
 var observer := false            # camera follows the action instead of one ship
 var _autopilot_before_observer := false
 var hud: Hud
@@ -122,6 +124,13 @@ var stats := {"torps_launched": [0, 0], "torps_hit": [0, 0], "torps_intercepted"
 var _dead_torp_nodes: Array[Torpedo] = []   # freed late so stale refs stay valid
 var _dead_torp_times := PackedFloat32Array()
 var _dead_torp_head := 0
+var _torp_active_ships: Array[Ship] = []    # ships with cooling tubes or queued salvos (O(active) commit in 1000v1000)
+var _torp_active_set: Dictionary = {}
+
+func register_torp_active(s: Ship) -> void:
+	if not _torp_active_set.has(s):
+		_torp_active_set[s] = true
+		_torp_active_ships.append(s)
 var _render_lod: Script = null
 var _separated_time := 0.0
 var autotest: AutotestDriver = null   # test harness, only with --autotest
@@ -146,22 +155,33 @@ const PARALLEL_THRESHOLD := 16
 const PARALLEL_CHUNKS := 32
 const SIM_WORKERS := 7
 const BODY_WORKERS := 3
-var _use_threads: bool = not OS.has_feature("web")
+var _use_threads: bool = not OS.has_feature("web") and OS.get_environment("FLIP_SINGLE_THREAD") != "1"
 var _ai_list: Array[Ship] = []
+var _ai_step_list: Array[Ship] = []
+var _ai_pilot_list: Array[Ship] = []
+var _ai_parity := 0
+var _ai_init_done := false
+var _ai_nb_bidx := PackedInt32Array()
+var _ai_nb_efac := PackedInt32Array()
+var _crew_phase := 0
 var _ai_dt := 0.0
+var _ai_dt_single := 0.0
 var _ai_chunks := 1
 var _ai_ev_nets: Array[NeuralNet] = []
 var _ai_tc_nets: Array[NeuralNet] = []
 var _body_dt := 0.0
 var _body_chunks := 1
+var _kin_pframe := -1
 var _wpn_list: Array[Ship] = []
 var _wpn_dt := 0.0
 var _wpn_chunks := 1
 # Per-tick lock-free Packed*Array snapshots for parallel threat/PDC workers.
 var tp_pos := PackedVector3Array()
 var tp_vel := PackedVector3Array()
+var tp_acc := PackedVector3Array()
 var tp_fac := PackedInt32Array()
 var tp_tgt_idx := PackedInt32Array()
+var tp_uid := PackedInt32Array()
 var tp_net_cnt0 := PackedInt32Array()
 var tp_net_cnt1 := PackedInt32Array()
 var tp_list: Array[Torpedo] = []
@@ -178,7 +198,13 @@ var _start_ambience_on_reveal := false
 var _sfx_warm_done := false
 
 
+static var _vm_ai_warmed := false
+static var _vm_body_warmed := false
+static var _vm_wpn_warmed := false
+
+
 func _ready() -> void:
+	Engine.physics_ticks_per_second = 60
 	_audio_rng.seed = 0xA0D10
 	if Game.autotest:
 		if Game.autotest_seed >= 0:
@@ -194,6 +220,7 @@ func _ready() -> void:
 	projectiles.name = "Projectiles"
 	add_child(projectiles)
 	projectiles.setup(self)
+	_batch.refresh_caps()
 	if DisplayServer.get_name() != "headless":
 		Torpedo.prepare_meshes()
 	sfx = Sfx.new()
@@ -210,6 +237,10 @@ func _ready() -> void:
 			net_sync.server_spawn_fleets()
 	else:
 		_spawn_fleets()
+	_batch.init_pdc_fleet(ships)
+	_batch.init_rail_fleet(ships)
+	if not Net.is_multiplayer():
+		_batch.init_crew_fleet(ships)
 	camera = Camera3D.new()
 	camera.near = 0.5
 	camera.far = 400000.0
@@ -252,6 +283,8 @@ func _ready() -> void:
 		autotest.setup(self)
 	elif not Game.tutorial and not Net.is_dedicated_server():
 		capture_flight_input()
+	if not OS.has_feature("web") and ShipBuilder.fracture_enabled():
+		ShipBuilder.warm_fracture_vm()
 	# The fleet benchmark uses the same shader warmup as interactive play.
 	if not Net.is_dedicated_server() and (not Game.autotest or "--bench-fleet" in OS.get_cmdline_user_args()):
 		_warmup_vp = Warmup.create_battle_shader_burst(self)
@@ -261,6 +294,9 @@ func _ready() -> void:
 		if OS.has_feature("web") and sfx.is_processing():
 			_start_ambience_on_reveal = true
 			sfx.set_process(false)
+	# For 500v500 super-fleets (600+ ships, non-MP, non-autotest), run physics at 30 Hz
+	# with full Godot 4.7 3D physics interpolation & GPU battle_now smoothing at 60-144+ FPS.
+	Engine.physics_ticks_per_second = 30 if (ships.size() >= 600 and not Net.is_multiplayer() and not Game.autotest) else 60
 	var n := ships.size() / 2
 	if Game.tutorial:
 		log_event("CIC Training Theatre active — Demo AI walking through all flight, weapon, crew, and PDC systems (F2 to take control).", 4, null)
@@ -410,6 +446,7 @@ func _spawn_fleets() -> void:
 		s.battle_idx = i
 		s.sim_pos = s.position
 		s.sim_basis = s.global_basis
+		s.prev_basis = s.sim_basis
 		s.sim_inv_basis = s.sim_basis.transposed()
 		s.ai = ShipAI.new(s)
 		s.ai.commander = commanders[s.faction_id]
@@ -476,31 +513,52 @@ func _spawn_tutorial_theatre() -> void:
 		s.battle_idx = i
 		s.sim_pos = s.position
 		s.sim_basis = s.global_basis
+		s.prev_basis = s.sim_basis
 		s.sim_inv_basis = s.sim_basis.transposed()
 		s.ai = ShipAI.new(s)
 		s.ai.commander = commanders[s.faction_id]
 
 
-## Squadron k's slot offset: the fixed layout first, then rings further out
-## for very large fleets.
+## Squadron k's slot offset: the fixed layout first, then expanding concentric
+## 3D battle-line echelons so 200v200..1000v1000 fleets spread cleanly with
+## wide separation and clear firing lanes instead of stacking in a narrow tube.
 static func squadron_offset(k: int) -> Vector3:
 	if k < SQUADRON_OFFSETS.size():
 		return SQUADRON_OFFSETS[k]
 	var j := k - SQUADRON_OFFSETS.size()
-	var a := TAU * (j % 8 + 0.5) / 8.0
-	return Vector3(cos(a) * 18000.0, sin(a) * 10000.0, 9000.0 + 3000.0 * (j / 8))
+	if j < 8:
+		var a0 := TAU * (j + 0.5) / 8.0
+		return Vector3(cos(a0) * 18000.0, sin(a0) * 10000.0, 9000.0)
+	var rem := j - 8
+	var ring := 1
+	var cap := 14
+	while rem >= cap:
+		rem -= cap
+		ring += 1
+		cap += 4
+	var a := TAU * (float(rem) + (0.5 if (ring & 1) == 1 else 0.0)) / float(cap)
+	var rx := 28000.0 + float(ring - 1) * 13000.0
+	var ry := 16500.0 + float(ring - 1) * 7500.0
+	var z_wave := 1400.0 if (rem & 1) == 0 else -1400.0
+	var z := -12000.0 - float(ring - 1) * 6500.0 + z_wave
+	return Vector3(cos(a) * rx, sin(a) * ry, z)
 
 
 ## Compact 3D ring formation for close-quarters frigate/corvette brawls.
 static func brawl_squadron_offset(k: int) -> Vector3:
 	if k == 0:
 		return Vector3.ZERO
-	var ring := (k - 1) / 8
-	var idx := (k - 1) % 8
-	var a := TAU * (float(idx) + (0.5 if ring % 2 == 1 else 0.0)) / 8.0
-	var rx := 3400.0 + float(ring) * 2400.0
-	var ry := 2100.0 + float(ring) * 1300.0
-	return Vector3(cos(a) * rx, sin(a) * ry, -1400.0 - float(ring) * 1800.0)
+	var rem := k - 1
+	var ring := 0
+	var cap := 8
+	while rem >= cap:
+		rem -= cap
+		ring += 1
+		cap += 4
+	var a := TAU * (float(rem) + (0.5 if (ring & 1) == 1 else 0.0)) / float(cap)
+	var rx := 3400.0 + float(ring) * 3200.0
+	var ry := 2100.0 + float(ring) * 1900.0
+	return Vector3(cos(a) * rx, sin(a) * ry, -1400.0 - float(ring) * 2600.0)
 
 
 func _input(event: InputEvent) -> void:
@@ -531,6 +589,10 @@ func _refresh_hud() -> void:
 		or hud.show_help or hud.show_xray or hud.show_tactical or _crew_camera.visible
 
 
+func _exit_tree() -> void:
+	Engine.physics_ticks_per_second = 60
+
+
 ## GPU-animated effects (GpuPool) are drawn at the battle time of the rendered
 ## frame: physics interpolation shows everything else between the last two ticks.
 func _process(_dt: float) -> void:
@@ -545,6 +607,7 @@ func _process(_dt: float) -> void:
 				_warmup_vp.queue_free()
 				_warmup_vp = null
 			Game.hide_loading_curtain()
+			ShipBuilder._ORBITAL_LENS.suppress_shutter(2)
 			if _start_ambience_on_reveal:
 				sfx.set_process(true)
 				_start_ambience_on_reveal = false
@@ -552,58 +615,413 @@ func _process(_dt: float) -> void:
 		_sfx_warm_done = Sfx.warm_step(2500)
 
 
+var _mega_phase := -1
+var _pilot_init_done := false
+var _alive_ver := 0
+var _regen_ships: Array[Ship] = []
+var _regen_ships_n := -1
+
+
 func _physics_process(dt: float) -> void:
+	if camera != null:
+		var hero: Node = director.active_subject() if (observer and director != null) else player
+		ShipBuilder.set_view_focus(camera.global_position, hero)
 	if net_sync != null and Net.is_client():
 		controller.control(dt)
 		net_sync.client_step(dt)
 		return
 	time += dt
 	var t0 := Prof.begin()
-	index.rebuild(ships, time, effects.fragments)
-	var pt := Prof.end(&"index", t0)
-	for c in commanders:
-		c.update(dt)
-	if tutorial != null:
-		tutorial.step(dt)
+	var sn := ships.size()
+	# Pipelined simulation for mega-battles (250+ ships = 3-phase @ 20 Hz,
+	# 600+ ships = 6-phase @ 10 Hz weapons/pilot, 5 Hz index/commander, 1.67-3 Hz AI):
+	# Kinematics, torpedoes, projectiles, fragments, wreck collisions, AND visual
+	# effects (tear chunks, debris, trails, lights, vents) run EVERY physics tick
+	# so physics interpolation is 100% locked with ZERO jitter or lag!
+	var mega_pipe := sn >= 250 and _batch.has_kinematics and _batch.has_pdc_fleet and _batch.pdc_fleet_ready and not Net.is_multiplayer() and not Game.autotest
+	var super_pipe := mega_pipe and sn >= 600
+	var mega_1k := super_pipe and sn >= 1200
+	var pipe_n := 6 if super_pipe else (3 if mega_pipe else 1)
+	var run_idx := true
+	var run_ai_work := true
+	var run_ai_pilot := true
+	var pilot_parity := -1
+	var pilot_stride := 1
+	var run_pdc := true
+	var pdc_parity := -1
+	var pdc_stride := 2
+	var run_rail := true
+	var rail_parity := -1
+	var rail_stride := 1
+	var run_cmd0 := true
+	var run_cmd1 := true
+	var dt_p := dt
+	var dt_wpn := dt
+	if super_pipe:
+		_mega_phase = (_mega_phase + 1) % 6
+		run_idx = (_mega_phase == 0)
+		run_ai_work = true # Smooth rotating AI slice every tick (1.67-3 Hz per ship, zero burst!)
+		run_ai_pilot = true
+		pilot_stride = 3
+		pilot_parity = (_mega_phase % 3) if _pilot_init_done else -1
+		run_pdc = true
+		pdc_parity = (_mega_phase + 1) % 3
+		pdc_stride = 3
+		run_rail = true
+		rail_parity = (_mega_phase + 2) % 3
+		rail_stride = 3
+		run_cmd0 = (_mega_phase == 2)
+		run_cmd1 = (_mega_phase == 5)
+		dt_p = dt * 6.0
+		dt_wpn = dt * 3.0
+	elif mega_pipe:
+		_mega_phase = (_mega_phase + 1) % 3
+		run_idx = (_mega_phase == 0)
+		run_ai_work = (_mega_phase == 0)
+		run_ai_pilot = (_mega_phase == 0)
+		run_pdc = (_mega_phase == 1)
+		run_rail = (_mega_phase == 1)
+		run_cmd0 = (_mega_phase == 0)
+		run_cmd1 = (_mega_phase == 2)
+		dt_p = dt * 3.0
+		dt_wpn = dt * 3.0
+	var pt := t0
+	if run_idx:
+		index.rebuild(ships, time, effects.fragments)
+		pt = Prof.end(&"index", pt)
+		if tutorial != null:
+			tutorial.step(dt_p)
+	if mega_pipe and commanders.size() == 2:
+		if run_cmd0:
+			commanders[0].update(dt_p)
+		if run_cmd1:
+			commanders[1].update(dt_p)
+	elif run_idx:
+		for c in commanders:
+			c.update(dt_p)
 	controller.control(dt)
 	if net_sync != null and Net.is_server():
 		net_sync.server_pre_ai_step(dt)
 	pt = Prof.end(&"cmd", pt)
-	_ai_list.clear()
-	for s in ships:
-		if net_sync != null and Net.is_server():
-			if net_sync.is_ship_human_controlled(s):
-				continue
-		elif s.is_player and not player_autopilot:
-			continue
-		if not s.is_out():
-			_ai_list.append(s)
-	var ai_n := _ai_list.size()
-	if _use_threads and ai_n >= PARALLEL_THRESHOLD:
-		_ai_dt = dt
-		_ai_chunks = mini(PARALLEL_CHUNKS, (ai_n + 3) >> 2)
-		_ensure_ai_nets()
-		var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, SIM_WORKERS), true, "ShipAI")
-		WorkerThreadPool.wait_for_group_task_completion(ai_gid)
-		for s in _ai_list:
-			s.ai.commit_parallel()
-	else:
-		for s in _ai_list:
-			s.ai.update(dt)
-	pt = Prof.end(&"ai", pt)
+	var batch_pilot := _batch.has_pilot_evade
+	var batch_evade := not batch_pilot and _batch.has_evade_rail
+	if run_ai_work:
+		var rebuild_ai_list := not super_pipe or run_idx or _ai_list.is_empty()
+		if rebuild_ai_list:
+			_ai_list.clear()
+			for s in ships:
+				if net_sync != null and Net.is_server():
+					if net_sync.is_ship_human_controlled(s):
+						continue
+				elif s.is_player and not player_autopilot:
+					continue
+				if not s.is_out():
+					_ai_list.append(s)
+		var ai_n := _ai_list.size()
+		var t_ai := Prof.begin()
+		if run_ai_pilot and not super_pipe:
+			index.batch_avoidance_push(_ai_list, dt_wpn)
+			t_ai = Prof.end(&"ai.avoid", t_ai)
+		if rebuild_ai_list:
+			if batch_pilot:
+				for s in _ai_list:
+					s.ai._defer_pilot = true
+			elif batch_evade:
+				for s in _ai_list:
+					s.ai._defer_rail_evade = true
+		if _use_threads and ai_n >= PARALLEL_THRESHOLD:
+			if batch_pilot and ai_n >= 40:
+				# In large fleets (40+ ships), stagger GDScript AI decision bookkeeping
+				# while C++ Pilot + collision avoidance + railgun evasion run at 15-30 Hz!
+				var ai_stride := 30 if mega_1k else (10 if super_pipe else ((4 if mega_pipe else 6) if ai_n >= 240 else ((2 if mega_pipe else 4) if ai_n >= 160 else 2)))
+				_ai_parity = (_ai_parity + 1) % ai_stride
+				var p_bit := _ai_parity
+				var dt_slice := (dt if super_pipe else dt_p) * float(ai_stride)
+				var dt_single := dt if super_pipe else dt_p
+				_ai_step_list.clear()
+				if super_pipe:
+					var skip_gd_avoid := batch_pilot and _batch.has_pilot_sync and _batch.fleet_pose_valid
+					if not _ai_init_done:
+						_ai_init_done = true
+						for s in _ai_list:
+							if not s.is_out():
+								s.ai._defer_pilot = true
+								if skip_gd_avoid:
+									s.ai._avoid_batch_done = true
+								_ai_step_list.append(s)
+					else:
+						for idx_a in range(p_bit, ai_n, ai_stride):
+							var s := _ai_list[idx_a]
+							if not s.is_out():
+								s.ai._defer_pilot = true
+								if skip_gd_avoid:
+									s.ai._avoid_batch_done = true
+								_ai_step_list.append(s)
+						if player != null and not player.is_out() and player_autopilot and not _ai_step_list.has(player):
+							player.ai._defer_pilot = true
+							if skip_gd_avoid:
+								player.ai._avoid_batch_done = true
+							_ai_step_list.append(player)
+				else:
+					for s in _ai_list:
+						var ai: ShipAI = s.ai
+						if s.is_player or not ai._move_inited or (s.battle_idx % ai_stride) == p_bit:
+							_ai_step_list.append(s)
+						else:
+							ai._move_pos += ai._move_vel * dt_p
+							ai._plt_ready = true
+				var step_n := _ai_step_list.size()
+				if step_n > 0:
+					_ai_dt = dt_slice
+					_ai_dt_single = dt_single
+					_ai_chunks = mini(PARALLEL_CHUNKS, maxi(1, (step_n + 3) >> 2))
+					_ensure_ai_nets()
+					# Sync exact sim_basis/sim_pos/velocity for the ~110 stepping AI ships (0.0 deg error!).
+					_batch.sync_ship_poses_batch(_ai_step_list)
+					# Pre-batch nearest-shooter & 35 km force-ratio scans on main thread (0 worker lock contention).
+					if _batch.fleet_pose_valid and ShipAI._has_native_ai() and ClassDB.class_has_method(&"FleetBroadphase", &"ai_nearest_pos_batch"):
+						_ai_nb_bidx.resize(step_n)
+						_ai_nb_efac.resize(step_n)
+						for bi in step_n:
+							var sb := _ai_step_list[bi]
+							_ai_nb_bidx[bi] = sb.battle_idx
+							_ai_nb_efac[bi] = 1 - sb.faction_id
+						var res_nb: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
+							_ai_nb_bidx, index.rail_pos[0], index.rail_pos[1], _ai_nb_efac)
+						if res_nb is PackedInt32Array and (res_nb as PackedInt32Array).size() == step_n:
+							var nbs: PackedInt32Array = res_nb
+							for bi in step_n:
+								_ai_step_list[bi].ai._batched_shooter_i = nbs[bi]
+						if ClassDB.class_has_method(&"FleetBroadphase", &"ai_force_ratio_batch"):
+							for bi in step_n:
+								_ai_nb_efac[bi] = _ai_step_list[bi].faction_id
+							var res_fr: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_force_ratio_batch",
+								_ai_nb_bidx, _ai_nb_efac, index.live_pos[0], index.live_pos[1],
+								index.seen_pos[0], index.seen_pos[1], 35000.0 * 35000.0, 90000.0 * 90000.0)
+							if res_fr is PackedFloat32Array and (res_fr as PackedFloat32Array).size() == step_n * 2:
+								var frs: PackedFloat32Array = res_fr
+								for bi in step_n:
+									var bai: ShipAI = _ai_step_list[bi].ai
+									bai._batched_force_ratio = frs[bi * 2]
+									bai._batched_enemy_near = 1 if frs[bi * 2 + 1] > 0.5 else 0
+						# Pre-resolve fallback targets in ONE batched C++ call (eliminates up to 67x 1000-ship scans!).
+						var fb_bidx := PackedInt32Array()
+						var fb_efac := PackedInt32Array()
+						var fb_bi := PackedInt32Array()
+						for bi in step_n:
+							var sb := _ai_step_list[bi]
+							var bai: ShipAI = sb.ai
+							var fac_b := sb.faction_id
+							var efac_b := 1 - fac_b
+							if not is_same(bai.order, bai._cached_order):
+								bai._unpack_order()
+							var otgt: Ship = bai._ord_target
+							if otgt == null or otgt.gone():
+								otgt = bai.commander.priority_target if bai.commander else null
+								if (otgt == null or otgt.gone()) and not index.seen_pos[efac_b].is_empty():
+									fb_bidx.append(sb.battle_idx)
+									fb_efac.append(efac_b)
+									fb_bi.append(bi)
+								else:
+									bai._batched_fallback_tgt = otgt
+						if not fb_bidx.is_empty():
+							var nres_b: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
+								fb_bidx, index.seen_pos[0], index.seen_pos[1], fb_efac)
+							if nres_b is PackedInt32Array and (nres_b as PackedInt32Array).size() == fb_bidx.size():
+								var nbs_fb: PackedInt32Array = nres_b
+								for fk in fb_bidx.size():
+									var idx_e := nbs_fb[fk]
+									var s_fb := _ai_step_list[fb_bi[fk]]
+									s_fb.ai._batched_fallback_tgt = index.seen[fb_efac[fk]][idx_e] if idx_e >= 0 else null
+						for bi in step_n:
+							var sb := _ai_step_list[bi]
+							var bai: ShipAI = sb.ai
+							if bai._has_turrets and not sb.railguns.is_empty():
+								var fac_b := sb.faction_id
+								var otgt: Ship = bai._ord_target
+								if otgt == null or otgt.gone():
+									otgt = bai._batched_fallback_tgt
+								var dt_s := _ai_dt_single if (sb.is_player or not bai._move_inited) else _ai_dt
+								var prev_tgt := sb.target
+								sb.target = otgt
+								for ri in sb.railguns.size():
+									var r: Railgun = sb.railguns[ri]
+									if r.kind == "keel" or not r.module.functional():
+										continue
+									var tt: Ship = bai._turret_tgts[ri]
+									if tt == null or tt.gone() or bai._turret_tgt_t[ri] <= dt_s:
+										bai._turret_tgts[ri] = bai._turret_target(r, sb.sim_pos, sb.sim_inv_basis, index, fac_b, true)
+										bai._turret_tgt_t[ri] = ShipAI.TURRET_TGT_PERIOD + dt_s
+								sb.target = prev_tgt
+					t_ai = Prof.end(&"ai.prep", t_ai)
+					if not _vm_ai_warmed:
+						_vm_ai_warmed = true
+						for c in _ai_chunks:
+							_ai_worker(c)
+					else:
+						var max_ai_w := 4 if mega_pipe else SIM_WORKERS
+						var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, max_ai_w), true, "ShipAI")
+						WorkerThreadPool.wait_for_group_task_completion(ai_gid)
+					t_ai = Prof.end(&"ai.work", t_ai)
+					for s in _ai_step_list:
+						s.ai.commit_parallel()
+					t_ai = Prof.end(&"ai.commit", t_ai)
+			else:
+				_ai_step_list.clear()
+				_ai_step_list.append_array(_ai_list)
+				_ai_dt = dt_p
+				_ai_dt_single = dt_p
+				_ai_chunks = mini(PARALLEL_CHUNKS, (ai_n + 3) >> 2)
+				_ensure_ai_nets()
+				if not _vm_ai_warmed:
+					_vm_ai_warmed = true
+					for c in _ai_chunks:
+						_ai_worker(c)
+				else:
+					var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, SIM_WORKERS), true, "ShipAI")
+					WorkerThreadPool.wait_for_group_task_completion(ai_gid)
+				for s in _ai_list:
+					s.ai.commit_parallel()
+		elif batch_pilot and OS.has_feature("web") and ai_n >= 40:
+			_ai_parity ^= 1
+			var p_bit := _ai_parity
+			var dt2 := dt_p * 2.0
+			_ai_step_list.clear()
+			for s in _ai_list:
+				var ai: ShipAI = s.ai
+				if s.is_player or not ai._move_inited or (s.battle_idx & 1) == p_bit:
+					_ai_step_list.append(s)
+				else:
+					ai._move_pos += ai._move_vel * dt_p
+					ai._plt_ready = true
+			_batch.sync_ship_poses_batch(_ai_step_list)
+			for s in _ai_step_list:
+				var ai: ShipAI = s.ai
+				ai.update(dt_p if (s.is_player or not ai._move_inited) else dt2)
+		else:
+			_ai_step_list.clear()
+			_ai_step_list.append_array(_ai_list)
+			_batch.sync_ship_poses_batch(_ai_step_list)
+			for s in _ai_list:
+				s.ai.update(dt_p)
+		if run_ai_pilot:
+			if super_pipe and batch_pilot and _batch.has_pilot_sync and _batch.fleet_pose_valid:
+				var p_par := pilot_parity if _pilot_init_done else -1
+				_pilot_init_done = true
+				index.batch_avoidance_stride(p_par, pilot_stride, dt_wpn)
+				t_ai = Prof.end(&"ai.avoid", t_ai)
+				_batch.run_pilot_stride(self, _ai_step_list, dt_wpn, p_par, pilot_stride)
+				Prof.end(&"ai.pilot", t_ai)
+			else:
+				var p_list: Array[Ship] = _ai_list
+				if super_pipe:
+					_pilot_init_done = true
+					if pilot_parity >= 0:
+						_ai_pilot_list.clear()
+						for s in _ai_list:
+							if not s.is_out() and (s.battle_idx % pilot_stride) == pilot_parity:
+								s.ai._plt_ready = true
+								_ai_pilot_list.append(s)
+						p_list = _ai_pilot_list
+					else:
+						for s in _ai_list:
+							if not s.is_out():
+								s.ai._plt_ready = true
+					index.batch_avoidance_push(p_list, dt_wpn)
+					t_ai = Prof.end(&"ai.avoid", t_ai)
+				if batch_pilot:
+					_batch.run_pilot_and_evade(self, p_list, dt_wpn)
+					Prof.end(&"ai.pilot", t_ai)
+					if not super_pipe:
+						for s in p_list:
+							s.ai._defer_pilot = false
+				elif batch_evade:
+					_batch.run_evade_rail(self, p_list)
+					for s in p_list:
+						s.ai._defer_rail_evade = false
+		pt = Prof.end(&"ai", pt)
+	elif run_ai_pilot:
+		var t_ap := Prof.begin()
+		index.batch_avoidance_push(_ai_list, dt_p)
+		t_ap = Prof.end(&"ai.avoid", t_ap)
+		if batch_pilot:
+			_batch.run_pilot_and_evade(self, _ai_list, dt_p)
+			Prof.end(&"ai.pilot", t_ap)
+			for s in _ai_list:
+				s.ai._defer_pilot = false
+		elif batch_evade:
+			_batch.run_evade_rail(self, _ai_list)
+			for s in _ai_list:
+				s.ai._defer_rail_evade = false
+		pt = Prof.end(&"ai", pt)
 	_wpn_list.clear()
+	if _regen_ships_n != sn:
+		_regen_ships_n = sn
+		_regen_ships.clear()
+		for rs in ships:
+			if rs.hull_regen > 0.0:
+				_regen_ships.append(rs)
+	for rs in _regen_ships:
+		if rs.alive and not rs.net_remote:
+			rs._apply_hull_regen(dt)
 	var t_sh := Prof.begin()
-	var sn := ships.size()
-	if _use_threads and sn >= PARALLEL_THRESHOLD:
+	if _batch.has_kinematics:
+		var t_b := Prof.begin()
+		if _batch.crew_fleet_ready:
+			if super_pipe:
+				var c_stride := 40 if mega_1k else 24
+				_crew_phase = (_crew_phase + 1) % c_stride
+				_batch.run_crew_fleet(ships, dt * float(c_stride), _crew_phase, c_stride)
+			else:
+				_batch.run_crew_fleet(ships, dt_p, _mega_phase if mega_pipe else -1, pipe_n)
+		elif run_idx:
+			for s in ships:
+				if s.alive and not s.is_player and (s.hull_tri != null or not s._hull_sec_tris.is_empty()) and s.breach_timer < 0.0:
+					var cs := s.crew_sys
+					if cs._tick_cd > 1 and s._repair_timer > dt_p:
+						cs._stat_accum_dt += dt_p
+						cs._accum_dt += dt_p
+						cs._accum_g_dt += s.g_load * dt_p
+						cs._tick_cd -= 1
+						cs._did_step = false
+						s._repair_timer -= dt_p
+						continue
+				s.step_body_serial(dt_p)
+		t_b = Prof.end(&"sh.crew", t_b)
+		if sh_pos.size() != sn:
+			sh_pos.resize(sn)
+			sh_vel.resize(sn)
+			sh_fac.resize(sn)
+			sh_out.resize(sn)
+			sh_vip_w.resize(sn)
+		var hold_ctl := mega_pipe and (not run_idx if super_pipe else (_mega_phase != 2))
+		_batch.run_kinematics(ships, dt, sh_pos, sh_vel, hold_ctl)
+		t_b = Prof.end(&"sh.kin", t_b)
+		if run_idx:
+			_snapshot_roster()
+		elif run_pdc:
+			_snapshot_torp_roster()
+		Prof.end(&"sh.rost", t_b)
+		if run_idx and _batch.crew_fleet_ready and controller != null:
+			var vs: Ship = controller.view_ship()
+			if vs != null:
+				_batch.pull_crew_ship(vs)
+	elif _use_threads and sn >= PARALLEL_THRESHOLD:
 		for s in ships:
 			s.step_body_serial(dt)
 		_body_dt = dt
 		_body_chunks = mini(PARALLEL_CHUNKS, (sn + 3) >> 2)
-		var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, mini(_body_chunks, BODY_WORKERS), true, "ShipBody")
-		# The roster, network weights and in-flight objects are fixed for
-		# the kinematics pass. Capture them while the workers integrate motion.
-		_snapshot_roster()
-		WorkerThreadPool.wait_for_group_task_completion(body_gid)
+		if not _vm_body_warmed:
+			_vm_body_warmed = true
+			for c in _body_chunks:
+				_body_worker(c)
+			_snapshot_roster()
+		else:
+			var body_gid := WorkerThreadPool.add_group_task(_body_worker, _body_chunks, mini(_body_chunks, BODY_WORKERS), true, "ShipBody")
+			# The roster, network weights and in-flight objects are fixed for
+			# the kinematics pass. Capture them while the workers integrate motion.
+			_snapshot_roster()
+			WorkerThreadPool.wait_for_group_task_completion(body_gid)
 		for i in sn:
 			var s := ships[i]
 			sh_pos[i] = s.sim_pos
@@ -616,18 +1034,88 @@ func _physics_process(dt: float) -> void:
 		for i in sn:
 			sh_pos[i] = ships[i].sim_pos
 			sh_vel[i] = ships[i].velocity
+	_kin_pframe = Engine.get_physics_frames()
 	t_sh = Prof.end(&"sh.body", t_sh)
-	_refresh_faces(sn)
+	if run_rail:
+		_refresh_faces(sn)
 	t_sh = Prof.end(&"sh.snap", t_sh)
 	var wpn_n := _wpn_list.size()
-	if _use_threads and wpn_n >= PARALLEL_THRESHOLD:
+	if _batch.has_pdc_fleet and _batch.pdc_fleet_ready:
+		if run_rail or run_pdc:
+			var t_w := Prof.begin()
+			if run_rail:
+				if not _batch.run_railguns(ships, dt_wpn, rail_parity, rail_stride):
+					var ri_s := rail_parity if (rail_parity >= 0 and rail_stride > 1) else 0
+					var ri_st := rail_stride if (rail_parity >= 0 and rail_stride > 1) else 1
+					for si in range(ri_s, sn, ri_st):
+						var s := ships[si]
+						if s.alive and not s._rails_idle and not s.railguns.is_empty():
+							Railgun.update_all(s.railguns, dt_wpn, s.sim_basis, s.sim_inv_basis, false)
+				t_w = Prof.end(&"sh.rail", t_w)
+			if run_pdc:
+				if not _batch.run_pdc_fleet(self, ships, dt_wpn, pdc_parity, pdc_stride):
+					# Functioning GDScript fallback if native PDC step ever returns false.
+					var si_s := pdc_parity if (pdc_parity >= 0 and pdc_stride > 1) else 0
+					var si_st := pdc_stride if (pdc_parity >= 0 and pdc_stride > 1) else 1
+					for si in range(si_s, sn, si_st):
+						var s := ships[si]
+						if s.alive and not s.pdcs.is_empty():
+							s.step_weapons_parallel(dt_wpn, false)
+				t_w = Prof.end(&"sh.pdc", t_w)
+			if run_rail:
+				var ci_s := rail_parity if (rail_parity >= 0 and rail_stride > 1) else 0
+				var ci_st := rail_stride if (rail_parity >= 0 and rail_stride > 1) else 1
+				if super_pipe and RenderLod._lod_inited_bid == get_instance_id():
+					# O(active) commit: only visit near Node3D ships, player, and ships with cooling/queued torpedoes.
+					var seen_com := {}
+					var ti := _torp_active_ships.size() - 1
+					while ti >= 0:
+						var ts := _torp_active_ships[ti]
+						if not is_instance_valid(ts) or not ts.alive or (not ts._tubes_cooling and ts.torp_queue.is_empty()):
+							_torp_active_set.erase(ts)
+							_torp_active_ships.remove_at(ti)
+						elif (ts.battle_idx % ci_st) == ci_s:
+							seen_com[ts.battle_idx] = true
+							ts.commit_weapons_and_visuals(dt_wpn, false)
+						ti -= 1
+					for nsi in RenderLod.near_node_ships:
+						if (nsi % ci_st) == ci_s and not seen_com.has(nsi):
+							var s := ships[nsi]
+							if s.alive:
+								seen_com[nsi] = true
+								s.commit_weapons_and_visuals(dt_wpn, false)
+					if player != null and player.alive and (player.battle_idx % ci_st) == ci_s and not seen_com.has(player.battle_idx):
+						player.commit_weapons_and_visuals(dt_wpn, false)
+				else:
+					for si in range(ci_s, sn, ci_st):
+						var s := ships[si]
+						if s.alive and (s._tubes_cooling or not s.torp_queue.is_empty() or (not s._lod_mm_active and (s.lod_near or s.is_player or (s._throttle_vis > 0.01) != s._vis_lit or absf(s._throttle_vis - s._vis_throttle) >= 0.04))):
+							s.commit_weapons_and_visuals(dt_wpn, false)
+				Prof.end(&"sh.com", t_w)
+	elif _batch.has_threats and _batch.has_pdc_step and (not _use_threads or wpn_n < PARALLEL_THRESHOLD):
+		_batch.run_threats(self, ships, dt)
+		for s in ships:
+			if s.alive and not s._rails_idle and not s.railguns.is_empty():
+				Railgun.update_all(s.railguns, dt, s.sim_basis, s.sim_inv_basis, false)
+		_batch.run_pdc_step(self, ships, dt)
+		for s in ships:
+			s.commit_weapons_and_visuals(dt, false)
+	elif _use_threads and wpn_n >= PARALLEL_THRESHOLD:
 		_wpn_dt = dt
 		_wpn_chunks = mini(PARALLEL_CHUNKS, (wpn_n + 3) >> 2)
-		var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, mini(_wpn_chunks, SIM_WORKERS), true, "ShipWeapons")
-		for s in ships:
-			if s.alive and (s.is_player or s.owner_peer_id > 0):
-				s.step_weapons_parallel(dt, false)
-		WorkerThreadPool.wait_for_group_task_completion(wpn_gid)
+		if not _vm_wpn_warmed:
+			_vm_wpn_warmed = true
+			for c in _wpn_chunks:
+				_wpn_worker(c)
+			for s in ships:
+				if s.alive and (s.is_player or s.owner_peer_id > 0):
+					s.step_weapons_parallel(dt, false)
+		else:
+			var wpn_gid := WorkerThreadPool.add_group_task(_wpn_worker, _wpn_chunks, mini(_wpn_chunks, SIM_WORKERS), true, "ShipWeapons")
+			for s in ships:
+				if s.alive and (s.is_player or s.owner_peer_id > 0):
+					s.step_weapons_parallel(dt, false)
+			WorkerThreadPool.wait_for_group_task_completion(wpn_gid)
 		t_sh = Prof.end(&"sh.wpn_par", t_sh)
 		for s in ships:
 			s.commit_weapons_and_visuals(dt, not s.is_player and s.owner_peer_id == 0)
@@ -636,7 +1124,8 @@ func _physics_process(dt: float) -> void:
 		for s in ships:
 			s.step_weapons_parallel(dt, false)
 			s.commit_weapons_and_visuals(dt, false)
-	crew_comms.step(self, dt)
+	if run_idx:
+		crew_comms.step(self, dt_p)
 	pt = Prof.end(&"ships", pt)
 	effects.step_fragments(dt)
 	fragment_time = time
@@ -653,9 +1142,11 @@ func _physics_process(dt: float) -> void:
 		if w != i:
 			torpedoes[w] = t
 		w += 1
-		t.step(dt)
 	if w != tn:
 		torpedoes.resize(w)
+	if not _batch.run_torpedoes(self, torpedoes, dt):
+		for t in torpedoes:
+			t.step(dt)
 	var dn := _dead_torp_nodes.size()
 	while _dead_torp_head < dn and _dead_torp_times[_dead_torp_head] < time:
 		_dead_torp_nodes[_dead_torp_head].queue_free()
@@ -686,6 +1177,7 @@ func _physics_process(dt: float) -> void:
 
 
 func _ensure_ai_nets() -> void:
+	ShipAI.warm_native()
 	if _ai_ev_nets.size() >= _ai_chunks:
 		return
 	var base_ev := ShipAI._shared_evasion_net
@@ -702,13 +1194,17 @@ func _ensure_ai_nets() -> void:
 
 
 func _ai_worker(c: int) -> void:
-	var n := _ai_list.size()
+	var n := _ai_step_list.size()
 	var chunks := _ai_chunks
 	var dt := _ai_dt
+	var dt_single := _ai_dt_single
 	var ev_net := _ai_ev_nets[c]
 	var tc_net := _ai_tc_nets[c]
 	for i in range(n * c / chunks, n * (c + 1) / chunks):
-		_ai_list[i].ai.update(dt, ev_net, tc_net, true)
+		var s := _ai_step_list[i]
+		var ai: ShipAI = s.ai
+		var sdt := dt_single if (s.is_player or not ai._move_inited) else dt
+		ai.update(sdt, ev_net, tc_net, true)
 
 
 func _body_worker(c: int) -> void:
@@ -719,36 +1215,49 @@ func _body_worker(c: int) -> void:
 		ships[i].step_kinematics_parallel(dt)
 
 
+var _roster_tick := 0
+
 func _snapshot_roster() -> void:
 	var sn := ships.size()
-	if sh_pos.size() != sn:
+	var init_r := sh_pos.size() != sn
+	if init_r:
 		sh_pos.resize(sn)
 		sh_vel.resize(sn)
 		sh_fac.resize(sn)
 		sh_out.resize(sn)
 		sh_vip_w.resize(sn)
+	_roster_tick += 1
+	var rt := _roster_tick & 3
+	var need_wpn := not (_batch.has_pdc_fleet and _batch.pdc_fleet_ready)
 	for i in sn:
 		var s := ships[i]
-		if s.alive and not s.is_player and s.owner_peer_id == 0:
+		if need_wpn and s.alive and not s.is_player and s.owner_peer_id == 0:
 			_wpn_list.append(s)
 		sh_fac[i] = s.faction_id
-		sh_out[i] = 1 if s.is_out() else 0
-		var cl := s.pdc_net_node
-		s._net_active_cached = s.pdc_network_active()
-		if cl != null:
-			sh_vip_w[i] = cl.vip_weight(s) if not cl.vip_weights.is_empty() else 1.0
-			s._ally_pri_scale = cl.ally_pri_scale
-			s._net_spread_penalty = cl.spread_penalty
-		else:
-			sh_vip_w[i] = 1.0
-			s._ally_pri_scale = 1.45
-			s._net_spread_penalty = 1.5
+		sh_out[i] = 1 if (not s.alive or s.derelict) else 0
+		if init_r or _roster_tick == 1 or (i & 3) == rt:
+			var cl := s.pdc_net_node
+			s._net_active_cached = s.pdc_network_active()
+			if cl != null:
+				sh_vip_w[i] = cl.vip_weight(s) if not cl.vip_weights.is_empty() else 1.0
+				s._ally_pri_scale = cl.ally_pri_scale
+				s._net_spread_penalty = cl.spread_penalty
+			else:
+				sh_vip_w[i] = 1.0
+				s._ally_pri_scale = 1.45
+				s._net_spread_penalty = 1.5
+	_snapshot_torp_roster()
+
+
+func _snapshot_torp_roster() -> void:
 	var tn_max := torpedoes.size()
 	tp_list.clear()
 	tp_pos.resize(tn_max)
 	tp_vel.resize(tn_max)
+	tp_acc.resize(tn_max)
 	tp_fac.resize(tn_max)
 	tp_tgt_idx.resize(tn_max)
+	tp_uid.resize(tn_max)
 	tp_net_cnt0.resize(tn_max)
 	tp_net_cnt1.resize(tn_max)
 	var tot0: Dictionary = commanders[0].pdc_net.torp_totals
@@ -762,17 +1271,21 @@ func _snapshot_roster() -> void:
 		tp_list.append(t)
 		tp_pos[tn] = t.sim_pos
 		tp_vel[tn] = t.velocity
+		tp_acc[tn] = t.accel_vec
 		var tfac := t.faction_id
 		tp_fac[tn] = tfac
 		tp_tgt_idx[tn] = t.target.battle_idx if (t.target != null and t.target.battle_idx >= 0) else -1
 		var uid := t.uid
+		tp_uid[tn] = uid
 		tp_net_cnt0[tn] = int(tot0.get(uid, 0)) if (has_t0 and tfac != 0) else 0
 		tp_net_cnt1[tn] = int(tot1.get(uid, 0)) if (has_t1 and tfac != 1) else 0
 		tn += 1
 	tp_pos.resize(tn)
 	tp_vel.resize(tn)
+	tp_acc.resize(tn)
 	tp_fac.resize(tn)
 	tp_tgt_idx.resize(tn)
+	tp_uid.resize(tn)
 	tp_net_cnt0.resize(tn)
 	tp_net_cnt1.resize(tn)
 
@@ -892,7 +1405,7 @@ func _update_audio(dt: float) -> void:
 		var min_j := 1.0
 		for j in pl.structure.joints:
 			min_j = minf(min_j, j.frac())
-		var struct_stress := (1.0 - min_j) + (0.35 if pl.structure.broken_up() else 0.0)
+		var struct_stress := (1.0 - min_j) + (0.35 if pl.structure.broken_up() else 0.0) + 0.45 * pl.structure.lost_chunk_frac()
 		var g_stress_hull := clampf((pl.g_load - 4.2) / 5.5, 0.0, 1.0)
 		var maneuver_load := clampf(pl.g_load * 0.3 + pl.ang_vel.length() * 1.4, 0.0, 1.0)
 		var groan_drive := maxf(g_stress_hull, struct_stress * maneuver_load)
@@ -911,9 +1424,10 @@ func _update_audio(dt: float) -> void:
 		var active_vent := 0.0
 		for si in mini(cs.section_breaches.size(), cs.section_pressure.size()):
 			var b: int = cs.section_breaches[si]
+			var open_a: float = cs.section_open_area[si] if si < cs.section_open_area.size() else 0.0
 			var pr: float = cs.section_pressure[si]
-			if b > 0 and pr > 0.02:
-				active_vent += float(b) * clampf(pr * 2.0, 0.0, 1.0)
+			if (b > 0 or open_a > 0.0) and pr > 0.02:
+				active_vent += (float(b) + open_a * 0.35) * clampf(pr * 2.0, 0.0, 1.0)
 		if active_vent > 0.01:
 			vent_lvl = maxf(vent_lvl, clampf(0.35 + 0.16 * active_vent, 0.0, 1.0))
 	sfx.set_vent(vent_lvl * (0.45 if observer else 1.0))
@@ -945,13 +1459,13 @@ func _mark_breach(s: Ship, duration: float) -> void:
 
 
 ## Positional one-shot relative to the camera; the player's own ship plays at full volume.
-func play_sound(kind: String, pos: Vector3, own := false, pitch := 1.0) -> void:
+func play_sound(kind: String, pos: Vector3, own := false, pitch := 1.0, volume_db := 0.0) -> void:
 	if own:
-		sfx.play(kind, 0.0, pitch)
+		sfx.play(kind, volume_db, pitch)
 	elif Game.observer_wide and director != null:
-		sfx.play_at(kind, pos, director.wide_focus, 45000.0, camera.global_basis.x, pitch)
+		sfx.play_at(kind, pos, director.wide_focus, 45000.0, camera.global_basis.x, pitch, volume_db)
 	elif camera != null:
-		sfx.play_at(kind, pos, camera.global_position, 30000.0, camera.global_basis.x, pitch)
+		sfx.play_at(kind, pos, camera.global_position, 30000.0, camera.global_basis.x, pitch, volume_db)
 
 
 func spawn_torpedo(shooter: Ship, target: Ship, pos: Vector3, vel: Vector3) -> void:

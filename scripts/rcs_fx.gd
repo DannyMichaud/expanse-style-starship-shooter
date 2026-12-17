@@ -14,6 +14,7 @@ var _mmi: MultiMeshInstance3D
 var _mm: MultiMesh
 var _count := 0
 var _section := PackedInt32Array()
+var _chunk := PackedInt32Array()
 var _is_fore := PackedByteArray()
 var _torque_w := PackedVector3Array()
 var _trans_w := PackedVector3Array()
@@ -39,6 +40,8 @@ func _init(p_ship: Ship) -> void:
 	_mm = ShipBuilder.pooled_multimesh(_plume_mesh, maxi(_count, 1), true)
 	_mm.visible_instance_count = _count
 	_section.resize(_count)
+	_chunk.resize(_count)
+	_chunk.fill(-1)
 	_is_fore.resize(_count)
 	_torque_w.resize(_count)
 	_trans_w.resize(_count)
@@ -49,11 +52,22 @@ func _init(p_ship: Ship) -> void:
 	_intensity.fill(0.0)
 
 	var base_seed := float(hash(ship.ship_name) & 1023) * 0.013
+	var lay := ship.structure.layout
+	var chunks: Array = lay.get("chunks", [])
 	for i in _count:
 		var n: Dictionary = nozzles[i]
 		var pos: Vector3 = n.pos
 		var dir: Vector3 = n.dir
 		_section[i] = n.section
+		if not chunks.is_empty():
+			var best_d := 2.4
+			var best_c := -1
+			for cid in lay.section_chunks[int(n.section)]:
+				var d := Ship.aabb_distance(chunks[cid].aabb, pos)
+				if d < best_d:
+					best_d = d
+					best_c = cid
+			_chunk[i] = best_c
 		_is_fore[i] = 1 if n.fore else 0
 		_torque_w[i] = n.torque
 		_trans_w[i] = n.trans
@@ -74,7 +88,7 @@ func _init(p_ship: Ship) -> void:
 	_mmi.multimesh = _mm
 	_mmi.material_override = _plume_mat
 	_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_mmi.visibility_range_end = clampf(ship.length * 24.0, 3200.0, 6000.0)
+	_mmi.visibility_range_end = clampf(ship.length * 85.0, 12000.0, 24000.0)
 	var pad := clampf(ship.length * 0.12, 6.0, 32.0)
 	_mmi.custom_aabb = ship.hull_bounds.grow(pad)
 	_mmi.visible = false
@@ -151,7 +165,7 @@ func step(dt: float, local_alpha: Vector3, rcs_cmd: Vector3) -> void:
 	for i in _count:
 		var target := 0.0
 		var drive := 0.0
-		var mounted := (attached & (1 << _section[i])) != 0
+		var mounted := (attached & (1 << _section[i])) != 0 and (_chunk[i] < 0 or ship.structure.has_chunk(_chunk[i]))
 		if any_cmd and mounted:
 			var eff := fore_eff if _is_fore[i] == 1 else aft_eff
 			if eff > 0.05:
