@@ -2869,7 +2869,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 		var auto_brace_noop := not cs.brace_order and (cs._unbuckled_count == 0 or s.ctl_burn_g <= CrewSystem.AUTO_BRACE_G)
 		var pred_vac := 0
 		if cs._any_breach or cs._any_low_pressure:
-			if cs._seated and auto_brace_noop:
+			if cs._seated and not cs._any_moving and auto_brace_noop:
 				var att := s.structure.attached
 				var vols: PackedFloat32Array = s.structure.layout.volume
 				var has_pwr := s.power() > 0.0
@@ -2895,7 +2895,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 							pred_vac |= 1 << sec_i
 				if not any_low_p:
 					pred_vac = 0
-		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._c_reject_cd <= 0 and cs._seated \
+		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._c_reject_cd <= 0 and cs._seated and not cs._any_moving \
 			and auto_brace_noop and s.battle_idx >= 0 and s.battle_idx < _cf_ship_cap.size() \
 			and s.crew.size() <= _cf_ship_cap[s.battle_idx] and s.crew.size() <= 256
 		if cs._c_reject_cd > 0:

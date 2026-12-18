@@ -64,6 +64,18 @@ var _max_tox_cached := 0.0
 var _peak_stress := 0.0
 var _standing := false
 var _seated := false             # all stations manned, no pending handoffs
+var _any_moving := false         # true when any living crew is transiting or bracing
+var _rep_geo_ver := 0            # bumped on hull void changes to relocate cached repair destinations
+var _jnt_dest := PackedVector3Array()
+var _jnt_dest_ver := -1
+static var _cj_nat_checked := false
+static var _cj_has_nat := false
+static var _cj_w_pos := PackedVector3Array()
+static var _cj_w_role := PackedInt32Array()
+static var _cj_w_prev := PackedInt32Array()
+static var _cj_j_pri := PackedFloat64Array()
+static var _cj_j_kind := PackedInt32Array()
+static var _cj_j_pos := PackedVector3Array()
 var _c_dirty := true             # true when GDScript mutated crew state since last C++ sync
 var _c_reject_cd := 0            # cooldown steps after native crew dry-run rejection (avoids sync/pull thrash)
 var _c_in_native := false        # true when C++ CrewFleet holds newer physiology than GDScript
@@ -270,6 +282,7 @@ func _refresh_cache(assignments_changed := true) -> void:
 	var best_eng := 0.0
 	var eng_helpers := 0
 	var mx_tox := 0.0
+	var any_mov := false
 	for c in ship.crew:
 		if c.hp <= 0.0:
 			continue
@@ -279,6 +292,8 @@ func _refresh_cache(assignments_changed := true) -> void:
 			mx_tox = c.toxicity
 		if not c.buckled:
 			unb_cnt += 1
+		if c.pos != c.dest_pos or c.task == "brace" or c.task == "transit" or (not c.buckled and c.task == "station"):
+			any_mov = true
 		if c.hp <= CrewMember.INCAP_HP:
 			continue
 		_standing = true
@@ -289,6 +304,7 @@ func _refresh_cache(assignments_changed := true) -> void:
 				if ef > best_eng:
 					best_eng = ef
 				eng_helpers += 1
+	_any_moving = any_mov
 	if liv_cnt != _last_liv_cnt:
 		_last_liv_cnt = liv_cnt
 		_crew_ver += 1
@@ -559,6 +575,7 @@ func on_chunks_torn(detached: PackedInt32Array, _hit_dirs := {}, silent := false
 				section_pressure[si] = maxf(0.0, section_pressure[si] - clampf(float(ch.area) * 0.015, 0.08, 0.45))
 	# Relocate stations, home/dest positions, and active repair jobs out of missing voids.
 	_repair_jobs.clear()
+	_rep_geo_ver += 1
 	for st_key in ship.station_pos.keys():
 		var sp: Vector3 = ship.station_pos[st_key]
 		if not ship.structure.is_point_intact(sp):
@@ -589,6 +606,7 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 	crew_lost.resize(group_count)
 	var kept_crew: Array[CrewMember] = []
 	_repair_jobs.clear()
+	_rep_geo_ver += 1
 	for c in ship.crew:
 		var si := ship.structure.section_at(c.pos)
 		var gi := piece[si]
@@ -844,58 +862,67 @@ func update_repairs(dt: float) -> void:
 	if undamaged and _unbuckled_count == 0 and _job_kind.is_empty():
 		return
 
-	# Collect available damage-control / engineering / spare crew.
+	# Single fused crew pass: collect available workers, bleeding patients, and punctured suits.
+	var native_clean := _c_in_native and not _c_dirty
+	var check_bleed := not native_clean or _c_any_bleed
+	if _c_any_bleed:
+		_sync_from_native()
+	var fmt_labels: bool = ship.is_player or bsn_r < 120
 	var workers: Array[CrewMember] = []
+	var jobs: Array = []
+	var suit_jobs: Array = []
+	var st_cap: CrewMember = ship.stations.get("captain")
+	var st_pil: CrewMember = ship.stations.get("pilot")
+	var st_gun: CrewMember = ship.stations.get("gunner")
+	var pr_sz := section_pressure.size()
 	for c in ship.crew:
-		if not c.capable():
+		var chp := c.hp
+		if chp <= 0.0:
 			continue
-		if _is_station_crew(c):
-			continue
-		workers.append(c)
+		var is_st := (c == st_cap or c == st_pil or c == st_gun)
+		if chp > CrewMember.INCAP_HP and not c.unconscious and not is_st:
+			workers.append(c)
+		if check_bleed and c.bleeding > CrewMember.BLEED_THRESHOLD:
+			var pri := -3.0 if is_st or chp < 55.0 else -1.5
+			jobs.append([pri, "triage", c, c.pos, "Triage %s" % c.title() if fmt_labels else "Triage", 1])
+		if c.suit_integrity < 0.99:
+			var in_vac := c.section_idx >= 0 and c.section_idx < pr_sz and section_pressure[c.section_idx] < 0.5
+			var pri_s := -2.0 if in_vac else 1.8
+			suit_jobs.append([pri_s, "patch_suit", c, c.pos, "Patching %s" % c.name if fmt_labels else "Patching", 2])
 	if workers.is_empty():
 		return
-	var fmt_labels: bool = ship.is_player or ship.battle.ships.size() < 120
-	# Build prioritized job list: [priority, kind, target, dest_pos, label]
-	# Note: none of the job predicates depend on C++ physiology (fatigue/stress/juice/tox/morale),
-	# so we defer _sync_from_native() until we confirm actual repair or re-buckling work exists.
-	var jobs: Array = []
-	var native_clean := _c_in_native and not _c_dirty
-	# 1. Bleeding crewmates (medical triage) — pull from C++ if active bleeding is tracked natively
-	if not native_clean or _c_any_bleed:
-		if _c_any_bleed:
-			_sync_from_native()
-		for p in ship.crew:
-			if p.bleeding > CrewMember.BLEED_THRESHOLD and p.hp > 0.0:
-				var pri := -3.0 if _is_station_crew(p) or p.hp < 55.0 else -1.5
-				jobs.append([pri, "triage", p, p.pos, "Triage %s" % p.title() if fmt_labels else "Triage"])
-	# 2. Punctured vac-suits (urgent if in vacuum/leaking section)
-	for p in ship.crew:
-		if p.suit_integrity < 0.99 and p.hp > 0.0:
-			var in_vac := p.section_idx >= 0 and p.section_idx < section_pressure.size() and section_pressure[p.section_idx] < 0.5
-			var pri := -2.0 if in_vac else 1.8
-			jobs.append([pri, "patch_suit", p, p.pos, "Patching %s" % p.name if fmt_labels else "Patching"])
+	if not suit_jobs.is_empty():
+		jobs.append_array(suit_jobs)
 	# 3. Hull breaches (seal before minor repairs)
 	if _any_breach:
 		for si in section_breaches.size():
 			if section_breaches[si] > 0 and ship.structure.has_section(si):
 				var pri := 1.6 if section_pressure[si] < 0.5 else 2.2
-				jobs.append([pri, "seal", si, _breach_pos[si], "Sealing %s" % section_name(si) if fmt_labels else "Sealing"])
-	# 4. Damaged modules
+				jobs.append([pri, "seal", si, _breach_pos[si], "Sealing %s" % section_name(si) if fmt_labels else "Sealing", 3])
+	# 4. Damaged modules (skip intact modules with 1 compare; cache priority/dest on module)
+	var gv := _rep_geo_ver
 	for m in ship.modules:
 		if m.hp < m.max_hp and m.hp < m.repair_limit() - 0.01:
-			if not _repair_jobs.has(m):
-				var pri: float = Ship.REPAIR_PRIORITY.get(m.type, 8)
-				_repair_jobs[m] = [pri, "repair", m, _clamp_to_hull(m.aabb.get_center()), "Fixing %s" % _short_mod_name(m)]
-			jobs.append(_repair_jobs[m])
+			if m._rep_geo_ver != gv:
+				m._rep_geo_ver = gv
+				if m._rep_pri < 0.0:
+					m._rep_pri = float(Ship.REPAIR_PRIORITY.get(m.type, 8))
+					m._rep_lbl = "Fixing %s" % _short_mod_name(m)
+				m._rep_dest = _clamp_to_hull(m.aabb.get_center())
+			jobs.append([m._rep_pri, "repair", m, m._rep_dest, m._rep_lbl, 5])
 	# 5. Weakened structural joints
-	for j in ship.structure.joints:
+	var jnts := ship.structure.joints
+	var jn := jnts.size()
+	if _jnt_dest_ver != gv or _jnt_dest.size() != jn:
+		_jnt_dest_ver = gv
+		_jnt_dest.resize(jn)
+		for ji in jn:
+			_jnt_dest[ji] = _clamp_to_hull(jnts[ji].region.get_center())
+	for ji in jn:
+		var j := jnts[ji]
 		if j.needs_repair():
 			var pri: float = Ship.BRACE_PRIORITY[0 if j.frac() < 0.25 else 1]
-			if not _repair_jobs.has(j):
-				_repair_jobs[j] = [pri, "brace_joint", j, _clamp_to_hull(j.region.get_center()), "Bracing Hull"]
-			else:
-				_repair_jobs[j][0] = pri
-			jobs.append(_repair_jobs[j])
+			jobs.append([pri, "brace_joint", j, _jnt_dest[ji], "Bracing Hull", 4])
 
 	if jobs.is_empty():
 		# No urgent work: return to home couch and strap in!
@@ -921,7 +948,7 @@ func update_repairs(dt: float) -> void:
 		if changed:
 			_sync_from_native()
 			_c_dirty = true
-			_refresh_cache()
+			_refresh_cache(false)
 		elif not _any_breach and not _any_low_pressure and _unbuckled_count == 0 and _job_kind.is_empty():
 			_repairs_idle_dmg_t = dmg_t
 		return
@@ -929,17 +956,77 @@ func update_repairs(dt: float) -> void:
 	_sync_from_native()
 	_c_dirty = true
 
-	if jobs.size() > 1:
-		jobs.sort_custom(_cmp_job)
-	var assigned_jobs := PackedInt32Array()
-	assigned_jobs.resize(jobs.size())
 	var ad_sq := _arrive_dist_sq * 1.96
 	var cmd := _cmd_factor
 	var tech_rep := float(ship.def.tech.repair)
+	var j_cnt := jobs.size()
+	var w_cnt := workers.size()
+	if not _cj_nat_checked:
+		_cj_nat_checked = true
+		_cj_has_nat = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"crew_assign_jobs")
+	var picks := PackedInt32Array()
+	var use_nat_jobs := _cj_has_nat and j_cnt > 1 and w_cnt > 0
+	if use_nat_jobs:
+		# Pre-filter self-patching workers before C++ job assignment so worker order matches exactly.
+		var act_w: Array[CrewMember] = []
+		for c in workers:
+			if c.suit_integrity < 0.99 and c.in_vacuum:
+				c.buckled = false
+				c.dest_pos = c.pos
+				c.task = "patch_suit"
+				c.task_label = "Patching Suit"
+				if ship.g_load <= CrewMember.PIN_G:
+					_do_patch_suit(c, c, step_t * 0.8)
+				continue
+			act_w.append(c)
+		var aw_n := act_w.size()
+		if aw_n > 0:
+			_cj_j_pri.resize(j_cnt); _cj_j_kind.resize(j_cnt); _cj_j_pos.resize(j_cnt)
+			for ji in j_cnt:
+				var jbi: Array = jobs[ji]
+				_cj_j_pri[ji] = jbi[0]
+				_cj_j_kind[ji] = int(jbi[5])
+				_cj_j_pos[ji] = jbi[3]
+			_cj_w_pos.resize(aw_n); _cj_w_role.resize(aw_n); _cj_w_prev.resize(aw_n)
+			for wi in aw_n:
+				var cw := act_w[wi]
+				_cj_w_pos[wi] = cw.pos
+				var rl := cw.base_role
+				_cj_w_role[wi] = 1 if rl == "engineer" else (2 if rl == "crew" else 0)
+				var pk: String = _job_kind.get(cw, "")
+				var ptgt: Variant = _job_target.get(cw)
+				var pji := -1
+				if pk != "":
+					for ji in j_cnt:
+						var jbi: Array = jobs[ji]
+						if jbi[1] == pk and jbi[2] == ptgt:
+							pji = ji
+							break
+				_cj_w_prev[wi] = pji
+			var pv: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"crew_assign_jobs",
+				_cj_w_pos, _cj_w_role, _cj_w_prev, _cj_j_pri, _cj_j_kind, _cj_j_pos, ship.length)
+			if pv is PackedInt32Array and (pv as PackedInt32Array).size() == aw_n:
+				picks = pv
+				workers = act_w
+			else:
+				use_nat_jobs = false
+				workers = act_w
+		else:
+			_refresh_cache(false)
+			return
 
-	for c in workers:
-		# Self-patch own punctured suit immediately if in vacuum!
-		if c.suit_integrity < 0.99 and c.in_vacuum:
+	var assigned_jobs := PackedInt32Array()
+	if not use_nat_jobs:
+		if j_cnt > 1:
+			jobs.sort_custom(_cmp_job)
+		assigned_jobs.resize(j_cnt)
+
+	var triage_woke := false
+	for wi in workers.size():
+		var c := workers[wi]
+		if not use_nat_jobs and c.suit_integrity < 0.99 and c.in_vacuum:
 			c.buckled = false
 			c.dest_pos = c.pos
 			c.task = "patch_suit"
@@ -947,8 +1034,12 @@ func update_repairs(dt: float) -> void:
 			if ship.g_load <= CrewMember.PIN_G:
 				_do_patch_suit(c, c, step_t * 0.8)
 			continue
-		var best_ji := _pick_job_for(c, jobs, assigned_jobs)
-		assigned_jobs[best_ji] += 1
+		var best_ji: int
+		if use_nat_jobs:
+			best_ji = picks[wi]
+		else:
+			best_ji = _pick_job_for(c, jobs, assigned_jobs)
+			assigned_jobs[best_ji] += 1
 		var jb: Array = jobs[best_ji]
 		var kind: String = jb[1]
 		var tgt: Variant = jb[2]
@@ -968,7 +1059,11 @@ func update_repairs(dt: float) -> void:
 			continue
 		match kind:
 			"triage":
-				_do_triage(c, tgt, step_t, cmd)
+				var p_t: CrewMember = tgt
+				var was_inc := p_t != null and p_t.hp <= CrewMember.INCAP_HP
+				_do_triage(c, p_t, step_t, cmd)
+				if was_inc and p_t.hp > CrewMember.INCAP_HP:
+					triage_woke = true
 			"patch_suit":
 				_do_patch_suit(c, tgt, step_t)
 			"seal":
@@ -977,7 +1072,7 @@ func update_repairs(dt: float) -> void:
 				_do_brace_joint(c, tgt, step_t, tech_rep)
 			"repair":
 				_do_repair_module(c, tgt, step_t, tech_rep)
-	_refresh_cache()
+	_refresh_cache(triage_woke)
 
 
 static func _cmp_job(a: Array, b: Array) -> bool:

@@ -876,6 +876,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("pdc_resolve_tri", sim::pdc_resolve_tri);
 	bind("crew_init", sim::crew_init);
 	bind("crew_sync_ship", sim::crew_sync_ship);
+	bind("crew_assign_jobs", sim::crew_assign_jobs);
 	bind("pilot_sync", sim::pilot_sync);
 	bind("cmd_pair_pool", sim::cmd_pair_pool);
 	bind("cmd_assign_targets", sim::cmd_assign_targets);

@@ -43,6 +43,10 @@ var detached := false    # on a section torn away from the ship: gone for good
 var last_hit := -100.0
 var _hole_factor := 1.0
 var _is_wpn := false
+var _rep_pri := -1.0
+var _rep_dest := Vector3.INF
+var _rep_lbl := ""
+var _rep_geo_ver := -1
 
 
 func _init(d: Dictionary) -> void:

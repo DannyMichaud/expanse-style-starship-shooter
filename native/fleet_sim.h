@@ -5988,6 +5988,88 @@ void index_init_fleet(void *, void *, const GDExtensionConstVariantPtr *args, in
 	}
 }
 
+
+// Wave-4 W3: Exact C++17 crew repair job sorter & O(W * J) assignment kernel
+// crew_assign_jobs(w_pos_v3, w_role_i32, w_prev_ji_i32, j_pri_f64, j_kind_i32, j_pos_v3, length_f64)
+//   w_role: 0=other, 1=engineer, 2=crew
+//   j_kind: 1=triage, 2=patch_suit, 3=seal, 4=brace_joint, 5=repair
+//   returns PackedInt32Array[W] of original job index per worker
+void crew_assign_jobs(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto w_pos = a.vectors();
+		auto w_role = a.ints();
+		auto w_prev = a.ints();
+		auto j_pri = a.doubles();
+		auto j_kind = a.ints();
+		auto j_pos = a.vectors();
+		const double length = std::max(a.scalar(), 40.0);
+		if (a.remaining || w_role.n != w_pos.n || w_prev.n != w_pos.n
+				|| j_kind.n != j_pri.n || j_pos.n != j_pri.n) throw Invalid{};
+		const int W = w_pos.n, J = j_pri.n;
+		if (W == 0 || J == 0) return;
+		int32_t *out = resize_result(result, W);
+		if (J == 1) {
+			for (int w = 0; w < W; ++w) out[w] = 0;
+			return;
+		}
+		static thread_local std::vector<int32_t> ord, cnts;
+		ord.resize(size_t(J));
+		for (int i = 0; i < J; ++i) ord[i] = i;
+		std::stable_sort(ord.begin(), ord.end(), [&](int32_t lhs, int32_t rhs) {
+			return j_pri[lhs] < j_pri[rhs];
+		});
+		cnts.assign(size_t(J), 0);
+		static thread_local std::vector<double> spri;
+		static thread_local std::vector<int32_t> skind;
+		static thread_local std::vector<Vec> spos;
+		spri.resize(size_t(J)); skind.resize(size_t(J)); spos.resize(size_t(J));
+		for (int i = 0; i < J; ++i) {
+			const int oi = ord[i];
+			spri[i] = j_pri[oi];
+			skind[i] = j_kind[oi];
+			spos[i] = j_pos[oi];
+		}
+		for (int w = 0; w < W; ++w) {
+			const Vec wp = w_pos[w];
+			const int role = w_role[w];
+			const int prev_oi = w_prev[w];
+			int best_si = 0;
+			double best_score = std::numeric_limits<double>::infinity();
+			for (int si = 0; si < J; ++si) {
+				const double pri = spri[si];
+				if (pri - 1.2 - 1.4 >= best_score) break;
+				const int kind = skind[si];
+				double score = pri + double(cnts[si]) * 3.5;
+				if (role == 1) {
+					if (kind == 5) score -= 1.2;
+					else if (kind == 1 || kind == 2) score += 0.8;
+				} else if (role == 2) {
+					if (kind == 1 || kind == 2 || kind == 3) score -= 0.8;
+				}
+				const Vec dp = spos[si];
+				const float dx = wp.x - dp.x, dy = wp.y - dp.y, dz = wp.z - dp.z;
+				const float dist_f = std::sqrt(dx * dx + dy * dy + dz * dz);
+				score += double(dist_f) / length * 1.4;
+				if (ord[si] == prev_oi) score -= 1.4;
+				if (score < best_score) {
+					best_score = score;
+					best_si = si;
+				}
+			}
+			cnts[best_si] += 1;
+			out[w] = ord[best_si];
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
 void index_get_v3(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
