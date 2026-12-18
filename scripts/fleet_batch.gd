@@ -578,25 +578,31 @@ func run_kinematics(ships: Array[Ship], dt: float, sh_pos_out := PackedVector3Ar
 				s._kin_cache_tick = kt
 				var pilot: float = s.crew_sys._pilot_factor
 				var p := 0.0
-				if not s.reactor_scrammed and s._mod_reactor != null:
-					p = s._mod_reactor.efficiency()
-				var rf: float = s._mod_rcs_fore.efficiency() if s._mod_rcs_fore != null else 1.0
-				var ra: float = s._mod_rcs_aft.efficiency() if s._mod_rcs_aft != null else 1.0
+				var mr := s._mod_reactor
+				if not s.reactor_scrammed and mr != null and mr.hp > 0.0 and not mr.offline and not mr.detached:
+					p = 1.0 if mr.hp >= mr.max_hp else (0.35 + 0.65 * (mr.hp / mr.max_hp))
+				var mf := s._mod_rcs_fore
+				var rf := 1.0 if mf == null else (0.0 if (mf.hp <= 0.0 or mf.offline or mf.detached) else (1.0 if mf.hp >= mf.max_hp else (0.35 + 0.65 * (mf.hp / mf.max_hp))))
+				var ma := s._mod_rcs_aft
+				var ra := 1.0 if ma == null else (0.0 if (ma.hp <= 0.0 or ma.offline or ma.detached) else (1.0 if ma.hp >= ma.max_hp else (0.35 + 0.65 * (ma.hp / ma.max_hp))))
 				var rcs_eff := (rf + ra) * 0.5
 				var pf := 0.3 if pilot <= 0.0 else clampf(0.65 + 0.35 * pilot, 0.6, 1.08)
 				var amax := 0.0
 				if pilot > 0.0 and p > 0.0:
 					var eng: float = 0.92 + 0.08 * s.crew_sys._eng_factor
-					var deff: float = s._mod_drive.efficiency() if s._mod_drive != null else 1.0
+					var md := s._mod_drive
+					var deff := 1.0 if md == null else (0.0 if (md.hp <= 0.0 or md.offline or md.detached) else (1.0 if md.hp >= md.max_hp else (0.35 + 0.65 * (md.hp / md.max_hp))))
 					amax = s.max_accel * deff * minf(1.0, p * 1.2) * s.thrust_left * eng * clampf(0.75 + 0.25 * pilot, 0.7, 1.05)
 				s._kin_ang_a = s.ang_accel * rcs_eff * pf
 				s._kin_amax = amax
 				s._kin_rcs_a = s.rcs_accel * rcs_eff
 				s._kin_has_pwr = 1.0 if (p > 0.0 and pilot > 0.0) else 0.0
 				s._kin_power = p
-				var seff: float = s._mod_sensors.efficiency() if s._mod_sensors != null else 1.0
-				var ceff: float = s._mod_cic.efficiency() if s._mod_cic != null else 1.0
-				var gf: float = s.crew_sys._gunner_factor if s.crew_sys._gunner_factor > 0.0 else s.weapons_station_factor()
+				var ms := s._mod_sensors
+				var seff := 1.0 if ms == null else (0.0 if (ms.hp <= 0.0 or ms.offline or ms.detached) else (1.0 if ms.hp >= ms.max_hp else (0.35 + 0.65 * (ms.hp / ms.max_hp))))
+				var mc := s._mod_cic
+				var ceff := 1.0 if mc == null else (0.0 if (mc.hp <= 0.0 or mc.offline or mc.detached) else (1.0 if mc.hp >= mc.max_hp else (0.35 + 0.65 * (mc.hp / mc.max_hp))))
+				var gf: float = s.crew_sys._wpn_st_factor
 				s._sensor_qual_cached = maxf(0.25, seff * (0.6 + 0.4 * ceff) * (0.92 + 0.08 * clampf(gf, 0.0, 1.2)))
 				s._ecm_cached = s._ecm_base * seff * (0.4 + 0.6 * gf) if p > 0.0 else 0.0
 				_k_sc[off + 1] = s._kin_ang_a
@@ -2605,11 +2611,13 @@ func run_railguns(ships: Array[Ship], dt: float, parity := -1, stride := 1) -> b
 		var s_step := 1 if full_sync else 8
 		for si in range(s_start, sn, s_step):
 			var s := ships[si]
+			if s.railguns.is_empty():
+				continue
 			if s.alive and not s.derelict:
 				var p := s._kin_power if s._kin_cache_tick >= 0 else s.power()
 				var gf := 0.0
 				if p > 0.0:
-					gf = s.crew_sys._gunner_factor if (s.crew_sys != null and s.crew_sys._gunner_factor > 0.0) else s.weapons_station_factor()
+					gf = s.crew_sys._wpn_st_factor if s.crew_sys != null else s.weapons_station_factor()
 				_rg_sh_flags[si] = 1 | (2 if s.lod_near else 0) | (4 if s.is_player else 0)
 				_rg_sh_pwr[si] = p
 				_rg_sh_gf[si] = gf
@@ -2620,11 +2628,13 @@ func run_railguns(ships: Array[Ship], dt: float, parity := -1, stride := 1) -> b
 		if not full_sync and bnode != null and RenderLod._lod_inited_bid == bnode.get_instance_id():
 			for nsi in RenderLod.near_node_ships:
 				var ns_s := ships[nsi]
+				if ns_s.railguns.is_empty():
+					continue
 				if ns_s.alive and not ns_s.derelict:
 					var p_n := ns_s._kin_power if ns_s._kin_cache_tick >= 0 else ns_s.power()
 					var gf_n := 0.0
 					if p_n > 0.0:
-						gf_n = ns_s.crew_sys._gunner_factor if (ns_s.crew_sys != null and ns_s.crew_sys._gunner_factor > 0.0) else ns_s.weapons_station_factor()
+						gf_n = ns_s.crew_sys._wpn_st_factor if ns_s.crew_sys != null else ns_s.weapons_station_factor()
 					_rg_sh_flags[nsi] = 1 | (2 if ns_s.lod_near else 0) | (4 if ns_s.is_player else 0)
 					_rg_sh_pwr[nsi] = p_n
 					_rg_sh_gf[nsi] = gf_n
@@ -2964,6 +2974,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 			cs._captain_factor = out[o + 6]
 			cs._pilot_factor = out[o + 7]
 			cs._gunner_factor = out[o + 8]
+			cs._wpn_st_factor = out[o + 8] if out[o + 8] > 0.0 else (out[o + 6] * 0.75 if out[o + 6] > 0.0 else out[o + 7] * 0.55)
 		s._repair_timer -= dt
 		if s._repair_timer <= 0.0:
 			# Fast-skip undamaged or repair-idle steady ships before pulling crew!
@@ -3391,7 +3402,7 @@ func run_ai_tactical_batch(battle: Node3D, step_list: Array[Ship], dt_slice: flo
 			_ai_s_f[fo + 8] = s._sensor_qual_cached
 			_ai_s_f[fo + 9] = 1.0
 			_ai_s_f[fo + 10] = 1.0
-			_ai_s_f[fo + 11] = (cs._gunner_factor if (cs != null and cs._gunner_factor > 0.0) else s.weapons_station_factor()) if ai._has_railguns else 0.0
+			_ai_s_f[fo + 11] = (cs._wpn_st_factor if cs != null else s.weapons_station_factor()) if ai._has_railguns else 0.0
 		else:
 			var rcs_f := ai._rcs_fore.efficiency() if ai._rcs_fore != null else 1.0
 			var rcs_a := ai._rcs_aft.efficiency() if ai._rcs_aft != null else 1.0
@@ -3405,7 +3416,7 @@ func run_ai_tactical_batch(battle: Node3D, step_list: Array[Ship], dt_slice: flo
 			_ai_s_f[fo + 8] = maxf(0.25, seff_v * (0.6 + 0.4 * ceff_v) * (0.92 + 0.08 * clampf(gun_f, 0.0, 1.2)))
 			_ai_s_f[fo + 9] = rcs_f
 			_ai_s_f[fo + 10] = rcs_a
-			_ai_s_f[fo + 11] = (gun_f if cs != null else s.weapons_station_factor()) if ai._has_railguns else 0.0
+			_ai_s_f[fo + 11] = (cs._wpn_st_factor if cs != null else s.weapons_station_factor()) if ai._has_railguns else 0.0
 		var st_h := s.structure
 		var att_h := st_h.attached if st_h != null else s._full_mask
 		var chv_h := st_h.chunk_ver if st_h != null else 0

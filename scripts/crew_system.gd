@@ -47,6 +47,7 @@ var _eng_factor := 0.0
 var _pilot_factor := 0.0
 var _gunner_factor := 0.0
 var _captain_factor := 0.0
+var _wpn_st_factor := 0.0
 var _capable_count := 0
 var _unbuckled_count := 0
 var _avg_morale_val := 1.0
@@ -329,6 +330,7 @@ func _refresh_station_factors() -> void:
 			_captain_factor = clampf(qual * eff, 0.2, 1.25)
 	_pilot_factor = _compute_station_factor("pilot", _cmd_factor)
 	_gunner_factor = _compute_station_factor("gunner", _cmd_factor)
+	_wpn_st_factor = _gunner_factor if _gunner_factor > 0.0 else (_captain_factor * 0.75 if _captain_factor > 0.0 else _pilot_factor * 0.55)
 
 
 # --- Damage & Breakup Hooks ---------------------------------------------------

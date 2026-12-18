@@ -56,7 +56,12 @@ var _rf3 := PackedVector3Array()
 var _rf4 := PackedVector3Array()
 var _rf5 := PackedVector3Array()
 var _rake_until := PackedFloat32Array()
-var _rake_want_mask := 0
+var _rake_want_mask := 0:
+	set(v):
+		var was_nz := _rake_want_mask != 0
+		_rake_want_mask = v
+		if (v != 0) != was_nz and battle != null:
+			battle._rake_want_cnt += 1 if v != 0 else -1
 var _ally_pri_scale := 1.45          # cached from pdc_net_node on main thread
 var _net_spread_penalty := 1.5       # cached from pdc_net_node on main thread
 var _net_active_cached := false      # cached pdc_network_active() for lock-free workers
@@ -1741,6 +1746,8 @@ func _can_fight(fixers: bool) -> bool:
 
 func _put_out_of_action(reason: String, text: String) -> void:
 	derelict = true
+	if battle != null and battle_idx >= 0 and battle_idx < battle.sh_out.size():
+		battle.sh_out[battle_idx] = 1
 	RenderLod.mark_ship_dirty(self)
 	if battle != null and battle._batch != null:
 		battle._batch.sync_ship_pose(self, false)
@@ -3086,6 +3093,8 @@ func destroy(kind: String, source: Ship) -> void:
 	if not alive:
 		return
 	alive = false
+	if battle != null and battle_idx >= 0 and battle_idx < battle.sh_out.size():
+		battle.sh_out[battle_idx] = 1
 	if battle != null:
 		battle._alive_ver += 1
 	release_pdc_claims()

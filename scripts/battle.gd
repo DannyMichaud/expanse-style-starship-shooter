@@ -1231,6 +1231,7 @@ func _body_worker(c: int) -> void:
 
 
 var _roster_tick := 0
+var _rake_want_cnt := 0
 
 func _snapshot_roster() -> void:
 	var sn := ships.size()
@@ -1244,6 +1245,24 @@ func _snapshot_roster() -> void:
 	_roster_tick += 1
 	var rt := _roster_tick & 3
 	var need_wpn := not (_batch.has_pdc_fleet and _batch.pdc_fleet_ready)
+	if not init_r and _roster_tick > 1 and not need_wpn:
+		# Fast quarter-slice refresh: sh_fac is immutable, sh_out updates immediately on
+		# destroy/derelict transitions; refresh 1/4th network/VIP/sh_out cache per tick!
+		for i in range(rt, sn, 4):
+			var s := ships[i]
+			sh_out[i] = 1 if (not s.alive or s.derelict) else 0
+			var cl := s.pdc_net_node
+			s._net_active_cached = s.pdc_network_active()
+			if cl != null:
+				sh_vip_w[i] = cl.vip_weight(s) if not cl.vip_weights.is_empty() else 1.0
+				s._ally_pri_scale = cl.ally_pri_scale
+				s._net_spread_penalty = cl.spread_penalty
+			else:
+				sh_vip_w[i] = 1.0
+				s._ally_pri_scale = 1.45
+				s._net_spread_penalty = 1.5
+		_snapshot_torp_roster()
+		return
 	for i in sn:
 		var s := ships[i]
 		if need_wpn and s.alive and not s.is_player and s.owner_peer_id == 0:
@@ -1308,6 +1327,8 @@ func _snapshot_torp_roster() -> void:
 func _refresh_faces(sn: int) -> void:
 	# Budgeted round-robin rake-face rebuilds (1 face every 2 ticks = 30 faces/s, zero spikes).
 	_rake_tick += 1
+	if _rake_want_cnt <= 0:
+		return
 	if sn > 0 and (_rake_tick & 1) == 0:
 		var rake_budget := 1
 		for step_k in sn:
