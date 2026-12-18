@@ -36,6 +36,7 @@ var velocity := Vector3.ZERO
 var accel_vec := Vector3.ZERO
 var prev_position := Vector3.ZERO
 var sim_pos := Vector3.ZERO      # thread-safe cached position updated on main thread
+var sim_basis := Basis.IDENTITY  # cached orientation to avoid Node3D transform getters
 var age := 0.0
 var fuel := FUEL
 var alive := true
@@ -185,16 +186,18 @@ func step(dt: float) -> void:
 		if look_dir.dot(_last_look) < 0.9998:
 			_last_look = look_dir
 			var up := Vector3.UP if absf(look_dir.y) < 0.95 else Vector3.RIGHT
-			global_basis = Basis.looking_at(look_dir, up)
+			var nb := Basis.looking_at(look_dir, up)
+			sim_basis = nb
+			global_basis = nb
 	var is_burning := a2 > 0.0
 	if not _ignited and not is_burning and not _coast_puff_done and age >= IGNITION * 0.5:
 		_coast_puff_done = true
-		battle.effects.torpedo_coast_puff(pos, velocity, global_basis.y)
+		battle.effects.torpedo_coast_puff(pos, velocity, sim_basis.y)
 	if is_burning != burning:
 		burning = is_burning
 		if is_burning and not _ignited:
 			_ignited = true
-			battle.effects.torpedo_ignition(pos, velocity, global_basis.z)
+			battle.effects.torpedo_ignition(pos, velocity, sim_basis.z)
 	_lay_wake(is_burning, dt)
 	if age > ARM:
 		_check_hits(pos, dt)
@@ -210,7 +213,7 @@ func _lay_wake(is_burning: bool, dt: float) -> void:
 	var t: float = battle.time - dt
 	if is_burning and _wake_t >= 0.0 and t - _wake_t < WAKE_STEP:
 		return
-	var nozzle := prev_position + global_basis * Vector3(0.0, 0.0, BODY_LENGTH * 0.5)
+	var nozzle := prev_position + sim_basis.z * (BODY_LENGTH * 0.5)
 	if _wake_t >= 0.0:
 		battle.effects.torpedo_wake(_wake_at, _wake_t, nozzle, t, _wake_drift)
 	if is_burning:
@@ -317,23 +320,55 @@ func step_from_batch(dt: float, new_pos: Vector3, new_vel: Vector3, new_acc: Vec
 		if look_dir.dot(_last_look) < 0.9998:
 			_last_look = look_dir
 			var up := Vector3.UP if absf(look_dir.y) < 0.95 else Vector3.RIGHT
-			basis = Basis.looking_at(look_dir, up)
+			var nb := Basis.looking_at(look_dir, up)
+			sim_basis = nb
+			basis = nb
 	var is_burning := a2 > 0.0
 	if not _ignited and not is_burning and not _coast_puff_done and age >= IGNITION * 0.5:
 		_coast_puff_done = true
-		battle.effects.torpedo_coast_puff(new_pos, new_vel, basis.y)
+		battle.effects.torpedo_coast_puff(new_pos, new_vel, sim_basis.y)
 	if is_burning != burning:
 		burning = is_burning
 		if is_burning and not _ignited:
 			_ignited = true
-			battle.effects.torpedo_ignition(new_pos, new_vel, basis.z)
+			battle.effects.torpedo_ignition(new_pos, new_vel, sim_basis.z)
 	_lay_wake(is_burning, dt)
 	if age > ARM:
 		var hit_wreck := ((flags & 16) != 0) and _check_wreck_hits(new_pos)
 		if not hit_wreck and (flags & 2) != 0:
-			_check_ship_hits(new_pos, dt)
+			if (flags & 32) != 0:
+				_check_single_ship_hit(battle.ships[flags >> 6], new_pos, dt)
+			else:
+				_check_ship_hits(new_pos, dt)
 	if alive and age > LIFETIME:
 		kill(false)
+
+
+func _check_single_ship_hit(o: Ship, pos: Vector3, dt: float) -> void:
+	if o.alive and o.faction_id == faction_id:
+		return
+	if battle._batch != null and battle._batch.fleet_pose_valid and o._pose_tick != battle._batch._kin_tick:
+		battle._batch.sync_ship_pose(o)
+	var op := o.sim_pos
+	var index: ShipIndex = battle.index
+	var v_len := velocity.length()
+	var idx_age := maxf(dt, (battle.time - index._last_tick) + dt) if index._last_tick > 0.0 else dt
+	var ship_step := index.max_speed * idx_age
+	var seg_len := (pos - prev_position).length()
+	var broad := o.radius + PROX + seg_len + ship_step + (v_len + index.max_speed) * 0.02
+	if op.distance_squared_to(pos) > broad * broad:
+		return
+	var reach := o.radius + PROX + velocity.distance_to(o.velocity) * 0.02
+	if Ballistics.point_segment_distance(op, prev_position + (op - o.prev_position), pos) > reach:
+		return
+	var h := o.hit_test(prev_position, pos)
+	if not h.is_empty():
+		_detonate(o, h.point, bool(h.get("open_breach", false)))
+		return
+	if o.alive and o == target:
+		var pr := o.proximity(prev_position, pos)
+		if pr[0] < PROX:
+			_detonate(o, pr[1])
 
 
 func _check_hits(pos: Vector3, dt: float) -> void:

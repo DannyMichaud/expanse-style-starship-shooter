@@ -896,6 +896,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("lod_step_fleet", sim::lod_step_fleet);
 	bind("lod_torp_sync", sim::lod_torp_sync);
 	bind("lod_torp_step", sim::lod_torp_step);
+	bind("hud_torp_markers", sim::hud_torp_markers);
 	bind("cmd_rank_scores", sim::cmd_rank_scores);
 	bind("hit_box_index", sim::hit_box_index);
 	bind("pdc_register_class_chunks", sim::pdc_register_class_chunks);
@@ -923,6 +924,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("edge_profile", fracture::edge_profile);
 	bind("hud_get_brk", sim::hud_get_brk);
 	bind("hud_get_rad", sim::hud_get_rad);
+	bind("hud_get_trp", sim::hud_get_trp);
 	ret.type = F32;
 	bind("mlp_forward", sim::mlp_forward);
 	bind("mlp_forward_batch", sim::mlp_forward_batch);

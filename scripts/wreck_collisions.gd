@@ -38,6 +38,7 @@ static var _fr_cache_ver := -1
 static var _fr_cache_n := -1
 static var _last_battle_id := -1
 static var _last_any_box_ver := -1
+static var _dirty_box_ships: Array[Ship] = []
 static var _origin_map: Dictionary = {}
 static var _tc_refs: Array = []
 static var _tc_pos := PackedVector3Array()
@@ -64,30 +65,52 @@ static func _has_native(battle: Node) -> bool:
 	return _native_ok and battle._batch != null and battle._batch.pdc_fleet_ready
 
 
+static func mark_ship_boxes_dirty(s: Ship) -> void:
+	if _last_battle_id >= 0:
+		_dirty_box_ships.append(s)
+
+
 static func _sync_ship_boxes(battle: Node) -> void:
 	var ships: Array[Ship] = battle.ships
 	var ns := ships.size()
 	var bid := battle.get_instance_id()
+	var full_sync := false
 	if bid != _last_battle_id:
 		_last_battle_id = bid
 		_last_any_box_ver = -1
 		_sh_bver.clear()
+		_dirty_box_ships.clear()
 		_fr_cache_ver = -1
 		_fr_cache_n = -1
+		full_sync = true
 	if _sh_rad.size() != ns or _sh_bver.size() != ns:
 		_sh_rad.resize(ns); _sh_bmin.resize(ns); _sh_bmax.resize(ns)
 		_sh_bver.resize(ns); _sh_bver.fill(-1)
 		_last_any_box_ver = -1
+		_dirty_box_ships.clear()
+		full_sync = true
 	if Ship._any_box_ver == _last_any_box_ver:
 		return
 	_last_any_box_ver = Ship._any_box_ver
-	for si in ns:
-		var o := ships[si]
-		if o._boxes_ver != _sh_bver[si]:
-			_sh_bver[si] = o._boxes_ver
-			_sh_rad[si] = o.radius
-			_sh_bmin[si] = o.hull_bounds.position
-			_sh_bmax[si] = o.hull_bounds.end
+	if full_sync:
+		for si in ns:
+			var o := ships[si]
+			if o._boxes_ver != _sh_bver[si]:
+				_sh_bver[si] = o._boxes_ver
+				_sh_rad[si] = o.radius
+				_sh_bmin[si] = o.hull_bounds.position
+				_sh_bmax[si] = o.hull_bounds.end
+	else:
+		for o in _dirty_box_ships:
+			if not is_instance_valid(o):
+				continue
+			var si := o.battle_idx
+			if si >= 0 and si < ns and o._boxes_ver != _sh_bver[si]:
+				_sh_bver[si] = o._boxes_ver
+				_sh_rad[si] = o.radius
+				_sh_bmin[si] = o.hull_bounds.position
+				_sh_bmax[si] = o.hull_bounds.end
+		_dirty_box_ships.clear()
 
 
 ## Resolves this tick's contacts. `dt`: the tick, for how far ships can have
@@ -322,15 +345,19 @@ static func resolve(battle: Node, dt: float) -> void:
 					_fr_pos.resize(0); _fr_bx.resize(0); _fr_by.resize(0); _fr_bz.resize(0)
 					_fr_rad.resize(0); _fr_bmin.resize(0); _fr_bmax.resize(0)
 					_fr_boff.resize(0); _fr_bcnt.resize(0)
-				_frag_idx_map.clear()
-				for fi in nf_t:
-					_frag_idx_map[frags[fi]] = fi
 				_tc_refs.clear()
+				var any_pfrag := false
 				for tc in tcs:
 					if tc.state == 1 and is_instance_valid(tc.root) and tc.age < tc.life:
 						_tc_refs.append(tc)
+						if tc.parent_frag != null or tc.parent_frag_b != null:
+							any_pfrag = true
 				var nt := _tc_refs.size()
 				if nt > 0:
+					if any_pfrag:
+						_frag_idx_map.clear()
+						for fi in nf_t:
+							_frag_idx_map[frags[fi]] = fi
 					_tc_pos.resize(nt); _tc_bx.resize(nt); _tc_by.resize(nt); _tc_bz.resize(nt)
 					_tc_lcen.resize(nt); _tc_hext.resize(nt); _tc_rad.resize(nt)
 					_tc_ps_a.resize(nt); _tc_ps_b.resize(nt); _tc_pf_a.resize(nt); _tc_pf_b.resize(nt)

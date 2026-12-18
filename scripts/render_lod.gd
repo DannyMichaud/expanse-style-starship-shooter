@@ -609,16 +609,18 @@ static func update(battle: Node, dt: float, force := false) -> void:
 				_lt_wdr.resize(tn); _lt_wat.resize(tn); _lt_wt.resize(tn); _lt_fl.resize(tn)
 				for i in tn:
 					var tp: Torpedo = flights[i]
-					var fl_t := (1 if (tp.alive and tp.visible) else 0) | (2 if tp.burning else 0)
+					var fl_t := (1 if (tp.alive and tp.visible) else 0) | (2 if tp.burning else 0) \
+						| (4 if tp.alive else 0) | ((tp.faction_id & 1) << 3) | (16 if tp.lost_lock > 0.0 else 0)
 					_lt_fl[i] = fl_t
-					if (fl_t & 1) != 0:
+					if (fl_t & 5) != 0:
 						_lt_ppos[i] = tp.prev_position
 						_lt_spos[i] = tp.sim_pos
-						var gb := tp.basis
-						_lt_bx[i] = gb.x; _lt_by[i] = gb.y; _lt_bz[i] = gb.z
-						_lt_wdr[i] = tp._wake_drift
-						_lt_wat[i] = tp._wake_at
-						_lt_wt[i] = tp._wake_t
+						if (fl_t & 1) != 0:
+							var gb := tp.sim_basis
+							_lt_bx[i] = gb.x; _lt_by[i] = gb.y; _lt_bz[i] = gb.z
+							_lt_wdr[i] = tp._wake_drift
+							_lt_wat[i] = tp._wake_at
+							_lt_wt[i] = tp._wake_t
 				ClassDB.class_call_static(&"FleetBroadphase", &"lod_torp_sync",
 					_lt_ppos, _lt_spos, _lt_bx, _lt_by, _lt_bz, _lt_wdr, _lt_wat, _lt_wt, _lt_fl)
 			var tr_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"lod_torp_step",
@@ -642,7 +644,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 				var ip := tp.prev_position.lerp(tp.sim_pos, frac)
 				var rel := ip - cp
 				var d2 := rel.length_squared()
-				var gb := tp.basis
+				var gb := tp.sim_basis
 				if d2 <= body_r_sq:
 					_torp_body_mm.set_instance_transform(bi, Transform3D(gb * _TORP_BODY_BASIS, ip))
 					bi += 1

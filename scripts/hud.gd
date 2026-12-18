@@ -752,6 +752,8 @@ func _concealed(sh: Ship, pl: Ship) -> bool:
 
 var _wm_nat_checked := false
 var _wm_nat_ok := false
+var _trp_nat_checked := false
+var _trp_nat_ok := false
 
 func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var tgt := pl.target
@@ -1227,23 +1229,47 @@ func _edge_arrow(cam: Camera3D, world: Vector3, col: Color) -> void:
 
 func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 	var torps: Array = battle.torpedoes
-	if torps.is_empty():
+	var tn := torps.size()
+	if tn == 0:
 		return
 	var cp := cam.global_position
 	var cfwd := -cam.global_basis.z
-	var sx := size.x + 12.0
-	var sy := size.y + 12.0
-	_trp_0.clear()
-	_trp_1.clear()
-	_trp_2.clear()
-	_trp_3.clear()
-
+	var frac := Engine.get_physics_interpolation_fraction()
 	if battle.observer:
+		if not _trp_nat_checked:
+			_trp_nat_checked = true
+			_trp_nat_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+				and ClassDB.class_exists(&"FleetBroadphase") \
+				and ClassDB.class_has_method(&"FleetBroadphase", &"hud_torp_markers") \
+				and ClassDB.class_has_method(&"FleetBroadphase", &"hud_get_trp")
+		if _trp_nat_ok and RenderLod._lod_has_torp_nat \
+				and RenderLod._last_battle_id == battle.get_instance_id() \
+				and RenderLod._lod_last_torp_pf == Engine.get_physics_frames() \
+				and RenderLod._lod_torp_synced_n == tn:
+			var cnts_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"hud_torp_markers",
+				cp, cam.global_basis.x, cam.global_basis.y, cfwd, size.x, size.y, cam.fov, frac)
+			if cnts_v is PackedInt32Array and (cnts_v as PackedInt32Array).size() == 4:
+				var cnts: PackedInt32Array = cnts_v
+				if cnts[0] > 0:
+					_ci.draw_multiline(ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_trp", 0), Color(_fac_colors[0], 0.9), 1.5)
+				if cnts[1] > 0:
+					_ci.draw_multiline(ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_trp", 1), Color(_fac_colors[0], 0.5), 1.5)
+				if cnts[2] > 0:
+					_ci.draw_multiline(ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_trp", 2), Color(_fac_colors[1], 0.9), 1.5)
+				if cnts[3] > 0:
+					_ci.draw_multiline(ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_trp", 3), Color(_fac_colors[1], 0.5), 1.5)
+				return
+		var sx := size.x + 12.0
+		var sy := size.y + 12.0
+		_trp_0.clear()
+		_trp_1.clear()
+		_trp_2.clear()
+		_trp_3.clear()
 		for t in torps:
 			var tp: Torpedo = t
-			if not tp.alive or cfwd.dot(tp.position - cp) <= 0.0:
+			if not tp.alive or cfwd.dot(tp.sim_pos - cp) <= 0.0:
 				continue
-			var ip := _ipos(tp)
+			var ip := tp.prev_position.lerp(tp.sim_pos, frac)
 			if cfwd.dot(ip - cp) <= 0.0:
 				continue
 			var p := cam.unproject_position(ip)
@@ -1267,12 +1293,17 @@ func _draw_torpedoes(cam: Camera3D, pl: Ship) -> void:
 		if not _trp_3.is_empty():
 			_ci.draw_multiline(_trp_3, Color(_fac_colors[1], 0.5), 1.5)
 	else:
+		var sx := size.x + 12.0
+		var sy := size.y + 12.0
+		_trp_0.clear()
+		_trp_1.clear()
+		_trp_2.clear()
 		var pl_fac := pl.faction_id
 		for t in torps:
 			var tp: Torpedo = t
-			if not tp.alive or cfwd.dot(tp.position - cp) <= 0.0:
+			if not tp.alive or cfwd.dot(tp.sim_pos - cp) <= 0.0:
 				continue
-			var ip := _ipos(tp)
+			var ip := tp.prev_position.lerp(tp.sim_pos, frac)
 			if cfwd.dot(ip - cp) <= 0.0:
 				continue
 			var p := cam.unproject_position(ip)

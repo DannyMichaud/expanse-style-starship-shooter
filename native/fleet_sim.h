@@ -3673,24 +3673,35 @@ void batch_step_torpedoes(void *, void *, const GDExtensionConstVariantPtr *args
 				};
 				const double max_broad = torp_max_srad + base_pad;
 				const double max_cap = max_broad * max_broad;
+				int cand_cnt = 0;
+				int cand_ship = -1;
 				if (torp_blk_ok && std::isfinite(p1.x) && std::isfinite(p1.y) && std::isfinite(p1.z)
 						&& std::isfinite(max_cap) && max_cap <= double(std::numeric_limits<float>::max())) {
 					const float cap_f = float(max_cap);
 					const size_t nblk = torp_sh_blk.size();
-					bool hit_sh = false;
-					for (size_t bi = 0; bi < nblk && !hit_sh; ++bi) {
+					for (size_t bi = 0; bi < nblk && cand_cnt < 2; ++bi) {
 						uint32_t m = screen16_mask_le(torp_sh_blk[bi], p1, cap_f, simd_lvl);
 						const int base = int(bi) << 4;
 						while (m) {
 							const int lane = __builtin_ctz(m);
 							m &= m - 1;
-							if (test_torp_ship(base + lane)) { hit_sh = true; break; }
+							const int si = base + lane;
+							if (test_torp_ship(si)) {
+								if (cand_cnt == 0) cand_ship = si;
+								if (++cand_cnt >= 2) break;
+							}
 						}
 					}
 				} else {
 					for (int s = 0; s < ns; ++s) {
-						if (test_torp_ship(s)) break;
+						if (test_torp_ship(s)) {
+							if (cand_cnt == 0) cand_ship = s;
+							if (++cand_cnt >= 2) break;
+						}
 					}
+				}
+				if (cand_cnt == 1 && cand_ship >= 0 && cand_ship < 262144) {
+					flags |= 32 | (cand_ship << 6); // SINGLE_SHIP_CAND (exact in float32 < 2^24)
 				}
 				if (nf > 0) {
 					const double w_pad = seg_len + 12.0;
@@ -6231,7 +6242,7 @@ void lod_torp_sync(void *, void *, const GDExtensionConstVariantPtr *args, int64
 			r.bx = bx[i]; r.by = by[i]; r.bz = bz[i];
 			r.wake_drift = wdr[i]; r.wake_at = wat[i];
 			r.wake_t = wt[i];
-			r.flags = uint8_t(fl[i] & 3);
+			r.flags = uint8_t(fl[i] & 31);
 		}
 		int32_t *out = resize_result(result, 1);
 		out[0] = N;
@@ -7007,6 +7018,83 @@ void hud_world_markers_batch(void *, void *, const GDExtensionConstVariantPtr *a
 		out[6] = tgt_ip.y;
 		out[7] = tgt_ip.z;
 		if (!cands.empty()) std::memcpy(out + 8, cands.data(), cands.size() * 4);
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+static std::vector<Vec2> g_hud_trp[4];
+
+void hud_torp_markers(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec cp = a.vector(), cright = a.vector(), cup = a.vector(), cfwd = a.vector();
+		const double sx = a.scalar(), sy = a.scalar(), fov_deg = a.scalar();
+		const float frac = float(a.scalar());
+		if (a.remaining) throw Invalid{};
+		for (int b = 0; b < 4; ++b) g_hud_trp[b].clear();
+		const int N = int(g_lod_torps.size());
+		const double half_v = fov_deg * (3.14159265358979323846 / 360.0);
+		const double tan_y = std::tan(half_v);
+		const double aspect = sx / std::max(sy, 1.0);
+		const double tan_x = tan_y * aspect;
+		const double inv_tan_x = 1.0 / std::max(tan_x, 1e-9);
+		const double inv_tan_y = 1.0 / std::max(tan_y, 1e-9);
+		const double lim_x = sx + 12.0;
+		const double lim_y = sy + 12.0;
+		for (int i = 0; i < N; ++i) {
+			const auto &t = g_lod_torps[i];
+			if ((t.flags & 4) == 0) continue; // not alive
+			if ((t.sim_pos - cp).dot(cfwd) <= 0.0f) continue;
+			const Vec ip = t.prev_pos + (t.sim_pos - t.prev_pos) * frac;
+			const Vec rel = ip - cp;
+			const double z_cam = double(rel.dot(cfwd));
+			if (z_cam <= 0.0) continue;
+			const double x_cam = double(rel.dot(cright));
+			const double y_cam = double(rel.dot(cup));
+			const double inv_z = 1.0 / z_cam;
+			const double px = ((x_cam * inv_z * inv_tan_x) * 0.5 + 0.5) * sx;
+			const double py = (0.5 - (y_cam * inv_z * inv_tan_y) * 0.5) * sy;
+			if (px < -12.0 || px > lim_x || py < -12.0 || py > lim_y) continue;
+			const int b = ((t.flags & 8) ? 2 : 0) | ((t.flags & 16) ? 1 : 0);
+			auto &buf = g_hud_trp[b];
+			const size_t k = buf.size();
+			buf.resize(k + 8);
+			Vec2 *p = buf.data() + k;
+			const float fx = float(px), fy = float(py);
+			const Vec2 top{fx, fy - 4.0f}, right{fx + 4.0f, fy}, bot{fx, fy + 4.0f}, left{fx - 4.0f, fy};
+			p[0] = top; p[1] = right;
+			p[2] = right; p[3] = bot;
+			p[4] = bot; p[5] = left;
+			p[6] = left; p[7] = top;
+		}
+		int32_t *out = resize_result(result, 4);
+		for (int b = 0; b < 4; ++b) out[b] = int32_t(g_hud_trp[b].size());
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void hud_get_trp(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int which = a.count();
+		if (a.remaining || unsigned(which) >= 4u) throw Invalid{};
+		const auto &src = g_hud_trp[which];
+		if (!src.empty()) {
+			unsigned char *dst = alloc_v2_bytes(result, int64_t(src.size()));
+			std::memcpy(dst, src.data(), src.size() * sizeof(Vec2));
+		}
 	} catch (...) {
 		gd.destroy(result);
 		gd.nil(result);

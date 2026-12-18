@@ -304,6 +304,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 						var hsh: Ship = ships[hsi]
 						hsh.hidden = (hv & 1) != 0
 						RenderLod.mark_ship_dirty(hsh)
+						batch.mark_torp_ship_dirty(hsh)
 				alive_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 0)
 				alive_pos[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 1)
 				live_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 2)
@@ -509,6 +510,8 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 				o.hidden = false
 			if o.hidden != prev_hid:
 				RenderLod.mark_ship_dirty(o)
+				if o.battle != null and o.battle._batch != null:
+					o.battle._batch.mark_torp_ship_dirty(o)
 			if not o.hidden:
 				sf.append(o)
 				sp[sn] = op

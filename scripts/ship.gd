@@ -3097,6 +3097,8 @@ func destroy(kind: String, source: Ship) -> void:
 		battle.sh_out[battle_idx] = 1
 	if battle != null:
 		battle._alive_ver += 1
+		if battle._batch != null:
+			battle._batch.mark_torp_ship_dirty(self)
 	release_pdc_claims()
 	pdc_net_node = null
 	pdc_manual_fire = false
@@ -3442,6 +3444,9 @@ func _apply_vaporized_mask_state(surviving_mask: int, oblit_mask: int, prev_mask
 		hull_boxes.clear()
 		_boxes_ver += 1
 		_any_box_ver += 1
+		WreckCollisions.mark_ship_boxes_dirty(self)
+		if battle != null and battle._batch != null:
+			battle._batch.mark_torp_ship_dirty(self)
 		armor_wear.clear()
 		_wear_per_dmg.clear()
 		_box_sec.clear()
@@ -3472,6 +3477,9 @@ func _apply_vaporized_mask_state(surviving_mask: int, oblit_mask: int, prev_mask
 		hull_boxes = hb
 		_boxes_ver += 1
 		_any_box_ver += 1
+		WreckCollisions.mark_ship_boxes_dirty(self)
+		if battle != null and battle._batch != null:
+			battle._batch.mark_torp_ship_dirty(self)
 		armor_wear = aw
 		_wear_per_dmg = wpd
 		_box_sec = bs
@@ -3737,6 +3745,9 @@ func _apply_chunk_consequences(detached: PackedInt32Array, hit_dirs := {}, silen
 		armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes())
 	_boxes_ver += 1
 	_any_box_ver += 1
+	WreckCollisions.mark_ship_boxes_dirty(self)
+	if battle != null and battle._batch != null:
+		battle._batch.mark_torp_ship_dirty(self)
 	_rake_until.fill(-10.0)
 	_pdcs_idle = false
 	_rails_idle = false
@@ -3989,6 +4000,9 @@ func break_clusters(clusters: Array, hit_dirs := {}, break_seed := 0) -> void:
 	armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes(structure.attached))
 	_boxes_ver += 1
 	_any_box_ver += 1
+	WreckCollisions.mark_ship_boxes_dirty(self)
+	if battle != null and battle._batch != null:
+		battle._batch.mark_torp_ship_dirty(self)
 	_rake_until.fill(-10.0)
 	_pdcs_idle = false
 	_rails_idle = false
@@ -4343,6 +4357,9 @@ func break_away(groups: Array[int], torn: Array, motion: Dictionary, flare := {}
 	hull_boxes = hb
 	_boxes_ver += 1
 	_any_box_ver += 1
+	WreckCollisions.mark_ship_boxes_dirty(self)
+	if battle != null and battle._batch != null:
+		battle._batch.mark_torp_ship_dirty(self)
 	armor_wear = aw
 	armor_mesh = ShipBuilder.armor_mesh_filtered(def, structure.attached, _excluded_appendage_boxes(structure.attached))
 	_wear_per_dmg = wpd

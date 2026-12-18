@@ -1503,7 +1503,9 @@ func _apply_interpolated_world(dt: float) -> void:
 		if iv.length_squared() > 1.0:
 			var ldir := iv.normalized()
 			var up := Vector3.UP if absf(ldir.y) < 0.95 else Vector3.RIGHT
-			tp.global_basis = Basis.looking_at(ldir, up)
+			var nb := Basis.looking_at(ldir, up)
+			tp.sim_basis = nb
+			tp.global_basis = nb
 		tp.burning = (tf & 4) != 0
 		if tp._plume != null:
 			tp._plume.visible = tp.burning

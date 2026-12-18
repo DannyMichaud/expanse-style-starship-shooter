@@ -204,6 +204,7 @@ var _tp_sh_acc := PackedVector3Array()
 var _tp_sh_aim := PackedVector3Array()
 var _tp_sh_sc := PackedFloat32Array()
 var _tp_sh_fl := PackedInt32Array()
+var _tp_dirty_ships: Array[Ship] = []
 var _tp_fr_pos := PackedVector3Array()
 var _tp_fr_rad := PackedFloat32Array()
 var _kin_tick := 0
@@ -611,11 +612,19 @@ func run_kinematics(ships: Array[Ship], dt: float, sh_pos_out := PackedVector3Ar
 				_k_sc[off + 4] = s._kin_rcs_a
 				_k_sc[off + 5] = s.max_accel
 				_k_sc[off + 7] = s._kin_has_pwr
+				if _tp_sh_sc.size() == n * 2:
+					_tp_sh_sc[i * 2] = s.radius
+					_tp_sh_sc[i * 2 + 1] = s._ecm_cached
+					_tp_sh_fl[i] = (1 if s.alive else 0) | (2 if s.hidden else 0) | ((s.faction_id & 1) << 2)
 			else:
 				_k_flags[i] = (1 if s.alive else 0) | (2 if s.derelict else 0)
 				s._ecm_cached = 0.0
 				s._kin_power = 0.0
 				_k_sc[off] = 0.0; _k_sc[off + 1] = 0.0; _k_sc[off + 3] = 0.0; _k_sc[off + 4] = 0.0; _k_sc[off + 7] = 0.0
+				if _tp_sh_sc.size() == n * 2:
+					_tp_sh_sc[i * 2] = s.radius
+					_tp_sh_sc[i * 2 + 1] = 0.0
+					_tp_sh_fl[i] = (1 if s.alive else 0) | (2 if s.hidden else 0) | ((s.faction_id & 1) << 2)
 		var pl_sh: Ship = ships[0].battle.player if (n > 0 and ships[0].battle != null) else null
 		if pl_sh != null and pl_sh.battle_idx >= 0 and pl_sh.battle_idx < n and not pl_sh.battle.player_autopilot:
 			var pi := pl_sh.battle_idx
@@ -703,6 +712,10 @@ func run_kinematics(ships: Array[Ship], dt: float, sh_pos_out := PackedVector3Ar
 					_k_sc[off + 4] = s._kin_rcs_a
 					_k_sc[off + 5] = s.max_accel
 					_k_sc[off + 7] = s._kin_has_pwr
+					if _tp_sh_sc.size() == n * 2:
+						_tp_sh_sc[i * 2] = s.radius
+						_tp_sh_sc[i * 2 + 1] = s._ecm_cached
+						_tp_sh_fl[i] = (1 if s.alive else 0) | (2 if s.hidden else 0) | ((s.faction_id & 1) << 2)
 				if not use_cached:
 					_k_sc[off] = s.ctl_burn_g
 				if not use_pose_in:
@@ -713,6 +726,10 @@ func run_kinematics(ships: Array[Ship], dt: float, sh_pos_out := PackedVector3Ar
 				_k_sc[off] = 0.0; _k_sc[off + 1] = 0.0; _k_sc[off + 2] = s.max_ang_vel
 				_k_sc[off + 3] = 0.0; _k_sc[off + 4] = 0.0; _k_sc[off + 5] = s.max_accel
 				_k_sc[off + 6] = s._throttle_vis; _k_sc[off + 7] = 0.0
+				if _tp_sh_sc.size() == n * 2:
+					_tp_sh_sc[i * 2] = s.radius
+					_tp_sh_sc[i * 2 + 1] = 0.0
+					_tp_sh_fl[i] = (1 if s.alive else 0) | (2 if s.hidden else 0) | ((s.faction_id & 1) << 2)
 	var write_roster := sh_pos_out.size() == n and sh_vel_out.size() == n
 	if use_v2:
 		var bnode: Node = ships[0].battle if n > 0 else null
@@ -2340,6 +2357,11 @@ func run_pdc_fleet(battle: Node3D, ships: Array[Ship], dt: float, parity := -1, 
 	return true
 
 
+func mark_torp_ship_dirty(s: Ship) -> void:
+	if _tp_sh_fl.size() > 0:
+		_tp_dirty_ships.append(s)
+
+
 ## Batch-steps ZEM guidance, kinematics, and broadphase ship-hit filtering for
 ## all live torpedoes in 1 native C++17 call, delegating rare RNG/reacquire
 ## ticks and actual hit checks back to Torpedo.
@@ -2356,17 +2378,21 @@ func run_torpedoes(battle: Node, torps: Array[Torpedo], dt: float) -> bool:
 	var tp_init := _tp_sh_sc.size() != ns * 2 or _tp_sh_fl.size() != ns
 	if tp_init:
 		_tp_sh_sc.resize(ns * 2); _tp_sh_fl.resize(ns)
+		_tp_dirty_ships.clear()
 	if not use_pose and _tp_sh_pos.size() != ns:
 		_tp_sh_pos.resize(ns); _tp_sh_prev.resize(ns); _tp_sh_vel.resize(ns)
 		_tp_sh_acc.resize(ns); _tp_sh_aim.resize(ns)
 	if use_pose and ns >= 600 and not tp_init:
-		var tslice := _kin_tick & 3
-		for si in range(tslice, ns, 4):
-			var s := ships[si]
-			_tp_sh_sc[si * 2] = s.radius
-			_tp_sh_sc[si * 2 + 1] = s._ecm_cached if s._kin_cache_tick >= 0 else (s.ecm_strength() if s.alive else 0.0)
-			_tp_sh_fl[si] = (1 if s.alive else 0) | (2 if s.hidden else 0) | ((s.faction_id & 1) << 2)
+		if not _tp_dirty_ships.is_empty():
+			for ds in _tp_dirty_ships:
+				var si := ds.battle_idx
+				if si >= 0 and si < ns:
+					_tp_sh_sc[si * 2] = ds.radius
+					_tp_sh_sc[si * 2 + 1] = ds._ecm_cached if ds._kin_cache_tick >= 0 else (ds.ecm_strength() if ds.alive else 0.0)
+					_tp_sh_fl[si] = (1 if ds.alive else 0) | (2 if ds.hidden else 0) | ((ds.faction_id & 1) << 2)
+			_tp_dirty_ships.clear()
 	else:
+		_tp_dirty_ships.clear()
 		for si in ns:
 			var s := ships[si]
 			if not use_pose:

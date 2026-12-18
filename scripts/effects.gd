@@ -2750,22 +2750,33 @@ func hit_tear_chunk(p0: Vector3, p1: Vector3, proj_kind: int, proj_vel: Vector3,
 
 ## Sparks and molten drips off severed cabling across fresh tears.
 func _step_tear_fx(dt: float, cp: Vector3, draw: bool) -> void:
+	var n := _tear_fx.size()
 	var i := 0
-	while i < _tear_fx.size():
+	while i < n:
 		var fx := _tear_fx[i]
 		fx.remaining -= dt
 		if not is_instance_valid(fx.source) or fx.remaining <= 0.0:
-			_tear_fx.remove_at(i)
+			n -= 1
+			if i < n:
+				_tear_fx[i] = _tear_fx[n]
+			_tear_fx.resize(n)
 			continue
 		i += 1
-		var node := fx.source
 		var elapsed := TEAR_FX_TIME - fx.remaining
 		var shed := not fx.shed_done and elapsed >= 0.08 + 0.05 * float(fx.parity)
 		fx.cooldown -= dt
-		if (fx.cooldown > 0.0 and not shed) or not draw or not node.is_visible_in_tree():
+		if (fx.cooldown > 0.0 and not shed) or not draw:
+			continue
+		var node := fx.source
+		if not node.visible or not node.is_visible_in_tree():
 			continue
 		if node is Ship:
-			(node as Ship).sync_node_pose()
+			var sh := node as Ship
+			var cull_r := VENT_CULL_RANGE + sh.radius
+			if sh.sim_pos.distance_squared_to(cp) > cull_r * cull_r:
+				fx.shed_done = true
+				continue
+			sh.sync_node_pose()
 		var wp := node.global_transform * fx.point
 		if wp.distance_squared_to(cp) > VENT_CULL_RANGE * VENT_CULL_RANGE:
 			fx.shed_done = true
@@ -3661,12 +3672,16 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 		_vapor_left -= dt
 		if _vapor_left <= 0.0:
 			_vapor.clear_cycle()
-	for i in range(_vents.size() - 1, -1, -1):
+	var vn := _vents.size()
+	for i in range(vn - 1, -1, -1):
 		var v := _vents[i]
 		v.remaining -= dt
 		v.elapsed += dt
 		if not is_instance_valid(v.source) or v.remaining <= 0.0:
-			_vents.remove_at(i)
+			vn -= 1
+			if i < vn:
+				_vents[i] = _vents[vn]
+			_vents.resize(vn)
 			continue
 		var node := v.source
 		if node is Ship:
@@ -3678,9 +3693,12 @@ func _step_vents(dt: float, cp: Vector3, draw: bool) -> void:
 			# their residual mist quickly, without touching crew state.
 			v.pressure *= exp(-dt * 0.92)
 		if v.pressure < 0.025:
-			_vents.remove_at(i)
+			vn -= 1
+			if i < vn:
+				_vents[i] = _vents[vn]
+			_vents.resize(vn)
 			continue
-		if not draw or not node.is_visible_in_tree():
+		if not draw or not node.visible or not node.is_visible_in_tree():
 			continue
 		v.mist_cd -= dt
 		v.ice_cd -= dt
