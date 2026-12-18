@@ -161,6 +161,8 @@ func pinned_count() -> int:
 
 
 func bleeding_count() -> int:
+	if _c_in_native and not _c_dirty and not _c_any_bleed:
+		return 0
 	var n := 0
 	for c in ship.crew:
 		if not c.dead() and c.bleeding > CrewMember.BLEED_THRESHOLD:

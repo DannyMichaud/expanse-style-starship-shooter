@@ -1001,12 +1001,27 @@ func _update_condition() -> void:
 	_condition = (sum / maxf(_cond_total, 1e-3)) * sqrt(cf)
 
 
+var _pdc_cnt_ver := -1
+var _pdc_cnt_cached := 0
+
 func functional_pdc_count() -> int:
 	var n := 0
 	for p in pdcs:
 		if p.module.functional() and p.ammo > 0:
 			n += 1
 	return n
+
+
+func cached_pdc_count() -> int:
+	var k := _pdc_eff_ver ^ (_mod_detach_ver << 12)
+	if _pdc_cnt_ver != k:
+		_pdc_cnt_ver = k
+		var n := 0
+		for p in pdcs:
+			if p.module.functional() and p.ammo > 0:
+				n += 1
+		_pdc_cnt_cached = n
+	return _pdc_cnt_cached
 
 
 func pdc_network_active() -> bool:

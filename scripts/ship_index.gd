@@ -77,6 +77,19 @@ var _has_batch_avoid := false
 var _batch_avoid_checked := false
 var _stealth_tick := 0
 var _deferred_pv_buf := PackedVector3Array()
+var _ai_sync_fused := false
+var _idx_v2_checked := false
+var _has_idx_v2 := false
+var _idx_nat_bid := 0
+var _idx_nat_n := -1
+var _idx_sh_fl := PackedInt32Array()
+var _idx_sh_rad := PackedFloat32Array()
+var _idx_rev_u := PackedFloat32Array()
+var _idx_rail_mz := PackedFloat32Array()
+var _idx_ai_cond := PackedFloat32Array()
+var _idx_ai_pdc := PackedInt32Array()
+var _idx_hsz_i := PackedInt32Array()
+var _idx_hsz_v := PackedVector3Array()
 
 
 func _init() -> void:
@@ -162,12 +175,181 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 			if not has_pv_buf:
 				s0.battle._batch.sync_all_sim_poses(ships)
 			use_pose_idx = not build_hash
+	_ai_sync_fused = false
 	var defer_pv := use_pose_idx and has_pv_buf
 	_all_pv_deferred = defer_pv
 	if defer_pv:
 		_deferred_pv_buf = pv_buf
 	else:
 		_deferred_pv_buf.resize(0)
+	if not _idx_v2_checked:
+		_idx_v2_checked = true
+		_has_idx_v2 = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"index_rebuild_and_sync_ai") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"index_get_v3")
+	if defer_pv and _has_idx_v2 and num_ships >= 16:
+		var s0_b: Ship = ships[0]
+		var b_node: Node = s0_b.battle
+		var bid_cur := b_node.get_instance_id()
+		var batch: FleetBatch = b_node._batch
+		var need_init := _idx_nat_bid != bid_cur or _idx_nat_n != num_ships
+		if need_init:
+			var fac_a := PackedInt32Array(); fac_a.resize(num_ships)
+			var rad_a := PackedFloat32Array(); rad_a.resize(num_ships)
+			var stl_a := PackedFloat32Array(); stl_a.resize(num_ships)
+			var hid_a := PackedInt32Array(); hid_a.resize(num_ships)
+			for i in num_ships:
+				var os: Ship = ships[i]
+				fac_a[i] = os.faction_id
+				rad_a[i] = os.radius
+				stl_a[i] = os.stealth_range
+				hid_a[i] = 1 if os.hidden else 0
+			var ri_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"index_init_fleet", fac_a, rad_a, stl_a, hid_a)
+			if ri_v is PackedInt32Array and (ri_v as PackedInt32Array).size() == 1 and (ri_v as PackedInt32Array)[0] == num_ships:
+				_idx_nat_bid = bid_cur
+				_idx_nat_n = num_ships
+				_idx_sh_fl.resize(num_ships); _idx_sh_rad.resize(num_ships)
+				_idx_rev_u.resize(num_ships); _idx_rail_mz.resize(num_ships)
+				_idx_ai_cond.resize(num_ships); _idx_ai_pdc.resize(num_ships)
+		if _idx_nat_bid == bid_cur and _idx_nat_n == num_ships:
+			var do_sync_ai: bool = batch != null and batch.ai_fleet_ready
+			_idx_hsz_i.resize(0); _idx_hsz_v.resize(0)
+			for i in num_ships:
+				var o: Ship = ships[i]
+				var p := pv_buf[i]
+				var velocity := pv_buf[num_ships + i]
+				o.sim_pos = p
+				o.velocity = velocity
+				o._sim_synced = true
+				var radius := o.radius
+				_all_rad[i] = radius
+				_all_bid[i] = o.battle_idx + 1 if o.battle_idx >= 0 else 0
+				_idx_sh_rad[i] = radius
+				var fl := (1 if o.alive else 0) | (2 if o.derelict else 0)
+				_idx_sh_fl[i] = fl
+				_idx_rev_u[i] = o.revealed_until
+				if fl == 1:
+					if o.faction_id == 0:
+						al0.append(o); lv0.append(o)
+					else:
+						al1.append(o); lv1.append(o)
+					if not o.railguns.is_empty():
+						var wv := o._wpn_eff_ver ^ (o._mod_detach_ver << 12)
+						if o._idx_mz_ver != wv:
+							o._idx_mz_ver = wv
+							var top := o.ai.fastest_mount if o.ai != null else null
+							var mz_v := 0.0
+							if top != null and top.module.functional():
+								mz_v = maxf(top.muzzle_speed, 9500.0)
+							else:
+								for r in o.railguns:
+									if r.module.functional():
+										mz_v = maxf(mz_v, maxf(r.muzzle_speed, 9500.0))
+							o._idx_mz_cached = mz_v
+						_idx_rail_mz[i] = o._idx_mz_cached
+					else:
+						_idx_rail_mz[i] = 0.0
+				elif (fl & 1) != 0:
+					if o.faction_id == 0: al0.append(o)
+					else: al1.append(o)
+					_idx_rail_mz[i] = 0.0
+				else:
+					_idx_rail_mz[i] = 0.0
+				if do_sync_ai:
+					_idx_ai_cond[i] = o._condition
+					var intact_bus := o.structure == null or o.structure.attached == o._full_mask
+					_idx_ai_pdc[i] = 0 if intact_bus else o.cached_pdc_count()
+					if not intact_bus:
+						_idx_hsz_i.append(i)
+						_idx_hsz_v.append(o.hull_bounds.size)
+			_all_cnt = num_ships
+			for wi in wreck.size():
+				var fr := wreck[wi]
+				if not fr.alive or fr.hull_boxes.is_empty():
+					continue
+				var fp := fr.position
+				var fv := fr.velocity
+				var frad := fr.radius
+				wreck_max = maxf(wreck_max, frad)
+				_fr_pos.append(fp)
+				_fr_vel.append(fv)
+				var ai_k := _all_cnt
+				_all_cnt += 1
+				_all_pos[ai_k] = fp
+				_all_vel[ai_k] = fv
+				_all_rad[ai_k] = frad
+				_all_bid[ai_k] = (fr.parent.battle_idx + 1) if (fr.parent != null and fr.parent.battle_idx >= 0) else 0
+			if do_sync_ai:
+				batch.pack_dirty_ai_orders()
+			var r_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"index_rebuild_and_sync_ai",
+				now, 1 if do_sync_ai else 0, _idx_sh_fl, _idx_sh_rad, _idx_rev_u, _idx_rail_mz,
+				_idx_ai_cond, _idx_ai_pdc, _idx_hsz_i, _idx_hsz_v,
+				batch._ai_o_b if do_sync_ai else PackedInt32Array(),
+				batch._ai_o_i if do_sync_ai else PackedInt32Array(),
+				batch._ai_o_v if do_sync_ai else _EMPTY_V3,
+				batch._ai_o_f if do_sync_ai else PackedFloat32Array())
+			if r_v is PackedFloat32Array and (r_v as PackedFloat32Array).size() == 3:
+				var rh: PackedFloat32Array = r_v
+				max_radius = rh[0]
+				max_speed = rh[1]
+				_avoid_rad = maxf(max_radius, wreck_max)
+				_ai_sync_fused = do_sync_ai
+				_stealth_tick += 1
+				if int(rh[2]) > 0:
+					var hflips: PackedInt32Array = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_i32", 4)
+					for hk in hflips.size():
+						var hv := hflips[hk]
+						var hsi := hv >> 1
+						var hsh: Ship = ships[hsi]
+						hsh.hidden = (hv & 1) != 0
+						RenderLod.mark_ship_dirty(hsh)
+				alive_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 0)
+				alive_pos[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 1)
+				live_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 2)
+				live_pos[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 3)
+				seen_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 4)
+				seen_pos[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 5)
+				seen_vel[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 6)
+				seen_vel[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 7)
+				rail_pos[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 8)
+				rail_pos[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_v3", 9)
+				alive_rad[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 0)
+				alive_rad[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 1)
+				seen_rad[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 2)
+				seen_rad[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 3)
+				rail_muzzle[0] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 4)
+				rail_muzzle[1] = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_f32", 5)
+				var sb0_n: PackedInt32Array = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_i32", 0)
+				var sb1_n: PackedInt32Array = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_i32", 1)
+				var rb0_n: PackedInt32Array = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_i32", 2)
+				var rb1_n: PackedInt32Array = ClassDB.class_call_static(&"FleetBroadphase", &"index_get_i32", 3)
+				seen_bidx[0] = sb0_n; seen_bidx[1] = sb1_n
+				rail_bidx[0] = rb0_n; rail_bidx[1] = rb1_n
+				if sb0_n.size() == lv0.size():
+					seen[0] = lv0.duplicate()
+				else:
+					var sf0: Array = seen[0]
+					for sk in sb0_n.size(): sf0.append(ships[sb0_n[sk]])
+				if sb1_n.size() == lv1.size():
+					seen[1] = lv1.duplicate()
+				else:
+					var sf1: Array = seen[1]
+					for sk in sb1_n.size(): sf1.append(ships[sb1_n[sk]])
+				var rf0: Array = rail_ships[0]
+				for rk in rb0_n.size(): rf0.append(ships[rb0_n[rk]])
+				var rf1: Array = rail_ships[1]
+				for rk in rb1_n.size(): rf1.append(ships[rb1_n[rk]])
+				if s0_b.battle != null and s0_b.battle.projectiles != null:
+					motion_time = _last_tick
+					_last_tick = now
+					_pack_motions(s0_b.battle.projectiles)
+				else:
+					motion_dir.clear()
+				return
+			# Fall back to legacy pass if native call failed
+			al0.clear(); al1.clear(); lv0.clear(); lv1.clear()
+			_all_cnt = 0; _fr_pos.resize(0); _fr_vel.resize(0); wreck_max = 0.0
 	var has_st0 := false
 	var has_st1 := false
 	for i in total_n:

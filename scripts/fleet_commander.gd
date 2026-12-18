@@ -85,8 +85,12 @@ var _en_val := PackedFloat32Array()
 var _en_cond := PackedFloat32Array()
 var _en_pdc := PackedInt32Array()
 var _en_threat_w := PackedFloat32Array()
-var _en_idx: Dictionary = {}
-var _own_idx: Dictionary = {}
+var _en_idx := PackedInt32Array()
+var _own_idx := PackedInt32Array()
+var _en_idx_gen := PackedInt32Array()
+var _own_idx_gen := PackedInt32Array()
+var _own_gen := 0
+var _en_gen := 0
 var _own_cond := PackedFloat32Array()
 var _own_pdc := PackedInt32Array()
 var _own_drive := PackedFloat32Array()
@@ -386,23 +390,47 @@ func update(dt: float) -> void:
 		_replan_stage = 1
 
 
+func _get_own_i(s: Ship) -> int:
+	var bi := s.battle_idx
+	if bi >= 0 and bi < _own_idx_gen.size() and _own_idx_gen[bi] == _own_gen:
+		return _own_idx[bi]
+	return -1
+
+
+func _get_en_i(s: Ship) -> int:
+	var bi := s.battle_idx
+	if bi >= 0 and bi < _en_idx_gen.size() and _en_idx_gen[bi] == _en_gen:
+		return _en_idx[bi]
+	return -1
+
+
 func _compact_replan_cache(own: Array, enemies: Array) -> bool:
 	var own_n := own.size()
 	var en_n := enemies.size()
 	if _own_cond.size() < own_n or _en_pos.size() < en_n:
 		return false
+	var sn_b: int = battle.ships.size()
+	if _own_idx.size() < sn_b:
+		_own_idx.resize(sn_b); _own_idx_gen.resize(sn_b)
+		_en_idx.resize(sn_b); _en_idx_gen.resize(sn_b)
 	var new_oc := PackedFloat32Array(); new_oc.resize(own_n)
 	var new_op := PackedInt32Array(); new_op.resize(own_n)
 	var new_od := PackedFloat32Array(); new_od.resize(own_n)
 	var new_ocr := PackedByteArray(); new_ocr.resize(own_n)
 	var new_or := PackedByteArray(); new_or.resize(own_n)
-	var new_oi := {}
+	var prev_og := _own_gen
+	_own_gen += 1
+	var next_og := _own_gen
 	for i in own_n:
 		var s: Ship = own[i]
-		var old_i: int = _own_idx.get(s, -1)
+		var bi := s.battle_idx
+		if bi < 0 or bi >= _own_idx_gen.size() or _own_idx_gen[bi] != prev_og:
+			return false
+		var old_i := _own_idx[bi]
 		if old_i < 0 or old_i >= _own_cond.size():
 			return false
-		new_oi[s] = i
+		_own_idx[bi] = i
+		_own_idx_gen[bi] = next_og
 		new_oc[i] = _own_cond[old_i]
 		new_op[i] = _own_pdc[old_i]
 		new_od[i] = _own_drive[old_i]
@@ -413,25 +441,29 @@ func _compact_replan_cache(own: Array, enemies: Array) -> bool:
 	var new_ec := PackedFloat32Array(); new_ec.resize(en_n)
 	var new_epdc := PackedInt32Array(); new_epdc.resize(en_n)
 	var new_etw := PackedFloat32Array(); new_etw.resize(en_n)
-	var new_ei := {}
+	var prev_eg := _en_gen
+	_en_gen += 1
+	var next_eg := _en_gen
 	for i in en_n:
 		var es: Ship = enemies[i]
-		var old_i: int = _en_idx.get(es, -1)
+		var bi := es.battle_idx
+		if bi < 0 or bi >= _en_idx_gen.size() or _en_idx_gen[bi] != prev_eg:
+			return false
+		var old_i := _en_idx[bi]
 		if old_i < 0 or old_i >= _en_pos.size():
 			return false
-		new_ei[es] = i
+		_en_idx[bi] = i
+		_en_idx_gen[bi] = next_eg
 		new_ep[i] = es.sim_pos
 		new_ev[i] = _en_val[old_i]
 		new_ec[i] = _en_cond[old_i]
 		new_epdc[i] = _en_pdc[old_i]
 		new_etw[i] = _en_threat_w[old_i]
-	_own_idx = new_oi
 	_own_cond = new_oc
 	_own_pdc = new_op
 	_own_drive = new_od
 	_own_crippled = new_ocr
 	_own_rescue = new_or
-	_en_idx = new_ei
 	_en_pos = new_ep
 	_en_val = new_ev
 	_en_cond = new_ec
@@ -443,7 +475,12 @@ func _compact_replan_cache(own: Array, enemies: Array) -> bool:
 func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Dictionary:
 	var own_n_i := own.size()
 	var en_n_i := enemies.size()
-	_own_idx.clear()
+	var sn_b: int = battle.ships.size()
+	if _own_idx.size() < sn_b:
+		_own_idx.resize(sn_b); _own_idx_gen.resize(sn_b)
+		_en_idx.resize(sn_b); _en_idx_gen.resize(sn_b)
+	_own_gen += 1
+	var cur_og := _own_gen
 	_own_cond.resize(own_n_i)
 	_own_pdc.resize(own_n_i)
 	_own_drive.resize(own_n_i)
@@ -464,7 +501,10 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 	# Cached per-ship weapon & structural summary (recomputed only when damage/repairs/PDC change).
 	for i in own_n_i:
 		var sh: Ship = own[i]
-		_own_idx[sh] = i
+		var sh_bi := sh.battle_idx
+		if sh_bi >= 0 and sh_bi < _own_idx.size():
+			_own_idx[sh_bi] = i
+			_own_idx_gen[sh_bi] = cur_og
 		var cond := 0.0 if (not sh.alive or sh.derelict) else sh._condition
 		var drv := 0.0
 		if sh.alive and not sh.derelict and not sh.reactor_scrammed and sh._mod_reactor != null:
@@ -541,7 +581,8 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 		elif sh.role == "strike":
 			strike_avail += 1
 
-	_en_idx.clear()
+	_en_gen += 1
+	var cur_eg := _en_gen
 	_en_pos.resize(en_n_i)
 	_en_val.resize(en_n_i)
 	_en_cond.resize(en_n_i)
@@ -558,7 +599,10 @@ func _cache_and_gather_state(own: Array, enemies: Array, dist: float) -> Diction
 	# Single fused pass over enemy ships using cached weapon summary!
 	for i in en_n_i:
 		var es: Ship = enemies[i]
-		_en_idx[es] = i
+		var es_bi := es.battle_idx
+		if es_bi >= 0 and es_bi < _en_idx.size():
+			_en_idx[es_bi] = i
+			_en_idx_gen[es_bi] = cur_eg
 		var ec := 0.0 if (not es.alive or es.derelict) else es._condition
 		var es_wpn_key := es._wpn_eff_ver ^ (es._mod_detach_ver << 12)
 		if es._cmd_cache_wpn_v != es_wpn_key or es._cmd_cache_pdc_v != es._pdc_eff_ver:
@@ -804,8 +848,8 @@ func _update_wingmen(own: Array) -> void:
 			continue
 		if a == flagship or b == flagship:
 			continue
-		var ia: int = _own_idx.get(a, -1)
-		var ib: int = _own_idx.get(b, -1)
+		var ia := _get_own_i(a)
+		var ib := _get_own_i(b)
 		if ia < 0 or ib < 0 or _own_rescue[ia] != 0 or _own_rescue[ib] != 0:
 			continue
 		valid_pairs.append([a, b])
@@ -1064,7 +1108,7 @@ func _assign_orders_begin(own: Array, _enemies: Array, fleet_dist: float) -> voi
 	var escort_idx: PackedInt32Array = PackedInt32Array()
 	for i in own.size():
 		var sh: Ship = own[i]
-		var oi_c: int = _own_idx.get(sh, -1)
+		var oi_c := _get_own_i(sh)
 		var resc := (_own_rescue[oi_c] != 0) if (oi_c >= 0 and oi_c < _own_rescue.size()) else _needs_rescue(sh)
 		if sh.role == "capital" or sh == flagship:
 			capitals.append(sh)
@@ -1121,7 +1165,7 @@ func _assign_orders_begin(own: Array, _enemies: Array, fleet_dist: float) -> voi
 
 	# 2. Assign rescue-cover escorts for any crippled, scrammed, or structurally
 	#    critical ship (one healthy PDC-capable escort per patient).
-	var flag_oi: int = _own_idx.get(flagship, -1) if flagship != null else -1
+	var flag_oi := _get_own_i(flagship) if flagship != null else -1
 	var flag_rescued := flag_oi >= 0 and flag_oi < _own_rescue.size() and _own_rescue[flag_oi] != 0
 	var cover_map: Dictionary = {}    # escort Ship -> patient Ship
 	var cover_count: Dictionary = {}  # patient Ship -> count assigned
@@ -1286,7 +1330,7 @@ func _assign_orders_slice(start_i: int, end_i: int) -> void:
 		if not is_instance_valid(ship) or ship.is_out():
 			continue
 		var need_lbl := small_lbl or ship.is_player or ship == flagship
-		var oi: int = _own_idx.get(ship, -1)
+		var oi := _get_own_i(ship)
 		var crippled := (_own_crippled[oi] != 0) if (oi >= 0 and oi < _own_crippled.size()) else _is_crippled(ship)
 		var tgt: Ship = _assigned.get(ship, priority_target)
 		if tgt != null and (not is_instance_valid(tgt) or tgt.is_out()):
@@ -1468,6 +1512,8 @@ func _assign_orders_slice(start_i: int, end_i: int) -> void:
 		if ship.ai != null:
 			ship.ai.order = o
 			ship.ai.commander = self
+			if battle._batch != null:
+				battle._batch.mark_ai_order_dirty(ship)
 		if need_lbl:
 			ship.set_meta("fleet_order", o.get("label", ""))
 
@@ -1720,8 +1766,8 @@ func _nm(s: Ship) -> String:
 func _plan_salvo(own: Array, enemies: Array, tgt: Ship) -> bool:
 	if tgt == null or tgt.gone():
 		return false
-	var ti: int = _en_idx.get(tgt, -1)
-	var defense := float(_en_pdc[ti] if (ti >= 0 and ti < _en_pdc.size()) else tgt.functional_pdc_count())
+	var ti := _get_en_i(tgt)
+	var defense := float(_en_pdc[ti] if (ti >= 0 and ti < _en_pdc.size()) else tgt.cached_pdc_count())
 	var tpos := tgt.sim_pos
 	var screen_r2 := 5500.0 * 5500.0
 	for i in _en_pos.size():

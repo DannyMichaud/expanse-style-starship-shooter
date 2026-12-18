@@ -5931,6 +5931,155 @@ void index_stealth_detect(void *, void *, const GDExtensionConstVariantPtr *args
 
 
 // ---------------------------------------------------------------------------
+// 16b. Wave-4 W2: Unified Native ShipIndex + Fused AI State Sync
+//      Reads poses/velocities directly from g_fleet_pose in C++, computes
+//      exact stealth detection and fleet-order snapshots, and populates
+//      g_ai_seen/live/rail/status/orders in place with zero round-trip copy.
+// ---------------------------------------------------------------------------
+static std::vector<int32_t> g_idx_fac;
+static std::vector<float> g_idx_rad, g_idx_stealth;
+static std::vector<uint8_t> g_idx_prev_hid;
+static std::vector<Vec> g_idx_al_pos[2], g_idx_lv_pos[2], g_idx_sn_pos[2], g_idx_sn_vel[2], g_idx_rl_pos[2];
+static std::vector<float> g_idx_al_rad[2], g_idx_sn_rad[2], g_idx_rl_mz[2];
+static std::vector<int32_t> g_idx_lv_bidx[2], g_idx_sn_bidx[2], g_idx_rl_bidx[2], g_idx_hflips;
+static bool g_idx_ready = false;
+
+static void index_reset_state() {
+	g_idx_fac.clear(); g_idx_rad.clear(); g_idx_stealth.clear(); g_idx_prev_hid.clear();
+	for (int f = 0; f < 2; ++f) {
+		g_idx_al_pos[f].clear(); g_idx_lv_pos[f].clear(); g_idx_sn_pos[f].clear();
+		g_idx_sn_vel[f].clear(); g_idx_rl_pos[f].clear();
+		g_idx_al_rad[f].clear(); g_idx_sn_rad[f].clear(); g_idx_rl_mz[f].clear();
+		g_idx_lv_bidx[f].clear(); g_idx_sn_bidx[f].clear(); g_idx_rl_bidx[f].clear();
+	}
+	g_idx_hflips.clear();
+	g_idx_ready = false;
+}
+
+void index_init_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto fac = a.ints();
+		auto rad = a.floats();
+		auto stl = a.floats();
+		auto hid = a.ints();
+		if (a.remaining || fac.n != rad.n || fac.n != stl.n || fac.n != hid.n) throw Invalid{};
+		const int N = fac.n;
+		g_idx_fac.resize(size_t(N));
+		g_idx_rad.resize(size_t(N));
+		g_idx_stealth.resize(size_t(N));
+		g_idx_prev_hid.resize(size_t(N));
+		for (int i = 0; i < N; ++i) {
+			g_idx_fac[i] = fac[i];
+			g_idx_rad[i] = rad[i];
+			g_idx_stealth[i] = stl[i];
+			g_idx_prev_hid[i] = hid[i] ? 1 : 0;
+		}
+		g_idx_ready = true;
+		int32_t *out = resize_result(result, 1);
+		out[0] = N;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void index_get_v3(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(V3, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int slot = a.count();
+		if (a.remaining) throw Invalid{};
+		const std::vector<Vec> *src = nullptr;
+		switch (slot) {
+			case 0: src = &g_idx_al_pos[0]; break;
+			case 1: src = &g_idx_al_pos[1]; break;
+			case 2: src = &g_idx_lv_pos[0]; break;
+			case 3: src = &g_idx_lv_pos[1]; break;
+			case 4: src = &g_idx_sn_pos[0]; break;
+			case 5: src = &g_idx_sn_pos[1]; break;
+			case 6: src = &g_idx_sn_vel[0]; break;
+			case 7: src = &g_idx_sn_vel[1]; break;
+			case 8: src = &g_idx_rl_pos[0]; break;
+			case 9: src = &g_idx_rl_pos[1]; break;
+			default: throw Invalid{};
+		}
+		if (!src->empty()) {
+			unsigned char *out = alloc_v3_bytes(result, int64_t(src->size()));
+			std::memcpy(out, src->data(), src->size() * sizeof(Vec));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void index_get_f32(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int slot = a.count();
+		if (a.remaining) throw Invalid{};
+		const std::vector<float> *src = nullptr;
+		switch (slot) {
+			case 0: src = &g_idx_al_rad[0]; break;
+			case 1: src = &g_idx_al_rad[1]; break;
+			case 2: src = &g_idx_sn_rad[0]; break;
+			case 3: src = &g_idx_sn_rad[1]; break;
+			case 4: src = &g_idx_rl_mz[0]; break;
+			case 5: src = &g_idx_rl_mz[1]; break;
+			default: throw Invalid{};
+		}
+		if (!src->empty()) {
+			float *out = alloc_f32(result, int64_t(src->size()));
+			std::memcpy(out, src->data(), src->size() * sizeof(float));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void index_get_i32(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int slot = a.count();
+		if (a.remaining) throw Invalid{};
+		const std::vector<int32_t> *src = nullptr;
+		switch (slot) {
+			case 0: src = &g_idx_sn_bidx[0]; break;
+			case 1: src = &g_idx_sn_bidx[1]; break;
+			case 2: src = &g_idx_rl_bidx[0]; break;
+			case 3: src = &g_idx_rl_bidx[1]; break;
+			case 4: src = &g_idx_hflips; break;
+			default: throw Invalid{};
+		}
+		if (!src->empty()) {
+			int32_t *out = resize_result(result, int64_t(src->size()));
+			std::memcpy(out, src->data(), src->size() * sizeof(int32_t));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// ---------------------------------------------------------------------------
 // 17. Unified C++17 RenderLod + Per-Class Distant Hull MultiMesh + Pooled Drive
 //     MultiMesh Buffer Builder (reads directly from g_fleet_pose, 0 GDScript loop).
 // ---------------------------------------------------------------------------
@@ -10154,6 +10303,189 @@ void ai_sync_state(void *, void *, const GDExtensionConstVariantPtr *args, int64
 	}
 }
 
+// index_rebuild_and_sync_ai(now, sync_ai, sh_flags, sh_rad, rev_until, rail_mz, ai_cond, ai_pdc,
+//                           hsz_idx, hsz_val, o_b, o_i, o_v, o_f) -> PackedFloat32Array[3]
+void index_rebuild_and_sync_ai(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const double now = a.scalar();
+		const int sync_ai = a.count();
+		auto sh_fl = a.ints();
+		auto sh_rad = a.floats();
+		auto rev_u = a.floats();
+		auto rail_mz = a.floats();
+		auto ai_cond = a.floats();
+		auto ai_pdc = a.ints();
+		auto hsz_idx = a.ints();
+		auto hsz_val = a.vectors();
+		auto o_b = a.ints();
+		auto o_i = a.ints();
+		auto o_v = a.vectors();
+		auto o_f = a.floats();
+		if (a.remaining || !g_idx_ready || !g_fleet_pose_valid) throw Invalid{};
+		const int N = int(g_idx_fac.size());
+		if (N > int(g_fleet_pose.size()) || sh_fl.n != N || sh_rad.n != N || rev_u.n != N || rail_mz.n != N
+				|| (sync_ai != 0 && (ai_cond.n != N || ai_pdc.n != N))
+				|| hsz_idx.n != hsz_val.n) throw Invalid{};
+
+		for (int f = 0; f < 2; ++f) {
+			g_idx_al_pos[f].clear(); g_idx_al_rad[f].clear();
+			g_idx_lv_pos[f].clear(); g_idx_lv_bidx[f].clear();
+			g_idx_sn_pos[f].clear(); g_idx_sn_vel[f].clear(); g_idx_sn_rad[f].clear(); g_idx_sn_bidx[f].clear();
+			g_idx_rl_pos[f].clear(); g_idx_rl_bidx[f].clear(); g_idx_rl_mz[f].clear();
+		}
+		g_idx_hflips.clear();
+
+		float max_rad = 0.0f;
+		float max_spd2 = 0.0f;
+		bool has_st[2] = {false, false};
+		for (int i = 0; i < N; ++i) {
+			const FleetPose &fp = g_fleet_pose[i];
+			const float rad = sh_rad[i];
+			g_idx_rad[i] = rad;
+			if (rad > max_rad) max_rad = rad;
+			const float v2 = fp.vel.squared();
+			if (v2 > max_spd2) max_spd2 = v2;
+			const int fl = sh_fl[i];
+			if (fl & 1) {
+				const int f = g_idx_fac[i] ? 1 : 0;
+				g_idx_al_pos[f].push_back(fp.pos);
+				g_idx_al_rad[f].push_back(rad);
+				if ((fl & 2) == 0) {
+					g_idx_lv_pos[f].push_back(fp.pos);
+					g_idx_lv_bidx[f].push_back(i);
+					if (g_idx_stealth[i] > 0.0f) has_st[f] = true;
+				}
+			}
+		}
+
+		const int simd_lvl = flip_simd_level();
+		static thread_local std::vector<ScreenBlock16> stl_blk;
+		for (int f = 0; f < 2; ++f) {
+			const auto &lvb = g_idx_lv_bidx[f];
+			const auto &lvp = g_idx_lv_pos[f];
+			const auto &elp = g_idx_lv_pos[1 - f];
+			const int ln = int(lvb.size());
+			const int E = int(elp.size());
+			const bool use_blk = has_st[f] && E >= 16 && ln >= 4 && build_screen16(stl_blk, E, [&](int j) { return elp[j]; });
+			for (int k = 0; k < ln; ++k) {
+				const int si = lvb[k];
+				const Vec op = lvp[k];
+				uint8_t new_hid = 0;
+				if (has_st[f] && g_idx_stealth[si] > 0.0f) {
+					if (now < double(rev_u[si])) {
+						new_hid = 0;
+					} else if (E == 0) {
+						new_hid = 1;
+					} else {
+						const double r = double(g_idx_stealth[si]);
+						const double r2 = r * r;
+						int seen_f = 0;
+						if (use_blk && std::isfinite(op.x) && std::isfinite(op.y) && std::isfinite(op.z)
+								&& std::isfinite(r2) && r2 <= double(std::numeric_limits<float>::max())) {
+							const float cap_f = float(r2);
+							const size_t nblk = stl_blk.size();
+							for (size_t bi = 0; bi < nblk && !seen_f; ++bi) {
+								uint32_t m = screen16_mask_le(stl_blk[bi], op, cap_f, simd_lvl);
+								const int base = int(bi) << 4;
+								while (m) {
+									const int lane = __builtin_ctz(m);
+									m &= m - 1;
+									const Vec ep = elp[base + lane];
+									const float dx = op.x - ep.x, dy = op.y - ep.y, dz = op.z - ep.z;
+									if (double(dx * dx + dy * dy + dz * dz) < r2) { seen_f = 1; break; }
+								}
+							}
+						} else {
+							for (int j = 0; j < E; ++j) {
+								const Vec ep = elp[j];
+								const float dx = op.x - ep.x, dy = op.y - ep.y, dz = op.z - ep.z;
+								if (double(dx * dx + dy * dy + dz * dz) < r2) { seen_f = 1; break; }
+							}
+						}
+						new_hid = seen_f ? 0 : 1;
+					}
+				}
+				if (new_hid != g_idx_prev_hid[si]) {
+					g_idx_prev_hid[si] = new_hid;
+					g_idx_hflips.push_back((si << 1) | int32_t(new_hid));
+				}
+				if (!new_hid) {
+					g_idx_sn_pos[f].push_back(op);
+					g_idx_sn_vel[f].push_back(g_fleet_pose[si].vel);
+					g_idx_sn_rad[f].push_back(g_idx_rad[si]);
+					g_idx_sn_bidx[f].push_back(si);
+					const float mz = rail_mz[si];
+					if (mz > 0.0f) {
+						g_idx_rl_pos[f].push_back(op);
+						g_idx_rl_bidx[f].push_back(si);
+						g_idx_rl_mz[f].push_back(mz);
+					}
+				}
+			}
+		}
+
+		if (sync_ai != 0 && g_ai_ready) {
+			for (int f = 0; f < 2; ++f) {
+				g_ai_seen_pos[f] = g_idx_sn_pos[f];
+				build_screen16(g_ai_seen_blk[f], int(g_ai_seen_pos[f].size()), [&](int i) { return g_ai_seen_pos[f][i]; });
+				g_ai_seen_bidx[f] = g_idx_sn_bidx[f];
+				g_ai_live_pos[f] = g_idx_lv_pos[f];
+				build_screen16(g_ai_live_blk[f], int(g_ai_live_pos[f].size()), [&](int i) { return g_ai_live_pos[f][i]; });
+				g_ai_rail_pos[f] = g_idx_rl_pos[f];
+				build_screen16(g_ai_rail_blk[f], int(g_ai_rail_pos[f].size()), [&](int i) { return g_ai_rail_pos[f][i]; });
+				g_ai_rail_bidx[f] = g_idx_rl_bidx[f];
+				g_ai_rail_muz[f] = g_idx_rl_mz[f];
+			}
+			const int st_n = std::min(N, int(g_ai_status.size()));
+			for (int i = 0; i < st_n; ++i) {
+				auto &ss = g_ai_status[i];
+				ss.flags = uint8_t((sh_fl[i] & 3) | (int(g_idx_prev_hid[i]) << 2));
+				ss.cond = ai_cond[i];
+				ss.pdc_ok = ai_pdc[i];
+			}
+			for (int k = 0; k < hsz_idx.n; ++k) {
+				const int b = hsz_idx[k];
+				if (unsigned(b) < g_ai_status.size()) g_ai_status[b].hull_sz = hsz_val[k];
+			}
+			const int DO = o_b.n;
+			if (o_i.n != DO * 6 || o_v.n != DO * 4 || o_f.n != DO * 3) throw Invalid{};
+			for (int i = 0; i < DO; ++i) {
+				const int b = o_b[i];
+				if (unsigned(b) >= g_ai_ships.size()) continue;
+				auto &st = g_ai_ships[b];
+				const int io = i * 6, vo = i * 4, fo = i * 3;
+				st.ord_type = o_i[io + 0];
+				st.ord_target = o_i[io + 1];
+				st.ord_anchor = o_i[io + 2];
+				st.ord_protect = o_i[io + 3];
+				st.ord_wingman = o_i[io + 4];
+				st.ord_flags = uint8_t(o_i[io + 5] & 0xFF);
+				st.ord_offset = o_v[vo + 0];
+				st.ord_side = o_v[vo + 1];
+				st.ord_threat_axis = o_v[vo + 2];
+				st.ord_wing_offset = o_v[vo + 3];
+				st.ord_range = o_f[fo + 0];
+				st.ord_speed = o_f[fo + 1];
+				st.ord_aggression = o_f[fo + 2];
+				if ((o_i[io + 5] & 128) == 0) st.move_inited = false;
+			}
+		}
+
+		float *out = alloc_f32(result, 3);
+		out[0] = max_rad;
+		out[1] = float(std::sqrt(double(max_spd2)));
+		out[2] = float(g_idx_hflips.size());
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
 
 // ai_sync_rail_shots(rg_id_arr, shots_arr, tgt_bidx_arr) -> PackedInt32Array[1]
 // Updates shot count after a railgun fires (or turret target after rare GDScript fallback).
@@ -13245,6 +13577,7 @@ void deinitialize() {
 	g_lod_num_classes = 0;
 	ai_reset_state();
 	proj_reset_state();
+	index_reset_state();
 }
 
 } // namespace sim

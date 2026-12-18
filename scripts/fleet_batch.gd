@@ -2995,6 +2995,9 @@ var _ai_o_b := PackedInt32Array()
 var _ai_o_i := PackedInt32Array()
 var _ai_o_v := PackedVector3Array()
 var _ai_o_f := PackedFloat32Array()
+var _ai_dirty_orders: Array[Ship] = []
+var _ai_ord_seen := PackedInt32Array()
+var _ai_ord_gen := 0
 var _ai_rs_b := PackedInt32Array()
 var _ai_rs_ri := PackedInt32Array()
 var _ai_rs_sh := PackedInt32Array()
@@ -3218,6 +3221,37 @@ func _pack_ai_order(ai: ShipAI, bidx: int, preserve_move: bool) -> void:
 	_ai_o_f.append(ai._ord_aggression)
 
 
+func mark_ai_order_dirty(s: Ship) -> void:
+	if not ai_fleet_ready or s == null:
+		return
+	var bi := s.battle_idx
+	if bi < 0:
+		return
+	if bi >= _ai_ord_seen.size():
+		_ai_ord_seen.resize(bi + 1)
+	if _ai_ord_seen[bi] != _ai_ord_gen:
+		_ai_ord_seen[bi] = _ai_ord_gen
+		_ai_dirty_orders.append(s)
+
+
+func pack_dirty_ai_orders() -> void:
+	_ai_o_b.clear(); _ai_o_i.clear(); _ai_o_v.clear(); _ai_o_f.clear()
+	if _ai_dirty_orders.is_empty():
+		return
+	for s in _ai_dirty_orders:
+		if s == null or s.battle_idx < 0:
+			continue
+		var ai: ShipAI = s.ai
+		if ai != null and not is_same(ai.order, ai._cached_order):
+			ai._unpack_order()
+			_pack_ai_order(ai, s.battle_idx, false)
+	_ai_dirty_orders.clear()
+	_ai_ord_gen += 1
+	if _ai_ord_gen <= 0:
+		_ai_ord_seen.fill(0)
+		_ai_ord_gen = 1
+
+
 func sync_ai_state(battle: Node3D, initial := false) -> void:
 	if not ai_fleet_ready:
 		return
@@ -3235,7 +3269,7 @@ func sync_ai_state(battle: Node3D, initial := false) -> void:
 		_ai_st_fl[si] = fl
 		_ai_st_c[si] = s._condition
 		var intact_bus := s.structure == null or s.structure.attached == s._full_mask
-		_ai_st_p[si] = 0 if intact_bus else s.functional_pdc_count()
+		_ai_st_p[si] = 0 if intact_bus else s.cached_pdc_count()
 		if initial or not intact_bus:
 			_ai_st_hsz[si] = s.hull_bounds.size
 		var ai: ShipAI = s.ai
@@ -3312,7 +3346,7 @@ func run_ai_tactical_batch(battle: Node3D, step_list: Array[Ship], dt_slice: flo
 			_ai_st_fl[k] = (1 if rs.alive else 0) | (2 if rs.derelict else 0) | (4 if rs.hidden else 0)
 			_ai_st_c[k] = rs._condition
 			var intact_b := rs.structure == null or rs.structure.attached == rs._full_mask
-			_ai_st_p[k] = 0 if intact_b else rs.functional_pdc_count()
+			_ai_st_p[k] = 0 if intact_b else rs.cached_pdc_count()
 		ClassDB.class_call_static(&"FleetBroadphase", &"ai_sync_state",
 			_EMPTY_V3, _EMPTY_I32, _EMPTY_V3, _EMPTY_I32,
 			_EMPTY_V3, _EMPTY_V3,
@@ -3359,15 +3393,28 @@ func run_ai_tactical_batch(battle: Node3D, step_list: Array[Ship], dt_slice: flo
 			_ai_s_f[fo + 10] = 1.0
 			_ai_s_f[fo + 11] = (cs._gunner_factor if (cs != null and cs._gunner_factor > 0.0) else s.weapons_station_factor()) if ai._has_railguns else 0.0
 		else:
+			var rcs_f := ai._rcs_fore.efficiency() if ai._rcs_fore != null else 1.0
+			var rcs_a := ai._rcs_aft.efficiency() if ai._rcs_aft != null else 1.0
 			_ai_s_f[fo + 6] = s.max_accel_now()
-			_ai_s_f[fo + 7] = s.turn_alpha()
-			_ai_s_f[fo + 8] = s.sensor_quality()
-			_ai_s_f[fo + 9] = ai._rcs_fore.efficiency() if ai._rcs_fore != null else 1.0
-			_ai_s_f[fo + 10] = ai._rcs_aft.efficiency() if ai._rcs_aft != null else 1.0
-			_ai_s_f[fo + 11] = s.weapons_station_factor() if ai._has_railguns else 0.0
-		var need_gd_hemi := ldt > -50.0 and (ldt != ai._hemi_dmg_t or (s.structure != null and s.structure.attached != s._full_mask))
+			var pil_f := cs._pilot_factor if cs != null else s.station_factor("pilot")
+			var pf_v := 0.3 if pil_f <= 0.0 else clampf(0.65 + 0.35 * pil_f, 0.6, 1.08)
+			_ai_s_f[fo + 7] = (s.ang_accel * ((rcs_f + rcs_a) * 0.5) * pf_v) if (s.alive and not s.derelict) else 0.0
+			var gun_f := cs._gunner_factor if cs != null else s.station_factor("gunner")
+			var seff_v := s._mod_sensors.efficiency() if s._mod_sensors != null else 1.0
+			var ceff_v := s._mod_cic.efficiency() if s._mod_cic != null else 1.0
+			_ai_s_f[fo + 8] = maxf(0.25, seff_v * (0.6 + 0.4 * ceff_v) * (0.92 + 0.08 * clampf(gun_f, 0.0, 1.2)))
+			_ai_s_f[fo + 9] = rcs_f
+			_ai_s_f[fo + 10] = rcs_a
+			_ai_s_f[fo + 11] = (gun_f if cs != null else s.weapons_station_factor()) if ai._has_railguns else 0.0
+		var st_h := s.structure
+		var att_h := st_h.attached if st_h != null else s._full_mask
+		var chv_h := st_h.chunk_ver if st_h != null else 0
+		var r_ok_h := 1 if (not s.reactor_scrammed and s._mod_reactor != null and s._mod_reactor.hp > 0.0 and not s._mod_reactor.offline and not s._mod_reactor.detached) else 0
+		var h_ver := s._pdc_eff_ver ^ (s._wpn_eff_ver << 8) ^ (chv_h << 16) ^ (s._cmd_jnt_ver << 24) ^ (s._mod_detach_ver << 32) ^ (att_h << 40) ^ (r_ok_h << 56)
+		var need_gd_hemi := ldt > -50.0 and (ldt != ai._hemi_dmg_t or h_ver != ai._hemi_ver)
 		if need_gd_hemi:
 			ai._hemi_dmg_t = ldt
+			ai._hemi_ver = h_ver
 			ai._update_hemispheres()
 			fl |= 128
 			_ai_s_f[fo + 12] = ai._own_pdc_frac

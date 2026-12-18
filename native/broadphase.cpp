@@ -886,6 +886,8 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("ai_nearest_pos", sim::ai_nearest_pos);
 	bind("ai_nearest_pos_batch", sim::ai_nearest_pos_batch);
 	bind("index_stealth_detect", sim::index_stealth_detect);
+	bind("index_init_fleet", sim::index_init_fleet);
+	bind("index_get_i32", sim::index_get_i32);
 	bind("fleet_pose_push_one", sim::fleet_pose_push_one);
 	bind("lod_init", sim::lod_init);
 	bind("lod_sync_ships", sim::lod_sync_ships);
@@ -949,6 +951,8 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("lod_get_buf", sim::lod_get_buf);
 	bind("lod_eval_near", sim::lod_eval_near);
 	bind("hud_world_markers_batch", sim::hud_world_markers_batch);
+	bind("index_rebuild_and_sync_ai", sim::index_rebuild_and_sync_ai);
+	bind("index_get_f32", sim::index_get_f32);
 	ret.type = V3;
 	bind("batch_avoidance", sim::batch_avoidance);
 	bind("batch_kinematics_v2", sim::batch_kinematics_v2);
@@ -956,6 +960,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("fleet_pose_pos_vel", sim::fleet_pose_pos_vel);
 	bind("fleet_pose_batch", sim::fleet_pose_batch);
 	bind("cmd_threat_axes", sim::cmd_threat_axes);
+	bind("index_get_v3", sim::index_get_v3);
 	ret.type = hull_cut::ARR;
 	bind("cut_skin_fast", hull_cut::cut_skin_fast);
 	bind("cut_tris_keep", hull_cut::cut_tris_keep);

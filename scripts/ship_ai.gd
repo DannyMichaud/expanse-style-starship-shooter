@@ -158,6 +158,7 @@ var _pdc_best_xy := Vector2.ZERO     # ship-local XY direction of densest intact
 var _dmg_armor_xy := Vector2.ZERO    # ship-local XY direction of most damaged armor/joints
 var _turret_best_xy := Vector2.ZERO  # ship-local XY direction of intact railgun turrets
 var _desired_up := Vector3.UP
+var _hemi_ver := -1                  # exact version key for _update_hemispheres cache
 
 # Cached decoded NN outputs
 var _jink_local := Vector3.ZERO

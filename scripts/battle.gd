@@ -688,7 +688,7 @@ func _physics_process(dt: float) -> void:
 	var pt := t0
 	if run_idx:
 		index.rebuild(ships, time, effects.fragments)
-		if _batch.ai_fleet_ready:
+		if _batch.ai_fleet_ready and not index._ai_sync_fused:
 			_batch.sync_ai_state(self)
 		pt = Prof.end(&"index", pt)
 		if tutorial != null:
