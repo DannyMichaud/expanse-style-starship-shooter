@@ -1110,6 +1110,10 @@ func _step_native_pool(dt: float) -> void:
 					or o_p._mod_lo.size() != o_p.modules.size() or o_p._crew_pos_buf.size() != o_p.crew.size():
 				if not batch.ensure_ship_ray(o_p):
 					continue
+			if batch._has_dmg_res:
+				if o_p._dmg_dyn_dirty or o_p._dmg_pres_dirty or o_p._dmg_init_bid != bid \
+						or o_p._dmg_init_ver != (o_p._mod_detach_ver ^ (o_p._boxes_ver << 12) ^ (o_p.structure.chunk_ver << 24)):
+					batch.sync_ship_dmg(o_p)
 			o_p._pm_batch_gen = cur_pg
 			o_p._pm_batch_u = nu
 			_np_u_bidx[nu] = hj_u
@@ -1140,7 +1144,7 @@ func _step_native_pool(dt: float) -> void:
 		prev_action = 2
 		_np_dirty_buf.resize(0)
 		clear_aim_i = -1
-		if not (res_v is PackedFloat64Array) or (res_v as PackedFloat64Array).size() < 8:
+		if not (res_v is PackedFloat64Array) or (res_v as PackedFloat64Array).size() < 13:
 			break
 		var res: PackedFloat64Array = res_v
 		var n_ev := int(res[0])
@@ -1151,7 +1155,12 @@ func _step_native_pool(dt: float) -> void:
 		var n_tr := int(res[5])
 		var n_bn := int(res[6])
 		var alive_n := int(res[7])
-		var rp := 8
+		var n_sparks := int(res[8])
+		var n_rics := int(res[9])
+		var n_dflush := int(res[10])
+		var n_br_esc := int(res[11])
+		var n_spall_esc := int(res[12])
+		var rp := 13
 		for _c in n_cp:
 			tr_pdc.close(int(res[rp]))
 			rp += 1
@@ -1189,6 +1198,129 @@ func _step_native_pool(dt: float) -> void:
 				o_b.structure.chunk_wear[b_ciw] = b_ncw
 			if b_mw > o_b._max_wear_mm:
 				o_b._max_wear_mm = b_mw
+		for _sk in n_sparks:
+			fx_ref.spark(Vector3(res[rp], res[rp + 1], res[rp + 2]))
+			rp += 3
+		for _rc in n_rics:
+			fx_ref.ricochet(Vector3(res[rp], res[rp + 1], res[rp + 2]),
+				Vector3(res[rp + 3], res[rp + 4], res[rp + 5]),
+				Vector3(res[rp + 6], res[rp + 7], res[rp + 8]),
+				Vector3(res[rp + 9], res[rp + 10], res[rp + 11]), false)
+			rp += 12
+		for _df in n_dflush:
+			var d_si := int(res[rp])
+			var d_src := int(res[rp + 1])
+			var d_at := int(res[rp + 2]) != 0
+			var d_wh := int(res[rp + 3])
+			var d_mw := res[rp + 4]
+			var d_jv := int(res[rp + 5])
+			var d_pv := int(res[rp + 6])
+			var d_rv := int(res[rp + 7])
+			var d_gl := res[rp + 8]
+			var n_aw := int(res[rp + 9])
+			var n_cw := int(res[rp + 10])
+			var n_cb := int(res[rp + 11])
+			var n_dm := int(res[rp + 12])
+			var n_dj := int(res[rp + 13])
+			var n_dr := int(res[rp + 14])
+			rp += 15
+			var o_d: Ship = _bodies[d_si]
+			if d_gl >= 0.0:
+				o_d.g_load = d_gl
+			if d_at:
+				o_d.last_damage_time = now
+				o_d.last_attacker = _bodies[d_src] if (d_src >= 0 and d_src < _n_ships and is_instance_valid(_bodies[d_src])) else null
+				o_d.revealed_until = maxf(o_d.revealed_until, now + Ship.REVEAL_TIME)
+			if d_wh > 0:
+				stats.wreck_hits += d_wh
+			if d_mw > o_d._max_wear_mm:
+				o_d._max_wear_mm = d_mw
+			if d_jv > 0:
+				o_d._cmd_jnt_ver += d_jv
+			if d_pv > 0:
+				o_d._pdc_eff_ver += d_pv
+				o_d._wpn_eff_ver += d_pv
+			if d_rv > 0:
+				o_d._wpn_eff_ver += d_rv
+			var d_aw := o_d.armor_wear
+			for _ak in n_aw:
+				d_aw[int(res[rp])] = res[rp + 1]
+				rp += 2
+			var d_st := o_d.structure
+			var d_cw := d_st.chunk_wear
+			for _ck in n_cw:
+				d_cw[int(res[rp])] = res[rp + 1]
+				rp += 2
+			var d_cb := d_st.chunk_bond
+			for _bk in n_cb:
+				d_cb[int(res[rp])] = res[rp + 1]
+				rp += 2
+			if n_dm > 0:
+				var d_mods := o_d.modules
+				for _mk in n_dm:
+					var dm := d_mods[int(res[rp])]
+					dm.hp = res[rp + 1]
+					dm.last_hit = now
+					rp += 2
+			if n_dj > 0:
+				var d_jnts := d_st.joints
+				for _jk in n_dj:
+					var dj := d_jnts[int(res[rp])]
+					dj.hp = res[rp + 1]
+					dj.last_hit = now
+					var jl := Vector3(res[rp + 2], res[rp + 3], res[rp + 4])
+					if jl != Vector3.ZERO:
+						dj.last_hit_local = jl
+					rp += 5
+			if n_dr > 0 and batch != null and batch.rail_fleet_ready:
+				var d_mods_r := o_d.modules
+				var d_rails := o_d.railguns
+				for _rk in n_dr:
+					var rm := d_mods_r[int(res[rp])]
+					rp += 1
+					for rg in d_rails:
+						if rg.module == rm:
+							rg._rg_dirty_mask |= 4
+							batch.mark_rail_dirty(rg)
+			elif n_dr > 0:
+				rp += n_dr
+		for _be in n_br_esc:
+			var be_si := int(res[rp])
+			var be_sec := int(res[rp + 1])
+			var be_p := Vector3(res[rp + 2], res[rp + 3], res[rp + 4])
+			rp += 5
+			var o_be: Ship = _bodies[be_si]
+			if o_be.crew_sys != null:
+				var was_d := o_be._dmg_dyn_dirty
+				o_be.crew_sys.apply_pdc_breach(be_sec, be_p)
+				o_be._dmg_dyn_dirty = was_d
+		for _se in n_spall_esc:
+			var se_si := int(res[rp])
+			var se_type := int(res[rp + 1])
+			var se_idx := int(res[rp + 2])
+			var se_src := int(res[rp + 3])
+			rp += 5
+			var o_se: Ship = _bodies[se_si]
+			var sh_se: Ship = _bodies[se_src] if (se_src >= 0 and se_src < _n_ships and is_instance_valid(_bodies[se_src])) else null
+			var eff_se: Ship = sh_se if o_se.alive else null
+			var u_se := o_se._pm_batch_u
+			var cs_se := o_se.crew_sys
+			if se_type == 1 and se_idx < o_se.crew.size():
+				var cm_se: CrewMember = o_se.crew[se_idx]
+				if not cm_se.dead():
+					o_se.damage_crew(cm_se, 6.0 * 1.6, eff_se, DamageModel._EMPTY_REPORT, true)
+			elif se_type == 0 and se_idx < o_se.modules.size():
+				o_se.damage_module(o_se.modules[se_idx], 6.0, eff_se, DamageModel._EMPTY_REPORT)
+			var kv_se := cs_se._crew_ver if cs_se != null else -2
+			if o_se._pm_batch_gen == cur_pg and (o_se._boxes_ver != _np_u_bver[u_se] or o_se.structure.chunk_ver != _np_u_cver[u_se] \
+					or o_se._mod_detach_ver != _np_u_dver[u_se] or kv_se != _np_u_kver[u_se] \
+					or (o_se.alive != ((_np_u_flags[u_se] & 2) != 0))):
+				_np_dirty_buf.append(se_si | (1 << 24))
+			elif se_type == 0:
+				if batch != null and batch._has_dmg_res:
+					batch.sync_ship_dmg(o_se)
+				else:
+					_np_dirty_buf.append(se_si | (1 << 25))
 		for ei in n_ev:
 			var is_tail := tail_pend and (ei == n_ev - 1)
 			var ev_i := int(res[rp])
@@ -1226,8 +1358,13 @@ func _step_native_pool(dt: float) -> void:
 						or o_g._mod_detach_ver != _np_u_dver[u_g] or kver_ag != _np_u_kver[u_g] \
 						or (o_g.alive != ((_np_u_flags[u_g] & 2) != 0)):
 					_np_dirty_buf.append(hj | (1 << 24))
+				elif batch != null and batch._has_dmg_res:
+					batch.sync_ship_dmg(o_g)
+					_np_dirty_buf.append(hj | (1 << 26))
 				elif prc_g < 0:
 					_np_dirty_buf.append(hj)
+				else:
+					_np_dirty_buf.append(hj | (1 << 25))
 				continue
 			var hit := false
 			var hit_point := p1
@@ -1282,8 +1419,13 @@ func _step_native_pool(dt: float) -> void:
 										or o_pr._mod_detach_ver != _np_u_dver[u_p] or kver_after != _np_u_kver[u_p] \
 										or (o_pr.alive != ((_np_u_flags[u_p] & 2) != 0)):
 									_np_dirty_buf.append(hj | (1 << 24))
+								elif batch != null and batch._has_dmg_res:
+									batch.sync_ship_dmg(o_pr)
+									_np_dirty_buf.append(hj | (1 << 26))
 								elif prc < 0:
 									_np_dirty_buf.append(hj)
+								elif prc > 0:
+									_np_dirty_buf.append(hj | (1 << 25))
 								if prc >= 0:
 									pre_handled = true
 									if prc > 0:
@@ -1300,6 +1442,9 @@ func _step_native_pool(dt: float) -> void:
 										or o_fb._mod_detach_ver != _np_u_dver[u_f] or kv_f != _np_u_kver[u_f] \
 										or (o_fb.alive != ((_np_u_flags[u_f] & 2) != 0)):
 									_np_dirty_buf.append(hj | (1 << 24))
+								elif batch != null and batch._has_dmg_res:
+									batch.sync_ship_dmg(o_fb)
+									_np_dirty_buf.append(hj | (1 << 26))
 								else:
 									_np_dirty_buf.append(hj)
 						hit = true

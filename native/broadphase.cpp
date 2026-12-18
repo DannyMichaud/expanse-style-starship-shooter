@@ -153,6 +153,7 @@ struct Godot {
 	GDExtensionInterfaceVariantConstruct construct;
 	GDExtensionInterfaceVariantNewNil nil;
 	GDExtensionInterfaceVariantDestroy destroy;
+	GDExtensionPtrUtilityFunction randf_fn = nullptr;
 	GDExtensionInterfaceClassdbUnregisterExtensionClass unregister;
 	GDExtensionPtrDestructor free_name;
 	void *class_name;
@@ -823,6 +824,13 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	// Stable Godot ptrcall signature hashes from --dump-extension-api.
 	for (Type t : {I32, F32, F64, V3, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}) gd.size[t] = builtin(t, &size, 3173160232);
 	gd.resize = builtin(I32, &resize, 848867239);
+	auto get_util = load<GDExtensionInterfaceVariantGetPtrUtilityFunction>("variant_get_ptr_utility_function");
+	if (get_util) {
+		void *rf_name = nullptr;
+		name(&rf_name, "randf", false);
+		gd.randf_fn = get_util(&rf_name, 2086227845);
+		gd.free_name(&rf_name);
+	}
 	GDExtensionClassCreationInfo6 info{};
 	info.is_abstract = info.is_exposed = true;
 	info.free_instance_func = [](void *, void *) {};
@@ -860,6 +868,9 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("proj_scan_begin", sim::proj_scan_begin);
 	bind("proj_prepass_eval", sim::proj_prepass_eval);
 	bind("proj_grid_cell", sim::proj_grid_cell);
+	bind("dmg_init_ship", sim::dmg_init_ship);
+	bind("dmg_sync_dyn", sim::dmg_sync_dyn);
+	bind("dmg_sync_pres", sim::dmg_sync_pres);
 	bind("pdc_update_ship", sim::pdc_update_ship);
 	bind("pdc_sync_mounts", sim::pdc_sync_mounts);
 	bind("pdc_resolve_tri", sim::pdc_resolve_tri);

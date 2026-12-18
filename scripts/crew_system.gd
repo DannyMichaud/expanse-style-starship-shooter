@@ -341,6 +341,7 @@ func on_penetration(local_point: Vector3, dmg: float, is_blast := false) -> bool
 	var prev_p := section_pressure[si]
 	section_breaches[si] = mini(MAX_BREACHES_PER_SEC, prev_b + add_b)
 	section_pressure[si] = maxf(0.0, prev_p - drop)
+	ship._dmg_dyn_dirty = true
 	_any_breach = true
 	_any_low_pressure = true
 	_breach_pos[si] = _clamp_to_hull(local_point)
@@ -357,6 +358,7 @@ func apply_pdc_breach(si: int, local_point: Vector3) -> bool:
 	var prev_p := section_pressure[si]
 	section_breaches[si] = mini(MAX_BREACHES_PER_SEC, prev_b + 1)
 	section_pressure[si] = maxf(0.0, prev_p - 0.04)
+	ship._dmg_dyn_dirty = true
 	_any_breach = true
 	_any_low_pressure = true
 	_breach_pos[si] = _clamp_to_hull(local_point)
@@ -1065,6 +1067,7 @@ func _do_seal(helper: CrewMember, si: int, dt: float) -> void:
 	if section_seal_prog[si] >= 1.0:
 		section_breaches[si] = maxi(0, section_breaches[si] - 1)
 		section_seal_prog[si] = 0.0
+		ship._dmg_dyn_dirty = true
 		if section_breaches[si] == 0:
 			_emit("breach_sealed", helper, si, section_name(si))
 			if ship.is_player:
@@ -1076,6 +1079,7 @@ func _do_brace_joint(helper: CrewMember, j: ShipStructure.Joint, dt: float, tech
 	var agi := helper.zero_g_agility if ship.g_load < 0.5 else 1.0
 	j.brace(role_f * tech_rep * helper.effectiveness() * agi * j.max_hp * ShipStructure.REPAIR_RATE * dt)
 	ship._cmd_jnt_ver += 1
+	ship._dmg_dyn_dirty = true
 
 
 func _do_repair_module(helper: CrewMember, m: ShipModule, dt: float, tech_rep: float) -> void:
@@ -1084,6 +1088,7 @@ func _do_repair_module(helper: CrewMember, m: ShipModule, dt: float, tech_rep: f
 	var rate := role_f * tech_rep * helper.effectiveness() * agi * (m.max_hp * 0.012 + 1.5) * m.repair_speed()
 	var restored := m.repair(rate * dt)
 	_cond_repaired = true
+	ship._dmg_dyn_dirty = true
 	if m.type == "pdc":
 		ship._pdc_eff_ver += 1
 		ship._wpn_eff_ver += 1
@@ -1265,8 +1270,10 @@ func _update_atmosphere(dt: float) -> int:
 					_vent_oa[si] = open_a
 					_vent_rate[si] = vent
 				section_pressure[si] = maxf(0.0, section_pressure[si] - vent * dt)
+				ship._dmg_pres_dirty = true
 		elif has_pwr and section_pressure[si] < 1.0:
 			section_pressure[si] = minf(1.0, section_pressure[si] + REPRESS_RATE * dt)
+			ship._dmg_pres_dirty = true
 		if section_pressure[si] < 1.0:
 			any_low = true
 			if section_pressure[si] < 0.4:

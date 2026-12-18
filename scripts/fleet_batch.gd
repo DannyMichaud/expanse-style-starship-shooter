@@ -24,6 +24,7 @@ var _has_kinetic_surf := false
 var _has_kinetic_eval := false
 var _has_pdc_prepass := false
 var _has_pdc_prepass_v2 := false
+var _has_dmg_res := false
 var _has_pdc_eval_batch := false
 var _has_pdc_lost_cuts := false
 var _has_pdc_spall_only := false
@@ -270,6 +271,9 @@ func refresh_caps() -> void:
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_sync_ship_lost_cuts")
 	_has_pdc_spall_only = _has_pdc_prepass_v2 \
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_eval_spall_only")
+	_has_dmg_res = _has_pdc_spall_only \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"dmg_init_ship") \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"dmg_sync_dyn")
 	_has_pdc_hull_tri = has_pdc_fleet \
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_register_class_hull_tri") \
 		and ClassDB.class_has_method(&"FleetBroadphase", &"pdc_set_ship_cls_ids")
@@ -1926,6 +1930,112 @@ func ensure_ship_ray(s: Ship) -> bool:
 		s._ray_sync_batch_id = bid
 		return true
 	return false
+
+
+var _dmg_mmax := PackedFloat64Array()
+var _dmg_msh := PackedFloat64Array()
+var _dmg_mden := PackedFloat64Array()
+var _dmg_mhol := PackedFloat64Array()
+var _dmg_mwpn := PackedInt32Array()
+var _dmg_eidx := PackedInt32Array()
+var _dmg_jmax := PackedFloat64Array()
+var _dmg_cknd := PackedInt32Array()
+var _dmg_csec := PackedInt32Array()
+var _dmg_mhp := PackedFloat64Array()
+var _dmg_mfl := PackedInt32Array()
+var _dmg_jhp := PackedFloat64Array()
+var _dmg_jkt := PackedFloat64Array()
+var _dmg_jpr := PackedInt32Array()
+var _dmg_catt := PackedInt32Array()
+var _dmg_cexp := PackedFloat64Array()
+var _dmg_sbr := PackedInt32Array()
+var _dmg_spr := PackedFloat32Array()
+
+
+## Wave-4 W1: Keeps resident C++ ShipDmgState synchronized with Ship for in-place PDC resolution.
+func sync_ship_dmg(s: Ship) -> void:
+	if not _has_dmg_res or s.battle_idx < 0 or s.structure == null:
+		return
+	var bid := get_instance_id()
+	var st := s.structure
+	var init_key := s._mod_detach_ver ^ (s._boxes_ver << 12) ^ (st.chunk_ver << 24)
+	var need_init := s._dmg_init_bid != bid or s._dmg_init_ver != init_key
+	if not need_init and not s._dmg_dyn_dirty:
+		if s._dmg_pres_dirty and s.crew_sys != null:
+			var cs_p := s.crew_sys
+			var nsp := cs_p.section_breaches.size()
+			_dmg_sbr.resize(nsp); _dmg_spr.resize(nsp)
+			for i in nsp:
+				_dmg_sbr[i] = cs_p.section_breaches[i]
+				_dmg_spr[i] = cs_p.section_pressure[i]
+			var rp_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"dmg_sync_pres",
+				s.battle_idx, _dmg_sbr, _dmg_spr)
+			if rp_v is PackedInt32Array and not (rp_v as PackedInt32Array).is_empty():
+				s._dmg_pres_dirty = false
+		return
+	var mods := s.modules
+	var nm := mods.size()
+	var jnts := st.joints
+	var nj := jnts.size()
+	var nc := st._ch_kind.size()
+	if need_init:
+		_dmg_mmax.resize(nm); _dmg_msh.resize(nm); _dmg_mden.resize(nm); _dmg_mhol.resize(nm); _dmg_mwpn.resize(nm)
+		var mod_map := {}
+		for i in nm:
+			var m := mods[i]
+			_dmg_mmax[i] = m.max_hp
+			_dmg_msh[i] = m.shielding
+			_dmg_mden[i] = m.density
+			_dmg_mhol[i] = m._hole_factor
+			_dmg_mwpn[i] = (1 if m._is_wpn else 0) | (16 if m.type == "pdc" else 0)
+			mod_map[m] = i
+		var exts := s.external_modules
+		var ne := exts.size()
+		_dmg_eidx.resize(ne)
+		for i in ne:
+			_dmg_eidx[i] = int(mod_map.get(exts[i], -1))
+		_dmg_jmax.resize(nj)
+		for i in nj:
+			_dmg_jmax[i] = jnts[i].max_hp
+		_dmg_cknd.resize(nc); _dmg_csec.resize(nc); _dmg_catt.resize(nc); _dmg_cexp.resize(nc)
+		for i in nc:
+			var ck_i := st._ch_kind[i]
+			_dmg_cknd[i] = ck_i
+			_dmg_csec[i] = st._ch_sec[i]
+			_dmg_catt[i] = 1 if st.has_chunk(i) else 0
+			_dmg_cexp[i] = st.struct_exposure(i) if ck_i == ShipBuilder.CHUNK_STRUCTURE else 0.0
+		var ri: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"dmg_init_ship",
+			s.battle_idx, s.armor, _dmg_mmax, _dmg_msh, _dmg_mden, _dmg_mhol, _dmg_mwpn,
+			_dmg_eidx, _dmg_jmax, _dmg_cknd, _dmg_csec, _dmg_catt, _dmg_cexp)
+		if not (ri is PackedInt32Array) or (ri as PackedInt32Array).is_empty():
+			return
+		s._dmg_init_bid = bid
+		s._dmg_init_ver = init_key
+		s._dmg_dyn_dirty = true
+	if s._dmg_dyn_dirty:
+		_dmg_mhp.resize(nm); _dmg_mfl.resize(nm)
+		for i in nm:
+			var m := mods[i]
+			_dmg_mhp[i] = m.hp
+			_dmg_mfl[i] = (2 if m.offline else 0) | (4 if m.detached else 0) | (8 if (m.wrecked and m.hp <= 0.0) else 0)
+		_dmg_jhp.resize(nj); _dmg_jkt.resize(nj); _dmg_jpr.resize(nj)
+		for i in nj:
+			var jj := jnts[i]
+			_dmg_jhp[i] = jj.hp
+			_dmg_jkt[i] = jj._kt_cached
+			_dmg_jpr[i] = 1 if jj.prefetched else 0
+		var cs := s.crew_sys
+		var nsec := cs.section_breaches.size() if cs != null else 0
+		_dmg_sbr.resize(nsec); _dmg_spr.resize(nsec)
+		for i in nsec:
+			_dmg_sbr[i] = cs.section_breaches[i]
+			_dmg_spr[i] = cs.section_pressure[i]
+		var rd: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"dmg_sync_dyn",
+			s.battle_idx, st.attached, _dmg_mhp, _dmg_mfl, _dmg_jhp, _dmg_jkt, _dmg_jpr,
+			st.chunk_bond, _dmg_sbr, _dmg_spr, s.armor_wear, st.chunk_wear, s._max_wear_mm, s._last_pdc_scar_t)
+		if rd is PackedInt32Array and not (rd as PackedInt32Array).is_empty():
+			s._dmg_dyn_dirty = false
+			s._dmg_pres_dirty = false
 
 
 ## Immediately syncs a ship's hull boxes into C++ after structural breakup

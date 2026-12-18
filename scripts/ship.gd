@@ -205,6 +205,10 @@ var _pm_seq_cur := 0
 static var _EMPTY_F64 := PackedFloat64Array()
 var _drive_light_fade := 0.0
 var _surf_batch_id := 0
+var _dmg_init_bid := 0
+var _dmg_init_ver := -1
+var _dmg_dyn_dirty := true
+var _dmg_pres_dirty := false
 var _ray_sync_jnt_ver := -1
 var _ray_sync_crew_ver := -1
 var _ray_sync_batch_id := 0
@@ -903,6 +907,7 @@ func plate_for_chunk(i: int, n: Vector3, ci: int, p := Vector3.INF) -> float:
 
 
 func wear_armor_for_chunk(i: int, n: Vector3, dmg: float, ci: int) -> void:
+	_dmg_dyn_dirty = true
 	var face := _plate_index(i, n)
 	var delta := dmg * _wear_per_dmg[i]
 	var nw := minf(armor, armor_wear[face] + delta)
@@ -918,6 +923,7 @@ func wear_armor_for_chunk(i: int, n: Vector3, dmg: float, ci: int) -> void:
 
 ## Fused plate_for_chunk + wear_armor_for_chunk computing _plate_index once.
 func plate_and_wear_chunk(i: int, n: Vector3, ci: int, p: Vector3, dmg: float) -> float:
+	_dmg_dyn_dirty = true
 	var face := _plate_index(i, n)
 	var cur_w := armor_wear[face]
 	var base := maxf(0.0, armor - cur_w)
@@ -948,6 +954,7 @@ func plate_and_wear_chunk(i: int, n: Vector3, ci: int, p: Vector3, dmg: float) -
 
 
 func wear_armor(i: int, n: Vector3, dmg: float, p := Vector3.INF) -> void:
+	_dmg_dyn_dirty = true
 	var face := _plate_index(i, n)
 	var delta := dmg * _wear_per_dmg[i]
 	var nw := minf(armor, armor_wear[face] + delta)
@@ -1637,6 +1644,7 @@ func _update_repairs(dt: float) -> void:
 
 
 func _apply_hull_regen(dt: float) -> void:
+	_dmg_dyn_dirty = true
 	# Laconian carbon-silicate self-healing hulls actively mend plating & attached modules.
 	if hull_regen <= 0.0 or not alive or derelict or dt <= 0.0:
 		return
@@ -1943,6 +1951,7 @@ func reveal(secs := REVEAL_TIME) -> void:
 
 
 func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len: float, spall_dmg: float, source: Ship, need_report := true, hits := 1) -> Array:
+	_dmg_dyn_dirty = true
 	if alive:
 		last_damage_time = battle.time
 		last_attacker = source
@@ -1958,6 +1967,7 @@ func take_kinetic(hit: Dictionary, pen: float, dmg: float, spall: int, spall_len
 ## or -1 to fall back to the full hit_test() + take_kinetic() path (open breach / unsynced).
 func pdc_hit_fast(p0: Vector3, p1: Vector3, p_pen: float, p_dmg: float, shooter: Ship,
 		pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int) -> int:
+	_dmg_dyn_dirty = true
 	if armor_mesh == null:
 		return 0
 	if structure == null or battle_idx < 0 or battle == null:
@@ -2287,6 +2297,7 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 		shooter: Ship, pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int,
 		batch_e: PackedFloat64Array = _EMPTY_F64, batch_off := -1,
 		wp_override := Vector3.INF, g_load_override := -1.0) -> int:
+	_dmg_dyn_dirty = true
 	if g_load_override >= 0.0:
 		g_load = g_load_override
 	var st := structure
@@ -2966,6 +2977,7 @@ func pdc_hit_prepassed(pre: PackedFloat32Array, off: int, p1: Vector3, p_pen: fl
 
 
 func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: Ship, open_breach := false) -> Array:
+	_dmg_dyn_dirty = true
 	if alive:
 		last_damage_time = battle.time
 		last_attacker = source
@@ -2976,6 +2988,7 @@ func take_blast(local_point: Vector3, blast_radius: float, dmg: float, source: S
 
 
 func damage_module(m: ShipModule, amount: float, source: Ship, report: Array) -> void:
+	_dmg_dyn_dirty = true
 	if is_player and battle.tutorial != null and battle.tutorial.chapter_idx < 11:
 		amount = minf(amount, maxf(0.0, m.hp - m.max_hp * 0.45))
 	var want_rep := not is_same(report, DamageModel._EMPTY_REPORT)
@@ -3115,6 +3128,7 @@ static func _aabb_far_dist(box: AABB, origin: Vector3) -> float:
 ##   empty space: only their individual chunks engulfed inside `wave_r` strip/vaporize!
 func vaporize_hull_sections(origin_local: Vector3, vap_core_r: float, shatter_r: float,
 		wave_r: float) -> Dictionary:
+	_dmg_dyn_dirty = true
 	var out := {
 		"vap_centers": PackedVector3Array(),
 		"shatter_chunks": [] as Array[Dictionary],

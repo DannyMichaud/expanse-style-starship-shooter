@@ -853,6 +853,7 @@ func damage(j: Joint, amount: float, report: Array, hit_local := Vector3.ZERO) -
 		j.last_hit_local = hit_local
 	j.hp = maxf(0.0, j.hp - amount * j._kt_cached)
 	ship._cmd_jnt_ver += 1
+	ship._dmg_dyn_dirty = true
 	if not j.prefetched and j.hp < j.max_hp * PREFETCH_AT:
 		j.prefetched = true
 		ShipBuilder.prefetch_fracture(ship.def, _split(j))
@@ -867,6 +868,7 @@ func wear_chunk(ci: int, delta_mm: float) -> void:
 	if not has_chunk(ci) or delta_mm <= 0.0:
 		return
 	chunk_wear[ci] = minf(ship.armor, chunk_wear[ci] + delta_mm)
+	ship._dmg_dyn_dirty = true
 
 
 ## Applies structural fastener shear to chunk `ci`, queuing detachment and
@@ -888,6 +890,7 @@ func damage_chunk(ci: int, amount: float, report: Array, hit_dir := Vector3.ZERO
 	var disintegrate := vaporize
 	var nb := maxf(0.0, chunk_bond[ci] - effective)
 	chunk_bond[ci] = nb
+	ship._dmg_dyn_dirty = true
 	if nb > 0.0:
 		return
 	_detach_chunk_single(ci, hit_dir, report, disintegrate)
@@ -945,6 +948,7 @@ func _apply_chunk_joint_weakening(ci: int, report: Array, trigger_fail: bool) ->
 			if cap_hp < j.hp:
 				j.hp = maxf(0.0, cap_hp)
 				ship._cmd_jnt_ver += 1
+				ship._dmg_dyn_dirty = true
 			if trigger_fail:
 				if not j.prefetched and j.hp < j.max_hp * PREFETCH_AT:
 					j.prefetched = true
@@ -1135,6 +1139,7 @@ func kinetic_chunk(ci: int, dmg: float, cos_i: float, report: Array, hit_dir := 
 			var delam := dmg * 2.8 * over * over * (1.0 + 0.8 * pr + 0.12 * ship.g_load) * float(hits)
 			var nbond := maxf(0.0, chunk_bond[ci] - delam)
 			chunk_bond[ci] = nbond
+			ship._dmg_dyn_dirty = true
 			if nbond <= 0.0:
 				var norm_c := _ch_norm[ci]
 				_detach_chunk_single(ci, norm_c, report, false)
@@ -1187,6 +1192,7 @@ func flush(motion := {}, flare := {}, release := {}, seam_chunks := PackedInt32A
 	var has_clusters := not clusters.is_empty()
 	if not has_joints and not has_chunks and not has_clusters:
 		return
+	ship._dmg_dyn_dirty = true
 	var detached_now := PackedInt32Array(_detached_chunks)
 	var hit_dirs := _chunk_hit_dir.duplicate()
 	for k in remote_hit_dirs:
