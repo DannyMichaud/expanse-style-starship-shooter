@@ -115,6 +115,7 @@ var _rad_sh_flags := PackedInt32Array()
 var _rad_sh_len := PackedFloat32Array()
 var _rad_native_checked := false
 var _rad_native_ok := false
+var _rad_v2_ok := false
 var _rad_trp_e := PackedVector2Array()
 var _rad_trp_f := PackedVector2Array()
 var _rad_self_tri := PackedVector2Array()
@@ -1864,7 +1865,29 @@ func _draw_radar(pl: Ship) -> void:
 		if not _rad_native_checked:
 			_rad_native_checked = true
 			_rad_native_ok = ClassDB.class_has_method(&"FleetBroadphase", &"hud_radar_project")
-		if _rad_native_ok:
+			_rad_v2_ok = ClassDB.class_has_method(&"FleetBroadphase", &"hud_radar_v2") and ClassDB.class_has_method(&"FleetBroadphase", &"hud_get_rad")
+		if _rad_v2_ok and RenderLod._lod_inited_bid == battle.get_instance_id():
+			var res_v2: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"hud_radar_v2",
+				vs_pos, bx, by, bz, ctr.x, ctr.y, sc, R, 1 if fleet_scope else 0,
+				pl.battle_idx, pl_fac, 1 if game_obs else 0,
+				tgt.battle_idx if (tgt != null and tgt.battle_idx >= 0) else -1,
+				density)
+			if res_v2 is PackedFloat32Array and (res_v2 as PackedFloat32Array).size() == 13:
+				used_nat_rad = true
+				var rv2: PackedFloat32Array = res_v2
+				beyond = int(rv2[0])
+				if rv2[1] > 0.5:
+					target_marker = Vector2(rv2[2], rv2[3])
+				if rv2[4] > 0.5: _rad_lines_0 = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 0)
+				if rv2[5] > 0.5: _rad_lines_1 = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 1)
+				if rv2[6] > 0.5: _rad_lines_n = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 2)
+				if rv2[7] > 0.5: _rad_dots_0s = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 3)
+				if rv2[8] > 0.5: _rad_dots_0l = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 4)
+				if rv2[9] > 0.5: _rad_dots_1s = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 5)
+				if rv2[10] > 0.5: _rad_dots_1l = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 6)
+				if rv2[11] > 0.5: _rad_dots_ns = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 7)
+				if rv2[12] > 0.5: _rad_dots_nl = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_rad", 8)
+		if not used_nat_rad and _rad_native_ok:
 			if _rad_sh_flags.size() != bsn:
 				_rad_sh_flags.resize(bsn)
 				_rad_sh_len.resize(bsn)

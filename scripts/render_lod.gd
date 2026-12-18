@@ -37,8 +37,21 @@ static var _vis_battle_id := -1
 static var _lod_inited_bid := -1
 static var _lod_has_nat := false
 static var _lod_has_near_nat := false
+static var _lod_has_torp_nat := false
 static var _lod_nat_checked := false
 static var _lod_sync_cursor := 0
+static var _lod_last_sync_pf := -1
+static var _lod_last_torp_pf := -1
+static var _lod_torp_synced_n := 0
+static var _lt_ppos := PackedVector3Array()
+static var _lt_spos := PackedVector3Array()
+static var _lt_bx := PackedVector3Array()
+static var _lt_by := PackedVector3Array()
+static var _lt_bz := PackedVector3Array()
+static var _lt_wdr := PackedVector3Array()
+static var _lt_wat := PackedVector3Array()
+static var _lt_wt := PackedFloat32Array()
+static var _lt_fl := PackedInt32Array()
 static var _last_near_kin_tick := -1
 static var _hold_ships: Array[Ship] = []
 static var _active_light_ships: Array[Ship] = []
@@ -84,6 +97,9 @@ static func _reset(battle_id: int) -> void:
 	_vis_battle_id = -1
 	_lod_inited_bid = -1
 	_lod_sync_cursor = 0
+	_lod_last_sync_pf = -1
+	_lod_last_torp_pf = -1
+	_lod_torp_synced_n = 0
 	_last_near_kin_tick = -1
 	_hold_ships.clear()
 	_active_light_ships.clear()
@@ -121,6 +137,9 @@ static func cleanup() -> void:
 	_vis_battle_id = -1
 	_lod_inited_bid = -1
 	_lod_sync_cursor = 0
+	_lod_last_sync_pf = -1
+	_lod_last_torp_pf = -1
+	_lod_torp_synced_n = 0
 	_last_near_kin_tick = -1
 	_hold_ships.clear()
 	_active_light_ships.clear()
@@ -560,6 +579,15 @@ static func update(battle: Node, dt: float, force := false) -> void:
 	# into 3 shared MultiMeshInstance3D draw calls with smooth physics interpolation.
 	var flights: Array = battle.torpedoes
 	var tn := flights.size()
+	var cur_pf := Engine.get_physics_frames()
+	if not _lod_nat_checked:
+		_lod_nat_checked = true
+		_lod_has_nat = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"lod_step_fleet") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"lod_get_buf")
+		_lod_has_near_nat = _lod_has_nat and ClassDB.class_has_method(&"FleetBroadphase", &"lod_eval_near")
+		_lod_has_torp_nat = _lod_has_nat and ClassDB.class_has_method(&"FleetBroadphase", &"lod_torp_step")
 	if tn > 0:
 		_ensure_torp_pools(battle)
 		_ensure_cap(_torp_body_mm, tn)
@@ -571,27 +599,63 @@ static func update(battle: Node, dt: float, force := false) -> void:
 		var bi := 0
 		var pi := 0
 		var wi := 0
-		for i in tn:
-			var tp: Torpedo = flights[i]
-			if not tp.alive or not tp.visible:
-				continue
-			var ip := tp.prev_position.lerp(tp.sim_pos, frac)
-			var rel := ip - cp
-			var d2 := rel.length_squared()
-			var gb := tp.basis
-			if d2 <= body_r_sq:
-				_torp_body_mm.set_instance_transform(bi, Transform3D(gb * _TORP_BODY_BASIS, ip))
-				bi += 1
-			if tp.burning:
-				# Plume & wake head stay 100% visible at ALL ranges inside the frustum cone.
-				var in_cone := d2 <= 250000.0 or rel.dot(cfwd) >= sqrt(d2) * cos_cone - 60.0
-				if in_cone:
-					_torp_plume_mm.set_instance_transform(pi, Transform3D(gb * _TORP_PLUME_BASIS, ip + gb * _TORP_PLUME_OFF))
-					pi += 1
-				if tp._wake_t >= 0.0:
-					_torp_wake_mm.set_instance_transform(wi, Transform3D(Basis(tp._wake_drift, Vector3.UP, Vector3.BACK), ip + gb * _TORP_WAKE_OFF))
-					_torp_wake_mm.set_instance_custom_data(wi, Color(tp._wake_at.x, tp._wake_at.y, tp._wake_at.z, tp._wake_t))
-					wi += 1
+		var used_nat_torp := false
+		if _lod_has_torp_nat:
+			if cur_pf != _lod_last_torp_pf or tn != _lod_torp_synced_n:
+				_lod_last_torp_pf = cur_pf
+				_lod_torp_synced_n = tn
+				_lt_ppos.resize(tn); _lt_spos.resize(tn)
+				_lt_bx.resize(tn); _lt_by.resize(tn); _lt_bz.resize(tn)
+				_lt_wdr.resize(tn); _lt_wat.resize(tn); _lt_wt.resize(tn); _lt_fl.resize(tn)
+				for i in tn:
+					var tp: Torpedo = flights[i]
+					var fl_t := (1 if (tp.alive and tp.visible) else 0) | (2 if tp.burning else 0)
+					_lt_fl[i] = fl_t
+					if (fl_t & 1) != 0:
+						_lt_ppos[i] = tp.prev_position
+						_lt_spos[i] = tp.sim_pos
+						var gb := tp.basis
+						_lt_bx[i] = gb.x; _lt_by[i] = gb.y; _lt_bz[i] = gb.z
+						_lt_wdr[i] = tp._wake_drift
+						_lt_wat[i] = tp._wake_at
+						_lt_wt[i] = tp._wake_t
+				ClassDB.class_call_static(&"FleetBroadphase", &"lod_torp_sync",
+					_lt_ppos, _lt_spos, _lt_bx, _lt_by, _lt_bz, _lt_wdr, _lt_wat, _lt_wt, _lt_fl)
+			var tr_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"lod_torp_step",
+				cp, cfwd, cos_cone, frac, body_r_sq, Torpedo.PLUME_LENGTH,
+				_TORP_PLUME_OFF.z, _TORP_WAKE_OFF.z)
+			if tr_v is PackedInt32Array and (tr_v as PackedInt32Array).size() == 3:
+				used_nat_torp = true
+				var tc: PackedInt32Array = tr_v
+				bi = tc[0]; pi = tc[1]; wi = tc[2]
+				if bi > 0:
+					_torp_body_mm.buffer = ClassDB.class_call_static(&"FleetBroadphase", &"lod_get_buf", -4, _torp_body_mm.instance_count)
+				if pi > 0:
+					_torp_plume_mm.buffer = ClassDB.class_call_static(&"FleetBroadphase", &"lod_get_buf", -5, _torp_plume_mm.instance_count)
+				if wi > 0:
+					_torp_wake_mm.buffer = ClassDB.class_call_static(&"FleetBroadphase", &"lod_get_buf", -6, _torp_wake_mm.instance_count)
+		if not used_nat_torp:
+			for i in tn:
+				var tp: Torpedo = flights[i]
+				if not tp.alive or not tp.visible:
+					continue
+				var ip := tp.prev_position.lerp(tp.sim_pos, frac)
+				var rel := ip - cp
+				var d2 := rel.length_squared()
+				var gb := tp.basis
+				if d2 <= body_r_sq:
+					_torp_body_mm.set_instance_transform(bi, Transform3D(gb * _TORP_BODY_BASIS, ip))
+					bi += 1
+				if tp.burning:
+					# Plume & wake head stay 100% visible at ALL ranges inside the frustum cone.
+					var in_cone := d2 <= 250000.0 or rel.dot(cfwd) >= sqrt(d2) * cos_cone - 60.0
+					if in_cone:
+						_torp_plume_mm.set_instance_transform(pi, Transform3D(gb * _TORP_PLUME_BASIS, ip + gb * _TORP_PLUME_OFF))
+						pi += 1
+					if tp._wake_t >= 0.0:
+						_torp_wake_mm.set_instance_transform(wi, Transform3D(Basis(tp._wake_drift, Vector3.UP, Vector3.BACK), ip + gb * _TORP_WAKE_OFF))
+						_torp_wake_mm.set_instance_custom_data(wi, Color(tp._wake_at.x, tp._wake_at.y, tp._wake_at.z, tp._wake_t))
+						wi += 1
 		_torp_body_mm.visible_instance_count = bi
 		_torp_body_mmi.visible = bi > 0
 		_torp_plume_mm.visible_instance_count = pi
@@ -602,6 +666,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 		_torp_body_mm.visible_instance_count = 0; _torp_body_mmi.visible = false
 		_torp_plume_mm.visible_instance_count = 0; _torp_plume_mmi.visible = false
 		_torp_wake_mm.visible_instance_count = 0; _torp_wake_mmi.visible = false
+		_lod_torp_synced_n = 0
 
 	var plume_lod_r := PLUME_LOD_DIST * zoom_scale
 	var outer_r := OUTER_RANGE * zoom_scale
@@ -638,28 +703,33 @@ static func update(battle: Node, dt: float, force := false) -> void:
 		use_nat_lod = _init_native_lod(battle, bid)
 
 	if use_nat_lod:
-		# Sparse sync: flush dirty ships + tiny rotating 1/32 safety slice (~62 ships/frame).
+		# Sparse sync: flush dirty ships immediately on any draw frame; gate the rotating
+		# 1/32 safety slice to physics-tick boundaries (30 Hz instead of 120 Hz).
 		var ships_arr: Array[Ship] = battle.ships
-		var slice_step := 32
-		var slice_off := _lod_sync_cursor & 31
-		_lod_sync_cursor += 1
 		var dn := _dirty_ships.size()
-		_sync_ids.resize(0); _sync_fl.resize(0); _sync_dmg.resize(0)
-		for k in dn:
-			var ds := _dirty_ships[k]
-			if ds != null and ds.battle_idx >= 0:
-				_sync_ids.append(ds.battle_idx)
-				_sync_fl.append(_ship_lod_flags(ds))
-				_sync_dmg.append(ds._vis_drive_dmg)
-		_dirty_ships.clear()
-		_dirty_set.clear()
-		for si in range(slice_off, bsn, slice_step):
-			var ss := ships_arr[si]
-			_sync_ids.append(si)
-			_sync_fl.append(_ship_lod_flags(ss))
-			_sync_dmg.append(ss._vis_drive_dmg)
-		if not _sync_ids.is_empty():
-			ClassDB.class_call_static(&"FleetBroadphase", &"lod_sync_ships", _sync_ids, _sync_fl, _sync_dmg)
+		var do_slice := cur_pf != _lod_last_sync_pf
+		if dn > 0 or do_slice:
+			_sync_ids.resize(0); _sync_fl.resize(0); _sync_dmg.resize(0)
+			if dn > 0:
+				for k in dn:
+					var ds := _dirty_ships[k]
+					if ds != null and ds.battle_idx >= 0:
+						_sync_ids.append(ds.battle_idx)
+						_sync_fl.append(_ship_lod_flags(ds))
+						_sync_dmg.append(ds._vis_drive_dmg)
+				_dirty_ships.clear()
+				_dirty_set.clear()
+			if do_slice:
+				_lod_last_sync_pf = cur_pf
+				var slice_off := _lod_sync_cursor & 31
+				_lod_sync_cursor += 1
+				for si in range(slice_off, bsn, 32):
+					var ss := ships_arr[si]
+					_sync_ids.append(si)
+					_sync_fl.append(_ship_lod_flags(ss))
+					_sync_dmg.append(ss._vis_drive_dmg)
+			if not _sync_ids.is_empty():
+				ClassDB.class_call_static(&"FleetBroadphase", &"lod_sync_ships", _sync_ids, _sync_fl, _sync_dmg)
 		var hero_idx: int = hero_subj.battle_idx if (hero_subj is Ship) else -1
 		var frac := Engine.get_physics_interpolation_fraction()
 		var res_l: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"lod_step_fleet",

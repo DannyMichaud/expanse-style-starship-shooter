@@ -43,8 +43,12 @@ const LINGER_HOLD := 5.5      # s to linger on ship breakups and catastrophic ki
 var battle: Node
 var subject: Ship = null
 var manual := false           # viewer picked the subject; the director stays off until Y
-var _heat: Dictionary = {}    # Ship -> activity score
+var _heat_arr := PackedFloat32Array() # battle_idx -> activity score
+var _heat_live := PackedByteArray()   # battle_idx -> 1 if active in heat table
+var _heat_has_any := false
 var _heat_accum := HEAT_PERIOD # forces immediate sample on first frame
+var _obs_rh_checked := false
+var _obs_rh_ok := false
 var _cached_push := 0.0       # 10 Hz cached combat-intensity telephoto push target
 var _held := 0.0              # s since the director last moved to a new scene
 var _scene: Array = []        # ships in the current scene
@@ -74,7 +78,8 @@ var _view_pitch := BASE_PITCH
 var _flip_bias := 0.0
 var _shock := 0.0
 var _shock_age := 0.0
-var _attached_mask: Dictionary = {}   # Ship -> last seen ShipStructure.attached bitmask
+var _att_arr := PackedInt32Array()      # battle_idx -> last seen ShipStructure.attached bitmask
+var _att_init := PackedByteArray()      # battle_idx -> 1 if _att_arr initialized
 var _linger_until := -1.0
 var _linger_pos := Vector3.ZERO
 var _linger_vel := Vector3.ZERO
@@ -123,10 +128,13 @@ func reset(s: Ship) -> void:
 	_establishing = false
 	_shock = 0.0
 	_scene.clear()
-	_heat.clear()
+	_heat_arr.resize(0)
+	_heat_live.resize(0)
+	_heat_has_any = false
 	_linger_until = -1.0
 	_linger_subject = null
-	_attached_mask.clear()
+	_att_arr.resize(0)
+	_att_init.resize(0)
 
 
 func orbit(rel: Vector2) -> void:
@@ -167,7 +175,11 @@ func on_ship_lost(s: Ship) -> void:
 	for f in 2:
 		for o: Ship in battle.index.live[f]:
 			if o != s and o.sim_pos.distance_squared_to(sp) < SCENE_RADIUS_SQ:
-				_heat[o] = _heat.get(o, 0.0) + LOSS_HEAT
+				var bi := o.battle_idx
+				if bi >= 0 and bi < _heat_arr.size():
+					_heat_arr[bi] += LOSS_HEAT
+					_heat_live[bi] = 1
+					_heat_has_any = true
 	if s == subject or _scene.has(s):
 		_start_linger(s, 1.0)
 	if s == subject and manual:
@@ -230,25 +242,66 @@ func _activity(s: Ship, btime: float) -> float:
 
 func _update_director(dt: float) -> void:
 	var btime: float = battle.time
-	var heat_p := 0.25 if battle.ships.size() >= 600 else HEAT_PERIOD
+	var bships: Array = battle.ships
+	var sn := bships.size()
+	var heat_p := 0.25 if sn >= 600 else HEAT_PERIOD
 	_heat_accum += dt
-	if _heat_accum >= heat_p or _heat.is_empty():
+	if _heat_accum >= heat_p or not _heat_has_any:
 		var hdt := _heat_accum
 		_heat_accum = 0.0
 		var decay := exp(-hdt / HEAT_DECAY)
-		for s in battle.ships:
-			if s.is_out():
-				_heat.erase(s)
-				_attached_mask.erase(s)
+		if _heat_arr.size() != sn:
+			_heat_arr.resize(sn); _heat_arr.fill(0.0)
+			_heat_live.resize(sn); _heat_live.fill(0)
+			_att_arr.resize(sn); _att_arr.fill(0)
+			_att_init.resize(sn); _att_init.fill(0)
+		var r_heat := PackedFloat32Array()
+		var use_nat_rh := false
+		if sn >= 200 and battle._batch != null and battle._batch.rail_fleet_ready and OS.get_environment("FLIP_NO_NATIVE") != "1":
+			if not _obs_rh_checked:
+				_obs_rh_checked = true
+				_obs_rh_ok = ClassDB.class_has_method(&"FleetBroadphase", &"obs_rail_heat")
+			if _obs_rh_ok:
+				var rh_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"obs_rail_heat", sn)
+				if rh_v is PackedFloat32Array and (rh_v as PackedFloat32Array).size() == sn:
+					r_heat = rh_v
+					use_nat_rh = true
+		var any_live := false
+		for i in sn:
+			var s: Ship = bships[i]
+			if not s.alive or s.derelict:
+				if _heat_live[i] != 0:
+					_heat_live[i] = 0
+					_heat_arr[i] = 0.0
+					_att_init[i] = 0
 				continue
+			any_live = true
 			var att: int = s.structure.attached
-			if _attached_mask.has(s) and int(_attached_mask[s]) != att:
+			var h_cur := _heat_arr[i]
+			if _att_init[i] != 0 and _att_arr[i] != att:
 				# Structural breakup: boost heat and linger if it's in our current shot.
-				_heat[s] = _heat.get(s, 0.0) + LOSS_HEAT * 0.85
+				h_cur += LOSS_HEAT * 0.85
 				if s == subject or _scene.has(s):
 					_start_linger(s, 0.7)
-			_attached_mask[s] = att
-			_heat[s] = _heat.get(s, 0.0) * decay + _activity(s, btime) * hdt
+			_att_arr[i] = att
+			_att_init[i] = 1
+			var a := 2.0 * float(s.incoming)
+			if s.lod_near:
+				for p in s.pdcs:
+					if p.firing:
+						a += 1.0
+			if use_nat_rh:
+				a += r_heat[i]
+			else:
+				for r in s.railguns:
+					if r.charge < 0.25:
+						a += 3.0
+			var since := btime - s.last_damage_time
+			if since < 3.0:
+				a += 6.0 * (1.0 - since / 3.0)
+			_heat_arr[i] = h_cur * decay + a * hdt
+			_heat_live[i] = 1
+		_heat_has_any = any_live
 		# Update telephoto combat-intensity push at the same 10 Hz cadence.
 		var pdc_wall := 0
 		var torp_in := 0
@@ -314,23 +367,27 @@ func _heat_near_cells(p: Vector3, cells: Dictionary) -> float:
 					continue
 				for s: Ship in bucket:
 					if s.sim_pos.distance_squared_to(p) < SCENE_RADIUS_SQ:
-						h += float(_heat[s])
+						h += _heat_arr[s.battle_idx]
 	return h
 
 
 ## Keeps the current scene (updating who is in it) unless it has died down or
 ## a clearly hotter one has been going for a while elsewhere.
 func _pick_scene() -> void:
-	if _heat.is_empty():
+	if not _heat_has_any:
 		return
 	# Build a 10 km spatial hash of hot ships in O(N), accumulating total heat
 	# per cell so neighbor-heat evaluation is O(cells) instead of O(cells * N).
 	var cells: Dictionary = {}      # Vector3i -> Array[Ship]
 	var cell_heat: Dictionary = {}  # Vector3i -> float
 	var cell_top: Dictionary = {}   # Vector3i -> Ship
-	for s in _heat:
-		var hs: float = _heat[s]
-		var sh: Ship = s
+	var bships: Array = battle.ships
+	var sn := mini(bships.size(), _heat_live.size())
+	for i in sn:
+		if _heat_live[i] == 0:
+			continue
+		var hs := _heat_arr[i]
+		var sh: Ship = bships[i]
 		var key := _cell_of(sh.sim_pos)
 		if cells.has(key):
 			(cells[key] as Array).append(sh)
@@ -340,7 +397,7 @@ func _pick_scene() -> void:
 			cell_heat[key] = hs
 		if hs >= 0.05:
 			var prev: Variant = cell_top.get(key)
-			if prev == null or hs > float(_heat[prev]):
+			if prev == null or hs > _heat_arr[(prev as Ship).battle_idx]:
 				cell_top[key] = sh
 
 	var best_p := Vector3.ZERO
@@ -361,9 +418,11 @@ func _pick_scene() -> void:
 		# Nothing going on anywhere: stay put, or start on the biggest ship.
 		if subject == null or subject.is_out():
 			var big: Ship = null
-			for s in _heat:
-				if big == null or (s as Ship).length > big.length:
-					big = s
+			for i in sn:
+				if _heat_live[i] != 0:
+					var s: Ship = bships[i]
+					if big == null or s.length > big.length:
+						big = s
 			_set_subject(big)
 			_scene = [big]
 			_snap = true
@@ -391,7 +450,7 @@ func _pick_scene() -> void:
 				for sh: Ship in bucket:
 					if sh.sim_pos.distance_squared_to(here) < SCENE_RADIUS_SQ:
 						_scene.append(sh)
-						var sh_h: float = _heat[sh]
+						var sh_h := _heat_arr[sh.battle_idx]
 						if top == null or sh_h > top_h:
 							top = sh
 							top_h = sh_h
@@ -432,7 +491,9 @@ func _sequence_time() -> float:
 
 func _interest(s: Ship) -> float:
 	var since: float = battle.time - s.last_damage_time
-	var activity := float(_heat.get(s, 0.0)) + 12.0 * clampf(1.0 - since / 2.5, 0.0, 1.0)
+	var bi := s.battle_idx
+	var h_val := _heat_arr[bi] if (bi >= 0 and bi < _heat_arr.size() and _heat_live[bi] != 0) else 0.0
+	var activity := h_val + 12.0 * clampf(1.0 - since / 2.5, 0.0, 1.0)
 	if s == subject:
 		return activity * 0.42
 	return activity * (1.35 if s.class_id != subject.class_id else 1.0)
@@ -445,7 +506,8 @@ func _scene_center() -> Vector3:
 	for s in _scene:
 		if not is_instance_valid(s) or s.is_out():
 			continue
-		var h: float = float(_heat.get(s, 0.0)) + 0.01
+		var bi := (s as Ship).battle_idx
+		var h := (_heat_arr[bi] if (bi >= 0 and bi < _heat_arr.size() and _heat_live[bi] != 0) else 0.0) + 0.01
 		c += _pos(s) * h
 		w += h
 	return c / w if w > 0.0 else Vector3.INF

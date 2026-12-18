@@ -894,6 +894,8 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("lod_sync_ships", sim::lod_sync_ships);
 	bind("lod_update_plumes", sim::lod_update_plumes);
 	bind("lod_step_fleet", sim::lod_step_fleet);
+	bind("lod_torp_sync", sim::lod_torp_sync);
+	bind("lod_torp_step", sim::lod_torp_step);
 	bind("cmd_rank_scores", sim::cmd_rank_scores);
 	bind("hit_box_index", sim::hit_box_index);
 	bind("pdc_register_class_chunks", sim::pdc_register_class_chunks);
@@ -920,6 +922,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	ret.type = fracture::UV;
 	bind("edge_profile", fracture::edge_profile);
 	bind("hud_get_brk", sim::hud_get_brk);
+	bind("hud_get_rad", sim::hud_get_rad);
 	ret.type = F32;
 	bind("mlp_forward", sim::mlp_forward);
 	bind("mlp_forward_batch", sim::mlp_forward_batch);
@@ -940,6 +943,8 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("batch_tear_contacts", sim::batch_tear_contacts);
 	bind("ai_force_ratio_batch", sim::ai_force_ratio_batch);
 	bind("hud_radar_project", sim::hud_radar_project);
+	bind("hud_radar_v2", sim::hud_radar_v2);
+	bind("obs_rail_heat", sim::obs_rail_heat);
 	bind("observer_choose_pass", sim::observer_choose_pass);
 	bind("crew_pull_ship", sim::crew_pull_ship);
 	bind("crew_step_fleet", sim::crew_step_fleet);

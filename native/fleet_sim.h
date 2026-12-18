@@ -6195,6 +6195,118 @@ static std::vector<float> g_lod_fl_buf;
 static std::vector<int32_t> g_lod_near_idx;
 static std::vector<Vec2> g_hud_brk[3];
 
+// Wave-4 W4: Native Torpedo MultiMesh pool buffers (3 draw calls, bulk upload)
+struct LodTorpRec {
+	Vec prev_pos, sim_pos;
+	Vec bx, by, bz;
+	Vec wake_drift, wake_at;
+	float wake_t = -1.0f;
+	uint8_t flags = 0; // 1=alive+visible, 2=burning
+};
+static std::vector<LodTorpRec> g_lod_torps;
+static std::vector<float> g_lod_tb_buf, g_lod_tp_buf, g_lod_tw_buf;
+
+// Wave-4 W4: Resident C++ radar polyline buffers (9 ready-to-draw PackedVector2Arrays)
+static std::vector<float> g_rad_v2[9];
+
+void lod_torp_sync(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto ppos = a.vectors(), spos = a.vectors();
+		auto bx = a.vectors(), by = a.vectors(), bz = a.vectors();
+		auto wdr = a.vectors(), wat = a.vectors();
+		auto wt = a.floats();
+		auto fl = a.ints();
+		const int N = ppos.n;
+		if (a.remaining || spos.n != N || bx.n != N || by.n != N || bz.n != N
+				|| wdr.n != N || wat.n != N || wt.n != N || fl.n != N) throw Invalid{};
+		g_lod_torps.resize(size_t(N));
+		for (int i = 0; i < N; ++i) {
+			auto &r = g_lod_torps[i];
+			r.prev_pos = ppos[i]; r.sim_pos = spos[i];
+			r.bx = bx[i]; r.by = by[i]; r.bz = bz[i];
+			r.wake_drift = wdr[i]; r.wake_at = wat[i];
+			r.wake_t = wt[i];
+			r.flags = uint8_t(fl[i] & 3);
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = N;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void lod_torp_step(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec cp = a.vector(), cfwd = a.vector();
+		const float cos_cone = float(a.scalar()), frac = float(a.scalar());
+		const float body_r_sq = float(a.scalar()), plume_len = float(a.scalar());
+		const float plume_off_z = float(a.scalar()), wake_off_z = float(a.scalar());
+		if (a.remaining) throw Invalid{};
+		const int N = int(g_lod_torps.size());
+		g_lod_tb_buf.clear(); g_lod_tp_buf.clear(); g_lod_tw_buf.clear();
+		g_lod_tb_buf.reserve(size_t(N) * 12);
+		g_lod_tp_buf.reserve(size_t(N) * 12);
+		g_lod_tw_buf.reserve(size_t(N) * 16);
+		int bi = 0, pi = 0, wi = 0;
+		auto push_xf = [](std::vector<float> &b, const Vec &x, const Vec &y, const Vec &z, const Vec &o) {
+			const size_t k = b.size();
+			b.resize(k + 12);
+			float *p = b.data() + k;
+			p[0] = x.x; p[1] = y.x; p[2] = z.x; p[3] = o.x;
+			p[4] = x.y; p[5] = y.y; p[6] = z.y; p[7] = o.y;
+			p[8] = x.z; p[9] = y.z; p[10] = z.z; p[11] = o.z;
+		};
+		for (int i = 0; i < N; ++i) {
+			const auto &t = g_lod_torps[i];
+			if ((t.flags & 1) == 0) continue;
+			const Vec ip = t.prev_pos + (t.sim_pos - t.prev_pos) * frac;
+			const Vec rel = ip - cp;
+			const float d2 = rel.squared();
+			if (d2 <= body_r_sq) {
+				const Vec neg_by{-t.by.x, -t.by.y, -t.by.z};
+				push_xf(g_lod_tb_buf, t.bx, t.bz, neg_by, ip);
+				++bi;
+			}
+			if ((t.flags & 2) != 0) {
+				const bool in_cone = (d2 <= 250000.0f) || (rel.dot(cfwd) >= std::sqrt(d2) * cos_cone - 60.0f);
+				if (in_cone) {
+					const Vec ny{-t.bz.x * plume_len, -t.bz.y * plume_len, -t.bz.z * plume_len};
+					const Vec org{ip.x + t.bz.x * plume_off_z, ip.y + t.bz.y * plume_off_z, ip.z + t.bz.z * plume_off_z};
+					push_xf(g_lod_tp_buf, t.bx, ny, t.by, org);
+					++pi;
+				}
+				if (t.wake_t >= 0.0f) {
+					const Vec org{ip.x + t.bz.x * wake_off_z, ip.y + t.bz.y * wake_off_z, ip.z + t.bz.z * wake_off_z};
+					const size_t k = g_lod_tw_buf.size();
+					g_lod_tw_buf.resize(k + 16);
+					float *p = g_lod_tw_buf.data() + k;
+					p[0] = t.wake_drift.x; p[1] = 0.0f; p[2] = 0.0f; p[3] = org.x;
+					p[4] = t.wake_drift.y; p[5] = 1.0f; p[6] = 0.0f; p[7] = org.y;
+					p[8] = t.wake_drift.z; p[9] = 0.0f; p[10] = 1.0f; p[11] = org.z;
+					p[12] = t.wake_at.x; p[13] = t.wake_at.y; p[14] = t.wake_at.z; p[15] = t.wake_t;
+					++wi;
+				}
+			}
+		}
+		int32_t *out = resize_result(result, 3);
+		out[0] = bi; out[1] = pi; out[2] = wi;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
 struct Quat4 { float x, y, z, w; };
 
 static inline Quat4 mat3_to_quat(const Mat3 &m) {
@@ -6604,6 +6716,9 @@ void lod_get_buf(void *, void *, const GDExtensionConstVariantPtr *args, int64_t
 		if (kind == -1) { src = &g_lod_ph_buf; stride = 16; }
 		else if (kind == -2) { src = &g_lod_pl_buf; stride = 16; }
 		else if (kind == -3) { src = &g_lod_fl_buf; stride = 16; }
+		else if (kind == -4) { src = &g_lod_tb_buf; stride = 12; }
+		else if (kind == -5) { src = &g_lod_tp_buf; stride = 12; }
+		else if (kind == -6) { src = &g_lod_tw_buf; stride = 16; }
 		else if (kind >= 0 && kind < g_lod_num_classes) { src = &g_lod_hull_bufs[kind]; stride = 12; }
 		else throw Invalid{};
 		const int64_t total_f = int64_t(cap) * stride;
@@ -7064,6 +7179,130 @@ void hud_radar_project(void *, void *, const GDExtensionConstVariantPtr *args, i
 		buf[0] = float(beyond);
 		float *out = alloc_f32(result, int64_t(buf.size()));
 		std::memcpy(out, buf.data(), buf.size() * sizeof(float));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// Wave-4 W4: Zero-marshal radar projection reading directly from g_fleet_pose + g_lod_ships,
+// populating 9 ready-to-draw PackedVector2Arrays (lines_0/1/n, dots_0s/0l/1s/1l/ns/nl).
+void hud_radar_v2(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec vs_pos = a.vector(), bx = a.vector(), by = a.vector(), bz = a.vector();
+		const float ctr_x = float(a.scalar()), ctr_y = float(a.scalar());
+		const float sc = float(a.scalar()), R = float(a.scalar());
+		const int fleet_scope = a.count(), pl_idx = a.signed_int(), pl_fac = a.signed_int();
+		const int game_obs = a.count(), tgt_idx = a.signed_int();
+		const float density = float(a.scalar());
+		if (a.remaining || !g_fleet_pose_valid) throw Invalid{};
+		const int ns = int(g_lod_ships.size());
+		if (ns == 0 || int(g_fleet_pose.size()) != ns) throw Invalid{};
+		for (int s = 0; s < 9; ++s) g_rad_v2[s].clear();
+		const float r_sq = R * R;
+		const float sz_scale = 1.0f - 0.55f * density;
+		int beyond = 0;
+		float has_tgt = 0.0f, tgt_x = 0.0f, tgt_y = 0.0f;
+		auto push_seg = [](int slot, float x0, float y0, float x1, float y1) {
+			auto &v = g_rad_v2[slot];
+			const size_t k = v.size();
+			v.resize(k + 4);
+			v[k] = x0; v[k + 1] = y0; v[k + 2] = x1; v[k + 3] = y1;
+		};
+		for (int i = 0; i < ns; ++i) {
+			if (i == pl_idx) continue;
+			const auto &ls = g_lod_ships[i];
+			const uint32_t lfl = ls.flags;
+			if ((lfl & 1u) == 0u) continue; // not alive
+			const int fac = (lfl & 64u) ? 1 : 0;
+			if ((lfl & 256u) != 0u && fac != pl_fac && !game_obs) continue; // hidden
+			const Vec rel = g_fleet_pose[i].pos - vs_pos;
+			float px = bx.dot(rel) * sc;
+			float pz = bz.dot(rel) * sc;
+			const float p2 = px * px + pz * pz;
+			const bool derel = (lfl & 128u) != 0u;
+			const int line_slot = derel ? 2 : fac;
+			if (p2 > r_sq) {
+				if (fleet_scope) {
+					const float inv_l = 1.0f / std::sqrt(p2);
+					const float ux = px * inv_l, uz = pz * inv_l;
+					const float rx = ctr_x + ux * R, ry = ctr_y + uz * R;
+					push_seg(line_slot, rx - ux * 3.0f, ry - uz * 3.0f, rx + ux * 2.0f, ry + uz * 2.0f);
+					if (i == tgt_idx) { has_tgt = 1.0f; tgt_x = rx; tgt_y = ry; }
+					++beyond;
+					continue;
+				}
+				const float k = R / std::sqrt(p2);
+				px *= k;
+				pz *= k;
+			}
+			float h = std::clamp(-by.dot(rel) * sc, -30.0f, 30.0f);
+			if (fleet_scope && px * px + (pz + h) * (pz + h) > r_sq) {
+				const float lim = std::sqrt(std::max(0.0f, r_sq - px * px));
+				h = std::clamp(pz + h, -lim, lim) - pz;
+			}
+			const float bx_p = ctr_x + px, by_p = ctr_y + pz;
+			const float ty_p = by_p + h;
+			const float sz = (2.5f + std::clamp(ls.len / 120.0f, 0.0f, 3.0f)) * sz_scale;
+			push_seg(line_slot, bx_p, by_p, bx_p, ty_p);
+			const int dot_slot = 3 + line_slot * 2 + (sz > 1.75f ? 1 : 0);
+			push_seg(dot_slot, bx_p - sz, ty_p, bx_p + sz, ty_p);
+			if (i == tgt_idx) { has_tgt = 1.0f; tgt_x = bx_p; tgt_y = ty_p; }
+		}
+		float *out = alloc_f32(result, 13);
+		out[0] = float(beyond);
+		out[1] = has_tgt; out[2] = tgt_x; out[3] = tgt_y;
+		for (int s = 0; s < 9; ++s) out[4 + s] = float(g_rad_v2[s].size() >> 1);
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void hud_get_rad(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int slot = a.count();
+		if (a.remaining || slot < 0 || slot >= 9) throw Invalid{};
+		const auto &v = g_rad_v2[slot];
+		const int64_t cnt = int64_t(v.size() >> 1);
+		if (cnt > 0) {
+			unsigned char *dst = alloc_v2_bytes(result, cnt);
+			std::memcpy(dst, v.data(), size_t(cnt) * 8);
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// Wave-4 W4: Native Observer Director railgun activity (reads resident g_rail_mounts directly!)
+// obs_rail_heat(sn) -> PackedFloat32Array[sn] (+3.0 per railgun with charge < 0.25)
+void obs_rail_heat(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int sn = a.count();
+		if (a.remaining || sn <= 0) throw Invalid{};
+		float *out = alloc_f32(result, sn);
+		std::memset(out, 0, size_t(sn) * sizeof(float));
+		for (const auto &rm : g_rail_mounts) {
+			if (rm.charge < 0.25f && unsigned(rm.ship_idx) < unsigned(sn)) {
+				out[rm.ship_idx] += 3.0f;
+			}
+		}
 	} catch (...) {
 		gd.destroy(result);
 		gd.nil(result);
@@ -13656,6 +13895,11 @@ void deinitialize() {
 	g_lod_fl_buf.clear();
 	g_lod_near_idx.clear();
 	for (int i = 0; i < 3; ++i) g_hud_brk[i].clear();
+	for (int i = 0; i < 9; ++i) g_rad_v2[i].clear();
+	g_lod_torps.clear();
+	g_lod_tb_buf.clear();
+	g_lod_tp_buf.clear();
+	g_lod_tw_buf.clear();
 	g_lod_num_classes = 0;
 	ai_reset_state();
 	proj_reset_state();
