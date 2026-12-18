@@ -43,6 +43,7 @@ const LINGER_HOLD := 5.5      # s to linger on ship breakups and catastrophic ki
 var battle: Node
 var subject: Ship = null
 var manual := false           # viewer picked the subject; the director stays off until Y
+var _heat: Dictionary = {}             # optional test/external override (empty in normal play)
 var _heat_arr := PackedFloat32Array() # battle_idx -> activity score
 var _heat_live := PackedByteArray()   # battle_idx -> 1 if active in heat table
 var _heat_has_any := false
@@ -128,6 +129,7 @@ func reset(s: Ship) -> void:
 	_establishing = false
 	_shock = 0.0
 	_scene.clear()
+	_heat.clear()
 	_heat_arr.resize(0)
 	_heat_live.resize(0)
 	_heat_has_any = false
@@ -374,6 +376,16 @@ func _heat_near_cells(p: Vector3, cells: Dictionary) -> float:
 ## Keeps the current scene (updating who is in it) unless it has died down or
 ## a clearly hotter one has been going for a while elsewhere.
 func _pick_scene() -> void:
+	if not _heat.is_empty():
+		var bsn := (battle.ships as Array).size()
+		if _heat_arr.size() < bsn:
+			_heat_arr.resize(bsn); _heat_live.resize(bsn)
+		for k in _heat:
+			var sh_k: Ship = k
+			if sh_k != null and sh_k.battle_idx >= 0 and sh_k.battle_idx < bsn:
+				_heat_arr[sh_k.battle_idx] = float(_heat[k])
+				_heat_live[sh_k.battle_idx] = 1
+				_heat_has_any = true
 	if not _heat_has_any:
 		return
 	# Build a 10 km spatial hash of hot ships in O(N), accumulating total heat
