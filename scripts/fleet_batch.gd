@@ -36,9 +36,11 @@ var has_torp_step := false
 var has_crew_fleet := false
 var has_railguns := false
 var has_rail_fleet := false
+var has_ai_fleet := false
 var pdc_fleet_ready := false
 var rail_fleet_ready := false
 var crew_fleet_ready := false
+var ai_fleet_ready := false
 var fleet_pose_valid := false
 var _pf_kin_synced := false
 var _k_aim_off := PackedVector3Array()
@@ -73,13 +75,15 @@ var _rg_tick := 0
 # --- Persistent CrewFleet buffers ---
 var _cf_sh_idxs := PackedInt32Array()
 var _cf_sh_refs: Array[Ship] = []
-var _cf_dts := PackedFloat32Array()
+var _cf_dts := PackedFloat64Array()
 var _cf_gs := PackedFloat32Array()
 var _cf_juiced := PackedInt32Array()
 var _cf_mrecs := PackedFloat32Array()
+var _cf_vacs := PackedInt32Array()
 var _cf_sync_flts := PackedFloat32Array()
 var _cf_sync_flags := PackedInt32Array()
 var _cf_ship_cnt := PackedInt32Array()
+var _cf_ship_cap := PackedInt32Array()
 
 # --- Pilot + Evade scratch buffers ---
 var _pe_ships: Array[Ship] = []
@@ -274,6 +278,11 @@ func refresh_caps() -> void:
 	has_crew_fleet = ClassDB.class_has_method(&"FleetBroadphase", &"crew_step_fleet")
 	has_railguns = ClassDB.class_has_method(&"FleetBroadphase", &"batch_railguns")
 	has_rail_fleet = ClassDB.class_has_method(&"FleetBroadphase", &"rail_init_fleet") and ClassDB.class_has_method(&"FleetBroadphase", &"rail_step_fleet")
+	has_ai_fleet = has_rail_fleet and has_pdc_fleet \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"ai_init_fleet") \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"ai_sync_state") \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"ai_sync_rail_shots") \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"ai_step_tactical_batch")
 	_k_pose_one_ok = ClassDB.class_has_method(&"FleetBroadphase", &"fleet_pose_one")
 	_k_pose_batch_ok = ClassDB.class_has_method(&"FleetBroadphase", &"fleet_pose_batch")
 	_k_push_one_ok = ClassDB.class_has_method(&"FleetBroadphase", &"fleet_pose_push_one")
@@ -2316,7 +2325,7 @@ func run_torpedoes(battle: Node, torps: Array[Torpedo], dt: float) -> bool:
 	return true
 
 
-## Pack a single ship's crew slots into `flts` (9 floats/crew) and `flags` (1 int/crew) at `base_idx`.
+## Pack a single ship's crew slots into `flts` (12 floats/crew) and `flags` (1 int/crew) at `base_idx`.
 static func _pack_ship_crew(s: Ship, flts: PackedFloat32Array, flags: PackedInt32Array, base_idx: int) -> void:
 	var crew := s.crew
 	var cap: CrewMember = s.stations.get("captain")
@@ -2325,7 +2334,7 @@ static func _pack_ship_crew(s: Ship, flts: PackedFloat32Array, flags: PackedInt3
 	for i in crew.size():
 		var c := crew[i]
 		var idx := base_idx + i
-		var o := idx * 9
+		var o := idx * 12
 		flts[o] = c.hp
 		flts[o + 1] = c.fatigue
 		flts[o + 2] = c.g_stress
@@ -2335,11 +2344,15 @@ static func _pack_ship_crew(s: Ship, flts: PackedFloat32Array, flags: PackedInt3
 		flts[o + 6] = c.g_tolerance
 		flts[o + 7] = c.juice_discipline
 		flts[o + 8] = c.skill
+		flts[o + 9] = c.oxygen
+		flts[o + 10] = c.bleeding
+		flts[o + 11] = c.suit_integrity
 		var fl := 0
 		if c.buckled: fl |= 1
 		if c.unconscious: fl |= 2
-		if c.in_vacuum or c.oxygen < 1.0 or c.bleeding > 0.0 or c.injury_kind == "hypoxia" or c.pos != c.dest_pos or c.task == "brace" or c.task == "transit":
+		if c.pos != c.dest_pos or c.task == "brace" or c.task == "transit" or (not c.buckled and c.task == "station"):
 			fl |= 4
+		if c.in_vacuum: fl |= 8
 		if c.base_role == "engineer": fl |= 16
 		if c == cap:
 			fl |= 32
@@ -2350,6 +2363,11 @@ static func _pack_ship_crew(s: Ship, flts: PackedFloat32Array, flags: PackedInt3
 		if c == gun:
 			fl |= 128
 			if c.base_role == "gunner": fl |= 1024
+		if c.injury_kind == "hypoxia": fl |= 2048
+		if c.stabilized: fl |= 4096
+		if c.pinned: fl |= 8192
+		var si_c := c.section_idx if (c.section_idx >= 0 and c.section_idx < 64) else 255
+		fl |= (si_c << 16)
 		flags[idx] = fl
 
 
@@ -2377,7 +2395,7 @@ func init_crew_fleet(ships: Array[Ship]) -> void:
 			s.crew_sys._tick_cd = (si / 3) % 8
 			s._repair_timer = float((si / 3) % 16) * 0.05
 		total_c += cn
-	var c_flts := PackedFloat32Array(); c_flts.resize(total_c * 9)
+	var c_flts := PackedFloat32Array(); c_flts.resize(total_c * 12)
 	var c_flags := PackedInt32Array(); c_flags.resize(total_c)
 	for si in sn:
 		var s := ships[si]
@@ -2388,26 +2406,28 @@ func init_crew_fleet(ships: Array[Ship]) -> void:
 		sh_off, sh_cnt, sh_stand, c_flts, c_flags)
 	if res is PackedInt32Array and (res as PackedInt32Array).size() == 1 and res[0] == total_c:
 		_cf_ship_cnt = sh_cnt
+		_cf_ship_cap = sh_cnt.duplicate()
 		crew_fleet_ready = true
 
 
 ## Pushes a ship's GDScript crew state into C++ after injury/station/movement mutation.
 func sync_crew_ship(s: Ship) -> bool:
-	if not crew_fleet_ready or s.battle_idx < 0 or s.battle_idx >= _cf_ship_cnt.size():
+	if not crew_fleet_ready or s.battle_idx < 0 or s.battle_idx >= _cf_ship_cap.size():
 		return false
 	var cn := s.crew.size()
-	if cn != _cf_ship_cnt[s.battle_idx]:
+	if cn > _cf_ship_cap[s.battle_idx]:
 		if s.crew_sys != null:
 			s.crew_sys._c_native_disabled = true
 			s.crew_sys._c_in_native = false
 		return false
-	_cf_sync_flts.resize(cn * 9)
+	_cf_sync_flts.resize(cn * 12)
 	_cf_sync_flags.resize(cn)
 	_pack_ship_crew(s, _cf_sync_flts, _cf_sync_flags, 0)
 	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"crew_sync_ship", s.battle_idx, _cf_sync_flts, _cf_sync_flags)
 	var ok: bool = res is PackedInt32Array and (res as PackedInt32Array).size() == 1 and int((res as PackedInt32Array)[0]) == 1
 	if s.crew_sys != null:
 		if ok:
+			_cf_ship_cnt[s.battle_idx] = cn
 			s.crew_sys._c_dirty = false
 		else:
 			s.crew_sys._c_native_disabled = true
@@ -2653,16 +2673,26 @@ func pull_crew_ship(s: Ship) -> void:
 		return
 	var out: PackedFloat32Array = res
 	var crew := s.crew
-	var cn := mini(crew.size(), out.size() / 6)
+	var cn := mini(crew.size(), out.size() / 9)
 	for i in cn:
 		var c := crew[i]
-		var o := i * 6
+		var o := i * 9
 		c.hp = out[o]
 		c.fatigue = out[o + 1]
 		c.g_stress = out[o + 2]
 		c.juice_level = out[o + 3]
 		c.toxicity = out[o + 4]
 		c.morale = out[o + 5]
+		c.oxygen = out[o + 6]
+		c.bleeding = out[o + 7]
+		var fl := int(out[o + 8])
+		c.in_vacuum = (fl & 8) != 0
+		c.stabilized = (fl & 4096) != 0
+		c.pinned = (fl & 8192) != 0
+		if (fl & 16384) != 0:
+			c.injury_kind = "bleeding"
+	if cs != null:
+		cs._c_any_bleed = false
 
 
 ## Steps all advancing seated/pressurized AI ships' crew physiology in 1 C++ call.
@@ -2677,6 +2707,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 	_cf_gs.clear()
 	_cf_juiced.clear()
 	_cf_mrecs.clear()
+	_cf_vacs.clear()
 	var sn_c := ships.size()
 	var crew_step_ticks := 1 if (not OS.has_feature("web") and sn_c >= 1200 and stride >= 36) else (2 if (not OS.has_feature("web") and sn_c >= 1200 and stride >= 14) else (4 if (not OS.has_feature("web") and sn_c >= 600) else (8 if (not OS.has_feature("web") and sn_c >= 250) else (CrewSystem.CREW_STEP_TICKS_WEB if (OS.has_feature("web") or sn_c >= 120) else CrewSystem.CREW_STEP_TICKS))))
 	var rep_period := 2.40 if sn_c >= 1200 else (1.60 if sn_c >= 600 else (0.80 if sn_c >= 240 else (0.60 if sn_c >= 120 else Ship.REPAIR_PERIOD)))
@@ -2723,31 +2754,40 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 					cs.update_repairs(0.0)
 			continue
 		# Physiology tick fires this frame! Check if eligible for zero-overhead C++ batch path.
-		# When not brace_order and _unbuckled_count == 0, _update_auto_brace() is a guaranteed no-op.
+		# When not brace_order and (_unbuckled_count == 0 or ctl_burn_g <= AUTO_BRACE_G), _update_auto_brace() is a no-op.
 		var step_dt := cs._accum_dt + dt
-		var atmo_ok := not cs._any_breach and not cs._any_low_pressure
-		if not atmo_ok and cs._seated and cs._unbuckled_count == 0 and not cs.brace_order:
-			var safe_p := true
-			var att := s.structure.attached
-			var vols: PackedFloat32Array = s.structure.layout.volume
-			for sec_i in cs.section_pressure.size():
-				if not (att & (1 << sec_i)):
-					continue
-				var p_cur := cs.section_pressure[sec_i]
-				var b_cnt := cs.section_breaches[sec_i]
-				var oa := cs.section_open_area[sec_i] if sec_i < cs.section_open_area.size() else 0.0
-				if b_cnt > 0 or oa > 0.0:
-					var vent := cs.get_section_vent_rate(sec_i, b_cnt, oa, vols)
-					if p_cur - vent * step_dt < 0.4:
-						safe_p = false
-						break
-				elif p_cur < 0.4:
-					safe_p = false
-					break
-			atmo_ok = safe_p
-		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._c_reject_cd <= 0 and cs._seated and atmo_ok \
-			and cs._unbuckled_count == 0 and not cs.brace_order and s.battle_idx >= 0 and s.battle_idx < _cf_ship_cnt.size() \
-			and s.crew.size() == _cf_ship_cnt[s.battle_idx] and s.crew.size() <= 256
+		var auto_brace_noop := not cs.brace_order and (cs._unbuckled_count == 0 or s.ctl_burn_g <= CrewSystem.AUTO_BRACE_G)
+		var pred_vac := 0
+		if cs._any_breach or cs._any_low_pressure:
+			if cs._seated and auto_brace_noop:
+				var att := s.structure.attached
+				var vols: PackedFloat32Array = s.structure.layout.volume
+				var has_pwr := s.power() > 0.0
+				var any_low_p := false
+				for sec_i in cs.section_pressure.size():
+					if not (att & (1 << sec_i)):
+						pred_vac |= 1 << sec_i
+						continue
+					var p_after := cs.section_pressure[sec_i]
+					var b_cnt := cs.section_breaches[sec_i]
+					var oa := cs.section_open_area[sec_i] if sec_i < cs.section_open_area.size() else 0.0
+					if b_cnt > 0 or oa > 0.0:
+						if oa > 0.0:
+							any_low_p = true
+						if p_after > 0.0:
+							var vent := cs.get_section_vent_rate(sec_i, b_cnt, oa, vols)
+							p_after = maxf(0.0, p_after - vent * step_dt)
+					elif has_pwr and p_after < 1.0:
+						p_after = minf(1.0, p_after + CrewSystem.REPRESS_RATE * step_dt)
+					if p_after < 1.0:
+						any_low_p = true
+						if p_after < 0.4:
+							pred_vac |= 1 << sec_i
+				if not any_low_p:
+					pred_vac = 0
+		var eligible := crew_fleet_ready and not cs._c_native_disabled and cs._c_reject_cd <= 0 and cs._seated \
+			and auto_brace_noop and s.battle_idx >= 0 and s.battle_idx < _cf_ship_cap.size() \
+			and s.crew.size() <= _cf_ship_cap[s.battle_idx] and s.crew.size() <= 256
 		if cs._c_reject_cd > 0:
 			cs._c_reject_cd -= 1
 		if eligible:
@@ -2762,6 +2802,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 			_cf_gs.append(eff_g)
 			_cf_juiced.append(1 if s.juice else 0)
 			_cf_mrecs.append((0.004 + (cs._cmd_factor - 1.0) * 0.14) * step_dt)
+			_cf_vacs.append(pred_vac)
 			continue
 		if cs._c_in_native:
 			pull_crew_ship(s)
@@ -2772,7 +2813,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 	if k_n == 0:
 		return
 	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"crew_step_fleet",
-		_cf_sh_idxs, _cf_dts, _cf_gs, _cf_juiced, _cf_mrecs)
+		_cf_sh_idxs, _cf_dts, _cf_gs, _cf_juiced, _cf_mrecs, _cf_vacs)
 	if not (res is PackedFloat32Array) or (res as PackedFloat32Array).size() != k_n * 10:
 		for s in _cf_sh_refs:
 			pull_crew_ship(s)
@@ -2795,7 +2836,9 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 		# Commit C++ physiology tick
 		if cs._any_breach or cs._any_low_pressure:
 			cs._update_atmosphere(_cf_dts[k])
+		var ofl_c := int(out[o + 9])
 		cs._c_in_native = true
+		cs._c_any_bleed = (ofl_c & 2) != 0
 		cs._stat_accum_dt = 0.0
 		cs._accum_dt = 0.0
 		cs._accum_g_dt = 0.0
@@ -2804,7 +2847,7 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 		cs._peak_stress = out[o + 1]
 		s.max_g_stress = out[o + 1]
 		cs._max_tox_cached = out[o + 2]
-		if out[o + 9] > 0.5:
+		if (ofl_c & 1) != 0:
 			cs._avg_morale_val = out[o + 3]
 			cs._eng_factor = out[o + 4]
 			cs._cmd_factor = out[o + 5]
@@ -2815,7 +2858,520 @@ func run_crew_fleet(ships: Array[Ship], dt: float, parity := -1, stride := 2) ->
 		if s._repair_timer <= 0.0:
 			# Fast-skip undamaged or repair-idle steady ships before pulling crew!
 			var dmg_t := s.last_damage_time
-			if (dmg_t < 0.0 or dmg_t == cs._repairs_idle_dmg_t) and cs._capable_count == cs._last_cond_cap and dmg_t == cs._last_cond_dmg_t and cs._job_kind.is_empty() and s._pdc_eff_ver == cs._last_cond_pdc_v and s.torpedoes_left == cs._last_cond_torps and not s.reactor_scrammed:
+			if (dmg_t < 0.0 or dmg_t == cs._repairs_idle_dmg_t) and not cs._any_breach and not cs._any_low_pressure \
+					and cs._capable_count == cs._last_cond_cap and dmg_t == cs._last_cond_dmg_t \
+					and cs._unbuckled_count == 0 and cs._job_kind.is_empty() \
+					and s._pdc_eff_ver == cs._last_cond_pdc_v and s.torpedoes_left == cs._last_cond_torps and not s.reactor_scrammed:
 				s._repair_timer += rep_period
 			else:
 				cs.update_repairs(0.0)
+
+
+# --- Wave-3 Pillar 1: Persistent Native C++17 ShipAI Tactical Engine ---
+var _ai_s_bidx := PackedInt32Array()
+var _ai_s_dt := PackedFloat32Array()
+var _ai_s_fl := PackedInt32Array()
+var _ai_s_f := PackedFloat32Array()
+var _ai_c_v := PackedVector3Array()
+var _ai_c_i := PackedInt32Array()
+var _ai_th_si := PackedInt32Array()
+var _ai_th_ti := PackedInt32Array()
+var _ai_st_b := PackedInt32Array()
+var _ai_st_fl := PackedInt32Array()
+var _ai_st_c := PackedFloat32Array()
+var _ai_st_p := PackedInt32Array()
+var _ai_st_hsz := PackedVector3Array()
+var _ai_o_b := PackedInt32Array()
+var _ai_o_i := PackedInt32Array()
+var _ai_o_v := PackedVector3Array()
+var _ai_o_f := PackedFloat32Array()
+var _ai_rs_b := PackedInt32Array()
+var _ai_rs_ri := PackedInt32Array()
+var _ai_rs_sh := PackedInt32Array()
+var _ai_rs_tb := PackedInt32Array()
+var _ai_ref_seen := PackedInt32Array()
+var _ai_ref_gen := 0
+
+
+static func _ai_ord_type_id(t: String) -> int:
+	match t:
+		"formation": return 0
+		"advance": return 1
+		"standoff": return 2
+		"kite": return 3
+		"screen": return 4
+		"cover": return 5
+		"flank": return 6
+		"pincer": return 7
+		"ambush": return 8
+		"slash": return 9
+		"withdraw": return 10
+		_: return 11
+
+
+func _flush_rail_dirty_only(ships: Array[Ship]) -> void:
+	if not rail_fleet_ready or _rg_dirty.is_empty() or not fleet_pose_valid:
+		return
+	var dn := _rg_dirty.size()
+	_rg_d_ids.resize(dn); _rg_d_chg.resize(dn); _rg_d_eff.resize(dn)
+	_rg_d_cmd.resize(dn); _rg_d_fl.resize(dn)
+	for k in dn:
+		var r := _rg_dirty[k]
+		r._rg_queued = false
+		var dm := r._rg_dirty_mask
+		r._rg_dirty_mask = 0
+		var s := r.ship
+		var pwr_sec := s.structure == null or s.structure.attached == s._full_mask or s.has_reactor_power(r.mount_section)
+		_rg_d_ids[k] = r._rg_id
+		_rg_d_chg[k] = r.charge
+		_rg_d_eff[k] = r.module.efficiency()
+		_rg_d_cmd[k] = r.cmd_dir
+		_rg_d_fl[k] = (1 if pwr_sec else 0) | (dm & 14)
+	_rg_dirty.clear()
+	ClassDB.class_call_static(&"FleetBroadphase", &"rail_step_fleet",
+		0.0, 1, 1, _rg_sh_flags, _rg_sh_pwr, _rg_sh_gf,
+		_rg_d_ids, _rg_d_chg, _rg_d_eff, _rg_d_cmd, _rg_d_fl)
+
+
+func init_ai_fleet(battle: Node3D) -> void:
+	ai_fleet_ready = false
+	if not has_ai_fleet or not rail_fleet_ready or not pdc_fleet_ready:
+		return
+	var ships: Array[Ship] = battle.ships
+	var sn := ships.size()
+	if sn == 0:
+		return
+	var ev_net: NeuralNet = ShipAI._shared_evasion_net
+	var tc_net: NeuralNet = ShipAI._shared_tactical_net
+	if ev_net == null or tc_net == null or ev_net._flat_dims.is_empty() or tc_net._flat_dims.is_empty():
+		return
+	var sh_i := PackedInt32Array(); sh_i.resize(sn * 12)
+	var sh_f := PackedFloat32Array(); sh_f.resize(sn * 50)
+	var sh_v := PackedVector3Array(); sh_v.resize(sn * 8)
+	var r_i := PackedInt32Array()
+	var r_f := PackedFloat32Array()
+	var r_v := PackedVector3Array()
+	var r_tot := 0
+	for si in sn:
+		var s := ships[si]
+		var ai: ShipAI = s.ai
+		var io := si * 12
+		var fo := si * 50
+		var vo := si * 8
+		var r_off := r_tot
+		var rn := s.railguns.size()
+		var keel_ri := -1
+		for ri in rn:
+			var r: Railgun = s.railguns[ri]
+			if r == ai._keel and keel_ri < 0:
+				keel_ri = ri
+			var tt: Ship = ai._turret_tgts[ri] if ri < ai._turret_tgts.size() else null
+			r_i.append(r._rg_id)
+			r_i.append(1 if r.kind == "keel" else 0)
+			r_i.append(1 if r.coast_only else 0)
+			r_i.append(1 if r.superweapon else 0)
+			r_i.append(tt.battle_idx if (tt != null and is_instance_valid(tt)) else -1)
+			r_i.append(r.shots)
+			r_f.append(r.max_range)
+			r_f.append(r.muzzle_speed)
+			r_f.append(r._rig._barrel if r._rig != null else 0.0)
+			r_f.append(ai._turret_tgt_t[ri] if ri < ai._turret_tgt_t.size() else 0.0)
+			r_f.append(ai._turret_lead_t[ri] if ri < ai._turret_lead_t.size() else 0.0)
+			r_v.append(r.mount_pos)
+			r_v.append(r.normal)
+			r_v.append(r._rig._pivot if r._rig != null else r.mount_pos)
+			r_tot += 1
+		var sfl := 0
+		if ai._is_strike: sfl |= 1
+		if ai._is_capital: sfl |= 2
+		if s.is_player: sfl |= 4
+		if ai._has_railguns: sfl |= 8
+		if ai._has_turrets: sfl |= 16
+		if ai._has_coast_turrets: sfl |= 32
+		if s.class_id == "magnetar": sfl |= 64
+		var ifl := 0
+		if ai._hemi_inited: ifl |= 1
+		if ai._move_inited: ifl |= 2
+		if ai._perf_scram: ifl |= 4
+		if ai._move_slash: ifl |= 8
+		if ai._emcon_active: ifl |= 16
+		if ai._enemy_near: ifl |= 32
+		if ai._low_g_repair: ifl |= 64
+		sh_i[io + 0] = s.faction_id
+		sh_i[io + 1] = ai._aim_seed
+		sh_i[io + 2] = maxi(s.torpedoes_max, 1)
+		sh_i[io + 3] = keel_ri
+		sh_i[io + 4] = r_off
+		sh_i[io + 5] = rn
+		sh_i[io + 6] = sfl
+		sh_i[io + 7] = ifl
+		sh_i[io + 8] = ai._shooter.battle_idx if (ai._shooter != null and is_instance_valid(ai._shooter)) else -1
+		sh_i[io + 9] = ai._track_tgt.battle_idx if (ai._track_tgt != null and is_instance_valid(ai._track_tgt)) else -1
+		sh_i[io + 10] = ai._cached_keel_tgt.battle_idx if (ai._cached_keel_tgt != null and is_instance_valid(ai._cached_keel_tgt)) else -1
+		sh_i[io + 11] = s.target.battle_idx if (s.target != null and is_instance_valid(s.target)) else -1
+
+		sh_f[fo + 0] = ai._def_max_g
+		sh_f[fo + 1] = s.max_accel
+		sh_f[fo + 2] = s.ang_accel
+		sh_f[fo + 3] = s.max_ang_vel
+		sh_f[fo + 4] = s.rcs_accel
+		sh_f[fo + 5] = s.length
+		sh_f[fo + 6] = s.radius
+		sh_f[fo + 7] = s.stealth_range
+		sh_f[fo + 8] = maxf(s.hull_bounds.size.x, s.hull_bounds.size.y) * 0.55
+		sh_f[fo + 9] = ai._size_scale
+		sh_f[fo + 10] = ai._agility
+		sh_f[fo + 11] = ai._inv_pdc_total
+		sh_f[fo + 12] = ai._orbit_sign
+		sh_f[fo + 13] = ai._rail_phase
+		sh_f[fo + 14] = ai._corkscrew_phase
+		sh_f[fo + 15] = ai._ev_timer
+		sh_f[fo + 16] = ai._shooter_timer
+		sh_f[fo + 17] = ai._tc_timer
+		sh_f[fo + 18] = ai._hemi_timer
+		sh_f[fo + 19] = ai._move_timer
+		sh_f[fo + 20] = ai._roll_timer
+		sh_f[fo + 21] = ai._keel_lead_timer
+		sh_f[fo + 22] = ai._cached_max_accel
+		sh_f[fo + 23] = ai._cached_flip_t
+		sh_f[fo + 24] = ai._hemi_force_timer
+		sh_f[fo + 25] = ai._hemi_dmg_t
+		sh_f[fo + 26] = ai._perf_dmg_t
+		sh_f[fo + 27] = ai._slash_leg
+		sh_f[fo + 28] = ai._slash_timer
+		sh_f[fo + 29] = ai._own_pdc_frac
+		sh_f[fo + 30] = ai._pdc_best_xy.x
+		sh_f[fo + 31] = ai._pdc_best_xy.y
+		sh_f[fo + 32] = ai._dmg_armor_xy.x
+		sh_f[fo + 33] = ai._dmg_armor_xy.y
+		sh_f[fo + 34] = ai._turret_best_xy.x
+		sh_f[fo + 35] = ai._turret_best_xy.y
+		sh_f[fo + 36] = ai._move_speed
+		sh_f[fo + 37] = ai._move_urgency
+		sh_f[fo + 38] = ai._shooter_dist
+		sh_f[fo + 39] = ai._shooter_muzzle
+		sh_f[fo + 40] = ai._min_torp_eta
+		sh_f[fo + 41] = ai._jink_amp
+		sh_f[fo + 42] = ai._g_limit_scale
+		sh_f[fo + 43] = ai._def_roll_pref
+		sh_f[fo + 44] = ai._range_aggr
+		sh_f[fo + 45] = ai._fire_commit
+		sh_f[fo + 46] = ai._flank_intensity
+		sh_f[fo + 47] = ai._emcon_disc
+		sh_f[fo + 48] = ai._max_tox
+		sh_f[fo + 49] = ai._track_jerk_ema
+
+		sh_v[vo + 0] = ai._desired_up
+		sh_v[vo + 1] = s.hull_bounds.size
+		sh_v[vo + 2] = ai._move_pos
+		sh_v[vo + 3] = ai._move_vel
+		sh_v[vo + 4] = ai._torp_dir_world
+		sh_v[vo + 5] = ai._jink_local
+		sh_v[vo + 6] = ai._track_accel
+		sh_v[vo + 7] = ai._cached_keel_lead
+
+	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_init_fleet",
+		ev_net._flat_dims, ev_net._acts, ev_net._flat_w, ev_net._flat_b,
+		tc_net._flat_dims, tc_net._acts, tc_net._flat_w, tc_net._flat_b,
+		sh_i, sh_f, sh_v, r_i, r_f, r_v)
+	if res is PackedInt32Array and (res as PackedInt32Array).size() == 1 and res[0] == sn:
+		ai_fleet_ready = true
+		_ai_ref_seen.resize(sn)
+		_ai_ref_seen.fill(0)
+		_ai_ref_gen = 0
+		_ai_c_v.resize(16)
+		_ai_c_i.resize(4)
+		sync_ai_state(battle, true)
+
+
+func _pack_ai_order(ai: ShipAI, bidx: int, preserve_move: bool) -> void:
+	_ai_o_b.append(bidx)
+	_ai_o_i.append(_ai_ord_type_id(ai._ord_type))
+	_ai_o_i.append(ai._ord_target.battle_idx if (ai._ord_target != null and is_instance_valid(ai._ord_target)) else -1)
+	_ai_o_i.append(ai._ord_anchor.battle_idx if (ai._ord_anchor != null and is_instance_valid(ai._ord_anchor)) else -1)
+	_ai_o_i.append(ai._ord_protect.battle_idx if (ai._ord_protect != null and is_instance_valid(ai._ord_protect)) else -1)
+	_ai_o_i.append(ai._ord_wingman.battle_idx if (ai._ord_wingman != null and is_instance_valid(ai._ord_wingman)) else -1)
+	var ofl := 0
+	if ai._ord_has_offset: ofl |= 1
+	if ai._ord_has_side: ofl |= 2
+	if ai._ord_has_threat_axis: ofl |= 4
+	if ai._ord_emcon: ofl |= 8
+	if ai._ord_wing_is_wingman: ofl |= 16
+	if preserve_move: ofl |= 128
+	_ai_o_i.append(ofl)
+	_ai_o_v.append(ai._ord_offset)
+	_ai_o_v.append(ai._ord_side)
+	_ai_o_v.append(ai._ord_threat_axis)
+	_ai_o_v.append(ai._ord_wing_offset)
+	_ai_o_f.append(ai._ord_range)
+	_ai_o_f.append(ai._ord_speed)
+	_ai_o_f.append(ai._ord_aggression)
+
+
+func sync_ai_state(battle: Node3D, initial := false) -> void:
+	if not ai_fleet_ready:
+		return
+	var ships: Array[Ship] = battle.ships
+	var sn := ships.size()
+	var idx: ShipIndex = battle.index
+	if _ai_st_b.size() != sn:
+		_ai_st_b.resize(sn); _ai_st_fl.resize(sn); _ai_st_c.resize(sn); _ai_st_p.resize(sn); _ai_st_hsz.resize(sn)
+		for si in sn:
+			_ai_st_b[si] = si
+	_ai_o_b.clear(); _ai_o_i.clear(); _ai_o_v.clear(); _ai_o_f.clear()
+	for si in sn:
+		var s := ships[si]
+		var fl := (1 if s.alive else 0) | (2 if s.derelict else 0) | (4 if s.hidden else 0)
+		_ai_st_fl[si] = fl
+		_ai_st_c[si] = s._condition
+		var intact_bus := s.structure == null or s.structure.attached == s._full_mask
+		_ai_st_p[si] = 0 if intact_bus else s.functional_pdc_count()
+		if initial or not intact_bus:
+			_ai_st_hsz[si] = s.hull_bounds.size
+		var ai: ShipAI = s.ai
+		if ai != null:
+			if initial:
+				if not is_same(ai.order, ai._cached_order):
+					ai._unpack_order()
+				_pack_ai_order(ai, si, true)
+			elif not is_same(ai.order, ai._cached_order):
+				ai._unpack_order()
+				_pack_ai_order(ai, si, false)
+	ClassDB.class_call_static(&"FleetBroadphase", &"ai_sync_state",
+		idx.seen_pos[0], idx.seen_bidx[0], idx.seen_pos[1], idx.seen_bidx[1],
+		idx.live_pos[0], idx.live_pos[1],
+		idx.rail_pos[0], idx.rail_bidx[0], idx.rail_muzzle[0],
+		idx.rail_pos[1], idx.rail_bidx[1], idx.rail_muzzle[1],
+		_ai_st_b, _ai_st_fl, _ai_st_c, _ai_st_p, _ai_st_hsz,
+		_ai_o_b, _ai_o_i, _ai_o_v, _ai_o_f)
+
+
+func run_ai_tactical_batch(battle: Node3D, step_list: Array[Ship], dt_slice: float, dt_single: float) -> bool:
+	if not ai_fleet_ready or not fleet_pose_valid or not rail_fleet_ready or not pdc_fleet_ready:
+		return false
+	var ships: Array[Ship] = battle.ships
+	var sn := ships.size()
+	var n := step_list.size()
+	if n == 0:
+		return true
+	_flush_rail_dirty_only(ships)
+
+	# 1. Sparse sync of dirty orders + exact live status of referenced targets/anchors/wingmen/flagships
+	_ai_o_b.clear(); _ai_o_i.clear(); _ai_o_v.clear(); _ai_o_f.clear()
+	_ai_st_b.clear(); _ai_st_fl.clear(); _ai_st_c.clear(); _ai_st_p.clear()
+	_ai_ref_gen += 1
+	var rgen := _ai_ref_gen
+	var cmds: Array = battle.commanders
+	for ci in 2:
+		if ci < cmds.size() and cmds[ci] != null:
+			var fc: FleetCommander = cmds[ci]
+			var pt: Ship = fc.priority_target
+			if pt != null and pt.battle_idx >= 0 and _ai_ref_seen[pt.battle_idx] != rgen:
+				_ai_ref_seen[pt.battle_idx] = rgen
+				_ai_st_b.append(pt.battle_idx)
+			var fs: Ship = fc.flagship
+			if fs != null and fs.battle_idx >= 0 and _ai_ref_seen[fs.battle_idx] != rgen:
+				_ai_ref_seen[fs.battle_idx] = rgen
+				_ai_st_b.append(fs.battle_idx)
+	for i in n:
+		var s := step_list[i]
+		var ai: ShipAI = s.ai
+		if not is_same(ai.order, ai._cached_order):
+			ai._unpack_order()
+			_pack_ai_order(ai, s.battle_idx, false)
+		var r0 := ai._ord_target
+		if r0 != null and r0.battle_idx >= 0 and _ai_ref_seen[r0.battle_idx] != rgen:
+			_ai_ref_seen[r0.battle_idx] = rgen; _ai_st_b.append(r0.battle_idx)
+		var r1 := ai._ord_anchor
+		if r1 != null and r1.battle_idx >= 0 and _ai_ref_seen[r1.battle_idx] != rgen:
+			_ai_ref_seen[r1.battle_idx] = rgen; _ai_st_b.append(r1.battle_idx)
+		var r2 := ai._ord_protect
+		if r2 != null and r2.battle_idx >= 0 and _ai_ref_seen[r2.battle_idx] != rgen:
+			_ai_ref_seen[r2.battle_idx] = rgen; _ai_st_b.append(r2.battle_idx)
+		var r3 := ai._ord_wingman
+		if r3 != null and r3.battle_idx >= 0 and _ai_ref_seen[r3.battle_idx] != rgen:
+			_ai_ref_seen[r3.battle_idx] = rgen; _ai_st_b.append(r3.battle_idx)
+		var r4 := s.target
+		if r4 != null and r4.battle_idx >= 0 and _ai_ref_seen[r4.battle_idx] != rgen:
+			_ai_ref_seen[r4.battle_idx] = rgen; _ai_st_b.append(r4.battle_idx)
+	if not _ai_st_b.is_empty() or not _ai_o_b.is_empty():
+		var rn_st := _ai_st_b.size()
+		_ai_st_fl.resize(rn_st); _ai_st_c.resize(rn_st); _ai_st_p.resize(rn_st)
+		for k in rn_st:
+			var rs := ships[_ai_st_b[k]]
+			_ai_st_fl[k] = (1 if rs.alive else 0) | (2 if rs.derelict else 0) | (4 if rs.hidden else 0)
+			_ai_st_c[k] = rs._condition
+			var intact_b := rs.structure == null or rs.structure.attached == rs._full_mask
+			_ai_st_p[k] = 0 if intact_b else rs.functional_pdc_count()
+		ClassDB.class_call_static(&"FleetBroadphase", &"ai_sync_state",
+			_EMPTY_V3, _EMPTY_I32, _EMPTY_V3, _EMPTY_I32,
+			_EMPTY_V3, _EMPTY_V3,
+			_EMPTY_V3, _EMPTY_I32, _EMPTY_F32,
+			_EMPTY_V3, _EMPTY_I32, _EMPTY_F32,
+			_ai_st_b, _ai_st_fl, _ai_st_c, _ai_st_p, _EMPTY_V3,
+			_ai_o_b, _ai_o_i, _ai_o_v, _ai_o_f)
+
+	# 2. Pack per-stepping-ship dynamic inputs + commanders + live torpedo threat pairs
+	_ai_s_bidx.resize(n); _ai_s_dt.resize(n); _ai_s_fl.resize(n); _ai_s_f.resize(n * 19)
+	_ai_th_si.clear(); _ai_th_ti.clear()
+	var is_srv: bool = battle.net_sync != null and Net.is_server()
+	for i in n:
+		var s := step_list[i]
+		var ai: ShipAI = s.ai
+		var bidx := s.battle_idx
+		_ai_s_bidx[i] = bidx
+		_ai_s_dt[i] = dt_single if (s.is_player or not ai._move_inited) else dt_slice
+		ai._move_inited = true
+		var fl := (1 if s.alive else 0) | (2 if s.derelict else 0) | (4 if s.hidden else 0)
+		var ldt := s.last_damage_time
+		var cs := s.crew_sys
+		var undamaged := ldt <= -50.0 and not s.reactor_scrammed
+		if s.reactor_scrammed: fl |= 8
+		if not (undamaged and cs != null and cs._c_in_native):
+			if ai._needs_low_g_repair(): fl |= 16
+		if s.lod_near: fl |= 32
+		if s.lod_near or s.is_player or is_srv: fl |= 64
+		fl |= (s.pdc_mode & 7) << 8
+		if s.class_id == "magnetar" and not (s.has_reactor_power(1) and s.has_reactor_power(2)):
+			fl |= 2048
+		var fo := i * 19
+		_ai_s_f[fo + 0] = ldt
+		_ai_s_f[fo + 1] = s.max_g_stress
+		_ai_s_f[fo + 2] = s._condition
+		_ai_s_f[fo + 3] = float(s.torpedoes_left)
+		_ai_s_f[fo + 4] = float(s.incoming)
+		_ai_s_f[fo + 5] = cs._max_tox_cached if cs != null else ai._max_crew_toxicity()
+		if undamaged and s._kin_cache_tick >= 0:
+			_ai_s_f[fo + 6] = s._kin_amax
+			_ai_s_f[fo + 7] = s._kin_ang_a
+			_ai_s_f[fo + 8] = s._sensor_qual_cached
+			_ai_s_f[fo + 9] = 1.0
+			_ai_s_f[fo + 10] = 1.0
+			_ai_s_f[fo + 11] = (cs._gunner_factor if (cs != null and cs._gunner_factor > 0.0) else s.weapons_station_factor()) if ai._has_railguns else 0.0
+		else:
+			_ai_s_f[fo + 6] = s.max_accel_now()
+			_ai_s_f[fo + 7] = s.turn_alpha()
+			_ai_s_f[fo + 8] = s.sensor_quality()
+			_ai_s_f[fo + 9] = ai._rcs_fore.efficiency() if ai._rcs_fore != null else 1.0
+			_ai_s_f[fo + 10] = ai._rcs_aft.efficiency() if ai._rcs_aft != null else 1.0
+			_ai_s_f[fo + 11] = s.weapons_station_factor() if ai._has_railguns else 0.0
+		var need_gd_hemi := ldt > -50.0 and (ldt != ai._hemi_dmg_t or (s.structure != null and s.structure.attached != s._full_mask))
+		if need_gd_hemi:
+			ai._hemi_dmg_t = ldt
+			ai._update_hemispheres()
+			fl |= 128
+			_ai_s_f[fo + 12] = ai._own_pdc_frac
+			_ai_s_f[fo + 13] = ai._pdc_best_xy.x
+			_ai_s_f[fo + 14] = ai._pdc_best_xy.y
+			_ai_s_f[fo + 15] = ai._dmg_armor_xy.x
+			_ai_s_f[fo + 16] = ai._dmg_armor_xy.y
+			_ai_s_f[fo + 17] = ai._turret_best_xy.x
+			_ai_s_f[fo + 18] = ai._turret_best_xy.y
+		_ai_s_fl[i] = fl
+		if not s.threats.is_empty():
+			for th in s.threats:
+				var tp: Torpedo = th[1]
+				if tp.alive:
+					_ai_th_si.append(i)
+					_ai_th_ti.append(int(th[2]))
+
+	for ci in 2:
+		var vo := ci * 8
+		if ci < cmds.size() and cmds[ci] != null:
+			var fc: FleetCommander = cmds[ci]
+			var fr := fc.frame()
+			_ai_c_v[vo + 0] = fc.axis
+			_ai_c_v[vo + 1] = fr.x
+			_ai_c_v[vo + 2] = fr.y
+			_ai_c_v[vo + 3] = fr.z
+			_ai_c_v[vo + 4] = fc.up()
+			_ai_c_v[vo + 5] = fc.enemy_center
+			_ai_c_v[vo + 6] = fc.enemy_velocity
+			_ai_c_v[vo + 7] = fc.own_velocity
+			_ai_c_i[ci] = fc.priority_target.battle_idx if (fc.priority_target != null and is_instance_valid(fc.priority_target)) else -1
+			_ai_c_i[2 + ci] = fc.flagship.battle_idx if (fc.flagship != null and is_instance_valid(fc.flagship)) else -1
+		else:
+			_ai_c_v[vo + 0] = Vector3.FORWARD
+			_ai_c_v[vo + 1] = Vector3.RIGHT; _ai_c_v[vo + 2] = Vector3.UP; _ai_c_v[vo + 3] = Vector3.BACK
+			_ai_c_v[vo + 4] = Vector3.UP
+			_ai_c_v[vo + 5] = Vector3.ZERO; _ai_c_v[vo + 6] = Vector3.ZERO; _ai_c_v[vo + 7] = Vector3.ZERO
+			_ai_c_i[ci] = -1; _ai_c_i[2 + ci] = -1
+
+	var res: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_step_tactical_batch",
+		_ai_s_bidx, _ai_s_dt, _ai_s_fl, _ai_s_f,
+		_ai_c_v, _ai_c_i,
+		battle.tp_pos, battle.tp_vel, battle.tp_tgt_idx,
+		_ai_th_si, _ai_th_ti)
+	if not (res is PackedFloat32Array) or (res as PackedFloat32Array).size() < 4:
+		return false
+
+	var out: PackedFloat32Array = res
+	var n_upd := int(out[0])
+	var n_fires := int(out[1])
+	var n_tcmds := int(out[2])
+	var n_tfb := int(out[3])
+	var rp := 4
+	for _u in n_upd:
+		var bi := int(out[rp]); var tb := int(out[rp + 1]); var j_on := out[rp + 2] > 0.5; var wm := int(out[rp + 3])
+		rp += 4
+		var s := ships[bi]
+		s.target = ships[tb] if (tb >= 0 and tb < sn) else null
+		s.juice = j_on
+		if wm >= 0 and not s.is_player:
+			s.set_pdc_mode(wm)
+		s.ai._pe_dirty = false
+		s.ai._plt_ctl_cached = true
+		if bi < _k_flags.size():
+			_k_flags[bi] |= 8
+
+	_ai_rs_ri.clear(); _ai_rs_sh.clear(); _ai_rs_tb.clear()
+	var idx: ShipIndex = battle.index
+	for _f in n_fires:
+		var bi := int(out[rp]); var rg_id := int(out[rp + 1])
+		var ld := Vector3(out[rp + 2], out[rp + 3], out[rp + 4])
+		var esig := out[rp + 5]
+		var mp := Vector3(out[rp + 6], out[rp + 7], out[rp + 8])
+		var ap := Vector3(out[rp + 9], out[rp + 10], out[rp + 11])
+		rp += 12
+		if rg_id < 0 or rg_id >= _rg_mounts.size():
+			continue
+		var r: Railgun = _rg_mounts[rg_id]
+		if r.module.detached:
+			continue
+		var s := ships[bi]
+		sync_ship_pose(s)
+		if s.ai._line_clear(mp, ap, idx, s.faction_id, true):
+			if r.fire(ld, esig):
+				_ai_rs_ri.append(rg_id); _ai_rs_sh.append(r.shots); _ai_rs_tb.append(-2)
+
+	for _c in n_tcmds:
+		var _bi := int(out[rp]); var rg_id := int(out[rp + 1])
+		var cmd := Vector3(out[rp + 2], out[rp + 3], out[rp + 4])
+		rp += 5
+		if rg_id < 0 or rg_id >= _rg_mounts.size():
+			continue
+		var r: Railgun = _rg_mounts[rg_id]
+		if r.module.detached:
+			continue
+		r.cmd_dir = cmd
+		r._rg_dirty_mask &= ~8
+
+	for _fb in n_tfb:
+		var bi := int(out[rp]); var rg_id := int(out[rp + 1])
+		rp += 2
+		if rg_id < 0 or rg_id >= _rg_mounts.size():
+			continue
+		var r: Railgun = _rg_mounts[rg_id]
+		if r.module.detached:
+			continue
+		var s := ships[bi]
+		sync_ship_pose(s)
+		var tt := s.ai._turret_target(r, s.sim_pos, s.sim_inv_basis, idx, s.faction_id, true)
+		_ai_rs_ri.append(rg_id); _ai_rs_sh.append(-1)
+		_ai_rs_tb.append(tt.battle_idx if (tt != null and is_instance_valid(tt)) else -1)
+
+	if not _ai_rs_ri.is_empty():
+		ClassDB.class_call_static(&"FleetBroadphase", &"ai_sync_rail_shots",
+			_ai_rs_ri, _ai_rs_sh, _ai_rs_tb)
+	_pe_cache_n = sn
+	return true

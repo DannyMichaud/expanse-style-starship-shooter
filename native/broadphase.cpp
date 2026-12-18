@@ -487,24 +487,14 @@ struct ScanLongIndex {
 	}
 };
 
-void scan(Arguments a, std::vector<Result> &out) {
-	// Argument order is shared with _scan_native. All reads borrow packed storage.
-	double dt = a.scalar(), now = a.scalar();
-	int n = a.count(), bits = a.count();
-	double inv_cell = a.scalar(), grid_step = a.scalar(), radius = a.scalar();
-	auto pos = a.vectors(), vel = a.vectors();
-	auto steps = a.floats();
-	auto start = a.doubles(), expiry = a.doubles();
-	auto team = a.ints(), aim = a.ints(), trail = a.ints();
-	auto heads = a.ints(), links = a.ints(), bodies = a.ints();
-	View<int> alive[] = {a.ints(), a.ints()};
-	Snapshot ships{a.vectors(), a.vectors(), a.doubles(), a.doubles(), a.vectors(), a.vectors(),
-		a.vectors(), a.vectors(), a.vectors(), a.ints(), a.ints(), a.vectors(), a.vectors(), 0};
-	if (ships.pos.n < ships.radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + ships.pos.n == ships.radius.n) {
-		ships.pose_n = int(g_pm_pose.size());
-	}
-	Targets targets{a.vectors(), a.vectors(), a.ints(), a.ints(), radius};
-	if (a.remaining || !gd.resize || !gd.write || bits > 9 || heads.n != (2 << (3 * bits))) throw Invalid{};
+void scan_core(double dt, double now, int n, int bits, double inv_cell, double grid_step,
+		const View<Vec> &pos, const View<Vec> &vel, const View<float> &steps,
+		const View<double> &start, const View<double> &expiry,
+		const View<int> &team, const View<int> &aim, const View<int> &trail,
+		const View<int> &heads, const View<int> &links, const View<int> &bodies,
+		const View<int> alive[2], const Snapshot &ships, const Targets &targets,
+		std::vector<Result> &out) {
+	if (bits > 9 || heads.n != (2 << (3 * bits))) throw Invalid{};
 	auto cell = [&](float v) {
 		double x = std::floor(v * inv_cell);
 		if (!(x >= INT32_MIN && x <= INT32_MAX)) throw Invalid{};
@@ -606,6 +596,29 @@ void scan(Arguments a, std::vector<Result> &out) {
 	scan_chunk(0, n, out);
 }
 
+void scan(Arguments a, std::vector<Result> &out) {
+	// Argument order is shared with _scan_native. All reads borrow packed storage.
+	double dt = a.scalar(), now = a.scalar();
+	int n = a.count(), bits = a.count();
+	double inv_cell = a.scalar(), grid_step = a.scalar(), radius = a.scalar();
+	auto pos = a.vectors(), vel = a.vectors();
+	auto steps = a.floats();
+	auto start = a.doubles(), expiry = a.doubles();
+	auto team = a.ints(), aim = a.ints(), trail = a.ints();
+	auto heads = a.ints(), links = a.ints(), bodies = a.ints();
+	View<int> alive[] = {a.ints(), a.ints()};
+	Snapshot ships{a.vectors(), a.vectors(), a.doubles(), a.doubles(), a.vectors(), a.vectors(),
+		a.vectors(), a.vectors(), a.vectors(), a.ints(), a.ints(), a.vectors(), a.vectors(), 0};
+	if (ships.pos.n < ships.radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + ships.pos.n == ships.radius.n) {
+		ships.pose_n = int(g_pm_pose.size());
+	}
+	Targets targets{a.vectors(), a.vectors(), a.ints(), a.ints(), radius};
+	if (a.remaining || !gd.resize || !gd.write) throw Invalid{};
+	scan_core(dt, now, n, bits, inv_cell, grid_step,
+		pos, vel, steps, start, expiry, team, aim, trail,
+		heads, links, bodies, alive, ships, targets, out);
+}
+
 int32_t *resize_result(void *result, int64_t count) {
 	if (!gd.resize || !gd.write || count <= 0 || count > INT32_MAX / 4) throw Invalid{};
 	void *packed = gd.data[I32](result);
@@ -638,6 +651,73 @@ void call(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 	}
 }
 
+void build_grid_core(int bits, double inv, double step,
+		const View<Vec> &pos, const View<double> &radius, const View<double> &move,
+		const View<int> &first, const View<int> &second,
+		std::vector<int32_t> &heads_out, std::vector<int32_t> &bodies_out, std::vector<int32_t> &links_out) {
+	if (bits > 9) throw Invalid{};
+	const int mask = (1 << bits) - 1, volume = 1 << (3 * bits);
+	auto cell = [&](double v) {
+		const double x = std::floor(v * inv);
+		if (!(x >= INT32_MIN && x < INT32_MAX - mask)) throw Invalid{};
+		return int(x);
+	};
+	int pose_n = 0;
+	if (pos.n < radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + pos.n == radius.n) {
+		pose_n = int(g_pm_pose.size());
+	}
+	struct Range { int j, base, x, y, z, end_x, end_y, end_z; };
+	static std::vector<Range> ranges;
+	ranges.clear();
+	ranges.reserve(size_t(first.n) + second.n);
+	int64_t count = 0;
+	for (int i = 0, k = 0; i < first.n || k < second.n;) {
+		const bool left = k == second.n || (i < first.n && first[i] <= second[k]);
+		const int j = left ? first[i++] : second[k++];
+		if (unsigned(j) >= unsigned(radius.n)) throw Invalid{};
+		Vec p;
+		double mv;
+		if (j < pose_n) {
+			const PoseBridge &pb = g_pm_pose[j];
+			p = pb.pos;
+			mv = std::sqrt((p - pb.prev_pos).squared());
+		} else {
+			const int idx = j - pose_n;
+			p = pos[idx];
+			mv = move[idx];
+		}
+		const double r = radius[j] + mv + step;
+		if (!(r >= 0 && inv > 0)) throw Invalid{};
+		const int x = cell(p.x - r), y = cell(p.y - r), z = cell(p.z - r);
+		const int hx = std::min(x + mask, cell(p.x + r));
+		const int hy = std::min(y + mask, cell(p.y + r));
+		const int hz = std::min(z + mask, cell(p.z + r));
+		count += (hx - x + 1) * (hy - y + 1) * (hz - z + 1);
+		ranges.push_back({j, left ? 0 : volume, x, y, z, hx, hy, hz});
+	}
+	heads_out.assign(size_t(2 * volume), -1);
+	bodies_out.resize(size_t(count));
+	links_out.resize(size_t(count));
+	int32_t *heads = heads_out.data();
+	int32_t *bodies = bodies_out.data();
+	int32_t *links = links_out.data();
+	int at = 0;
+	for (const auto &b : ranges) {
+		for (int x = b.x; x <= b.end_x; ++x) {
+			const int row = b.base | ((x & mask) << (2 * bits));
+			for (int y = b.y; y <= b.end_y; ++y) {
+				const int column = row | ((y & mask) << bits);
+				for (int z = b.z; z <= b.end_z; ++z) {
+					int32_t &head = heads[column | (z & mask)];
+					bodies[at] = b.j;
+					links[at] = head;
+					head = at++;
+				}
+			}
+		}
+	}
+}
+
 // Mirror _grid_add, merging both ascending lists so shared bodies enter
 // fleet 0 then fleet 1. Produce the same head and link indices in that order.
 void build_grid(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -653,63 +733,15 @@ void build_grid(void *, void *, const GDExtensionConstVariantPtr *args, int64_t 
 		auto radius = a.doubles(), move = a.doubles();
 		auto first = a.ints(), second = a.ints();
 		if (a.remaining || bits > 9 || !gd.resize || !gd.write) throw Invalid{};
-		const int mask = (1 << bits) - 1, volume = 1 << (3 * bits);
-		auto cell = [&](double v) {
-			const double x = std::floor(v * inv);
-			if (!(x >= INT32_MIN && x < INT32_MAX - mask)) throw Invalid{};
-			return int(x);
-		};
-
-		int pose_n = 0;
-		if (pos.n < radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + pos.n == radius.n) {
-			pose_n = int(g_pm_pose.size());
-		}
-		// Count cells first to allocate the return array only once.
-		struct Range { int j, base, x, y, z, end_x, end_y, end_z; };
-		std::vector<Range> ranges;
-		ranges.reserve(size_t(first.n) + second.n);
-		int64_t count = 0;
-		for (int i = 0, k = 0; i < first.n || k < second.n;) {
-			const bool left = k == second.n || (i < first.n && first[i] <= second[k]);
-			const int j = left ? first[i++] : second[k++];
-			if (unsigned(j) >= unsigned(radius.n)) throw Invalid{};
-			Vec p;
-			double mv;
-			if (j < pose_n) {
-				const PoseBridge &pb = g_pm_pose[j];
-				p = pb.pos;
-				mv = std::sqrt((p - pb.prev_pos).squared());
-			} else {
-				const int idx = j - pose_n;
-				p = pos[idx];
-				mv = move[idx];
-			}
-			const double r = radius[j] + mv + step;
-			if (!(r >= 0 && inv > 0)) throw Invalid{};
-			const int x = cell(p.x - r), y = cell(p.y - r), z = cell(p.z - r);
-			const int hx = std::min(x + mask, cell(p.x + r));
-			const int hy = std::min(y + mask, cell(p.y + r));
-			const int hz = std::min(z + mask, cell(p.z + r));
-			count += (hx - x + 1) * (hy - y + 1) * (hz - z + 1);
-			ranges.push_back({j, left ? 0 : volume, x, y, z, hx, hy, hz});
-		}
+		const int volume = 1 << (3 * bits);
+		static std::vector<int32_t> h_tmp, b_tmp, l_tmp;
+		build_grid_core(bits, inv, step, pos, radius, move, first, second, h_tmp, b_tmp, l_tmp);
+		const int64_t count = int64_t(b_tmp.size());
 		int32_t *heads = resize_result(result, 2 * (volume + count));
-		int32_t *bodies = heads + 2 * volume, *links = bodies + count;
-		std::fill(heads, bodies, -1);
-		int at = 0;
-		for (const auto &b : ranges) {
-			for (int x = b.x; x <= b.end_x; ++x) {
-				const int row = b.base | ((x & mask) << (2 * bits));
-				for (int y = b.y; y <= b.end_y; ++y) {
-					const int column = row | ((y & mask) << bits);
-					for (int z = b.z; z <= b.end_z; ++z) {
-						int32_t &head = heads[column | (z & mask)];
-						bodies[at] = b.j;
-						links[at] = head;
-						head = at++;
-					}
-				}
-			}
+		std::memcpy(heads, h_tmp.data(), size_t(2 * volume) * sizeof(int32_t));
+		if (count > 0) {
+			std::memcpy(heads + 2 * volume, b_tmp.data(), size_t(count) * sizeof(int32_t));
+			std::memcpy(heads + 2 * volume + count, l_tmp.data(), size_t(count) * sizeof(int32_t));
 		}
 	} catch (...) {
 		gd.destroy(result);
@@ -786,7 +818,7 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	gd.unregister = load<decltype(gd.unregister)>("classdb_unregister_extension_class");
 	auto getter = load<GDExtensionInterfaceGetVariantGetInternalPtrFunc>("variant_get_ptr_internal_getter");
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
-	for (Type t : {I32, F32, F64, V3, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
+	for (Type t : {I32, F32, F64, V3, GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, VECTOR, GDEXTENSION_VARIANT_TYPE_INT, GDEXTENSION_VARIANT_TYPE_FLOAT})
 		gd.data[t] = getter(t);
 	// Stable Godot ptrcall signature hashes from --dump-extension-api.
 	for (Type t : {I32, F32, F64, V3, ARR_T, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}) gd.size[t] = builtin(t, &size, 3173160232);
@@ -819,6 +851,15 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("pack_surface", fracture::pack);
 	bind("batch_threats", sim::batch_threats);
 	bind("pdc_init", sim::pdc_init);
+	bind("ai_init_fleet", sim::ai_init_fleet);
+	bind("ai_sync_state", sim::ai_sync_state);
+	bind("ai_sync_rail_shots", sim::ai_sync_rail_shots);
+	bind("proj_clear", sim::proj_clear);
+	bind("proj_add_one", sim::proj_add_one);
+	bind("proj_set_slots", sim::proj_set_slots);
+	bind("proj_scan_begin", sim::proj_scan_begin);
+	bind("proj_prepass_eval", sim::proj_prepass_eval);
+	bind("proj_grid_cell", sim::proj_grid_cell);
 	bind("pdc_update_ship", sim::pdc_update_ship);
 	bind("pdc_sync_mounts", sim::pdc_sync_mounts);
 	bind("pdc_resolve_tri", sim::pdc_resolve_tri);
@@ -859,10 +900,12 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("pdc_eval_pre_entry", sim::pdc_eval_pre_entry);
 	bind("pdc_eval_pre_entries_batch", sim::pdc_eval_pre_entries_batch);
 	bind("pdc_eval_pre_far_spall", sim::pdc_eval_pre_far_spall);
+	bind("proj_cursor_step", sim::proj_cursor_step);
 	ret.type = GDEXTENSION_VARIANT_TYPE_INT;
 	bind("pdc_eval_spall_only", sim::pdc_eval_spall_only);
 	ret.type = fracture::UV;
 	bind("edge_profile", fracture::edge_profile);
+	bind("hud_get_brk", sim::hud_get_brk);
 	ret.type = F32;
 	bind("mlp_forward", sim::mlp_forward);
 	bind("mlp_forward_batch", sim::mlp_forward_batch);
@@ -889,7 +932,12 @@ void initialize(void *library, GDExtensionInitializationLevel level) {
 	bind("batch_railguns", sim::batch_railguns);
 	bind("rail_init_fleet", sim::rail_init_fleet);
 	bind("rail_step_fleet", sim::rail_step_fleet);
+	bind("ai_step_tactical_batch", sim::ai_step_tactical_batch);
+	bind("proj_spawn_pdc_batch", sim::proj_spawn_pdc_batch);
+	bind("proj_cam_tracers", sim::proj_cam_tracers);
 	bind("lod_get_buf", sim::lod_get_buf);
+	bind("lod_eval_near", sim::lod_eval_near);
+	bind("hud_world_markers_batch", sim::hud_world_markers_batch);
 	ret.type = V3;
 	bind("batch_avoidance", sim::batch_avoidance);
 	bind("batch_kinematics_v2", sim::batch_kinematics_v2);

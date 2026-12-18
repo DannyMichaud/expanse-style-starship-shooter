@@ -688,6 +688,8 @@ func _physics_process(dt: float) -> void:
 	var pt := t0
 	if run_idx:
 		index.rebuild(ships, time, effects.fragments)
+		if _batch.ai_fleet_ready:
+			_batch.sync_ai_state(self)
 		pt = Prof.end(&"index", pt)
 		if tutorial != null:
 			tutorial.step(dt_p)
@@ -771,101 +773,111 @@ func _physics_process(dt: float) -> void:
 							ai._move_pos += ai._move_vel * dt_p
 							ai._plt_ready = true
 				var step_n := _ai_step_list.size()
+				var ai_native_ran := false
 				if step_n > 0:
-					_ai_dt = dt_slice
-					_ai_dt_single = dt_single
-					_ai_chunks = mini(PARALLEL_CHUNKS, maxi(1, (step_n + 3) >> 2))
-					_ensure_ai_nets()
-					# Sync exact sim_basis/sim_pos/velocity for the ~110 stepping AI ships (0.0 deg error!).
-					_batch.sync_ship_poses_batch(_ai_step_list)
-					# Pre-batch nearest-shooter & 35 km force-ratio scans on main thread (0 worker lock contention).
-					if _batch.fleet_pose_valid and ShipAI._has_native_ai() and ClassDB.class_has_method(&"FleetBroadphase", &"ai_nearest_pos_batch"):
-						_ai_nb_bidx.resize(step_n)
-						_ai_nb_efac.resize(step_n)
-						for bi in step_n:
-							var sb := _ai_step_list[bi]
-							_ai_nb_bidx[bi] = sb.battle_idx
-							_ai_nb_efac[bi] = 1 - sb.faction_id
-						var res_nb: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
-							_ai_nb_bidx, index.rail_pos[0], index.rail_pos[1], _ai_nb_efac)
-						if res_nb is PackedInt32Array and (res_nb as PackedInt32Array).size() == step_n:
-							var nbs: PackedInt32Array = res_nb
+					if super_pipe and _batch.has_ai_fleet and _batch.fleet_pose_valid and _pilot_init_done and _batch.rail_fleet_ready and _batch.pdc_fleet_ready and not Net.is_multiplayer() and not Game.autotest:
+						if not _batch.ai_fleet_ready:
+							_batch.init_ai_fleet(self)
+						if _batch.ai_fleet_ready:
+							ai_native_ran = _batch.run_ai_tactical_batch(self, _ai_step_list, dt_slice, dt_single)
+							t_ai = Prof.end(&"ai.work", t_ai)
+					if not ai_native_ran:
+						_ai_dt = dt_slice
+						_ai_dt_single = dt_single
+						_ai_chunks = mini(PARALLEL_CHUNKS, maxi(1, (step_n + 3) >> 2))
+						_ensure_ai_nets()
+						# Sync exact sim_basis/sim_pos/velocity for the ~110 stepping AI ships (0.0 deg error!).
+						_batch.sync_ship_poses_batch(_ai_step_list)
+						# Pre-batch nearest-shooter & 35 km force-ratio scans on main thread (0 worker lock contention).
+						if _batch.fleet_pose_valid and ShipAI._has_native_ai() and ClassDB.class_has_method(&"FleetBroadphase", &"ai_nearest_pos_batch"):
+							_ai_nb_bidx.resize(step_n)
+							_ai_nb_efac.resize(step_n)
 							for bi in step_n:
-								_ai_step_list[bi].ai._batched_shooter_i = nbs[bi]
-						if ClassDB.class_has_method(&"FleetBroadphase", &"ai_force_ratio_batch"):
-							for bi in step_n:
-								_ai_nb_efac[bi] = _ai_step_list[bi].faction_id
-							var res_fr: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_force_ratio_batch",
-								_ai_nb_bidx, _ai_nb_efac, index.live_pos[0], index.live_pos[1],
-								index.seen_pos[0], index.seen_pos[1], 35000.0 * 35000.0, 90000.0 * 90000.0)
-							if res_fr is PackedFloat32Array and (res_fr as PackedFloat32Array).size() == step_n * 2:
-								var frs: PackedFloat32Array = res_fr
+								var sb := _ai_step_list[bi]
+								_ai_nb_bidx[bi] = sb.battle_idx
+								_ai_nb_efac[bi] = 1 - sb.faction_id
+							var res_nb: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
+								_ai_nb_bidx, index.rail_pos[0], index.rail_pos[1], _ai_nb_efac)
+							if res_nb is PackedInt32Array and (res_nb as PackedInt32Array).size() == step_n:
+								var nbs: PackedInt32Array = res_nb
 								for bi in step_n:
-									var bai: ShipAI = _ai_step_list[bi].ai
-									bai._batched_force_ratio = frs[bi * 2]
-									bai._batched_enemy_near = 1 if frs[bi * 2 + 1] > 0.5 else 0
-						# Pre-resolve fallback targets in ONE batched C++ call (eliminates up to 67x 1000-ship scans!).
-						var fb_bidx := PackedInt32Array()
-						var fb_efac := PackedInt32Array()
-						var fb_bi := PackedInt32Array()
-						for bi in step_n:
-							var sb := _ai_step_list[bi]
-							var bai: ShipAI = sb.ai
-							var fac_b := sb.faction_id
-							var efac_b := 1 - fac_b
-							if not is_same(bai.order, bai._cached_order):
-								bai._unpack_order()
-							var otgt: Ship = bai._ord_target
-							if otgt == null or otgt.gone():
-								otgt = bai.commander.priority_target if bai.commander else null
-								if (otgt == null or otgt.gone()) and not index.seen_pos[efac_b].is_empty():
-									fb_bidx.append(sb.battle_idx)
-									fb_efac.append(efac_b)
-									fb_bi.append(bi)
-								else:
-									bai._batched_fallback_tgt = otgt
-						if not fb_bidx.is_empty():
-							var nres_b: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
-								fb_bidx, index.seen_pos[0], index.seen_pos[1], fb_efac)
-							if nres_b is PackedInt32Array and (nres_b as PackedInt32Array).size() == fb_bidx.size():
-								var nbs_fb: PackedInt32Array = nres_b
-								for fk in fb_bidx.size():
-									var idx_e := nbs_fb[fk]
-									var s_fb := _ai_step_list[fb_bi[fk]]
-									s_fb.ai._batched_fallback_tgt = index.seen[fb_efac[fk]][idx_e] if idx_e >= 0 else null
-						for bi in step_n:
-							var sb := _ai_step_list[bi]
-							var bai: ShipAI = sb.ai
-							if bai._has_turrets and not sb.railguns.is_empty():
+									_ai_step_list[bi].ai._batched_shooter_i = nbs[bi]
+							if ClassDB.class_has_method(&"FleetBroadphase", &"ai_force_ratio_batch"):
+								for bi in step_n:
+									_ai_nb_efac[bi] = _ai_step_list[bi].faction_id
+								var res_fr: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_force_ratio_batch",
+									_ai_nb_bidx, _ai_nb_efac, index.live_pos[0], index.live_pos[1],
+									index.seen_pos[0], index.seen_pos[1], 35000.0 * 35000.0, 90000.0 * 90000.0)
+								if res_fr is PackedFloat32Array and (res_fr as PackedFloat32Array).size() == step_n * 2:
+									var frs: PackedFloat32Array = res_fr
+									for bi in step_n:
+										var bai: ShipAI = _ai_step_list[bi].ai
+										bai._batched_force_ratio = frs[bi * 2]
+										bai._batched_enemy_near = 1 if frs[bi * 2 + 1] > 0.5 else 0
+							# Pre-resolve fallback targets in ONE batched C++ call (eliminates up to 67x 1000-ship scans!).
+							var fb_bidx := PackedInt32Array()
+							var fb_efac := PackedInt32Array()
+							var fb_bi := PackedInt32Array()
+							for bi in step_n:
+								var sb := _ai_step_list[bi]
+								var bai: ShipAI = sb.ai
 								var fac_b := sb.faction_id
+								var efac_b := 1 - fac_b
+								if not is_same(bai.order, bai._cached_order):
+									bai._unpack_order()
 								var otgt: Ship = bai._ord_target
 								if otgt == null or otgt.gone():
-									otgt = bai._batched_fallback_tgt
-								var dt_s := _ai_dt_single if (sb.is_player or not bai._move_inited) else _ai_dt
-								var prev_tgt := sb.target
-								sb.target = otgt
-								for ri in sb.railguns.size():
-									var r: Railgun = sb.railguns[ri]
-									if r.kind == "keel" or not r.module.functional():
-										continue
-									var tt: Ship = bai._turret_tgts[ri]
-									if tt == null or tt.gone() or bai._turret_tgt_t[ri] <= dt_s:
-										bai._turret_tgts[ri] = bai._turret_target(r, sb.sim_pos, sb.sim_inv_basis, index, fac_b, true)
-										bai._turret_tgt_t[ri] = ShipAI.TURRET_TGT_PERIOD + dt_s
-								sb.target = prev_tgt
-					t_ai = Prof.end(&"ai.prep", t_ai)
-					if not _vm_ai_warmed:
-						_vm_ai_warmed = true
-						for c in _ai_chunks:
-							_ai_worker(c)
-					else:
-						var max_ai_w := 4 if mega_pipe else SIM_WORKERS
-						var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, max_ai_w), true, "ShipAI")
-						WorkerThreadPool.wait_for_group_task_completion(ai_gid)
-					t_ai = Prof.end(&"ai.work", t_ai)
-					for s in _ai_step_list:
-						s.ai.commit_parallel()
-					t_ai = Prof.end(&"ai.commit", t_ai)
+									otgt = bai.commander.priority_target if bai.commander else null
+									if (otgt == null or otgt.gone()) and not index.seen_pos[efac_b].is_empty():
+										fb_bidx.append(sb.battle_idx)
+										fb_efac.append(efac_b)
+										fb_bi.append(bi)
+									else:
+										bai._batched_fallback_tgt = otgt
+							if not fb_bidx.is_empty():
+								var nres_b: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"ai_nearest_pos_batch",
+									fb_bidx, index.seen_pos[0], index.seen_pos[1], fb_efac)
+								if nres_b is PackedInt32Array and (nres_b as PackedInt32Array).size() == fb_bidx.size():
+									var nbs_fb: PackedInt32Array = nres_b
+									for fk in fb_bidx.size():
+										var idx_e := nbs_fb[fk]
+										var s_fb := _ai_step_list[fb_bi[fk]]
+										s_fb.ai._batched_fallback_tgt = index.seen[fb_efac[fk]][idx_e] if idx_e >= 0 else null
+							for bi in step_n:
+								var sb := _ai_step_list[bi]
+								var bai: ShipAI = sb.ai
+								if bai._has_turrets and not sb.railguns.is_empty():
+									var fac_b := sb.faction_id
+									var otgt: Ship = bai._ord_target
+									if otgt == null or otgt.gone():
+										otgt = bai._batched_fallback_tgt
+									var dt_s := _ai_dt_single if (sb.is_player or not bai._move_inited) else _ai_dt
+									var prev_tgt := sb.target
+									sb.target = otgt
+									for ri in sb.railguns.size():
+										var r: Railgun = sb.railguns[ri]
+										if r.kind == "keel" or not r.module.functional():
+											continue
+										var tt: Ship = bai._turret_tgts[ri]
+										if tt == null or tt.gone() or bai._turret_tgt_t[ri] <= dt_s:
+											bai._turret_tgts[ri] = bai._turret_target(r, sb.sim_pos, sb.sim_inv_basis, index, fac_b, true)
+											bai._turret_tgt_t[ri] = ShipAI.TURRET_TGT_PERIOD + dt_s
+									sb.target = prev_tgt
+						t_ai = Prof.end(&"ai.prep", t_ai)
+						if not _vm_ai_warmed:
+							_vm_ai_warmed = true
+							for c in _ai_chunks:
+								_ai_worker(c)
+						else:
+							var max_ai_w := 4 if mega_pipe else SIM_WORKERS
+							var ai_gid := WorkerThreadPool.add_group_task(_ai_worker, _ai_chunks, mini(_ai_chunks, max_ai_w), true, "ShipAI")
+							WorkerThreadPool.wait_for_group_task_completion(ai_gid)
+						t_ai = Prof.end(&"ai.work", t_ai)
+						for s in _ai_step_list:
+							s.ai.commit_parallel()
+						t_ai = Prof.end(&"ai.commit", t_ai)
+				if ai_native_ran:
+					_ai_step_list.clear()
 			else:
 				_ai_step_list.clear()
 				_ai_step_list.append_array(_ai_list)

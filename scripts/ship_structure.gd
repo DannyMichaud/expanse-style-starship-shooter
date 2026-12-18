@@ -44,9 +44,14 @@ class Joint:
 	var hp: float
 	var structural_cap_frac := 1.0
 	var eccentricity := Vector3.ZERO
+	var _kt_cached := 1.0
 	var last_hit_local := Vector3.ZERO
 	var last_hit := -100.0
 	var prefetched := false
+
+	func _update_kt() -> void:
+		var r_j := maxf(sqrt(area) * 0.5, 1.0)
+		_kt_cached = 1.0 + 0.45 * (1.0 - structural_cap_frac) + 0.25 * clampf(eccentricity.length() / r_j, 0.0, 1.0)
 
 	func frac() -> float:
 		return hp / max_hp
@@ -846,10 +851,7 @@ func damage(j: Joint, amount: float, report: Array, hit_local := Vector3.ZERO) -
 	j.last_hit = ship.battle.time
 	if hit_local != Vector3.ZERO:
 		j.last_hit_local = hit_local
-	# Stress concentration rises modestly as outer hull chunks around this joint are stripped.
-	var r_j := maxf(sqrt(j.area) * 0.5, 1.0)
-	var kt := 1.0 + 0.45 * (1.0 - j.structural_cap_frac) + 0.25 * clampf(j.eccentricity.length() / r_j, 0.0, 1.0)
-	j.hp = maxf(0.0, j.hp - amount * kt)
+	j.hp = maxf(0.0, j.hp - amount * j._kt_cached)
 	ship._cmd_jnt_ver += 1
 	if not j.prefetched and j.hp < j.max_hp * PREFETCH_AT:
 		j.prefetched = true
@@ -938,6 +940,7 @@ func _apply_chunk_joint_weakening(ci: int, report: Array, trigger_fail: bool) ->
 				continue
 			j.structural_cap_frac = maxf(0.68, j.structural_cap_frac - alpha * 0.55)
 			j.eccentricity -= ((ch.center as Vector3) - j.region.get_center()) * alpha
+			j._update_kt()
 			var cap_hp := j.max_hp * j.structural_cap_frac
 			if cap_hp < j.hp:
 				j.hp = maxf(0.0, cap_hp)

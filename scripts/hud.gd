@@ -749,32 +749,228 @@ func _concealed(sh: Ship, pl: Ship) -> bool:
 	return sh.hidden and sh.faction_id != pl.faction_id and not Game.observer
 
 
+var _wm_nat_checked := false
+var _wm_nat_ok := false
+
 func _draw_markers(cam: Camera3D, pl: Ship) -> void:
 	var tgt := pl.target
 	var ships: Array = battle.ships
 	var n_ships := ships.size()
-	if _vis_ipos.size() < n_ships:
-		_vis_ipos.resize(n_ships)
-		_vis_screen.resize(n_ships)
 	var cp := cam.global_position
 	var cfwd := -cam.global_basis.z
 	var sx := size.x
 	var sy := size.y
-	var scr_x0 := -40.0
-	var scr_x1 := sx + 40.0
-	var scr_y0 := -40.0
-	var scr_y1 := sy + 40.0
 	var is_obs: bool = battle.observer
 	var pl_fac := pl.faction_id
 	var game_obs := Game.observer
-
-	# Frustum-cull & project visible ships BEFORE sorting so off-screen ships pay minimal work.
-	_vis_order.clear()
-	_vis_support.clear()
 	var split := not is_obs and n_ships > MAX_WORLD_LABEL_TRIES
 	var super_cull := n_ships >= 600
 	var use_vis_list := super_cull and RenderLod._vis_battle_id == battle.get_instance_id()
 	var vis_arr: PackedInt32Array = RenderLod.visible_ships
+	if not _wm_nat_checked:
+		_wm_nat_checked = true
+		_wm_nat_ok = OS.get_environment("FLIP_NO_NATIVE") != "1" \
+			and ClassDB.class_exists(&"FleetBroadphase") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"hud_world_markers_batch") \
+			and ClassDB.class_has_method(&"FleetBroadphase", &"hud_get_brk")
+	if _wm_nat_ok and n_ships >= 120 and RenderLod._lod_inited_bid == battle.get_instance_id() \
+			and battle._batch != null and battle._batch.fleet_pose_valid:
+		var show_net_tags := not is_obs and pl.pdc_mode == Ship.PdcMode.NET_AUTO and pl.pdc_net_node != null
+		var net_cmd_ship: Ship = pl.pdc_net_node.cmd_ship if show_net_tags else null
+		var net_vip_ship: Ship = pl.pdc_net_node.primary_vip if show_net_tags else null
+		var mode_fl := (1 if is_obs else 0) | (2 if game_obs else 0) | (4 if split else 0) | (8 if use_vis_list else 0)
+		var pl_i: int = pl.battle_idx if pl != null else -1
+		var tgt_i: int = tgt.battle_idx if tgt != null else -1
+		var cmd_i: int = net_cmd_ship.battle_idx if net_cmd_ship != null else -1
+		var vip_i: int = net_vip_ship.battle_idx if net_vip_ship != null else -1
+		var wres_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"hud_world_markers_batch",
+			vis_arr, cp, cam.global_basis.x, cam.global_basis.y, cfwd, sx, sy, cam.fov,
+			Engine.get_physics_interpolation_fraction(), pl_i, tgt_i, pl_fac, mode_fl,
+			MAX_WORLD_LABEL_TRIES, cmd_i, vip_i)
+		if wres_v is PackedFloat32Array and (wres_v as PackedFloat32Array).size() >= 8:
+			var wres: PackedFloat32Array = wres_v
+			var n_cands := int(wres[0])
+			var n_b0 := int(wres[1])
+			var n_b1 := int(wres[2])
+			var n_bn := int(wres[3])
+			if int(wres[4]) != 0 and tgt != null:
+				_edge_arrow(cam, Vector3(wres[5], wres[6], wres[7]),
+					NEUTRAL if tgt.derelict else (_fac_colors[tgt.faction_id] if is_obs else (FRIEND if tgt.faction_id == pl_fac else ENEMY)))
+			if n_cands == 0 and n_b0 == 0 and n_b1 == 0 and n_bn == 0:
+				return
+			var col0 := _fac_colors[0] if is_obs else (FRIEND if pl_fac == 0 else ENEMY)
+			var col1 := _fac_colors[1] if is_obs else (FRIEND if pl_fac == 1 else ENEMY)
+			var density := clampf((n_ships - 30.0) / 90.0, 0.0, 1.0)
+			if n_cands > 0:
+				var px_per_m := sy * 0.5 / tan(deg_to_rad(cam.fov) * 0.5)
+				var from := _ipos(pl)
+				var half_scr := size * 0.5
+				_label_rects.clear()
+				var rows := 0
+				for j in range(_log.size() - 1, maxi(-1, _log.size() - 5), -1):
+					if _now() - float(_log[j][2]) > 9.0:
+						break
+					rows += maxi(1, _ensure_log_lines(_log[j]).size())
+				if rows > 0:
+					_label_rects.append(Rect2(10, _log_top() - 16, REPORT_WIDTH + 12, rows * 19 + 2))
+				var sight := Rect2(half_scr - Vector2(170.0, 64.0), Vector2(340.0, 232.0))
+				var ship_rect := Rect2()
+				if not is_obs:
+					_label_rects.append(sight)
+					if cfwd.dot(from - cp) > 0.0:
+						var center := cam.unproject_position(from)
+						var extent := clampf(pl.radius * px_per_m / maxf(from.distance_to(cp), 0.01), 40.0, sy * 0.18)
+						ship_rect = Rect2(center, Vector2.ZERO).grow(extent)
+						_label_rects.append(ship_rect)
+				for rects: Array[Rect2] in _occupied.values():
+					_label_rects.append_array(rects)
+				var labels_drawn := 0
+				var labels_tried := 0
+				var pl_rg: Railgun = HudDock.primary_railgun(pl) if not pl.railguns.is_empty() else null
+				var wp := 8
+				for _ci_k in n_cands:
+					var idx := int(wres[wp])
+					var px := wres[wp + 1]
+					var py := wres[wp + 2]
+					var r := wres[wp + 3]
+					var ip := Vector3(wres[wp + 4], wres[wp + 5], wres[wp + 6])
+					var is_t := wres[wp + 7] > 0.5
+					wp += 8
+					var sh: Ship = ships[idx]
+					var c := r * 0.4
+					var x0 := px - r
+					var x1 := px + r
+					var y0 := py - r
+					var y1 := py + r
+					if is_t:
+						var col_t := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
+						var b := _brk_t
+						b[0] = Vector2(x0, y0); b[1] = Vector2(x0 + c, y0)
+						b[2] = Vector2(x0, y0); b[3] = Vector2(x0, y0 + c)
+						b[4] = Vector2(x1, y0); b[5] = Vector2(x1 - c, y0)
+						b[6] = Vector2(x1, y0); b[7] = Vector2(x1, y0 + c)
+						b[8] = Vector2(x0, y1); b[9] = Vector2(x0 + c, y1)
+						b[10] = Vector2(x0, y1); b[11] = Vector2(x0, y1 - c)
+						b[12] = Vector2(x1, y1); b[13] = Vector2(x1 - c, y1)
+						b[14] = Vector2(x1, y1); b[15] = Vector2(x1, y1 - c)
+						_ci.draw_multiline(b, col_t, 2.0)
+						var cond_f := sh.condition()
+						var bar_w := maxf(r * 2.0, 52.0)
+						var bar_x := clampf(px - bar_w * 0.5, 6.0, sx - bar_w - 6.0)
+						var bar_y := minf(y1 + 4.0, sy - 22.0)
+						var bar_col: Color = STATE_COLORS[0] if cond_f > 0.6 else (STATE_COLORS[1] if cond_f > 0.3 else STATE_COLORS[3])
+						_ci.draw_rect(Rect2(bar_x - 1.0, bar_y - 1.0, bar_w + 2.0, 6.0), Color(0.01, 0.02, 0.03, 0.72))
+						_bar(Rect2(bar_x, bar_y, bar_w, 4.0), cond_f, bar_col)
+					if show_net_tags and sh.faction_id == pl_fac and not sh.derelict and (sh == net_cmd_ship or sh == net_vip_ship):
+						var is_cmd := sh == net_cmd_ship
+						var is_vip := sh == net_vip_ship
+						var ntag := "CMD·VIP" if (is_cmd and is_vip) else ("CMD" if is_cmd else "VIP")
+						var ncol := Color(0.98, 0.84, 0.32, 0.95) if is_vip else Color(0.38, 0.96, 0.84, 0.95)
+						var ntw := 48.0 if (is_cmd and is_vip) else 30.0
+						var nr := Rect2(clampf(px - ntw * 0.5, 4.0, sx - ntw - 4.0), maxf(y0 - 17.0, 4.0), ntw, 13.0)
+						_ci.draw_rect(nr, Color(0.015, 0.028, 0.042, 0.72))
+						_ci.draw_rect(nr, Color(ncol, 0.75), false, 1.0)
+						_txt(Vector2(nr.position.x, nr.position.y + 10.5), ntag, 9, ncol, HORIZONTAL_ALIGNMENT_CENTER, ntw)
+					if not is_t and (labels_drawn >= MAX_WORLD_LABELS or labels_tried >= MAX_WORLD_LABEL_TRIES):
+						continue
+					labels_tried += 1
+					var dist_m := from.distance_to(ip)
+					var dist_km := dist_m * 0.001
+					var fs := 15 if is_t else 13
+					var name_tl := _get_tl(sh.ship_name, fs)
+					var name_w := name_tl.get_line_width()
+					var lw := name_w
+					if is_t:
+						lw += _km2_w_15 if dist_km >= 10.0 else _km1_w_15
+						if sh.derelict:
+							lw += _derelict_w_15
+					else:
+						lw += _km2_w_13 if dist_km >= 10.0 else _km1_w_13
+						if sh.derelict:
+							lw += _derelict_w_13
+					var extra_w := 52.0 if is_t and not sh.derelict else 0.0
+					var lx := clampf(px - r, 6.0, sx - lw - extra_w - 6.0)
+					var ly_bot := minf(py + r + (22.0 if is_t else 15.0), sy - 6.0)
+					var lr := Rect2(lx, ly_bot - fs, lw + extra_w, fs + 3)
+					if is_t and not is_obs and sight.intersects(lr):
+						ly_bot = sight.position.y - 9.0 if py <= half_scr.y + 48.0 else sight.end.y + fs + 4.0
+						lr.position.y = ly_bot - fs
+					if is_t and ship_rect.intersects(lr):
+						var on_right := ship_rect.end.x + 8.0
+						var on_left := ship_rect.position.x - lr.size.x - 8.0
+						lx = on_right if (px > half_scr.x or on_left < 6.0) and on_right + lr.size.x <= sx - 6.0 else on_left
+						lr.position.x = clampf(lx, 6.0, sx - lr.size.x - 6.0)
+						lx = lr.position.x
+					if not _claim_rect(_label_rects, lr):
+						if not split or is_t or y0 < fs + 10.0:
+							continue
+						ly_bot = y0 - 5.0
+						lr.position.y = ly_bot - fs
+						if not _claim_rect(_label_rects, lr):
+							continue
+					labels_drawn += 1
+					var col := NEUTRAL if sh.derelict else (col0 if sh.faction_id == 0 else col1)
+					if not is_t and not is_obs and sh.faction_id == pl_fac:
+						col = Color(col.r, col.g, col.b, 0.68)
+					if split:
+						_ci.draw_rect(lr.grow(1.0), Color(0.005, 0.012, 0.022, 0.66))
+					var asc := name_tl.get_line_ascent()
+					var sh_col := Color(0.0, 0.0, 0.0, col.a * 0.80)
+					name_tl.draw(_ci_rid, Vector2(lx + 1.0, ly_bot - asc + 1.0), sh_col)
+					name_tl.draw(_ci_rid, Vector2(lx, ly_bot - asc), col)
+					var km_tl := _get_tl("  %.1f km" % dist_km, fs)
+					var km_y := ly_bot - km_tl.get_line_ascent()
+					km_tl.draw(_ci_rid, Vector2(lx + name_w + 1.0, km_y + 1.0), sh_col)
+					km_tl.draw(_ci_rid, Vector2(lx + name_w, km_y), col)
+					var tail_x := lx + name_w + km_tl.get_line_width()
+					if sh.derelict:
+						var d_tl := _get_tl("  [DERELICT]", fs)
+						var dy := ly_bot - d_tl.get_line_ascent()
+						d_tl.draw(_ci_rid, Vector2(tail_x + 1.0, dy + 1.0), sh_col)
+						d_tl.draw(_ci_rid, Vector2(tail_x, dy), col)
+						tail_x += d_tl.get_line_width()
+					if is_t and not sh.derelict:
+						var band := "LONG"
+						var bcol := DIM
+						if dist_m <= PDC.RANGE_SHIP:
+							band = "PDC"
+							bcol = Color(0.42, 0.96, 0.62)
+						elif pl_rg != null and dist_m <= pl_rg.max_range:
+							band = "RAIL"
+							bcol = Color(0.45, 0.92, 1.0)
+						elif dist_m <= 55000.0:
+							band = "TORP"
+							bcol = Color(1.0, 0.78, 0.30)
+						var br_tag := Rect2(tail_x + 7.0, ly_bot - 14.0, 42.0, 17.0)
+						_ci.draw_rect(br_tag, Color(0.015, 0.024, 0.038, 0.76))
+						_ci.draw_rect(br_tag, Color(bcol, 0.24))
+						_ci.draw_rect(br_tag, Color(bcol, 0.80), false, 1.0)
+						_txt(Vector2(br_tag.position.x, ly_bot - 2.0), band, 11, bcol, HORIZONTAL_ALIGNMENT_CENTER, 42.0)
+			var alpha_b := 1.0 - 0.32 * density
+			if n_b0 > 0:
+				var b0: PackedVector2Array = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_brk", 0)
+				if not b0.is_empty():
+					_ci.draw_multiline(b0, Color(col0, alpha_b), 1.2)
+			if n_b1 > 0:
+				var b1: PackedVector2Array = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_brk", 1)
+				if not b1.is_empty():
+					_ci.draw_multiline(b1, Color(col1, alpha_b), 1.2)
+			if n_bn > 0:
+				var bn: PackedVector2Array = ClassDB.class_call_static(&"FleetBroadphase", &"hud_get_brk", 2)
+				if not bn.is_empty():
+					_ci.draw_multiline(bn, Color(NEUTRAL, alpha_b), 1.2)
+			return
+	if _vis_ipos.size() < n_ships:
+		_vis_ipos.resize(n_ships)
+		_vis_screen.resize(n_ships)
+	var scr_x0 := -40.0
+	var scr_x1 := sx + 40.0
+	var scr_y0 := -40.0
+	var scr_y1 := sy + 40.0
+
+	# Frustum-cull & project visible ships BEFORE sorting so off-screen ships pay minimal work.
+	_vis_order.clear()
+	_vis_support.clear()
 	var iter_n := vis_arr.size() if use_vis_list else n_ships
 	var saw_tgt := false
 	for idx_k in iter_n + (1 if (use_vis_list and tgt != null) else 0):

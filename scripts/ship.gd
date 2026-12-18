@@ -1718,6 +1718,7 @@ func _can_fight(fixers: bool) -> bool:
 
 func _put_out_of_action(reason: String, text: String) -> void:
 	derelict = true
+	RenderLod.mark_ship_dirty(self)
 	if battle != null and battle._batch != null:
 		battle._batch.sync_ship_pose(self, false)
 		battle._batch.push_ship_pose(self)
@@ -2284,7 +2285,10 @@ func pdc_hit_fast(p0: Vector3, p1: Vector3, p_pen: float, p_dmg: float, shooter:
 ## pdc_eval_pre_entry & pdc_eval_pre_far_spall (zero float32 unpacking, exact double parity).
 func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 		shooter: Ship, pm: ProjectileManager, have_cam: bool, cam_pos: Vector3, n_ships: int,
-		batch_e: PackedFloat64Array = _EMPTY_F64, batch_off := -1) -> int:
+		batch_e: PackedFloat64Array = _EMPTY_F64, batch_off := -1,
+		wp_override := Vector3.INF, g_load_override := -1.0) -> int:
+	if g_load_override >= 0.0:
+		g_load = g_load_override
 	var st := structure
 	var cs := crew_sys
 	var has_lost := st.has_lost_chunks()
@@ -2332,6 +2336,8 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 			status = 2
 			n_hext = int(e[23])
 			n_path = int(e[24])
+		if wp_override != Vector3.INF and battle._batch != null and (_pose_tick != battle._batch._kin_tick or _prev_stale):
+			battle._batch.sync_ship_pose(self)
 		var lb := sim_inv_basis * (p1 - sim_pos)
 		var rem_len := maxf(p.distance_to(lb), 0.0)
 		if n_path > 0 and e[bo + 25 + n_hext] <= rem_len:
@@ -2385,12 +2391,38 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				if not m.detached:
 					damage_module(m, sdmg, eff_shooter, empty_rep)
 		if need_kchunk:
-			st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			if p_dmg < ShipStructure.KINETIC_REF * 0.65 and st.has_chunk(ci) and st._ch_kind[ci] == ShipBuilder.CHUNK_PLATING:
+				var w_fk1 := st.chunk_wear[ci] / maxf(armor, 1.0)
+				if w_fk1 > 0.65:
+					var si_k1 := st._ch_sec[ci]
+					if st.has_section(si_k1):
+						var ov1 := (w_fk1 - 0.65) / 0.35
+						var pr1 := cs.section_pressure[si_k1] if cs != null else 0.0
+						var nb1 := maxf(0.0, st.chunk_bond[ci] - p_dmg * 2.8 * ov1 * ov1 * (1.0 + 0.8 * pr1 + 0.12 * g_load))
+						if nb1 > 0.0:
+							st.chunk_bond[ci] = nb1
+						else:
+							st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			else:
+				st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
 	else:
 		penetrated = true
 		var cver_before := st.chunk_ver
 		if need_kchunk:
-			st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			if p_dmg < ShipStructure.KINETIC_REF * 0.65 and st.has_chunk(ci) and st._ch_kind[ci] == ShipBuilder.CHUNK_PLATING:
+				var w_fk2 := st.chunk_wear[ci] / maxf(armor, 1.0)
+				if w_fk2 > 0.65:
+					var si_k2 := st._ch_sec[ci]
+					if st.has_section(si_k2):
+						var ov2 := (w_fk2 - 0.65) / 0.35
+						var pr2 := cs.section_pressure[si_k2] if cs != null else 0.0
+						var nb2 := maxf(0.0, st.chunk_bond[ci] - p_dmg * 2.8 * ov2 * ov2 * (1.0 + 0.8 * pr2 + 0.12 * g_load))
+						if nb2 > 0.0:
+							st.chunk_bond[ci] = nb2
+						else:
+							st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
+			else:
+				st.kinetic_chunk(ci, p_dmg, cos_i_d, empty_rep, dir, false, 1)
 		var remaining := p_pen - eff_armor
 		var entered_rem := remaining
 		if not open_breach and cs != null and entry_sec >= 0 and entry_sec < cs.section_breaches.size() \
@@ -2433,6 +2465,7 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 		var mods := modules
 		var crw := crew
 		var jnts := st.joints
+		var p_jamt := p_dmg * minf(1.0, sqrt(p_dmg / ShipStructure.KINETIC_REF)) * ShipStructure.KINETIC
 		var poff := bo + 25 + n_hext
 		for _pi in n_path:
 			if remaining <= 0.0:
@@ -2463,7 +2496,18 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				remaining -= m.shielding + m.density * span * (0.25 + 0.75 * m.frac())
 			elif typ == 2:
 				if idx < jnts.size():
-					st.pierce(jnts[idx], p_dmg, empty_rep, trace_origin + dir * t_ent)
+					var jj: ShipStructure.Joint = jnts[idx]
+					if jj.hp > 0.0:
+						var j_nhp := jj.hp - minf(p_jamt, jj.max_hp * ShipStructure.KINETIC_CAP) * jj._kt_cached
+						if j_nhp > 0.0 and (jj.prefetched or j_nhp >= jj.max_hp * ShipStructure.PREFETCH_AT):
+							jj.last_hit = bt
+							var jp := trace_origin + dir * t_ent
+							if jp != Vector3.ZERO:
+								jj.last_hit_local = jp
+							jj.hp = j_nhp
+							_cmd_jnt_ver += 1
+						else:
+							st.pierce(jj, p_dmg, empty_rep, trace_origin + dir * t_ent)
 			else:
 				if idx < crw.size():
 					damage_crew(crw[idx], p_dmg * 0.6 + 45.0, eff_shooter, empty_rep)
@@ -2607,9 +2651,10 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				else:
 					damage_module(sm, 6.0, eff_shooter, empty_rep)
 	if not st._failed.is_empty() or not st._detached_chunks.is_empty():
+		if battle._batch != null and (_pose_tick != battle._batch._kin_tick or _prev_stale):
+			battle._batch.sync_ship_pose(self)
 		st.flush()
-	var sb := sim_basis
-	var wp := sim_pos + sb * p
+	var wp := wp_override if wp_override != Vector3.INF else (sim_pos + sim_basis * p)
 	pm._hit_wp = wp
 	var cam_d2 := wp.distance_squared_to(cam_pos) if have_cam else 0.0
 	if not was_alive:
@@ -2619,7 +2664,12 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 	var spark_lim := 16000000.0 if n_ships >= 600 else (64000000.0 if n_ships >= 120 else 484000000.0)
 	if not have_cam or cam_d2 < spark_lim:
 		battle.effects.spark(wp)
-	if alive and have_cam and cam_d2 < 6250000.0:
+	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
+	var do_scar := alive and have_cam and cam_d2 < 6250000.0
+	var do_ric := bounced and (not have_cam or cam_d2 <= ric_lim)
+	if (do_scar or do_ric) and wp_override != Vector3.INF and battle._batch != null and (_pose_tick != battle._batch._kin_tick or _prev_stale):
+		battle._batch.sync_ship_pose(self)
+	if do_scar:
 		var close_cam := cam_d2 < 810000.0
 		var scar_cd := 0.025 if close_cam else 0.06
 		if n_ships < 120 or bt - _last_pdc_scar_t >= scar_cd:
@@ -2635,8 +2685,8 @@ func pdc_hit_prepassed_v2(pc_i: int, p1: Vector3, p_pen: float, p_dmg: float,
 				h_vis["exit_point"] = exit_p
 				h_vis["exit_normal"] = exit_n
 			battle.effects.small_impact(self, h_vis, close_cam)
-	var ric_lim := 9000000.0 if n_ships >= 600 else (25000000.0 if n_ships >= 120 else 64000000.0)
-	if bounced and (not have_cam or cam_d2 <= ric_lim):
+	if do_ric:
+		var sb := sim_basis
 		var face_n_r := Vector3(e[bo + 20], e[bo + 21], e[bo + 22])
 		var n_r := -face_n_r if face_n_r.dot(dir) > 0.0 else face_n_r
 		var wn := sb * n_r
@@ -2982,6 +3032,8 @@ func _on_module_destroyed(m: ShipModule, source: Ship) -> void:
 					_start_breach(m, randf_range(0.5, 2.0), fraction)
 				else:
 					var reach := DamageModel.internal_blast(self, m, fraction, source)
+					if battle != null and battle._batch != null and (_pose_tick != battle._batch._kin_tick or _prev_stale):
+						battle._batch.sync_ship_pose(self)
 					sync_node_pose()
 					var cook_pos := global_transform * m.aabb.get_center()
 					battle.effects.cook_off(self, cook_pos, reach)

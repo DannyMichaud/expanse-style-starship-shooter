@@ -2449,6 +2449,7 @@ static func _pump_instance_fractures(budget_usec: int) -> bool:
 			ship_owner._uploaded_chunk_rev = int(job.rev)
 			ship_owner._uploaded_chunk_stage = j_stage
 			ship_owner._lod_promo_pending = false
+			RenderLod.mark_ship_dirty(ship_owner)
 			if cut.has("skin") and cut.skin is Dictionary and not (cut.skin as Dictionary).is_empty():
 				ship_owner._uploaded_skin = cut.skin
 			if j_stage >= 2:

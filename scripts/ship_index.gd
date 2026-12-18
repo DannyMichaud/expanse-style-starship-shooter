@@ -24,6 +24,7 @@ var alive_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3A
 var alive_rad: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 var rail_ships: Array = [[], []] # per faction: seen ships with >=1 operational railgun
 var rail_pos: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
+var rail_bidx: Array[PackedInt32Array] = [PackedInt32Array(), PackedInt32Array()]
 var rail_muzzle: Array[PackedFloat32Array] = [PackedFloat32Array(), PackedFloat32Array()]
 
 # Preserve the original order within each side of the motion snapshot.
@@ -281,6 +282,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		var sr: PackedFloat32Array = seen_rad[f]
 		var sb: PackedInt32Array = seen_bidx[f]
 		var rp: PackedVector3Array = rail_pos[f]
+		var rb: PackedInt32Array = rail_bidx[f]
 		var rm: PackedFloat32Array = rail_muzzle[f]
 		var ln := lf.size()
 		sp.resize(ln)
@@ -288,6 +290,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		sr.resize(ln)
 		sb.resize(ln)
 		rp.resize(ln)
+		rb.resize(ln)
 		rm.resize(ln)
 		var f_has_st := has_st0 if f == 0 else has_st1
 		var st_seen := PackedInt32Array()
@@ -312,6 +315,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		for i in ln:
 			var o: Ship = lf[i]
 			var op := lp[i]
+			var prev_hid := o.hidden
 			if f_has_st and o.stealth_range > 0.0:
 				if now < o.revealed_until:
 					o.hidden = false
@@ -321,6 +325,8 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 					o.hidden = not _enemy_near_pos(op, o.stealth_range, enemy_lp)
 			else:
 				o.hidden = false
+			if o.hidden != prev_hid:
+				RenderLod.mark_ship_dirty(o)
 			if not o.hidden:
 				sf.append(o)
 				sp[sn] = op
@@ -347,6 +353,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 					if mz > 0.0:
 						rf.append(o)
 						rp[rn] = op
+						rb[rn] = o.battle_idx
 						rm[rn] = mz
 						rn += 1
 		sp.resize(sn)
@@ -354,6 +361,7 @@ func rebuild(ships: Array, now: float, wreck: Array[ShipFragment] = []) -> void:
 		sr.resize(sn)
 		sb.resize(sn)
 		rp.resize(rn)
+		rb.resize(rn)
 		rm.resize(rn)
 
 	# Rebuild before the parallel pass. A stand-alone index without a

@@ -5,9 +5,11 @@ namespace sim {
 
 GDExtensionPtrBuiltInMethod resize_f32;
 GDExtensionPtrBuiltInMethod resize_f64;
+GDExtensionPtrBuiltInMethod resize_v2;
 GDExtensionPtrBuiltInMethod resize_v3;
 GDExtensionInterfacePackedFloat32ArrayOperatorIndex write_f32;
 GDExtensionInterfacePackedFloat64ArrayOperatorIndex write_f64;
+GDExtensionInterfacePackedVector2ArrayOperatorIndex write_v2;
 GDExtensionInterfacePackedVector3ArrayOperatorIndex write_v3;
 
 static float *alloc_f32(void *result, int64_t count) {
@@ -30,6 +32,17 @@ static double *alloc_f64(void *result, int64_t count) {
 	double *dest = status ? nullptr : write_f64(packed, 0);
 	if (!dest) throw Invalid{};
 	return dest;
+}
+
+static unsigned char *alloc_v2_bytes(void *result, int64_t count) {
+	if (!resize_v2 || !write_v2 || count <= 0 || count > INT32_MAX / 8) throw Invalid{};
+	void *packed = gd.data[GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY](result);
+	const void *params[] = {&count};
+	int64_t status = 0;
+	resize_v2(packed, params, &status, 1);
+	void *ptr = status ? nullptr : write_v2(packed, 0);
+	if (!ptr) throw Invalid{};
+	return static_cast<unsigned char *>(ptr);
 }
 
 static unsigned char *alloc_v3_bytes(void *result, int64_t count) {
@@ -793,6 +806,7 @@ void mlp_forward(void *, void *, const GDExtensionConstVariantPtr *args, int64_t
 	}
 }
 
+
 #if FLEET_HAVE_X86_AVX2
 __attribute__((target("avx512f,avx2")))
 static void mlp_layer_avx512(const float *src, float *dst, const float *w, const float *b,
@@ -962,6 +976,7 @@ void mlp_forward_batch(void *, void *, const GDExtensionConstVariantPtr *args, i
 		gd.nil(result);
 	}
 }
+
 
 // Persistent per-ship flight control cache shared across batch_pilot_and_evade -> batch_kinematics.
 struct ShipCtlState {
@@ -1185,6 +1200,7 @@ void batch_kinematics(void *, void *, const GDExtensionConstVariantPtr *args, in
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 3. batch_avoidance(all_pos, all_vel, all_rad, all_id, avoid_rad,
 //                    q_pos, q_vel, q_rad, q_id) -> PackedVector3Array
@@ -1333,6 +1349,7 @@ void batch_avoidance(void *, void *, const GDExtensionConstVariantPtr *args, int
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // 4. batch_evade_rail(...) -> PackedFloat32Array (9 floats per evading ship)
@@ -1508,6 +1525,7 @@ void batch_evade_rail(void *, void *, const GDExtensionConstVariantPtr *args, in
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 5. batch_threats(...) -> PackedInt32Array
 // Per queried ship: [incoming, n_threats, (ti, pri_scaled)*n_threats, n_close, (ei)*n_close]
@@ -1640,6 +1658,7 @@ void batch_threats(void *, void *, const GDExtensionConstVariantPtr *args, int64
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // 6. batch_pdc_step(...) -> PackedFloat32Array
@@ -1866,6 +1885,7 @@ void batch_pdc_step(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 7. Persistent C++ PdcFleet: holds static & dynamic PDC mount state in C++
 //    across ticks so GDScript only passes ~200 ships + ~200 torps and receives
@@ -2018,6 +2038,10 @@ struct PdcMountState {
 static std::vector<PdcShipState> g_pdc_ships;
 static std::vector<PdcMountState> g_pdc_mounts;
 
+static void proj_reset_state();
+
+static void ai_reset_state();
+
 // Syncs dirty AI ships into persistent g_pilot_cache[bidx] so batch_pilot_and_evade
 // can run 60 Hz Pilot + Avoidance + Railgun Evasion across all 400 ships with sparse I/O.
 void pilot_sync(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -2062,6 +2086,7 @@ void pilot_sync(void *, void *, const GDExtensionConstVariantPtr *args, int64_t 
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // 8. batch_pilot_and_evade(...) -> PackedFloat32Array
@@ -2477,6 +2502,7 @@ void batch_pilot_and_evade(void *, void *, const GDExtensionConstVariantPtr *arg
 	}
 }
 
+
 static inline bool pdc_ship_boxes_clear(const PdcShipState &sh, Vec from, Vec dir, double reach, float pad) {
 	double seg_r = std::min(reach, double(sh.rad) * 2.0);
 	if (!slab_aabb(from, dir, seg_r, sh.dlo, sh.dhi, 0.0f)) return true;
@@ -2529,6 +2555,8 @@ void pdc_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		g_cls_hull_tris.clear();
 		g_cls_solids.clear();
 		g_pre_cands.clear();
+		ai_reset_state();
+		proj_reset_state();
 		g_pdc_ships.clear();
 		g_pdc_ships.resize(S);
 		for (int i = 0; i < S; ++i) {
@@ -2583,6 +2611,7 @@ void pdc_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 	}
 }
 
+
 void pdc_update_ship(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -2620,6 +2649,7 @@ void pdc_update_ship(void *, void *, const GDExtensionConstVariantPtr *args, int
 	}
 }
 
+
 void pdc_sync_mounts(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -2655,6 +2685,7 @@ void pdc_sync_mounts(void *, void *, const GDExtensionConstVariantPtr *args, int
 		gd.nil(result);
 	}
 }
+
 
 void pdc_resolve_tri(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -2695,6 +2726,7 @@ void pdc_resolve_tri(void *, void *, const GDExtensionConstVariantPtr *args, int
 		gd.nil(result);
 	}
 }
+
 
 void pdc_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -3367,6 +3399,7 @@ void pdc_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 9. sweep_ship_box(ship_idx, la, lb) -> PackedFloat32Array [box_i, best_t]
 // Fast C++ replacement for Ballistics._sweep_boxes's GDScript loop (up to 223
@@ -3437,6 +3470,7 @@ void sweep_ship_box(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // 10. batch_step_torpedoes: C++17 batch ZEM proportional navigation guidance,
@@ -3701,6 +3735,7 @@ void batch_step_torpedoes(void *, void *, const GDExtensionConstVariantPtr *args
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 11. kinetic_ray_path: C++17 ray-vs-modules/crew/joints + spall rays in one call.
 //     Exact parity with DamageModel._path_items() + DamageModel._spall_ray().
@@ -3860,6 +3895,7 @@ void kinetic_ray_path(void *, void *, const GDExtensionConstVariantPtr *args, in
 	}
 }
 
+
 void pdc_sync_ship_ray(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -3911,6 +3947,7 @@ void pdc_sync_ship_ray(void *, void *, const GDExtensionConstVariantPtr *args, i
 	}
 }
 
+
 void kinetic_ray_path_ship(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -3938,6 +3975,7 @@ void kinetic_ray_path_ship(void *, void *, const GDExtensionConstVariantPtr *arg
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // 12. batch_wreck_contacts: C++17 exact 15-axis OBB-vs-OBB SAT for Ship-vs-Fragment
@@ -4224,6 +4262,7 @@ void batch_wreck_contacts(void *, void *, const GDExtensionConstVariantPtr *args
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 13. batch_kinematics_v2(...) -> PackedVector3Array (10 Vec3 per ship)
 //     Same exact math as batch_kinematics, but returns Vector3-packed results
@@ -4467,6 +4506,7 @@ void fleet_pose_one(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	}
 }
 
+
 // Authoritative single-ship pose update (collision/breakup/destroy without rewinding fleet).
 void fleet_pose_push_one(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -4505,6 +4545,7 @@ void fleet_pose_push_one(void *, void *, const GDExtensionConstVariantPtr *args,
 	}
 }
 
+
 // Fast batch pull of exact [pos, bx, by, bz, vel, ang] (6 Vec3/ship) for a subset of ship indices.
 void fleet_pose_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -4537,6 +4578,7 @@ void fleet_pose_batch(void *, void *, const GDExtensionConstVariantPtr *args, in
 	}
 }
 
+
 // Fast contiguous pull of all ships' authoritative [pos_0..N-1, vel_0..N-1].
 void fleet_pose_pos_vel(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -4557,6 +4599,7 @@ void fleet_pose_pos_vel(void *, void *, const GDExtensionConstVariantPtr *args, 
 		gd.nil(result);
 	}
 }
+
 
 // Export native mount state for a ship on multiplayer ownership handoff (4 floats/mount: ammo, cd, aim.xyz -> 5 floats).
 void pdc_export_ship(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -4586,6 +4629,7 @@ void pdc_export_ship(void *, void *, const GDExtensionConstVariantPtr *args, int
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 14. Persistent C++17 Crew Physiology (crew_init, crew_sync_ship,
 //     crew_pull_ship, crew_step_fleet) — exact mirror of CrewMember.update_g +
@@ -4595,16 +4639,19 @@ void pdc_export_ship(void *, void *, const GDExtensionConstVariantPtr *args, int
 //     event_flag=1 so GDScript runs exact step_body_serial with zero RNG drift!
 // ---------------------------------------------------------------------------
 struct CrewSlot {
-	float hp = 100.0f, fatigue = 0.0f, g_stress = 0.0f;
-	float juice_level = 0.0f, toxicity = 0.0f, morale = 1.0f;
-	float g_tol = 4.0f, j_disc = 1.0f, skill = 1.0f;
-	int32_t flags = 0; // bit0=buckled, bit1=unconscious, bit2=bad_med_or_move
-	                   // bit4=is_eng, bit5=cap_station, bit6=pilot_station, bit7=gunner_station
-	                   // bit8=cap_base_match, bit9=pilot_base_match, bit10=gunner_base_match
+	double hp = 100.0, fatigue = 0.0, g_stress = 0.0;
+	double juice_level = 0.0, toxicity = 0.0, morale = 1.0;
+	double oxygen = 1.0, bleeding = 0.0;
+	float g_tol = 4.0f, j_disc = 1.0f, skill = 1.0f, suit_int = 1.0f;
+	int32_t flags = 0; // bit0=buckled, bit1=unconscious, bit2=needs_move, bit3=in_vacuum
+	                   // bit4=is_eng, bit5=cap_st, bit6=pil_st, bit7=gun_st
+	                   // bit8=cap_base, bit9=pil_base, bit10=gun_base
+	                   // bit11=inj_hypoxia, bit12=stabilized, bit13=pinned, bit14=set_bleed_kind
+	                   // bits16..23=section_idx (255=none)
 };
 
 struct CrewShip {
-	int32_t off = 0, cnt = 0;
+	int32_t off = 0, cnt = 0, cap = 0;
 	float stand_in = 0.72f;
 	bool dirty_out = false;
 	bool id_cert_valid = false;
@@ -4624,23 +4671,24 @@ void crew_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n
 		Arguments a{args, n};
 		auto sh_off = a.ints(), sh_cnt = a.ints();
 		auto sh_stand = a.floats();
-		auto c_flts = a.floats(); // 9 per crew: hp, fat, gs, jl, tox, mor, gtol, jdisc, skill
+		auto c_flts = a.floats(); // 12 per crew: hp, fat, gs, jl, tox, mor, gtol, jdisc, skill, oxy, bleed, suit
 		auto c_flags = a.ints();
 		const int S = sh_off.n;
 		const int C = c_flags.n;
-		if (a.remaining || sh_cnt.n != S || sh_stand.n != S || c_flts.n != C * 9) throw Invalid{};
+		if (a.remaining || sh_cnt.n != S || sh_stand.n != S || c_flts.n != C * 12) throw Invalid{};
 		g_crew_ships.resize(S);
 		for (int i = 0; i < S; ++i) {
 			if (sh_off[i] < 0 || sh_cnt[i] < 0 || sh_off[i] + sh_cnt[i] > C) throw Invalid{};
-			g_crew_ships[i] = {sh_off[i], sh_cnt[i], sh_stand[i], false, false, 0.0, {}};
+			g_crew_ships[i] = {sh_off[i], sh_cnt[i], sh_cnt[i], sh_stand[i], false, false, 0.0, {}};
 		}
 		g_crew_slots.resize(C);
 		for (int i = 0; i < C; ++i) {
-			const int o = i * 9;
+			const int o = i * 12;
 			g_crew_slots[i] = {
-				c_flts[o], c_flts[o + 1], c_flts[o + 2],
-				c_flts[o + 3], c_flts[o + 4], c_flts[o + 5],
-				c_flts[o + 6], c_flts[o + 7], c_flts[o + 8],
+				double(c_flts[o]), double(c_flts[o + 1]), double(c_flts[o + 2]),
+				double(c_flts[o + 3]), double(c_flts[o + 4]), double(c_flts[o + 5]),
+				double(c_flts[o + 9]), double(c_flts[o + 10]),
+				c_flts[o + 6], c_flts[o + 7], c_flts[o + 8], c_flts[o + 11],
 				c_flags[i]
 			};
 		}
@@ -4662,18 +4710,20 @@ void crew_sync_ship(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	try {
 		Arguments a{args, n};
 		const int si = a.count();
-		auto c_flts = a.floats(); // 9 per crew
+		auto c_flts = a.floats(); // 12 per crew
 		auto c_flags = a.ints();
 		if (a.remaining || unsigned(si) >= g_crew_ships.size()) throw Invalid{};
 		auto &sh = g_crew_ships[si];
 		const int C = c_flags.n;
-		if (C != sh.cnt || c_flts.n != C * 9) throw Invalid{};
+		if (C > sh.cap || c_flts.n != C * 12) throw Invalid{};
+		sh.cnt = C;
 		for (int i = 0; i < C; ++i) {
-			const int o = i * 9;
+			const int o = i * 12;
 			g_crew_slots[sh.off + i] = {
-				c_flts[o], c_flts[o + 1], c_flts[o + 2],
-				c_flts[o + 3], c_flts[o + 4], c_flts[o + 5],
-				c_flts[o + 6], c_flts[o + 7], c_flts[o + 8],
+				double(c_flts[o]), double(c_flts[o + 1]), double(c_flts[o + 2]),
+				double(c_flts[o + 3]), double(c_flts[o + 4]), double(c_flts[o + 5]),
+				double(c_flts[o + 9]), double(c_flts[o + 10]),
+				c_flts[o + 6], c_flts[o + 7], c_flts[o + 8], c_flts[o + 11],
 				c_flags[i]
 			};
 		}
@@ -4687,6 +4737,7 @@ void crew_sync_ship(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	}
 }
 
+
 void crew_pull_ship(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -4698,12 +4749,13 @@ void crew_pull_ship(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		if (a.remaining || unsigned(si) >= g_crew_ships.size()) throw Invalid{};
 		auto &sh = g_crew_ships[si];
 		if (!sh.dirty_out || sh.cnt <= 0) return;
-		float *out = alloc_f32(result, int64_t(sh.cnt) * 6);
+		float *out = alloc_f32(result, int64_t(sh.cnt) * 9);
 		for (int i = 0; i < sh.cnt; ++i) {
 			const auto &c = g_crew_slots[sh.off + i];
-			float *o = out + i * 6;
-			o[0] = c.hp; o[1] = c.fatigue; o[2] = c.g_stress;
-			o[3] = c.juice_level; o[4] = c.toxicity; o[5] = c.morale;
+			float *o = out + i * 9;
+			o[0] = float(c.hp); o[1] = float(c.fatigue); o[2] = float(c.g_stress);
+			o[3] = float(c.juice_level); o[4] = float(c.toxicity); o[5] = float(c.morale);
+			o[6] = float(c.oxygen); o[7] = float(c.bleeding); o[8] = float(c.flags & 0xFFFF);
 		}
 		sh.dirty_out = false;
 	} catch (...) {
@@ -4711,6 +4763,7 @@ void crew_pull_ship(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -4720,12 +4773,13 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 	try {
 		Arguments a{args, n};
 		auto sh_idxs = a.ints();
-		auto step_dts = a.floats();
+		auto step_dts = a.doubles();
 		auto eff_gs = a.floats();
 		auto juiced_fl = a.ints();
 		auto morale_recs = a.floats();
+		auto vac_masks = a.ints();
 		const int K = sh_idxs.n;
-		if (a.remaining || step_dts.n != K || eff_gs.n != K || juiced_fl.n != K || morale_recs.n != K) throw Invalid{};
+		if (a.remaining || step_dts.n != K || eff_gs.n != K || juiced_fl.n != K || morale_recs.n != K || vac_masks.n != K) throw Invalid{};
 		if (K == 0) return;
 
 		constexpr int STRIDE = 10;
@@ -4733,15 +4787,24 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 		CrewSlot tmp[256];
 
 		auto eff_fn = [](const CrewSlot &c) -> double {
-			if (c.hp <= 35.0f || (c.flags & 2) != 0) return 0.0;
-			if (c.hp >= 75.0f && c.fatigue <= 0.0f && c.morale >= 1.0f) return double(c.skill);
+			if (c.hp <= 35.0 || (c.flags & 2) != 0) return 0.0;
+			const bool in_vac = (c.flags & 8) != 0;
+			if (c.hp >= 75.0 && c.fatigue <= 0.0 && c.morale >= 1.0 && !in_vac && c.oxygen >= 0.72 && c.bleeding <= 0.05) {
+				return double(c.skill);
+			}
 			double e = double(c.skill);
-			if (c.hp < 75.0f) {
-				double u = std::clamp((double(c.hp) - 35.0) / 40.0, 0.0, 1.0);
+			if (c.hp < 75.0) {
+				double u = std::clamp((c.hp - 35.0) / 40.0, 0.0, 1.0);
 				e *= 0.72 + (0.95 - 0.72) * u;
 			}
-			e *= (1.0 - double(c.fatigue) * 0.16);
-			e *= (0.84 + double(c.morale) * 0.16);
+			e *= (1.0 - c.fatigue * 0.16);
+			e *= (0.84 + c.morale * 0.16);
+			if (in_vac) e *= 0.90;
+			if (c.oxygen < 0.72) {
+				double uo = std::clamp((c.oxygen - 0.25) / (0.72 - 0.25), 0.0, 1.0);
+				e *= 0.45 + (1.0 - 0.45) * uo;
+			}
+			if (c.bleeding > 0.05) e *= 0.88;
 			return std::clamp(e, 0.25, 1.25);
 		};
 
@@ -4756,8 +4819,9 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 			const double g = double(eff_gs[k]);
 			const bool juiced = juiced_fl[k] != 0;
 			const double mrec = double(morale_recs[k]);
+			const int vac_mask = vac_masks[k];
 
-			if (sh.id_cert_valid && !juiced && g >= 0.0 && g <= sh.id_min_tol) {
+			if (sh.id_cert_valid && !juiced && vac_mask == 0 && g >= 0.0 && g <= sh.id_min_tol) {
 				std::memcpy(o, sh.id_out, sizeof(sh.id_out));
 				sh.dirty_out = true;
 				continue;
@@ -4765,7 +4829,8 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 
 			bool fallback = false;
 			bool any_changed = false;
-			bool all_id_qual = true;
+			bool any_bleed = false;
+			bool all_id_qual = (vac_mask == 0);
 			double min_id_tol = std::numeric_limits<double>::infinity();
 			double peak_stress = 0.0;
 			double max_tox = 0.0;
@@ -4780,68 +4845,118 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 
 			for (int i = 0; i < cnt; ++i) {
 				CrewSlot c = g_crew_slots[sh.off + i];
-				if (c.hp <= 0.0f) {
+				if (c.hp <= 0.0) {
 					tmp[i] = c;
 					continue;
 				}
-				// Must be buckled, conscious, no medical/vacuum/movement active
-				// (incapacitated conscious crew with hp <= 35 follow identical update_g math and eff_fn already zeroes them).
-				if ((c.flags & 1) == 0 || (c.flags & 2) != 0 || (c.flags & 4) != 0) {
+				const bool buckled = (c.flags & 1) != 0;
+				// Must be conscious and not actively transiting/bracing; unbuckled under >3.0g (PIN_G) triggers pin/impact events
+				if ((c.flags & 2) != 0 || (c.flags & 4) != 0 || (!buckled && g > 3.0)) {
 					fallback = true;
 					break;
 				}
-				const float prev_fat = c.fatigue;
-				// Exact mirror of CrewMember.update_g() for buckled conscious crew
-				if (!juiced && c.juice_level <= 0.0f && c.toxicity <= 0.0f && c.g_stress <= 0.0f) {
-					double base_tol = std::max(1.5, double(c.g_tol) - double(c.fatigue) * 0.6);
+				const double prev_fat = c.fatigue;
+				// Exact mirror of CrewMember.update_g() for buckled & unbuckled (<= PIN_G) conscious crew
+				if (buckled && !juiced && c.juice_level <= 0.0 && c.toxicity <= 0.0 && c.g_stress <= 0.0) {
+					c.flags &= ~8192; // pinned = false
+					double base_tol = std::max(1.5, double(c.g_tol) - c.fatigue * 0.6);
 					if (g <= base_tol) {
-						if (g < 1.5 && c.fatigue > 0.0f) {
-							c.fatigue = float(std::max(0.0, double(c.fatigue) - dt * 0.006));
+						if (g < 1.5 && c.fatigue > 0.0) {
+							c.fatigue = std::max(0.0, c.fatigue - dt * 0.006);
 						}
 					} else {
-						// Enter full path below
 						goto full_g;
 					}
 				} else {
 				full_g:
-					double prev_juice = double(c.juice_level);
-					if (juiced) {
-						c.juice_level = float(std::min(1.0, prev_juice + 0.5 * dt));
+					double prev_juice = c.juice_level;
+					if (juiced && buckled) {
+						c.juice_level = std::min(1.0, prev_juice + 0.5 * dt);
 						double dose = 0.0009 + std::max(0.0, g - 2.0) * 0.00055;
-						c.toxicity = float(std::min(1.0, double(c.toxicity) + dt * dose / double(c.j_disc)));
+						c.toxicity = std::min(1.0, c.toxicity + dt * dose / double(c.j_disc));
 					} else {
-						c.juice_level = float(std::max(0.0, prev_juice - 0.16 * dt));
-						if (prev_juice > 0.35 && double(c.juice_level) < prev_juice) {
-							c.fatigue = float(std::min(1.0, double(c.fatigue) + dt * 0.012));
+						c.juice_level = std::max(0.0, prev_juice - 0.16 * dt);
+						if (prev_juice > 0.35 && c.juice_level < prev_juice) {
+							c.fatigue = std::min(1.0, c.fatigue + dt * 0.012);
 						}
-						c.toxicity = float(std::max(0.0, double(c.toxicity) - dt * 0.0045));
+						c.toxicity = std::max(0.0, c.toxicity - dt * 0.0045);
 					}
-					double j_bonus = (6.0 * (1.0 + (double(c.j_disc) - 1.0) * 0.4) - double(c.toxicity) * 3.2) * double(c.juice_level);
-					double tol = std::max(1.5, double(c.g_tol) + j_bonus - double(c.fatigue) * 0.6);
+					c.flags &= ~8192; // pinned = false (since !buckled => g <= PIN_G = 3.0)
+					double tol;
+					if (buckled) {
+						double j_bonus = (6.0 * (1.0 + (double(c.j_disc) - 1.0) * 0.4) - c.toxicity * 3.2) * c.juice_level;
+						tol = std::max(1.5, double(c.g_tol) + j_bonus - c.fatigue * 0.6);
+					} else {
+						tol = std::max(0.9, 1.8 + (double(c.g_tol) - 4.0) * 0.25 - c.fatigue * 0.3);
+					}
 					if (g > tol) {
-						double rate = (c.juice_level > 0.5f) ? 0.45 : 0.6;
-						c.g_stress = float(double(c.g_stress) + (g - tol) * dt * rate);
-						c.fatigue = float(std::min(1.0, double(c.fatigue) + (g - tol) * dt * 0.007));
+						double rate = !buckled ? 1.15 : ((c.juice_level > 0.5) ? 0.45 : 0.6);
+						double frate = !buckled ? 0.014 : 0.007;
+						c.g_stress = c.g_stress + (g - tol) * dt * rate;
+						c.fatigue = std::min(1.0, c.fatigue + (g - tol) * dt * frate);
 					} else {
-						c.g_stress = float(std::max(0.0, double(c.g_stress) - dt * (0.9 + (tol - g) * 0.15)));
-						if (g < 1.5 && c.juice_level < 0.2f) {
-							c.fatigue = float(std::max(0.0, double(c.fatigue) - dt * 0.006));
+						c.g_stress = std::max(0.0, c.g_stress - dt * (0.9 + (tol - g) * 0.15));
+						if (g < 1.5 && c.juice_level < 0.2) {
+							c.fatigue = std::max(0.0, c.fatigue - dt * 0.006);
 						}
 					}
-					if (c.g_stress > 8.0f || c.toxicity > 0.70f) {
+					if (c.g_stress > 8.0 || c.toxicity > 0.70) {
 						fallback = true;
 						break;
 					}
 				}
-				if (c.g_stress > 0.0f && double(c.g_stress) > peak_stress) peak_stress = double(c.g_stress);
-				if (double(c.toxicity) > max_tox) max_tox = double(c.toxicity);
+				if (c.g_stress > 0.0 && c.g_stress > peak_stress) peak_stress = c.g_stress;
+				if (c.toxicity > max_tox) max_tox = c.toxicity;
 				if (c.fatigue != prev_fat) any_changed = true;
-				if (c.morale < 1.0f) {
-					c.morale = float(std::min(1.0, double(c.morale) + mrec));
+
+				// Exact mirror of CrewMember.update_medical()
+				const int sec_i = (c.flags >> 16) & 0xFF;
+				const bool vac = (vac_mask != 0 && sec_i < 31 && ((vac_mask >> sec_i) & 1) != 0);
+				const bool was_vac = (c.flags & 8) != 0;
+				const bool inj_hyp = (c.flags & 2048) != 0;
+				if (vac != was_vac || (vac && c.suit_int < 0.99f) || c.oxygen < 1.0 || c.bleeding > 0.0 || inj_hyp) {
+					any_changed = true;
+					if (vac) c.flags |= 8; else c.flags &= ~8;
+					if (vac && c.suit_int < 0.99f) {
+						const double leak = (0.014 + (1.0 - double(c.suit_int)) * 0.042) * dt;
+						const bool was_ok = (c.oxygen >= 0.72);
+						c.oxygen = std::max(0.0, c.oxygen - leak);
+						if ((was_ok && c.oxygen < 0.72) || c.oxygen <= 0.25) {
+							fallback = true;
+							break;
+						}
+					} else {
+						c.oxygen = std::min(1.0, c.oxygen + dt * (vac ? 0.045 : 0.12));
+						if (inj_hyp && c.oxygen > 0.85) {
+							fallback = true;
+							break;
+						}
+					}
+					if (c.bleeding > 0.0) {
+						const bool was_cap = (c.hp > 35.0);
+						const double nhp = std::max(0.0, c.hp - c.bleeding * dt);
+						if (nhp <= 0.0 || (was_cap && nhp <= 35.0)) {
+							fallback = true;
+							break;
+						}
+						c.hp = nhp;
+						c.flags &= ~4096; // stabilized = false
+						c.flags |= 16384; // injury_kind = "bleeding"
+						if (c.bleeding < 0.22) {
+							c.bleeding = std::max(0.0, c.bleeding - dt * 0.006);
+							if (c.bleeding <= 0.0) c.flags |= 4096; // stabilized = true
+						}
+					}
+				}
+				if (c.bleeding > 0.0) any_bleed = true;
+
+				if (c.morale < 1.0) {
+					c.morale = std::min(1.0, c.morale + mrec);
 					any_changed = true;
 				}
 				if (all_id_qual) {
-					if (c.fatigue == 0.0f && c.g_stress == 0.0f && c.toxicity == 0.0f && c.juice_level == 0.0f && c.morale == 1.0f) {
+					if (buckled && (c.flags & (8 | 2048)) == 0 && c.oxygen >= 1.0 && c.bleeding <= 0.0
+							&& c.fatigue == 0.0 && c.g_stress == 0.0 && c.toxicity == 0.0 && c.juice_level == 0.0 && c.morale == 1.0) {
 						const double bt = std::max(1.5, double(c.g_tol));
 						if (bt < min_id_tol) min_id_tol = bt;
 					} else {
@@ -4850,8 +4965,8 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 				}
 				tmp[i] = c;
 				++liv_cnt;
-				mor_sum += double(c.morale);
-				if (c.hp > 35.0f) {
+				mor_sum += c.morale;
+				if (c.hp > 35.0) {
 					++cap_cnt;
 					const int fl = c.flags;
 					if ((fl & (16 | 32 | 64 | 128)) != 0) {
@@ -4895,8 +5010,8 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 			o[6] = float(cap_f);
 			o[7] = float(pil_f);
 			o[8] = float(gun_f);
-			o[9] = any_changed ? 1.0f : 0.0f;
-			if (!any_changed && all_id_qual && std::isfinite(min_id_tol)) {
+			o[9] = float((any_changed ? 1 : 0) | (any_bleed ? 2 : 0));
+			if (!any_changed && !any_bleed && all_id_qual && std::isfinite(min_id_tol)) {
 				sh.id_cert_valid = true;
 				sh.id_min_tol = min_id_tol;
 				std::memcpy(sh.id_out, o, sizeof(sh.id_out));
@@ -4909,6 +5024,7 @@ void crew_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 		gd.nil(result);
 	}
 }
+
 
 // ---------------------------------------------------------------------------
 // Persistent C++17 Railgun Fleet (zero per-tick GDScript mount packing!)
@@ -5112,6 +5228,7 @@ void rail_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int
 	}
 }
 
+
 // Batch-steps railgun charging & turret slew across all active railguns in 1 native call,
 // reading ship bases directly from g_fleet_pose (exact 1:1 parity with Railgun.update_all).
 // Inputs: dt, r_sidx, r_flags, r_sc(5/gun: charge, inv_reload, p, gf, eff),
@@ -5220,6 +5337,7 @@ void batch_railguns(void *, void *, const GDExtensionConstVariantPtr *args, int6
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 16. Exact O(N^2) FleetCommander / PdcNetwork / ShipAI native kernels:
 //     Eliminate every GDScript O(N^2) loop with 1:1 full-fleet math (no caps
@@ -5278,6 +5396,7 @@ void cmd_pair_pool(void *, void *, const GDExtensionConstVariantPtr *args, int64
 		gd.nil(result);
 	}
 }
+
 
 // Exact greedy target assignment over all free ships x all targets.
 // Uses float32 Vector3::distance_to and float64 target scores for 1:1 GDScript parity.
@@ -5357,6 +5476,7 @@ void cmd_assign_targets(void *, void *, const GDExtensionConstVariantPtr *args, 
 	}
 }
 
+
 // Exact rescue-escort assignment over all patients x all escorts.
 // Uses float32 Vector3::distance_to and float64 base scores for 1:1 GDScript parity.
 void cmd_assign_rescue(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -5406,6 +5526,7 @@ void cmd_assign_rescue(void *, void *, const GDExtensionConstVariantPtr *args, i
 	}
 }
 
+
 // Exact nearest command-ship assignment for PdcNetwork.refresh().
 void pdc_net_assign(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -5452,6 +5573,7 @@ void pdc_net_assign(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 // Exact batch threat-axis computation matching FleetTactics.compute_threat_axis_fast
 // (float32 Vector3 arithmetic order & normalization).
@@ -5563,6 +5685,7 @@ void cmd_threat_axes(void *, void *, const GDExtensionConstVariantPtr *args, int
 	}
 }
 
+
 // Exact friendly-fire segment check over all friendly ships in C++17.
 void ai_line_clear(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -5606,6 +5729,7 @@ void ai_line_clear(void *, void *, const GDExtensionConstVariantPtr *args, int64
 		gd.nil(result);
 	}
 }
+
 
 // Exact full-fleet turret target candidate prefilter (returns indices sorted by ascending
 // float32 distance_squared_to; uses conservative -1e-4 arc margin so GDScript verifies exact boundary).
@@ -5659,6 +5783,7 @@ void ai_turret_cands(void *, void *, const GDExtensionConstVariantPtr *args, int
 	}
 }
 
+
 // Exact nearest position index (thread-safe, float32 distance_squared_to parity).
 void ai_nearest_pos(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -5689,6 +5814,7 @@ void ai_nearest_pos(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 // Batched nearest-shooter lookup on main thread before AI workers (zero ClassDB lock contention).
 void ai_nearest_pos_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -5741,6 +5867,7 @@ void ai_nearest_pos_batch(void *, void *, const GDExtensionConstVariantPtr *args
 		gd.nil(result);
 	}
 }
+
 
 // Exact full-fleet stealth detection for ShipIndex.rebuild() (1 if any enemy within range[i], else 0).
 void index_stealth_detect(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -5802,6 +5929,7 @@ void index_stealth_detect(void *, void *, const GDExtensionConstVariantPtr *args
 	}
 }
 
+
 // ---------------------------------------------------------------------------
 // 17. Unified C++17 RenderLod + Per-Class Distant Hull MultiMesh + Pooled Drive
 //     MultiMesh Buffer Builder (reads directly from g_fleet_pose, 0 GDScript loop).
@@ -5811,7 +5939,9 @@ struct LodShip {
 	int32_t p_off = 0, p_cnt = 0;
 	float rad = 10.0f, len = 40.0f, pseed = 0.0f, dmg = 0.0f;
 	Vec tint{1.0f, 1.0f, 1.0f};
-	uint8_t flags = 0; // 1=alive, 2=visible, 4=flare, 8=can_mm
+	uint16_t flags = 0; // 1=alive, 2=visible, 4=flare, 8=can_mm, 16=can_far_mm, 32=can_wreck_mm
+	                    // 64=fac1, 128=derelict, 256=hidden, 512=vis_lit, 1024=promo_or_stage1
+	uint8_t lod_bits = 0; // 1=shadow, 2=pdc, 4=rail, 8=rcs, 16=ship_near
 	bool in_mm = false;
 	bool is_far = false;
 };
@@ -5821,6 +5951,9 @@ struct LodPlume {
 	Vec dp{0, 0, 0};
 };
 
+struct Vec2 { float x, y; };
+static_assert(sizeof(Vec2) == 8);
+
 static std::vector<LodShip> g_lod_ships;
 static std::vector<LodPlume> g_lod_plumes;
 static int g_lod_num_classes = 0;
@@ -5828,6 +5961,8 @@ static std::vector<std::vector<float>> g_lod_hull_bufs;
 static std::vector<float> g_lod_ph_buf;
 static std::vector<float> g_lod_pl_buf;
 static std::vector<float> g_lod_fl_buf;
+static std::vector<int32_t> g_lod_near_idx;
+static std::vector<Vec2> g_hud_brk[3];
 
 struct Quat4 { float x, y, z, w; };
 
@@ -5977,7 +6112,8 @@ void lod_init(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 			s.len = sh_len[i];
 			s.pseed = sh_pseed[i];
 			s.tint = sh_tint[i];
-			s.flags = uint8_t(sh_flags[i] & 0xFF);
+			s.flags = uint16_t(sh_flags[i] & 0x7FF);
+			s.lod_bits = uint8_t((sh_flags[i] >> 11) & 31);
 			s.in_mm = false;
 			s.is_far = false;
 		}
@@ -6030,6 +6166,7 @@ void lod_update_plumes(void *, void *, const GDExtensionConstVariantPtr *args, i
 	}
 }
 
+
 void lod_sync_ships(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -6045,7 +6182,7 @@ void lod_sync_ships(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		for (int k = 0; k < K; ++k) {
 			const int si = ids[k];
 			if (unsigned(si) >= unsigned(S)) continue;
-			g_lod_ships[si].flags = uint8_t(flags[k] & 0xFF);
+			g_lod_ships[si].flags = uint16_t(flags[k] & 0x7FF);
 			g_lod_ships[si].dmg = dmgs[k];
 		}
 		int32_t *out = resize_result(result, 1);
@@ -6055,6 +6192,7 @@ void lod_sync_ships(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 void lod_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -6136,6 +6274,7 @@ void lod_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int6
 				|| offscreen_far;
 			if (want_mm != st.in_mm) {
 				st.in_mm = want_mm;
+				st.lod_bits = 0;
 				out_toggle.push_back(want_mm ? si : -(si + 1));
 			}
 
@@ -6194,6 +6333,7 @@ void lod_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int6
 			}
 		}
 
+		g_lod_near_idx = out_near;
 		const int n_near = int(out_near.size());
 		const int n_vis = int(out_vis.size());
 		const int n_tog = int(out_toggle.size());
@@ -6216,6 +6356,7 @@ void lod_step_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 void lod_get_buf(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -6244,6 +6385,308 @@ void lod_get_buf(void *, void *, const GDExtensionConstVariantPtr *args, int64_t
 		gd.nil(result);
 	}
 }
+
+// Wave-3 Pillar 4B: Near-ship LOD delta evaluator in C++17 (emits ONLY changed LOD bits,
+// active light candidates, distant rail-turret pose targets, promo/stage1 specials, and sun-near ships).
+void lod_eval_near(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec cp = a.vector(), cfwd = a.vector(), eye = a.vector();
+		const double cos_cone = a.scalar(), zoom_scale = a.scalar(), shadow_zoom = a.scalar();
+		const int single_eye = a.count(), has_sun = a.count(), cam_is_lens = a.count();
+		const double drive_light_range = a.scalar(), close_shadow_range = a.scalar();
+		if (a.remaining) throw Invalid{};
+		const int S = int(g_lod_ships.size());
+		if (S == 0 || !g_fleet_pose_valid || int(g_fleet_pose.size()) != S) throw Invalid{};
+
+		static std::vector<float> v_deltas, v_lights, v_rail, v_spec, v_sun;
+		v_deltas.clear(); v_lights.clear(); v_rail.clear(); v_spec.clear(); v_sun.clear();
+
+		const bool mega_lod = S >= 600;
+		const double sh_base = mega_lod ? 2200.0 : 5000.0;
+		for (int si : g_lod_near_idx) {
+			if (unsigned(si) >= unsigned(S)) continue;
+			auto &st = g_lod_ships[si];
+			const FleetPose &fp = g_fleet_pose[si];
+			const Vec pos = fp.pos;
+			const Vec rel = pos - cp;
+			const double d2 = rel.squared();
+			const double rad = double(st.rad);
+			const double len = double(st.len);
+			const bool alive = (st.flags & 1) != 0;
+			const bool shown = (st.flags & 2) != 0;
+			const bool vis_lit = fp.thr_vis > 0.01f;
+			const bool is_spec = (st.flags & 1024) != 0;
+			const double lamp_d2 = single_eye ? d2 : (eye - pos).squared();
+			if (has_sun && shown) {
+				const double reach = rad + close_shadow_range;
+				if (lamp_d2 < reach * reach) {
+					v_sun.push_back(float(si));
+					v_sun.push_back(float(lamp_d2));
+				}
+			}
+			const double dot_fwd = double(rel.dot(cfwd));
+			const double near_cam_r = rad * 2.5;
+			bool in_view = true;
+			if (d2 > near_cam_r * near_cam_r) {
+				const double dist = std::sqrt(d2);
+				if (dot_fwd < dist * cos_cone - rad * 1.6) in_view = false;
+			}
+			if (is_spec) {
+				v_spec.push_back(float(si));
+				v_spec.push_back(float(d2));
+				v_spec.push_back(in_view ? 1.0f : 0.0f);
+			}
+			const uint8_t prev_b = st.lod_bits;
+			const double sh_r = (sh_base * shadow_zoom + rad) * ((prev_b & 1) ? 1.08 : 1.0);
+			const bool want_sh = shown && in_view && d2 <= sh_r * sh_r;
+			const double pdc_c = mega_lod ? std::clamp(len * 10.0, 1800.0, 2800.0) : std::clamp(len * 14.0, 2600.0, 4200.0);
+			const double pdc_r = pdc_c * zoom_scale * ((prev_b & 2) ? 1.08 : 1.0);
+			const bool want_pdc = shown && in_view && d2 <= pdc_r * pdc_r;
+			const double rail_c = mega_lod ? std::clamp(len * 18.0, 4200.0, 8500.0) : std::clamp(len * 28.0, 6000.0, 18000.0);
+			const double rail_r = rail_c * zoom_scale * ((prev_b & 4) ? 1.08 : 1.0);
+			const bool want_rail = shown && in_view && d2 <= rail_r * rail_r;
+			const double rcs_r = std::clamp(len * 24.0, 3200.0, 6000.0) * zoom_scale * ((prev_b & 8) ? 1.08 : 1.0);
+			const bool want_rcs = alive && shown && in_view && d2 <= rcs_r * rcs_r;
+			const bool ship_near = want_pdc || want_rcs;
+			const uint8_t new_b = uint8_t((want_sh ? 1 : 0) | (want_pdc ? 2 : 0) | (want_rail ? 4 : 0) | (want_rcs ? 8 : 0) | (ship_near ? 16 : 0));
+			if ((new_b & 15) != (prev_b & 15)) {
+				v_deltas.push_back(float(si));
+				v_deltas.push_back(float(new_b & 15));
+			}
+			if (want_rail && !ship_near) {
+				v_rail.push_back(float(si));
+			}
+			const double lr = drive_light_range + rad;
+			float lfade = -1.0f;
+			if (alive && shown && vis_lit && st.p_cnt > 0 && lamp_d2 <= lr * lr && (!cam_is_lens || dot_fwd > -rad * 2.5)) {
+				const double ldist = std::sqrt(lamp_d2);
+				const double e0 = drive_light_range * 0.62;
+				const double t = std::clamp((ldist - e0) / std::max(lr - e0, 1e-6), 0.0, 1.0);
+				const double sm = t * t * (3.0 - 2.0 * t);
+				const double lf = 1.0 - sm;
+				if (lf > 0.01) lfade = float(lf);
+			}
+			if (lfade > 0.01f || ((new_b & 16) != (prev_b & 16))) {
+				v_lights.push_back(float(si));
+				v_lights.push_back(float(lamp_d2));
+				v_lights.push_back(ship_near ? 1.0f : 0.0f);
+				v_lights.push_back(lfade);
+			}
+			st.lod_bits = new_b;
+		}
+
+		const size_t tot = 5 + v_deltas.size() + v_lights.size() + v_rail.size() + v_spec.size() + v_sun.size();
+		float *out = alloc_f32(result, int64_t(tot));
+		out[0] = float(v_deltas.size() / 2);
+		out[1] = float(v_lights.size() / 4);
+		out[2] = float(v_rail.size());
+		out[3] = float(v_spec.size() / 3);
+		out[4] = float(v_sun.size() / 2);
+		size_t wp = 5;
+		if (!v_deltas.empty()) { std::memcpy(out + wp, v_deltas.data(), v_deltas.size() * 4); wp += v_deltas.size(); }
+		if (!v_lights.empty()) { std::memcpy(out + wp, v_lights.data(), v_lights.size() * 4); wp += v_lights.size(); }
+		if (!v_rail.empty()) { std::memcpy(out + wp, v_rail.data(), v_rail.size() * 4); wp += v_rail.size(); }
+		if (!v_spec.empty()) { std::memcpy(out + wp, v_spec.data(), v_spec.size() * 4); wp += v_spec.size(); }
+		if (!v_sun.empty()) { std::memcpy(out + wp, v_sun.data(), v_sun.size() * 4); }
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// Wave-3 Pillar 4A: Native HUD world marker projection, frustum culling, sorting, and
+// bracket PackedVector2Array builder reading directly from g_fleet_pose + g_lod_ships.
+void hud_world_markers_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto vis_arr = a.ints();
+		const Vec cp = a.vector(), cright = a.vector(), cup = a.vector(), cfwd = a.vector();
+		const double sx = a.scalar(), sy = a.scalar(), fov_deg = a.scalar();
+		const float frac = float(a.scalar());
+		const int pl_idx = a.signed_int(), tgt_idx = a.signed_int(), pl_fac = a.signed_int();
+		const int mode_fl = a.signed_int(); // bit0=is_obs, bit1=game_obs, bit2=split, bit3=use_vis_list
+		const int max_labels = a.count();
+		const int net_cmd_idx = a.signed_int(), net_vip_idx = a.signed_int();
+		if (a.remaining) throw Invalid{};
+
+		const int S = int(g_lod_ships.size());
+		if (S == 0 || !g_fleet_pose_valid || int(g_fleet_pose.size()) != S) throw Invalid{};
+		for (int b = 0; b < 3; ++b) g_hud_brk[b].clear();
+
+		const bool is_obs = (mode_fl & 1) != 0;
+		const bool game_obs = (mode_fl & 2) != 0;
+		const bool split = (mode_fl & 4) != 0;
+		const bool use_vis = (mode_fl & 8) != 0;
+		(void)is_obs;
+
+		const double half_v = fov_deg * (3.14159265358979323846 / 360.0);
+		const double tan_y = std::tan(half_v);
+		const double aspect = sx / std::max(sy, 1.0);
+		const double tan_x = tan_y * aspect;
+		const double inv_tan_x = 1.0 / std::max(tan_x, 1e-9);
+		const double inv_tan_y = 1.0 / std::max(tan_y, 1e-9);
+		const double px_per_m = sy * 0.5 * inv_tan_y;
+		const double density = std::clamp((double(S) - 30.0) / 90.0, 0.0, 1.0);
+		const double min_r_other = 10.0 - 3.0 * density;
+
+		const double scr_x0 = -40.0, scr_x1 = sx + 40.0;
+		const double scr_y0 = -40.0, scr_y1 = sy + 40.0;
+
+		struct MarkerItem {
+			double order_d2;
+			int idx;
+			float px, py, rad;
+			Vec ip;
+			uint8_t fac, der, is_t;
+		};
+		static std::vector<MarkerItem> prim, supp;
+		prim.clear(); supp.clear();
+
+		bool saw_tgt = false;
+		bool tgt_off = false;
+		Vec tgt_ip{0, 0, 0};
+
+		const int iter_n = use_vis ? vis_arr.n : S;
+		const int total_it = iter_n + ((use_vis && tgt_idx >= 0) ? 1 : 0);
+		for (int k = 0; k < total_it; ++k) {
+			int i;
+			if (k < iter_n) {
+				i = use_vis ? vis_arr[k] : k;
+			} else {
+				if (saw_tgt || tgt_idx < 0 || tgt_idx >= S) break;
+				i = tgt_idx;
+			}
+			if (unsigned(i) >= unsigned(S) || i == pl_idx) continue;
+			const LodShip &ls = g_lod_ships[i];
+			if ((ls.flags & 1) == 0) continue; // not alive
+			const uint8_t fac = (ls.flags & 64) ? 1 : 0;
+			const uint8_t der = (ls.flags & 128) ? 1 : 0;
+			const bool hid = (ls.flags & 256) != 0;
+			if (hid && int(fac) != pl_fac && !game_obs) continue;
+			const bool is_t = (i == tgt_idx);
+			if (is_t) saw_tgt = true;
+			const FleetPose &fp = g_fleet_pose[i];
+			if (!is_t && double((fp.pos - cp).dot(cfwd)) < -double(ls.rad) - 150.0) continue;
+			const Vec ip{
+				fp.prev_pos.x + (fp.pos.x - fp.prev_pos.x) * frac,
+				fp.prev_pos.y + (fp.pos.y - fp.prev_pos.y) * frac,
+				fp.prev_pos.z + (fp.pos.z - fp.prev_pos.z) * frac
+			};
+			const Vec rel = ip - cp;
+			const double z_cam = double(rel.dot(cfwd));
+			if (z_cam <= 0.0) {
+				if (is_t) { tgt_off = true; tgt_ip = ip; }
+				continue;
+			}
+			const double x_cam = double(rel.dot(cright));
+			const double y_cam = double(rel.dot(cup));
+			const double inv_z = 1.0 / z_cam;
+			const double px = ((x_cam * inv_z * inv_tan_x) * 0.5 + 0.5) * sx;
+			const double py = (0.5 - (y_cam * inv_z * inv_tan_y) * 0.5) * sy;
+			if (px < scr_x0 || px > scr_x1 || py < scr_y0 || py > scr_y1) {
+				if (is_t) { tgt_off = true; tgt_ip = ip; }
+				continue;
+			}
+			const double d2 = rel.squared();
+			MarkerItem mi{is_t ? -1.0 : d2, i, float(px), float(py), ls.rad, ip, fac, der, uint8_t(is_t ? 1 : 0)};
+			if (split && !is_t && (int(fac) == pl_fac || der != 0)) supp.push_back(mi);
+			else prim.push_back(mi);
+		}
+
+		auto cmp = [](const MarkerItem &a, const MarkerItem &b) {
+			if (a.order_d2 != b.order_d2) return a.order_d2 < b.order_d2;
+			return a.idx < b.idx;
+		};
+		if (prim.size() > 1) std::sort(prim.begin(), prim.end(), cmp);
+		if (supp.size() > 1) std::sort(supp.begin(), supp.end(), cmp);
+
+		const size_t total_vis = prim.size() + supp.size();
+		static std::vector<float> cands;
+		cands.clear();
+		size_t pi = 0, si = 0;
+		int label_emitted = 0;
+		auto push_brk = [](std::vector<Vec2> &buf, float x0, float x1, float y0, float y1, float c) {
+			const size_t k = buf.size();
+			buf.resize(k + 16);
+			Vec2 *p = buf.data() + k;
+			p[0] = {x0, y0}; p[1] = {x0 + c, y0};
+			p[2] = {x0, y0}; p[3] = {x0, y0 + c};
+			p[4] = {x1, y0}; p[5] = {x1 - c, y0};
+			p[6] = {x1, y0}; p[7] = {x1, y0 + c};
+			p[8] = {x0, y1}; p[9] = {x0 + c, y1};
+			p[10] = {x0, y1}; p[11] = {x0, y1 - c};
+			p[12] = {x1, y1}; p[13] = {x1 - c, y1};
+			p[14] = {x1, y1}; p[15] = {x1, y1 - c};
+		};
+		for (size_t k = 0; k < total_vis; ++k) {
+			const MarkerItem &m = (pi < prim.size() && (pi <= si || si == supp.size())) ? prim[pi++] : supp[si++];
+			const double d2 = (m.ip - cp).squared();
+			const double dist_cam = std::sqrt(std::max(d2, 1e-6));
+			const float r = float(std::max(double(m.rad) * 0.8 * px_per_m / dist_cam, m.is_t ? 10.0 : min_r_other));
+			const float c = r * 0.4f;
+			const float x0 = m.px - r, x1 = m.px + r, y0 = m.py - r, y1 = m.py + r;
+			if (!m.is_t) {
+				push_brk(g_hud_brk[m.der ? 2 : (m.fac ? 1 : 0)], x0, x1, y0, y1, c);
+			}
+			const bool is_net = (m.idx == net_cmd_idx || m.idx == net_vip_idx);
+			if (m.is_t || is_net || label_emitted < max_labels) {
+				if (!m.is_t && !is_net) ++label_emitted;
+				cands.push_back(float(m.idx));
+				cands.push_back(m.px);
+				cands.push_back(m.py);
+				cands.push_back(r);
+				cands.push_back(m.ip.x);
+				cands.push_back(m.ip.y);
+				cands.push_back(m.ip.z);
+				cands.push_back(m.is_t ? 1.0f : 0.0f);
+			}
+		}
+
+		float *out = alloc_f32(result, int64_t(8 + cands.size()));
+		out[0] = float(cands.size() / 8);
+		out[1] = float(g_hud_brk[0].size());
+		out[2] = float(g_hud_brk[1].size());
+		out[3] = float(g_hud_brk[2].size());
+		out[4] = tgt_off ? 1.0f : 0.0f;
+		out[5] = tgt_ip.x;
+		out[6] = tgt_ip.y;
+		out[7] = tgt_ip.z;
+		if (!cands.empty()) std::memcpy(out + 8, cands.data(), cands.size() * 4);
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+void hud_get_brk(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int which = a.count();
+		if (a.remaining || unsigned(which) >= 3u) throw Invalid{};
+		const auto &src = g_hud_brk[which];
+		if (!src.empty()) {
+			unsigned char *dst = alloc_v2_bytes(result, int64_t(src.size()));
+			std::memcpy(dst, src.data(), src.size() * sizeof(Vec2));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
 
 // Batch local numerical balance within r2 for ShipAI._eval_tactical_net
 // (replaces 2,000-ship GDScript loops inside WorkerThreadPool per stepping ship).
@@ -6314,6 +6757,7 @@ void ai_force_ratio_batch(void *, void *, const GDExtensionConstVariantPtr *args
 		gd.nil(result);
 	}
 }
+
 
 // Fast radar projection directly from g_fleet_pose (eliminates 2,000-ship GDScript dot-product loop).
 void hud_radar_project(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -6394,6 +6838,7 @@ void hud_radar_project(void *, void *, const GDExtensionConstVariantPtr *args, i
 		gd.nil(result);
 	}
 }
+
 
 // Batch OBB-vs-OBB contact detection for free-tumbling TearChunks vs Ships & ShipFragments.
 // Reuses g_fleet_pose + g_pdc_ships box storage and obb_boxes_contact (100% physics parity).
@@ -6531,6 +6976,7 @@ void batch_tear_contacts(void *, void *, const GDExtensionConstVariantPtr *args,
 	}
 }
 
+
 // Fast descending index sort for FleetCommander._choose_targets (replaces
 // O(N log N) GDScript lambda sort_custom on 1,000+ enemy ships).
 void cmd_rank_scores(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -6554,6 +7000,7 @@ void cmd_rank_scores(void *, void *, const GDExtensionConstVariantPtr *args, int
 		gd.nil(result);
 	}
 }
+
 
 static inline int find_hit_box_index(const PdcShipState &sh, Vec p, Vec la, Vec lb) {
 	const int nb = int(sh.box_lo.size());
@@ -6926,6 +7373,7 @@ void hit_box_index(void *, void *, const GDExtensionConstVariantPtr *args, int64
 	}
 }
 
+
 void pdc_register_class_chunks(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -6979,6 +7427,7 @@ void pdc_register_class_chunks(void *, void *, const GDExtensionConstVariantPtr 
 		gd.nil(result);
 	}
 }
+
 
 void pdc_sync_ship_surface(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -7048,6 +7497,7 @@ void pdc_sync_ship_surface(void *, void *, const GDExtensionConstVariantPtr *arg
 	}
 }
 
+
 void pdc_register_class_mesh(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -7068,6 +7518,7 @@ void pdc_register_class_mesh(void *, void *, const GDExtensionConstVariantPtr *a
 	}
 }
 
+
 void pdc_register_class_hull_tri(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -7087,6 +7538,7 @@ void pdc_register_class_hull_tri(void *, void *, const GDExtensionConstVariantPt
 		gd.nil(result);
 	}
 }
+
 
 void pdc_set_ship_cls_ids(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -7109,6 +7561,7 @@ void pdc_set_ship_cls_ids(void *, void *, const GDExtensionConstVariantPtr *args
 		gd.nil(result);
 	}
 }
+
 
 void pdc_sync_ship_lost_cuts(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -7165,6 +7618,7 @@ void pdc_sync_ship_lost_cuts(void *, void *, const GDExtensionConstVariantPtr *a
 	}
 }
 
+
 static inline bool is_point_in_lost_chunk_cpp(const PdcShipState &sh, Vec p, int orig_bi) {
 	if (!sh.has_lost_cuts) return false;
 	const int si = (orig_bi >= 0 && size_t(orig_bi) < sh.box_section.size())
@@ -7206,6 +7660,7 @@ void pdc_sync_ship_chunks(void *, void *, const GDExtensionConstVariantPtr *args
 		gd.nil(result);
 	}
 }
+
 
 void pdc_register_class_solids(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
@@ -7262,6 +7717,7 @@ void pdc_register_class_solids(void *, void *, const GDExtensionConstVariantPtr 
 		gd.nil(result);
 	}
 }
+
 
 static inline bool point_inside_hull_cpp(const ClassSolids &cs, int32_t attached_mask, Vec p, float inset) {
 	if (!cs.valid) return true;
@@ -7330,6 +7786,7 @@ void pdc_sync_ship_mesh(void *, void *, const GDExtensionConstVariantPtr *args, 
 		gd.nil(result);
 	}
 }
+
 
 // Combined exact ShipStructure.chunk_at + DamageModel._surface external-module AABB query.
 // Returns PackedInt32Array: [chunk_i, ext_hit_0, ext_hit_1, ...].
@@ -7441,6 +7898,7 @@ void kinetic_surface_query(void *, void *, const GDExtensionConstVariantPtr *arg
 		gd.nil(result);
 	}
 }
+
 
 // Fused C++17 entry evaluator for exterior kinetic hits:
 // hit_box_index + kinetic_surface_query + plate_and_wear_chunk + ricochet/pen
@@ -7610,6 +8068,7 @@ void kinetic_eval_entry(void *, void *, const GDExtensionConstVariantPtr *args, 
 	}
 }
 
+
 // Fused C++17 far-wall exit check + spall rays in ONE call (read-only on wear!).
 // Returns PackedFloat32Array:
 //   [0..7]: far_box_i, far_orig_bi, far_ci, far_face, far_plate, far_new_w, far_new_cw, far_sec
@@ -7721,6 +8180,7 @@ void kinetic_far_and_spall(void *, void *, const GDExtensionConstVariantPtr *arg
 	}
 }
 
+
 void kinetic_spall_one(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -7776,6 +8236,7 @@ void kinetic_spall_one(void *, void *, const GDExtensionConstVariantPtr *args, i
 		gd.nil(result);
 	}
 }
+
 
 // Deferred interior path + spall proximity + reverse far-wall BVH detail.
 // Invoked lazily only when entry classification proves penetration (status==2)
@@ -7882,13 +8343,12 @@ static inline void ensure_pre_cand_detail(PreCand &co) {
 }
 
 // Shared multi-threaded C++17 prepass core populating persistent g_pre_cands.
-static int eval_pdc_prepass_core(Arguments &a, bool compute_detail) {
-	const double dt = a.scalar(), now = a.scalar();
-	auto c_round = a.ints(), c_ship = a.ints(), c_flags = a.ints();
-	auto p_pos = a.vectors(), p_vel = a.vectors();
-	auto p_t0 = a.doubles();
+static int eval_pdc_prepass_core_views(double dt, double now,
+		const View<int> &c_round, const View<int> &c_ship, const View<int> &c_flags,
+		const View<Vec> &p_pos, const View<Vec> &p_vel, const View<double> &p_t0,
+		bool compute_detail) {
 	const int nc = c_round.n;
-	if (a.remaining || c_ship.n != nc || c_flags.n != nc ||
+	if (c_ship.n != nc || c_flags.n != nc ||
 			!g_fleet_pose_valid || p_vel.n != p_pos.n || p_t0.n != p_pos.n) throw Invalid{};
 	if (nc == 0) return 0;
 
@@ -8019,6 +8479,15 @@ static int eval_pdc_prepass_core(Arguments &a, bool compute_detail) {
 	return nc;
 }
 
+static int eval_pdc_prepass_core(Arguments &a, bool compute_detail) {
+	const double dt = a.scalar(), now = a.scalar();
+	auto c_round = a.ints(), c_ship = a.ints(), c_flags = a.ints();
+	auto p_pos = a.vectors(), p_vel = a.vectors();
+	auto p_t0 = a.doubles();
+	if (a.remaining) throw Invalid{};
+	return eval_pdc_prepass_core_views(dt, now, c_round, c_ship, c_flags, p_pos, p_vel, p_t0, compute_detail);
+}
+
 void batch_pdc_prepass(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -8076,6 +8545,7 @@ void batch_pdc_prepass(void *, void *, const GDExtensionConstVariantPtr *args, i
 	}
 }
 
+
 void batch_pdc_prepass_v2(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -8092,6 +8562,7 @@ void batch_pdc_prepass_v2(void *, void *, const GDExtensionConstVariantPtr *args
 		gd.nil(result);
 	}
 }
+
 
 // Exact float64 double-precision entry evaluation on resident g_pre_cands[pc_i].
 // Zero float32 narrowing; exact float32 storage boundary matching GDScript PackedFloat32Array.
@@ -8213,11 +8684,377 @@ void pdc_eval_pre_entry(void *, void *, const GDExtensionConstVariantPtr *args, 
 	}
 }
 
+
 // Batched exact float64 entry evaluation (+ inline far-wall constants) for all
 // status==1 prepass candidates in one FFI call. Preserves bit-exact sequential
 // wear accumulation across multiple clean bounces on the same ship while
 // deferring any subsequent hit after a penetration, kinetic_chunk, ext-hit, or
 // lost-chunk ship so GDScript state changes remain 100% authoritative.
+static void pdc_eval_pre_entries_batch_core(
+		const View<int32_t> &pc_indices, const View<int32_t> &hit_u,
+		const View<float> &hit_pen, const View<float> &hit_dmg,
+		const View<int32_t> &sh_flags, int nu, int aw_tot, int cw_tot,
+		const std::vector<const float *> &aw_ptrs, const std::vector<int32_t> &aw_offs, const std::vector<int32_t> &aw_lens,
+		const std::vector<const float *> &cw_ptrs, const std::vector<int32_t> &cw_offs, const std::vector<int32_t> &cw_lens,
+		std::vector<double> &rec_buf) {
+	const int nh = pc_indices.n;
+	if (nh == 0) { rec_buf.clear(); return; }
+
+	static thread_local std::vector<float> work_aw, work_cw;
+	static thread_local std::vector<uint32_t> work_aw_ep, work_cw_ep;
+	static thread_local std::vector<uint32_t> dirty_aw_ep, dirty_cw_ep;
+	static thread_local uint32_t wear_ep = 0;
+	static thread_local std::vector<uint8_t> sh_dirty;
+	static thread_local std::vector<uint8_t> hit_lost;
+	static thread_local std::vector<int32_t> u_hit_cnt;
+	static thread_local std::vector<int32_t> detail_pcs;
+	if (++wear_ep == 0) {
+		work_aw_ep.assign(work_aw_ep.size(), 0);
+		work_cw_ep.assign(work_cw_ep.size(), 0);
+		dirty_aw_ep.assign(dirty_aw_ep.size(), 0);
+		dirty_cw_ep.assign(dirty_cw_ep.size(), 0);
+		wear_ep = 1;
+	}
+	if (int(work_aw.size()) < aw_tot) {
+		work_aw.resize(size_t(aw_tot));
+		work_aw_ep.resize(size_t(aw_tot), 0);
+		dirty_aw_ep.resize(size_t(aw_tot), 0);
+	}
+	if (int(work_cw.size()) < cw_tot) {
+		work_cw.resize(size_t(cw_tot));
+		work_cw_ep.resize(size_t(cw_tot), 0);
+		dirty_cw_ep.resize(size_t(cw_tot), 0);
+	}
+	sh_dirty.assign(size_t(nu), 0);
+	u_hit_cnt.assign(size_t(nu), 0);
+	hit_lost.assign(size_t(nh), 0);
+	for (int u = 0; u < nu; ++u) {
+		if ((sh_flags[u] & 4) != 0) sh_dirty[u] = 1;
+	}
+	for (int k = 0; k < nh; ++k) {
+		const int u = hit_u[k];
+		if (unsigned(u) < unsigned(nu)) ++u_hit_cnt[u];
+	}
+
+	detail_pcs.clear();
+	for (int k = 0; k < nh; ++k) {
+		const int pc_i = pc_indices[k];
+		const int u = hit_u[k];
+		if (unsigned(u) >= unsigned(nu) || sh_dirty[u]) continue;
+		if (unsigned(pc_i) >= g_pre_cands.size()) continue;
+		const auto &co = g_pre_cands[pc_i];
+		if (co.status != 1 || unsigned(co.ship_idx) >= g_pdc_ships.size()) continue;
+		const auto &sh = g_pdc_ships[co.ship_idx];
+		if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
+		const int aw_len = aw_lens[u];
+		const int cw_len = cw_lens[u];
+		if (co.face < 0 || co.face >= aw_len) continue;
+		const bool has_lost = (sh_flags[u] & 1) != 0;
+		if (has_lost && sh.lost_cuts_synced) {
+			if (is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi)) {
+				hit_lost[k] = 2;
+				if (!co.detail_done) detail_pcs.push_back(pc_i);
+				continue;
+			}
+			hit_lost[k] = 1;
+		}
+		if (co.detail_done) continue;
+		const double arm = sh.ship_armor_d;
+		const double cur_w = double(aw_ptrs[u][co.face]);
+		double pl = std::max(0.0, arm - cur_w);
+		if (co.ci >= 0 && co.ci < cw_len) {
+			const int byte_i = co.ci >> 3;
+			if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
+				pl = std::min(pl, std::max(0.0, arm - double(cw_ptrs[u][co.ci])));
+			}
+		}
+		const double prior_hits = double(std::max(0, u_hit_cnt[u] - 1));
+		const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
+		const double eff_lb = std::max(0.0, pl - double(hit_dmg[k]) * double(sh.wear_per_dmg[co.box_i]) * 1.4 * prior_hits) / std::max(cos_i_d, 0.25);
+		if (double(hit_pen[k]) > eff_lb && !(cos_i_d < 0.17 && double(hit_pen[k]) < pl * 6.0)) {
+			detail_pcs.push_back(pc_i);
+		}
+	}
+#ifndef __EMSCRIPTEN__
+	const int ndet = int(detail_pcs.size());
+	if (ndet >= 32) {
+		const int32_t *det_ptr = detail_pcs.data();
+		const int chunk = (ndet + SimWorkerPool::NT - 1) / SimWorkerPool::NT;
+		g_pool.run4([&, det_ptr](int t) {
+			const int s_i = std::min(ndet, t * chunk);
+			const int e_i = std::min(ndet, (t + 1) * chunk);
+			for (int j = s_i; j < e_i; ++j) {
+				ensure_pre_cand_detail(g_pre_cands[det_ptr[j]]);
+			}
+		});
+	}
+#endif
+
+	rec_buf.clear();
+	rec_buf.resize(size_t(nh), -1.0);
+	const int cm_n = int(g_cls_meshes.size());
+
+	int32_t hit_exts[64];
+	for (int k = 0; k < nh; ++k) {
+		const int pc_i = pc_indices[k];
+		const int u = hit_u[k];
+		if (unsigned(u) >= unsigned(nu) || sh_dirty[u]) continue;
+		if (unsigned(pc_i) >= g_pre_cands.size()) continue;
+		auto &co = g_pre_cands[pc_i];
+		const int si = co.ship_idx;
+		if (co.status != 1 || unsigned(si) >= g_pdc_ships.size()) continue;
+		const auto &sh = g_pdc_ships[si];
+		if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
+
+		const int aw_off = aw_offs[u], aw_len = aw_lens[u];
+		const int cw_off = cw_offs[u], cw_len = cw_lens[u];
+		if (co.face < 0 || co.face >= aw_len) continue;
+
+		const bool has_lost = (sh_flags[u] & 1) != 0;
+		if (has_lost) {
+			if (!sh.lost_cuts_synced) {
+				sh_dirty[u] = 1;
+				continue;
+			}
+			const bool in_lost = (hit_lost[k] != 0) ? (hit_lost[k] == 2) : is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi);
+			if (in_lost) {
+				ensure_pre_cand_detail(co);
+				if ((co.has_far & 4) != 0) {
+					sh_dirty[u] = 1;
+					continue;
+				}
+				const float dx_r = co.lb.x - co.p.x, dy_r = co.lb.y - co.p.y, dz_r = co.lb.z - co.p.z;
+				const float rem_len = std::max(0.0f, std::sqrt(dx_r * dx_r + dy_r * dy_r + dz_r * dz_r));
+				const int np_o = int(co.phits.size());
+				if (np_o > 0 && float(co.phits[0].t) <= rem_len) {
+					const Vec new_p = co.p + co.dir * float(co.phits[0].t);
+					const int new_sec = section_at_cpp(sh, new_p);
+					const bool pack_far = ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
+						&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
+					const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
+						&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
+					if ((co.has_far & 4) != 0) {
+						sh_dirty[u] = 1;
+					} else if ((co.has_far & 1) != 0 && !far_open_c) {
+						if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
+						if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
+					}
+					const double arm_o = sh.ship_armor_d;
+					const double cos_i_o = std::abs(double(co.dir.dot(co.face_n)));
+					const size_t base = rec_buf.size();
+					rec_buf[k] = double(base);
+					rec_buf.resize(base + 25 + size_t(np_o) * 4 + (pack_far ? 14 : 0));
+					double *out = rec_buf.data() + base;
+					out[0] = 2.0;
+					out[1] = double(co.face);
+					out[2] = 0.0;
+					out[3] = -1.0;
+					out[4] = -1.0;
+					out[5] = 0.0;
+					out[6] = 0.0;
+					out[7] = 0.0;
+					out[8] = cos_i_o;
+					out[9] = double(new_sec);
+					out[10] = double(co.has_far | (pack_far ? 8 : 0) | 16 | (far_open_c ? 32 : 0));
+					out[11] = double(co.box_i);
+					out[12] = double(co.orig_bi);
+					out[13] = double(co.ci);
+					out[14] = double(co.p.x); out[15] = double(co.p.y); out[16] = double(co.p.z);
+					out[17] = double(co.dir.x); out[18] = double(co.dir.y); out[19] = double(co.dir.z);
+					out[20] = double(co.face_n.x); out[21] = double(co.face_n.y); out[22] = double(co.face_n.z);
+					out[23] = 0.0;
+					out[24] = double(np_o);
+					double *px = out + 25;
+					for (int i = 0; i < np_o; ++i) {
+						px[0] = double(float(co.phits[i].t));
+						px[1] = double(co.phits[i].type);
+						px[2] = double(co.phits[i].idx);
+						px[3] = double(co.phits[i].span);
+						px += 4;
+					}
+					if (pack_far) {
+						int f_ci_up = 0;
+						if (co.far_ci >= 0 && co.far_ci < cw_len) {
+							const int byte_i = co.far_ci >> 3;
+							if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.far_ci & 7))) != 0) {
+								f_ci_up = 1;
+							}
+						}
+						px[0] = double(co.far_face);
+						px[1] = double(f_ci_up ? co.far_ci : -1);
+						px[2] = double(co.far_ci);
+						px[3] = double(co.far_sec);
+						px[4] = double(co.far_orig_bi);
+						px[5] = std::max(0.25, std::abs(double(co.dir.dot(co.far_n))));
+						px[6] = double(sh.wear_per_dmg[co.far_box_i]);
+						px[7] = arm_o;
+						px[8] = double(co.far_p.x); px[9] = double(co.far_p.y); px[10] = double(co.far_p.z);
+						px[11] = double(co.far_n.x); px[12] = double(co.far_n.y); px[13] = double(co.far_n.z);
+					}
+					continue;
+				} else {
+					if (rem_len > 0.02f) {
+						const ClassMeshBvh *mesh_ptr = sh.use_custom_bvh
+							? &sh.custom_bvh
+							: ((sh.surf_cls_id >= 0 && sh.surf_cls_id < cm_n) ? &g_cls_meshes[sh.surf_cls_id] : nullptr);
+						if (mesh_ptr == nullptr || !mesh_ptr->valid) {
+							sh_dirty[u] = 1;
+							continue;
+						}
+						Vec rhp{0, 0, 0}, rhn{0, 0, 0};
+						const int rrc = bvh_intersect_segment(*mesh_ptr, co.lb, co.p + co.dir * 0.01f, rhp, rhn);
+						if (rrc != 0) {
+							sh_dirty[u] = 1;
+							continue;
+						}
+					}
+					rec_buf[k] = -2.0;
+					continue;
+				}
+			}
+		}
+
+		const double p_pen = double(hit_pen[k]);
+		const double p_dmg = double(hit_dmg[k]);
+		const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
+		const double arm = sh.ship_armor_d;
+		const int aw_idx = aw_off + co.face;
+		if (dirty_aw_ep[aw_idx] == wear_ep || (co.ci >= 0 && co.ci < cw_len && dirty_cw_ep[cw_off + co.ci] == wear_ep)) {
+			sh_dirty[u] = 1;
+			continue;
+		}
+		const double cur_w = double((work_aw_ep[aw_idx] == wear_ep) ? work_aw[aw_idx] : aw_ptrs[u][co.face]);
+		const double base_pl = std::max(0.0, arm - cur_w);
+		int ci_up = 0;
+		int cw_idx = -1;
+		double cur_cw = 0.0;
+		if (co.ci >= 0 && co.ci < cw_len) {
+			const int byte_i = co.ci >> 3;
+			if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
+				ci_up = 1;
+				cw_idx = cw_off + co.ci;
+				cur_cw = double((work_cw_ep[cw_idx] == wear_ep) ? work_cw[cw_idx] : cw_ptrs[u][co.ci]);
+			}
+		}
+		const double pl = ci_up ? std::min(base_pl, std::max(0.0, arm - cur_cw)) : base_pl;
+		const double eff_armor = pl / std::max(cos_i_d, 0.25);
+		int status = 2;
+		if (cos_i_d < 0.17 && p_pen < pl * 6.0) status = 0;
+		else if (p_pen <= eff_armor) status = 1;
+		const double delta_w = p_dmg * double(sh.wear_per_dmg[co.box_i]);
+		const double new_w_d = std::min(arm, cur_w + delta_w);
+		double max_w_cand = new_w_d;
+		double cw_now_d = -1.0;
+		int need_kchunk = 0;
+		if (ci_up) {
+			const float cw_f = float(std::min(arm, cur_cw + delta_w * 1.4));
+			cw_now_d = double(cw_f);
+			if (cw_now_d > max_w_cand) max_w_cand = cw_now_d;
+			if (status >= 1 && sh.surf_cls_id >= 0 && size_t(sh.surf_cls_id) < g_cls_chunks.size()) {
+				const auto &ct = g_cls_chunks[sh.surf_cls_id];
+				const int ck = (unsigned(co.ci) < ct.ch_kind.size()) ? ct.ch_kind[co.ci] : 2;
+				if (ck != 2 || p_dmg >= 130.0 || (cw_now_d / std::max(arm, 1.0)) > 0.65) {
+					need_kchunk = 1;
+				}
+			}
+		}
+
+		int n_hext = 0;
+		if (status >= 1 && !co.exts.empty()) {
+			const double sr = (status == 1) ? std::max(2.0, double(sh.ship_length) * 0.02) : (1.5 + double(sh.ship_length) * 0.005);
+			const double r2 = sr * sr;
+			const double px = co.p.x, py = co.p.y, pz = co.p.z;
+			const int ne = int(co.exts.size());
+			const int ext_sz = int(sh.ext_lo.size());
+			for (int j = 0; j < ne && n_hext < 64; ++j) {
+				const int ei = co.exts[j];
+				if (unsigned(ei) >= unsigned(ext_sz)) continue;
+				const Vec lo = sh.ext_lo[ei], hi = sh.ext_hi[ei];
+				const double dx = px < lo.x ? double(lo.x) - px : (px > hi.x ? px - double(hi.x) : 0.0);
+				const double dy = py < lo.y ? double(lo.y) - py : (py > hi.y ? py - double(hi.y) : 0.0);
+				const double dz = pz < lo.z ? double(lo.z) - pz : (pz > hi.z ? pz - double(hi.z) : 0.0);
+				if (dx * dx + dy * dy + dz * dz <= r2) hit_exts[n_hext++] = ei;
+			}
+		}
+
+		work_aw[aw_idx] = float(new_w_d);
+		work_aw_ep[aw_idx] = wear_ep;
+		if (ci_up) {
+			work_cw[cw_idx] = float(cw_now_d);
+			work_cw_ep[cw_idx] = wear_ep;
+		}
+		if (status == 2) ensure_pre_cand_detail(co);
+		const int np = (status == 2) ? int(co.phits.size()) : 0;
+		const bool pack_far = (status == 2) && ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
+			&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
+		const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
+			&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
+		if (status == 2) {
+			if ((co.has_far & 4) != 0) {
+				sh_dirty[u] = 1;
+			} else if ((co.has_far & 1) != 0) {
+				if (!pack_far) {
+					sh_dirty[u] = 1;
+				} else if (!far_open_c) {
+					if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
+					if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
+				}
+			}
+		}
+		const size_t base = rec_buf.size();
+		rec_buf[k] = double(base);
+		rec_buf.resize(base + 25 + size_t(n_hext) + size_t(np) * 4 + (pack_far ? 14 : 0));
+		double *out = rec_buf.data() + base;
+		out[0] = double(status);
+		out[1] = double(co.face);
+		out[2] = new_w_d;
+		out[3] = double(ci_up ? co.ci : -1);
+		out[4] = cw_now_d;
+		out[5] = max_w_cand;
+		out[6] = double(need_kchunk);
+		out[7] = eff_armor;
+		out[8] = cos_i_d;
+		out[9] = double(co.entry_sec);
+		out[10] = double(co.has_far | (pack_far ? 8 : 0) | (far_open_c ? 32 : 0));
+		out[11] = double(co.box_i);
+		out[12] = double(co.orig_bi);
+		out[13] = double(co.ci);
+		out[14] = double(co.p.x); out[15] = double(co.p.y); out[16] = double(co.p.z);
+		out[17] = double(co.dir.x); out[18] = double(co.dir.y); out[19] = double(co.dir.z);
+		out[20] = double(co.face_n.x); out[21] = double(co.face_n.y); out[22] = double(co.face_n.z);
+		out[23] = double(n_hext);
+		out[24] = double(np);
+		double *px = out + 25;
+		for (int i = 0; i < n_hext; ++i) *px++ = double(hit_exts[i]);
+		for (int i = 0; i < np; ++i) {
+			px[0] = double(float(co.phits[i].t));
+			px[1] = double(co.phits[i].type);
+			px[2] = double(co.phits[i].idx);
+			px[3] = double(co.phits[i].span);
+			px += 4;
+		}
+		if (pack_far) {
+			int f_ci_up = 0;
+			if (co.far_ci >= 0 && co.far_ci < cw_len) {
+				const int byte_i = co.far_ci >> 3;
+				if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.far_ci & 7))) != 0) {
+					f_ci_up = 1;
+				}
+			}
+			px[0] = double(co.far_face);
+			px[1] = double(f_ci_up ? co.far_ci : -1);
+			px[2] = double(co.far_ci);
+			px[3] = double(co.far_sec);
+			px[4] = double(co.far_orig_bi);
+			px[5] = std::max(0.25, std::abs(double(co.dir.dot(co.far_n))));
+			px[6] = double(sh.wear_per_dmg[co.far_box_i]);
+			px[7] = arm;
+			px[8] = double(co.far_p.x); px[9] = double(co.far_p.y); px[10] = double(co.far_p.z);
+			px[11] = double(co.far_n.x); px[12] = double(co.far_n.y); px[13] = double(co.far_n.z);
+		}
+	}
+}
+
 void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
 		void *result, GDExtensionCallError *err) {
 	*err = {};
@@ -8300,373 +9137,10 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 			}
 		}
 
-		static thread_local std::vector<float> work_aw, work_cw;
-		static thread_local std::vector<uint32_t> work_aw_ep, work_cw_ep;
-		static thread_local std::vector<uint32_t> dirty_aw_ep, dirty_cw_ep;
-		static thread_local uint32_t wear_ep = 0;
-		static thread_local std::vector<uint8_t> sh_dirty;
-		static thread_local std::vector<uint8_t> hit_lost;
-		static thread_local std::vector<int32_t> u_hit_cnt;
-		static thread_local std::vector<int32_t> detail_pcs;
 		static thread_local std::vector<double> rec_buf;
-		if (++wear_ep == 0) {
-			work_aw_ep.assign(work_aw_ep.size(), 0);
-			work_cw_ep.assign(work_cw_ep.size(), 0);
-			dirty_aw_ep.assign(dirty_aw_ep.size(), 0);
-			dirty_cw_ep.assign(dirty_cw_ep.size(), 0);
-			wear_ep = 1;
-		}
-		if (int(work_aw.size()) < aw_tot) {
-			work_aw.resize(size_t(aw_tot));
-			work_aw_ep.resize(size_t(aw_tot), 0);
-			dirty_aw_ep.resize(size_t(aw_tot), 0);
-		}
-		if (int(work_cw.size()) < cw_tot) {
-			work_cw.resize(size_t(cw_tot));
-			work_cw_ep.resize(size_t(cw_tot), 0);
-			dirty_cw_ep.resize(size_t(cw_tot), 0);
-		}
-		sh_dirty.assign(size_t(nu), 0);
-		u_hit_cnt.assign(size_t(nu), 0);
-		hit_lost.assign(size_t(nh), 0);
-		for (int u = 0; u < nu; ++u) {
-			if ((sh_flags[u] & 4) != 0) sh_dirty[u] = 1; // F_TORP on this ship: defer to per-hit
-		}
-		for (int k = 0; k < nh; ++k) {
-			const int u = hit_u[k];
-			if (unsigned(u) < unsigned(nu)) ++u_hit_cnt[u];
-		}
-
-		// Pass 0: pre-compute interior ray paths & far-wall BVH on worker threads for
-		// candidates that will penetrate or enter through an open breach (disjoint pc_i),
-		// caching exact lost-chunk evaluation so Simplex noise is never evaluated twice.
-		detail_pcs.clear();
-		for (int k = 0; k < nh; ++k) {
-			const int pc_i = pc_indices[k];
-			const int u = hit_u[k];
-			if (unsigned(u) >= unsigned(nu) || sh_dirty[u]) continue;
-			if (unsigned(pc_i) >= g_pre_cands.size()) continue;
-			const auto &co = g_pre_cands[pc_i];
-			if (co.status != 1 || unsigned(co.ship_idx) >= g_pdc_ships.size()) continue;
-			const auto &sh = g_pdc_ships[co.ship_idx];
-			if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
-			const int aw_len = aw_lens[u];
-			const int cw_len = cw_lens[u];
-			if (co.face < 0 || co.face >= aw_len) continue;
-			const bool has_lost = (sh_flags[u] & 1) != 0;
-			if (has_lost && sh.lost_cuts_synced) {
-				if (is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi)) {
-					hit_lost[k] = 2;
-					if (!co.detail_done) detail_pcs.push_back(pc_i);
-					continue;
-				}
-				hit_lost[k] = 1;
-			}
-			if (co.detail_done) continue;
-			const double arm = sh.ship_armor_d;
-			const double cur_w = double(aw_ptrs[u][co.face]);
-			double pl = std::max(0.0, arm - cur_w);
-			if (co.ci >= 0 && co.ci < cw_len) {
-				const int byte_i = co.ci >> 3;
-				if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
-					pl = std::min(pl, std::max(0.0, arm - double(cw_ptrs[u][co.ci])));
-				}
-			}
-			// Exact single-hit check; for multi-hit bursts on the same ship, bound prior wear by (cnt - 1).
-			const double prior_hits = double(std::max(0, u_hit_cnt[u] - 1));
-			const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
-			const double eff_lb = std::max(0.0, pl - double(hit_dmg[k]) * double(sh.wear_per_dmg[co.box_i]) * 1.4 * prior_hits) / std::max(cos_i_d, 0.25);
-			if (double(hit_pen[k]) > eff_lb && !(cos_i_d < 0.17 && double(hit_pen[k]) < pl * 6.0)) {
-				detail_pcs.push_back(pc_i);
-			}
-		}
-#ifndef __EMSCRIPTEN__
-		const int ndet = int(detail_pcs.size());
-		if (ndet >= 32) {
-			const int32_t *det_ptr = detail_pcs.data();
-			const int chunk = (ndet + SimWorkerPool::NT - 1) / SimWorkerPool::NT;
-			g_pool.run4([&, det_ptr](int t) {
-				const int s_i = std::min(ndet, t * chunk);
-				const int e_i = std::min(ndet, (t + 1) * chunk);
-				for (int j = s_i; j < e_i; ++j) {
-					ensure_pre_cand_detail(g_pre_cands[det_ptr[j]]);
-				}
-			});
-		}
-#endif
-
-		rec_buf.clear();
-		rec_buf.resize(size_t(nh), -1.0);
-		const int cm_n = int(g_cls_meshes.size());
-
-		int32_t hit_exts[64];
-		for (int k = 0; k < nh; ++k) {
-			const int pc_i = pc_indices[k];
-			const int u = hit_u[k];
-			if (unsigned(u) >= unsigned(nu) || sh_dirty[u]) continue;
-			if (unsigned(pc_i) >= g_pre_cands.size()) continue;
-			auto &co = g_pre_cands[pc_i];
-			const int si = co.ship_idx;
-			if (co.status != 1 || unsigned(si) >= g_pdc_ships.size()) continue;
-			const auto &sh = g_pdc_ships[si];
-			if (co.box_i < 0 || size_t(co.box_i) >= sh.wear_per_dmg.size()) continue;
-
-			const int aw_off = aw_offs[u], aw_len = aw_lens[u];
-			const int cw_off = cw_offs[u], cw_len = cw_lens[u];
-			if (co.face < 0 || co.face >= aw_len) continue;
-
-			const bool has_lost = (sh_flags[u] & 1) != 0;
-			if (has_lost) {
-				if (!sh.lost_cuts_synced) {
-					sh_dirty[u] = 1;
-					continue;
-				}
-				const bool in_lost = (hit_lost[k] != 0) ? (hit_lost[k] == 2) : is_point_in_lost_chunk_cpp(sh, co.p, co.orig_bi);
-				if (in_lost) {
-					ensure_pre_cand_detail(co);
-					if ((co.has_far & 4) != 0) {
-						sh_dirty[u] = 1;
-						continue;
-					}
-					const float dx_r = co.lb.x - co.p.x, dy_r = co.lb.y - co.p.y, dz_r = co.lb.z - co.p.z;
-					const float rem_len = std::max(0.0f, std::sqrt(dx_r * dx_r + dy_r * dy_r + dz_r * dz_r));
-					const int np_o = int(co.phits.size());
-					if (np_o > 0 && float(co.phits[0].t) <= rem_len) {
-						// Open-breach interior hit: zero entry wear mutation, exact path + far wall.
-						const Vec new_p = co.p + co.dir * float(co.phits[0].t);
-						const int new_sec = section_at_cpp(sh, new_p);
-						const bool pack_far = ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
-							&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
-						const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
-							&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
-						if ((co.has_far & 4) != 0) {
-							sh_dirty[u] = 1;
-						} else if ((co.has_far & 1) != 0 && !far_open_c) {
-							if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
-							if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
-						}
-						const double arm_o = sh.ship_armor_d;
-						const double cos_i_o = std::abs(double(co.dir.dot(co.face_n)));
-						const size_t base = rec_buf.size();
-						rec_buf[k] = double(base);
-						rec_buf.resize(base + 25 + size_t(np_o) * 4 + (pack_far ? 14 : 0));
-						double *out = rec_buf.data() + base;
-						out[0] = 2.0; // status = 2 (penetrated via open breach)
-						out[1] = double(co.face);
-						out[2] = 0.0;
-						out[3] = -1.0;
-						out[4] = -1.0;
-						out[5] = 0.0;
-						out[6] = 0.0; // need_kchunk = 0
-						out[7] = 0.0; // eff_armor = 0
-						out[8] = cos_i_o;
-						out[9] = double(new_sec);
-						out[10] = double(co.has_far | (pack_far ? 8 : 0) | 16 | (far_open_c ? 32 : 0)); // bit 16=open_breach, 32=far_open
-						out[11] = double(co.box_i);
-						out[12] = double(co.orig_bi);
-						out[13] = double(co.ci);
-						out[14] = double(co.p.x); out[15] = double(co.p.y); out[16] = double(co.p.z);
-						out[17] = double(co.dir.x); out[18] = double(co.dir.y); out[19] = double(co.dir.z);
-						out[20] = double(co.face_n.x); out[21] = double(co.face_n.y); out[22] = double(co.face_n.z);
-						out[23] = 0.0; // n_hext = 0 (open_breach calls DamageModel._surface)
-						out[24] = double(np_o);
-						double *px = out + 25;
-						for (int i = 0; i < np_o; ++i) {
-							px[0] = double(float(co.phits[i].t));
-							px[1] = double(co.phits[i].type);
-							px[2] = double(co.phits[i].idx);
-							px[3] = double(co.phits[i].span);
-							px += 4;
-						}
-						if (pack_far) {
-							int f_ci_up = 0;
-							if (co.far_ci >= 0 && co.far_ci < cw_len) {
-								const int byte_i = co.far_ci >> 3;
-								if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.far_ci & 7))) != 0) {
-									f_ci_up = 1;
-								}
-							}
-							px[0] = double(co.far_face);
-							px[1] = double(f_ci_up ? co.far_ci : -1);
-							px[2] = double(co.far_ci);
-							px[3] = double(co.far_sec);
-							px[4] = double(co.far_orig_bi);
-							px[5] = std::max(0.25, std::abs(double(co.dir.dot(co.far_n))));
-							px[6] = double(sh.wear_per_dmg[co.far_box_i]);
-							px[7] = arm_o;
-							px[8] = double(co.far_p.x); px[9] = double(co.far_p.y); px[10] = double(co.far_p.z);
-							px[11] = double(co.far_n.x); px[12] = double(co.far_n.y); px[13] = double(co.far_n.z);
-						}
-						continue;
-					} else {
-						if (rem_len > 0.02f) {
-							const ClassMeshBvh *mesh_ptr = sh.use_custom_bvh
-								? &sh.custom_bvh
-								: ((sh.surf_cls_id >= 0 && sh.surf_cls_id < cm_n) ? &g_cls_meshes[sh.surf_cls_id] : nullptr);
-							if (mesh_ptr == nullptr || !mesh_ptr->valid) {
-								sh_dirty[u] = 1;
-								continue;
-							}
-							Vec rhp{0, 0, 0}, rhn{0, 0, 0};
-							const int rrc = bvh_intersect_segment(*mesh_ptr, co.lb, co.p + co.dir * 0.01f, rhp, rhn);
-							if (rrc != 0) {
-								// Hit opposite wall or uncertain boundary: defer to _hit_body!
-								sh_dirty[u] = 1;
-								continue;
-							}
-						}
-						// Clean pass-through miss through open hole (zero wear change, zero FFI).
-						rec_buf[k] = -2.0;
-						continue;
-					}
-				}
-			}
-
-			const double p_pen = double(hit_pen[k]);
-			const double p_dmg = double(hit_dmg[k]);
-			const double cos_i_d = std::abs(double(co.dir.dot(co.face_n)));
-			const double arm = sh.ship_armor_d;
-			const int aw_idx = aw_off + co.face;
-			// Exact per-face / per-chunk collision check against any earlier far-wall wear on ship u.
-			if (dirty_aw_ep[aw_idx] == wear_ep || (co.ci >= 0 && co.ci < cw_len && dirty_cw_ep[cw_off + co.ci] == wear_ep)) {
-				sh_dirty[u] = 1;
-				continue;
-			}
-			const double cur_w = double((work_aw_ep[aw_idx] == wear_ep) ? work_aw[aw_idx] : aw_ptrs[u][co.face]);
-			const double base_pl = std::max(0.0, arm - cur_w);
-			int ci_up = 0;
-			int cw_idx = -1;
-			double cur_cw = 0.0;
-			if (co.ci >= 0 && co.ci < cw_len) {
-				const int byte_i = co.ci >> 3;
-				if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.ci & 7))) != 0) {
-					ci_up = 1;
-					cw_idx = cw_off + co.ci;
-					cur_cw = double((work_cw_ep[cw_idx] == wear_ep) ? work_cw[cw_idx] : cw_ptrs[u][co.ci]);
-				}
-			}
-			const double pl = ci_up ? std::min(base_pl, std::max(0.0, arm - cur_cw)) : base_pl;
-			const double eff_armor = pl / std::max(cos_i_d, 0.25);
-			int status = 2;
-			if (cos_i_d < 0.17 && p_pen < pl * 6.0) status = 0;
-			else if (p_pen <= eff_armor) status = 1;
-			const double delta_w = p_dmg * double(sh.wear_per_dmg[co.box_i]);
-			const double new_w_d = std::min(arm, cur_w + delta_w);
-			double max_w_cand = new_w_d;
-			double cw_now_d = -1.0;
-			int need_kchunk = 0;
-			if (ci_up) {
-				const float cw_f = float(std::min(arm, cur_cw + delta_w * 1.4));
-				cw_now_d = double(cw_f);
-				if (cw_now_d > max_w_cand) max_w_cand = cw_now_d;
-				if (status >= 1 && sh.surf_cls_id >= 0 && size_t(sh.surf_cls_id) < g_cls_chunks.size()) {
-					const auto &ct = g_cls_chunks[sh.surf_cls_id];
-					const int ck = (unsigned(co.ci) < ct.ch_kind.size()) ? ct.ch_kind[co.ci] : 2;
-					if (ck != 2 || p_dmg >= 130.0 || (cw_now_d / std::max(arm, 1.0)) > 0.65) {
-						need_kchunk = 1;
-					}
-				}
-			}
-
-			int n_hext = 0;
-			if (status >= 1 && !co.exts.empty()) {
-				const double sr = (status == 1) ? std::max(2.0, double(sh.ship_length) * 0.02) : (1.5 + double(sh.ship_length) * 0.005);
-				const double r2 = sr * sr;
-				const double px = co.p.x, py = co.p.y, pz = co.p.z;
-				const int ne = int(co.exts.size());
-				const int ext_sz = int(sh.ext_lo.size());
-				for (int j = 0; j < ne && n_hext < 64; ++j) {
-					const int ei = co.exts[j];
-					if (unsigned(ei) >= unsigned(ext_sz)) continue;
-					const Vec lo = sh.ext_lo[ei], hi = sh.ext_hi[ei];
-					const double dx = px < lo.x ? double(lo.x) - px : (px > hi.x ? px - double(hi.x) : 0.0);
-					const double dy = py < lo.y ? double(lo.y) - py : (py > hi.y ? py - double(hi.y) : 0.0);
-					const double dz = pz < lo.z ? double(lo.z) - pz : (pz > hi.z ? pz - double(hi.z) : 0.0);
-					if (dx * dx + dy * dy + dz * dz <= r2) hit_exts[n_hext++] = ei;
-				}
-			}
-
-			// Commit exact float32-rounded wear to epoch-stamped scratch for subsequent clean hits on ship u.
-			work_aw[aw_idx] = float(new_w_d);
-			work_aw_ep[aw_idx] = wear_ep;
-			if (ci_up) {
-				work_cw[cw_idx] = float(cw_now_d);
-				work_cw_ep[cw_idx] = wear_ep;
-			}
-			if (status == 2) ensure_pre_cand_detail(co);
-			const int np = (status == 2) ? int(co.phits.size()) : 0;
-			const bool pack_far = (status == 2) && ((co.has_far & 1) != 0) && ((co.has_far & 4) == 0)
-				&& co.far_box_i >= 0 && size_t(co.far_box_i) < sh.wear_per_dmg.size();
-			const bool far_open_c = pack_far && has_lost && sh.lost_cuts_synced
-				&& is_point_in_lost_chunk_cpp(sh, co.far_p, co.far_orig_bi);
-			// Track exact per-face / per-chunk far-wall wear collisions so multi-hit bursts on
-			// the entry face keep batching while any subsequent hit touching the far face falls back.
-			// Note: bit 4 (uncertain far intersection) can be set WITHOUT bit 1; always defer ship u then.
-			if (status == 2) {
-				if ((co.has_far & 4) != 0) {
-					sh_dirty[u] = 1;
-				} else if ((co.has_far & 1) != 0) {
-					if (!pack_far) {
-						sh_dirty[u] = 1;
-					} else if (!far_open_c) {
-						if (co.far_face >= 0 && co.far_face < aw_len) dirty_aw_ep[aw_off + co.far_face] = wear_ep;
-						if (co.far_ci >= 0 && co.far_ci < cw_len) dirty_cw_ep[cw_off + co.far_ci] = wear_ep;
-					}
-				}
-			}
-			const size_t base = rec_buf.size();
-			rec_buf[k] = double(base);
-			rec_buf.resize(base + 25 + size_t(n_hext) + size_t(np) * 4 + (pack_far ? 14 : 0));
-			double *out = rec_buf.data() + base;
-			out[0] = double(status);
-			out[1] = double(co.face);
-			out[2] = new_w_d;
-			out[3] = double(ci_up ? co.ci : -1);
-			out[4] = cw_now_d;
-			out[5] = max_w_cand;
-			out[6] = double(need_kchunk);
-			out[7] = eff_armor;
-			out[8] = cos_i_d;
-			out[9] = double(co.entry_sec);
-			out[10] = double(co.has_far | (pack_far ? 8 : 0) | (far_open_c ? 32 : 0));
-			out[11] = double(co.box_i);
-			out[12] = double(co.orig_bi);
-			out[13] = double(co.ci);
-			out[14] = double(co.p.x); out[15] = double(co.p.y); out[16] = double(co.p.z);
-			out[17] = double(co.dir.x); out[18] = double(co.dir.y); out[19] = double(co.dir.z);
-			out[20] = double(co.face_n.x); out[21] = double(co.face_n.y); out[22] = double(co.face_n.z);
-			out[23] = double(n_hext);
-			out[24] = double(np);
-			double *px = out + 25;
-			for (int i = 0; i < n_hext; ++i) *px++ = double(hit_exts[i]);
-			for (int i = 0; i < np; ++i) {
-				px[0] = double(float(co.phits[i].t));
-				px[1] = double(co.phits[i].type);
-				px[2] = double(co.phits[i].idx);
-				px[3] = double(co.phits[i].span);
-				px += 4;
-			}
-			if (pack_far) {
-				int f_ci_up = 0;
-				if (co.far_ci >= 0 && co.far_ci < cw_len) {
-					const int byte_i = co.far_ci >> 3;
-					if (unsigned(byte_i) < sh.chunk_mask.size() && (sh.chunk_mask[byte_i] & uint8_t(1u << (co.far_ci & 7))) != 0) {
-						f_ci_up = 1;
-					}
-				}
-				px[0] = double(co.far_face);
-				px[1] = double(f_ci_up ? co.far_ci : -1);
-				px[2] = double(co.far_ci);
-				px[3] = double(co.far_sec);
-				px[4] = double(co.far_orig_bi);
-				px[5] = std::max(0.25, std::abs(double(co.dir.dot(co.far_n))));
-				px[6] = double(sh.wear_per_dmg[co.far_box_i]);
-				px[7] = arm;
-				px[8] = double(co.far_p.x); px[9] = double(co.far_p.y); px[10] = double(co.far_p.z);
-				px[11] = double(co.far_n.x); px[12] = double(co.far_n.y); px[13] = double(co.far_n.z);
-			}
-		}
-
+		pdc_eval_pre_entries_batch_core(pc_indices, hit_u, hit_pen, hit_dmg, sh_flags, nu, aw_tot, cw_tot,
+			aw_ptrs, aw_offs, aw_lens, cw_ptrs, cw_offs, cw_lens, rec_buf);
+		if (rec_buf.empty()) return;
 		double *dst = alloc_f64(result, int64_t(rec_buf.size()));
 		std::memcpy(dst, rec_buf.data(), rec_buf.size() * sizeof(double));
 	} catch (...) {
@@ -8674,6 +9148,7 @@ void pdc_eval_pre_entries_batch(void *, void *, const GDExtensionConstVariantPtr
 		gd.nil(result);
 	}
 }
+
 
 // Combined exact double-precision far-wall commit + spall raycast on resident g_pre_cands[pc_i].
 void pdc_eval_pre_far_spall(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -8784,6 +9259,7 @@ void pdc_eval_pre_far_spall(void *, void *, const GDExtensionConstVariantPtr *ar
 	}
 }
 
+
 // Zero-allocation 4 m spall-ray trace against resident g_pdc_ships[si] modules & crew.
 // Returns packed int64: -1 on miss, else (best_type << 32) | uint32(best_idx).
 void pdc_eval_spall_only(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
@@ -8876,6 +9352,7 @@ void pdc_sync_tears(void *, void *, const GDExtensionConstVariantPtr *args, int6
 		gd.nil(result);
 	}
 }
+
 
 // Exact C++17 mirror of ObserverCamera._choose_pass angle/elevation scoring loop.
 // Eliminates 11 ms GDScript companion_score spikes on subject cuts in 1,000v1,000.
@@ -8983,13 +9460,2804 @@ void observer_choose_pass(void *, void *, const GDExtensionConstVariantPtr *args
 	}
 }
 
+
+// ===========================================================================
+// Wave-3 Pillar 1: Native C++17 ShipAI Tactical Engine
+// ===========================================================================
+// Replaces GDScript ai.prep + 4-worker ai.work + pilot_sync FFI with a single
+// resident C++17 pass reading g_fleet_pose / g_pdc_mounts / g_rail_mounts
+// zero-copy, running AVX-512/AVX2 MLP inference + ScreenBlock16 spatial scans,
+// and writing directly into g_pilot_cache[bidx].
+
+struct AiMlpNet {
+	std::vector<int32_t> dims;
+	std::vector<int32_t> acts;
+	std::vector<float> w;
+	std::vector<float> b;
+	int max_dim = 0;
+	bool valid = false;
+};
+
+struct AiRailState {
+	int32_t rg_id = -1; // index into g_rail_mounts
+	uint8_t is_keel = 0;
+	uint8_t coast_only = 0;
+	uint8_t superweapon = 0;
+	float max_range = 40000.0f;
+	float muzzle_speed = 9500.0f;
+	Vec mount_pos{0, 0, 0};
+	Vec normal{0, 1, 0};
+	Vec pivot{0, 0, 0};
+	float barrel = 3.7f;
+	int32_t tgt_bidx = -1;
+	float tgt_t = 0.0f;
+	float lead_t = 0.0f;
+	int32_t shots = 0;
+};
+
+struct AiShipStatus {
+	uint8_t flags = 0; // bit0=alive, bit1=derelict, bit2=hidden
+	float cond = 1.0f;
+	int32_t pdc_ok = 0;
+	Vec hull_sz{0, 0, 0};
+	float radius = 20.0f;
+	float length = 60.0f;
+};
+
+struct AiShipState {
+	// Static ship properties
+	int32_t fac = 0;
+	int32_t aim_seed = 0;
+	int32_t torp_max = 1;
+	int32_t keel_ri = -1; // local railgun index (0..r_cnt-1) or -1
+	int32_t r_off = 0;
+	int32_t r_cnt = 0;
+	uint8_t static_flags = 0; // bit0=is_strike, 1=is_capital, 2=is_player, 3=has_railguns, 4=has_turrets, 5=has_coast_turrets, 6=is_magnetar
+	float def_max_g = 6.0f;
+	float max_accel = 50.0f;
+	float ang_accel = 1.0f;
+	float max_ang_vel = 1.0f;
+	float rcs_accel = 5.0f;
+	float length = 60.0f;
+	float radius = 20.0f;
+	float stealth_range = 0.0f;
+	float half_beam = 10.0f;
+	float size_scale = 0.5f;
+	float agility = 0.5f;
+	float inv_pdc_total = 1.0f;
+	float orbit_sign = 1.0f;
+
+	// Persistent timers & phases
+	float rail_phase = 0.0f;
+	float corkscrew_phase = 0.0f;
+	float slash_leg = 1.0f;
+	float slash_timer = 0.0f;
+	float ev_timer = 0.0f;
+	float shooter_timer = 0.0f;
+	float tc_timer = 0.0f;
+	float hemi_timer = 0.0f;
+	float hemi_force_timer = 0.0f;
+	float hemi_dmg_t = -999.0f;
+	float perf_dmg_t = -999.0f;
+	float move_timer = 0.0f;
+	float roll_timer = 0.0f;
+	float keel_lead_timer = 0.0f;
+	bool hemi_inited = false;
+	bool move_inited = false;
+	bool perf_scram = false;
+
+	// Cached flight performance & hemispheres
+	float cached_max_accel = 0.0f;
+	float cached_flip_t = 4.0f;
+	float own_pdc_frac = 1.0f;
+	float pdc_best_x = 0.0f, pdc_best_y = 0.0f;
+	float dmg_armor_x = 0.0f, dmg_armor_y = 0.0f;
+	float turret_best_x = 0.0f, turret_best_y = 0.0f;
+	Vec desired_up{0, 1, 0};
+
+	// Cached order
+	int32_t ord_type = 0; // 0=formation..10=withdraw, 11=other
+	int32_t ord_target = -1;
+	int32_t ord_anchor = -1;
+	int32_t ord_protect = -1;
+	int32_t ord_wingman = -1;
+	uint8_t ord_flags = 0; // bit0=has_offset, 1=has_side, 2=has_threat_axis, 3=emcon, 4=wing_is_wingman
+	Vec ord_offset{0, 0, 0};
+	Vec ord_side{0, 0, 0};
+	Vec ord_threat_axis{0, 0, 0};
+	Vec ord_wing_offset{0, 0, 0};
+	float ord_range = -1.0f;
+	float ord_speed = 0.0f;
+	float ord_aggression = 0.52f;
+
+	// Cached movement goal
+	Vec move_pos{0, 0, 0};
+	Vec move_vel{0, 0, 0};
+	float move_speed = 0.0f;
+	float move_urgency = 0.0f;
+	bool move_slash = false;
+
+	// Cached threat & NN outputs
+	int32_t shooter_bidx = -1;
+	float shooter_dist = 1e30f;
+	float shooter_muzzle = 9500.0f;
+	Vec torp_dir_world{0, 0, 0};
+	float min_torp_eta = 1e30f;
+	Vec jink_local{0, 0, 0};
+	float jink_amp = 0.0f;
+	float g_limit_scale = 0.5f;
+	float def_roll_pref = 0.0f;
+	float range_aggr = 0.0f;
+	float fire_commit = 0.55f;
+	float flank_intensity = 0.4f;
+	float emcon_disc = 0.0f;
+	bool emcon_active = false;
+	bool enemy_near = false;
+	float max_tox = 0.0f;
+	bool low_g_repair = false;
+
+	// LIDAR accel tracker & keel lead cache
+	int32_t track_tgt = -1;
+	Vec track_accel{0, 0, 0};
+	float track_jerk_ema = 0.0f;
+	Vec cached_keel_lead{0, 0, 0};
+	int32_t cached_keel_tgt = -1;
+	int32_t cur_tgt = -1;
+};
+
+static bool g_ai_ready = false;
+static AiMlpNet g_ai_ev_net;
+static AiMlpNet g_ai_tc_net;
+static std::vector<AiShipState> g_ai_ships;
+static std::vector<AiRailState> g_ai_rails;
+static std::vector<int32_t> g_rg_to_ai_rail;
+static std::vector<AiShipStatus> g_ai_status;
+static std::vector<Vec> g_ai_seen_pos[2];
+static std::vector<int32_t> g_ai_seen_bidx[2];
+static std::vector<ScreenBlock16> g_ai_seen_blk[2];
+static std::vector<Vec> g_ai_live_pos[2];
+static std::vector<ScreenBlock16> g_ai_live_blk[2];
+static std::vector<Vec> g_ai_rail_pos[2];
+static std::vector<int32_t> g_ai_rail_bidx[2];
+static std::vector<float> g_ai_rail_muz[2];
+static std::vector<ScreenBlock16> g_ai_rail_blk[2];
+
+static void ai_reset_state() {
+	g_ai_ready = false;
+	g_ai_ships.clear();
+	g_ai_rails.clear();
+	g_rg_to_ai_rail.clear();
+	g_ai_status.clear();
+	for (int f = 0; f < 2; ++f) {
+		g_ai_seen_pos[f].clear();
+		g_ai_seen_bidx[f].clear();
+		g_ai_seen_blk[f].clear();
+		g_ai_live_pos[f].clear();
+		g_ai_live_blk[f].clear();
+		g_ai_rail_pos[f].clear();
+		g_ai_rail_bidx[f].clear();
+		g_ai_rail_muz[f].clear();
+		g_ai_rail_blk[f].clear();
+	}
+}
+
+static inline uint32_t godot_hash_int64(int64_t x) {
+	uint64_t v = static_cast<uint64_t>(x);
+	v = (~v) + (v << 18);
+	v = v ^ (v >> 31);
+	v = v * 21;
+	v = v ^ (v >> 11);
+	v = v + (v << 6);
+	v = v ^ (v >> 22);
+	return static_cast<uint32_t>(v);
+}
+
+static inline bool ai_status_out(int bidx) {
+	if (unsigned(bidx) >= g_ai_status.size()) return true;
+	const uint8_t f = g_ai_status[bidx].flags;
+	return ((f & 1) == 0) || ((f & 2) != 0);
+}
+
+static inline bool ai_status_gone(int bidx) {
+	if (unsigned(bidx) >= g_ai_status.size()) return true;
+	const uint8_t f = g_ai_status[bidx].flags;
+	return ((f & 1) == 0) || ((f & 2) != 0) || ((f & 4) != 0);
+}
+
+static inline double ai_vec_angle_to(Vec a, Vec b) {
+	return std::atan2(vlen(vcross(a, b)), double(a.dot(b)));
+}
+
+static inline Vec ai_vec_rotated(Vec v, Vec axis, double angle) {
+	return basis_axis_angle(axis, angle).mul(v);
+}
+
+static inline void ai_mlp_eval_batch(const float *inp, int batch_n, const AiMlpNet &net, std::vector<float> &out) {
+	if (batch_n <= 0 || !net.valid) { out.clear(); return; }
+	const int n_layers = int(net.dims.size()) - 1;
+	static std::vector<float> b0, b1;
+	const size_t need = size_t(batch_n) * size_t(net.max_dim);
+	if (b0.size() < need) { b0.resize(need); b1.resize(need); }
+	std::memcpy(b0.data(), inp, size_t(batch_n) * size_t(net.dims[0]) * sizeof(float));
+	float *src = b0.data(), *dst = b1.data();
+#if FLEET_HAVE_X86_AVX2
+	const int simd = flip_simd_level();
+#endif
+	int w_off = 0, b_off = 0;
+	for (int l = 0; l < n_layers; ++l) {
+		const int in_n = net.dims[l], out_n = net.dims[l + 1], act = net.acts[l];
+		const float *wl = net.w.data() + w_off;
+		const float *bl = net.b.data() + b_off;
+		int k = 0;
+#if FLEET_HAVE_X86_AVX2
+		if (simd >= 2) {
+			for (; k + 8 <= batch_n; k += 8) mlp_layer_avx512(src, dst, wl, bl, in_n, out_n, act, batch_n, k);
+		}
+		if (simd >= 1) {
+			for (; k + 4 <= batch_n; k += 4) mlp_layer_avx2(src, dst, wl, bl, in_n, out_n, act, batch_n, k);
+		}
+#endif
+		for (; k < batch_n; ++k) {
+			const float *sk = src + k * in_n;
+			float *dk = dst + k * out_n;
+			for (int o = 0; o < out_n; ++o) {
+				double acc = double(bl[o]);
+				const float *wrow = wl + o * in_n;
+				for (int i = 0; i < in_n; ++i) acc += double(wrow[i]) * double(sk[i]);
+				if (!std::isfinite(acc)) acc = 0.0;
+				if (act == 1) {
+					acc = std::clamp(acc, -20.0, 20.0);
+					dk[o] = float(std::tanh(acc));
+				} else if (act == 2) {
+					dk[o] = acc > 0.0 ? float(acc) : 0.0f;
+				} else if (act == 3) {
+					acc = std::clamp(acc, -20.0, 20.0);
+					dk[o] = float(1.0 / (1.0 + std::exp(-acc)));
+				} else {
+					dk[o] = float(acc);
+				}
+			}
+		}
+		w_off += in_n * out_n;
+		b_off += out_n;
+		std::swap(src, dst);
+	}
+	const int out_n = net.dims[n_layers];
+	out.resize(size_t(batch_n) * size_t(out_n));
+	std::memcpy(out.data(), src, size_t(batch_n) * size_t(out_n) * sizeof(float));
+}
+
+// Local hull-clearance test matching Ship.hull_clear(from, dir, reach):
+// returns 1 = clear, 0 = blocked, -1 = fallback to GDScript needed.
+static inline int ai_hull_clear_local(int si, Vec mloc, Vec ldir, double reach) {
+	if (unsigned(si) >= g_pdc_ships.size()) return -1;
+	const PdcShipState &sh = g_pdc_ships[si];
+	if (pdc_ship_boxes_clear(sh, mloc, ldir, reach, 1.2f)) return 1;
+	const ClassMeshBvh *tri_bvh = nullptr;
+	if (sh.attached_mask == sh.full_mask) {
+		if (sh.surf_cls_id >= 0 && size_t(sh.surf_cls_id) < g_cls_hull_tris.size() && g_cls_hull_tris[sh.surf_cls_id].valid) {
+			tri_bvh = &g_cls_hull_tris[sh.surf_cls_id];
+		}
+	} else if (sh.use_custom_bvh && sh.custom_bvh.valid) {
+		tri_bvh = &sh.custom_bvh;
+	}
+	if (!tri_bvh) return -1;
+	const float seg_r = std::min(float(reach), sh.rad * 2.0f);
+	Vec thp{0, 0, 0}, thn{0, 0, 0};
+	const int brc = bvh_intersect_segment(*tri_bvh, mloc, mloc + ldir * seg_r, thp, thn);
+	if (brc < 0) return -1;
+	return (brc == 0) ? 1 : 0;
+}
+
+static inline int ai_nearest_in_blk(const std::vector<ScreenBlock16> &blks, const std::vector<Vec> &pts, Vec pos, int simd_lvl) {
+	const int n = int(pts.size());
+	if (n == 0) return -1;
+#if FLEET_HAVE_X86_AVX2
+	if (simd_lvl >= 2) return nearest_screen16_avx512(blks, pos);
+	if (simd_lvl == 1) return nearest_screen16_avx2(blks, pos);
+#else
+	(void)blks; (void)simd_lvl;
+#endif
+	float best_d2 = std::numeric_limits<float>::infinity();
+	int best_i = -1;
+	for (int i = 0; i < n; ++i) {
+		const float dx = pts[i].x - pos.x, dy = pts[i].y - pos.y, dz = pts[i].z - pos.z;
+		const float d2 = (dx * dx + dy * dy) + dz * dz;
+		if (d2 < best_d2) { best_d2 = d2; best_i = i; }
+	}
+	return best_i;
+}
+
+static inline void ai_force_ratio_in_blk(const std::vector<ScreenBlock16> &fblks, const std::vector<ScreenBlock16> &eblks,
+		const std::vector<Vec> &fpts, const std::vector<Vec> &epts, Vec pos, int simd_lvl,
+		float &out_ratio, bool &out_near) {
+	constexpr float R2 = 35000.0f * 35000.0f;
+	constexpr float NEAR2 = 90000.0f * 90000.0f;
+	int nf = 0, ne = 0;
+	bool near_e = false;
+#if FLEET_HAVE_X86_AVX2
+	if (simd_lvl >= 2) {
+		force_ratio_screen16_avx512(fblks, eblks, pos, R2, NEAR2, nf, ne, near_e);
+		out_ratio = float(nf - ne) / std::max(float(nf + ne), 1.0f);
+		out_near = near_e;
+		return;
+	}
+	if (simd_lvl == 1) {
+		force_ratio_screen16_avx2(fblks, eblks, pos, R2, NEAR2, nf, ne, near_e);
+		out_ratio = float(nf - ne) / std::max(float(nf + ne), 1.0f);
+		out_near = near_e;
+		return;
+	}
+#else
+	(void)fblks; (void)eblks; (void)simd_lvl;
+#endif
+	for (const Vec &p : fpts) {
+		const float dx = p.x - pos.x, dy = p.y - pos.y, dz = p.z - pos.z;
+		if ((dx * dx + dy * dy) + dz * dz < R2) ++nf;
+	}
+	for (const Vec &p : epts) {
+		const float dx = p.x - pos.x, dy = p.y - pos.y, dz = p.z - pos.z;
+		const float d2 = (dx * dx + dy * dy) + dz * dz;
+		if (d2 < R2) ++ne;
+		if (d2 < NEAR2) near_e = true;
+	}
+	out_ratio = float(nf - ne) / std::max(float(nf + ne), 1.0f);
+	out_near = near_e;
+}
+
+static inline bool ai_enemy_within_90k(const std::vector<ScreenBlock16> &eblks, const std::vector<Vec> &epts, Vec pos, int simd_lvl) {
+	const float near2_lt = std::nextafter(90000.0f * 90000.0f, 0.0f);
+	for (const ScreenBlock16 &blk : eblks) {
+		if (screen16_mask_le(blk, pos, near2_lt, simd_lvl) != 0) {
+			return true;
+		}
+	}
+	(void)epts;
+	return false;
+}
+
+static inline Vec ai_aim_point_cpp(int shooter_aim_seed, int track_tgt, float track_jerk_ema,
+		int tgt_bidx, int gun_idx, int shot_num) {
+	const FleetPose &tp = g_fleet_pose[tgt_bidx];
+	const AiShipStatus &ts = g_ai_status[tgt_bidx];
+	const Vec base_ap = tp.aim;
+	if (ts.hull_sz.squared() < 1.0) return base_ap;
+	const int64_t key = int64_t(shooter_aim_seed) ^ int64_t(gun_idx * 7919) ^ int64_t(shot_num * 104729) ^ int64_t(std::max(tgt_bidx, 0) * 65537);
+	const uint32_t h0 = godot_hash_int64(key);
+	const double ux = (double(h0 & 1023u) / 1023.0) * 2.0 - 1.0;
+	const double uy = (double((h0 >> 10) & 1023u) / 1023.0) * 2.0 - 1.0;
+	const double uz = (double((h0 >> 20) & 1023u) / 1023.0) * 2.0 - 1.0;
+	const double jerk = (tgt_bidx == track_tgt) ? double(track_jerk_ema) : (vlen(tp.acc) * 0.35);
+	const double evade_scale = std::clamp(0.32 + jerk * 0.008 + vlen(tp.ang) * 0.12, 0.32, 0.56);
+	const Vec local_off{
+		float(ux * double(ts.hull_sz.x) * 0.38 * evade_scale),
+		float(uy * double(ts.hull_sz.y) * 0.38 * evade_scale),
+		float(uz * double(ts.hull_sz.z) * 0.44 * evade_scale)
+	};
+	const Mat3 tb{tp.bx, tp.by, tp.bz};
+	return base_ap + tb.mul(local_off);
+}
+
+static inline float ai_rail_sigma_cpp(int track_tgt, float track_jerk_ema, int tgt_bidx, double dist, double muzzle) {
+	const FleetPose &tp = g_fleet_pose[tgt_bidx];
+	const double jerk = (tgt_bidx == track_tgt) ? double(track_jerk_ema) : (vlen(tp.acc) * 0.45);
+	const double tof = dist / std::max(muzzle, 1000.0);
+	const double lateral_uncert = 0.5 * jerk * tof * tof;
+	const double maneuver_rad = std::clamp((lateral_uncert / std::max(dist, 250.0)) * 0.42, 0.0, 0.0042);
+	const double turn_rad = std::min(vlen(tp.ang) * 0.00048, 0.0010);
+	return float(0.00024 + maneuver_rad + turn_rad);
+}
+
+// ai_init_fleet(ev_dims, ev_acts, ev_w, ev_b, tc_dims, tc_acts, tc_w, tc_b,
+//               sh_ints [S*12], sh_flts [S*50], sh_vecs [S*8],
+//               r_ints [M*6], r_flts [M*5], r_vecs [M*3]) -> PackedInt32Array[1]
+void ai_init_fleet(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto ev_d = a.ints(), ev_a = a.ints(); auto ev_w = a.floats(), ev_b = a.floats();
+		auto tc_d = a.ints(), tc_a = a.ints(); auto tc_w = a.floats(), tc_b = a.floats();
+		auto sh_i = a.ints(); auto sh_f = a.floats(); auto sh_v = a.vectors();
+		auto r_i = a.ints(); auto r_f = a.floats(); auto r_v = a.vectors();
+		if (a.remaining) throw Invalid{};
+
+		auto load_net = [](AiMlpNet &net, const View<int> &d, const View<int> &ac, const View<float> &w, const View<float> &b) {
+			net = AiMlpNet{};
+			if (d.n < 2 || ac.n != d.n - 1) throw Invalid{};
+			net.dims.assign(d.n, 0);
+			for (int i = 0; i < d.n; ++i) {
+				if (d[i] <= 0 || d[i] > 256) throw Invalid{};
+				net.dims[i] = d[i];
+				if (d[i] > net.max_dim) net.max_dim = d[i];
+			}
+			net.acts.assign(ac.n, 0);
+			int wt = 0, bt = 0;
+			for (int l = 0; l < ac.n; ++l) {
+				net.acts[l] = ac[l];
+				wt += net.dims[l] * net.dims[l + 1];
+				bt += net.dims[l + 1];
+			}
+			if (wt > w.n || bt > b.n) throw Invalid{};
+			net.w.resize(size_t(wt));
+			net.b.resize(size_t(bt));
+			std::memcpy(net.w.data(), w.bytes, size_t(wt) * sizeof(float));
+			std::memcpy(net.b.data(), b.bytes, size_t(bt) * sizeof(float));
+			net.valid = true;
+		};
+		load_net(g_ai_ev_net, ev_d, ev_a, ev_w, ev_b);
+		load_net(g_ai_tc_net, tc_d, tc_a, tc_w, tc_b);
+
+		if ((sh_i.n % 12) != 0) throw Invalid{};
+		const int S = sh_i.n / 12;
+		if (sh_v.n != S * 8 || sh_f.n != S * 50) throw Invalid{};
+		if ((r_i.n % 6) != 0) throw Invalid{};
+		const int M = r_i.n / 6;
+		if (r_f.n != M * 5 || r_v.n != M * 3) throw Invalid{};
+
+		g_ai_ships.assign(S, AiShipState{});
+		g_ai_status.assign(S, AiShipStatus{});
+		g_ai_rails.assign(M, AiRailState{});
+		g_rg_to_ai_rail.assign(g_rail_mounts.size(), -1);
+		for (int i = 0; i < S; ++i) {
+			AiShipState &st = g_ai_ships[i];
+			const int io = i * 12;
+			st.fac = sh_i[io + 0];
+			st.aim_seed = sh_i[io + 1];
+			st.torp_max = std::max(1, sh_i[io + 2]);
+			st.keel_ri = sh_i[io + 3];
+			st.r_off = sh_i[io + 4];
+			st.r_cnt = sh_i[io + 5];
+			st.static_flags = uint8_t(sh_i[io + 6] & 0xFF);
+			const int init_fl = sh_i[io + 7];
+			st.hemi_inited = (init_fl & 1) != 0;
+			st.move_inited = (init_fl & 2) != 0;
+			st.perf_scram = (init_fl & 4) != 0;
+			st.move_slash = (init_fl & 8) != 0;
+			st.emcon_active = (init_fl & 16) != 0;
+			st.enemy_near = (init_fl & 32) != 0;
+			st.low_g_repair = (init_fl & 64) != 0;
+			st.shooter_bidx = sh_i[io + 8];
+			st.track_tgt = sh_i[io + 9];
+			st.cached_keel_tgt = sh_i[io + 10];
+			st.cur_tgt = sh_i[io + 11];
+
+			const int fo = i * 50;
+			st.def_max_g = sh_f[fo + 0];
+			st.max_accel = sh_f[fo + 1];
+			st.ang_accel = sh_f[fo + 2];
+			st.max_ang_vel = sh_f[fo + 3];
+			st.rcs_accel = sh_f[fo + 4];
+			st.length = sh_f[fo + 5];
+			st.radius = sh_f[fo + 6];
+			st.stealth_range = sh_f[fo + 7];
+			st.half_beam = sh_f[fo + 8];
+			st.size_scale = sh_f[fo + 9];
+			st.agility = sh_f[fo + 10];
+			st.inv_pdc_total = sh_f[fo + 11];
+			st.orbit_sign = sh_f[fo + 12];
+			st.rail_phase = sh_f[fo + 13];
+			st.corkscrew_phase = sh_f[fo + 14];
+			st.ev_timer = sh_f[fo + 15];
+			st.shooter_timer = sh_f[fo + 16];
+			st.tc_timer = sh_f[fo + 17];
+			st.hemi_timer = sh_f[fo + 18];
+			st.move_timer = sh_f[fo + 19];
+			st.roll_timer = sh_f[fo + 20];
+			st.keel_lead_timer = sh_f[fo + 21];
+			st.cached_max_accel = sh_f[fo + 22];
+			st.cached_flip_t = sh_f[fo + 23];
+			st.hemi_force_timer = sh_f[fo + 24];
+			st.hemi_dmg_t = sh_f[fo + 25];
+			st.perf_dmg_t = sh_f[fo + 26];
+			st.slash_leg = sh_f[fo + 27];
+			st.slash_timer = sh_f[fo + 28];
+			st.own_pdc_frac = sh_f[fo + 29];
+			st.pdc_best_x = sh_f[fo + 30];
+			st.pdc_best_y = sh_f[fo + 31];
+			st.dmg_armor_x = sh_f[fo + 32];
+			st.dmg_armor_y = sh_f[fo + 33];
+			st.turret_best_x = sh_f[fo + 34];
+			st.turret_best_y = sh_f[fo + 35];
+			st.move_speed = sh_f[fo + 36];
+			st.move_urgency = sh_f[fo + 37];
+			st.shooter_dist = sh_f[fo + 38];
+			st.shooter_muzzle = sh_f[fo + 39];
+			st.min_torp_eta = sh_f[fo + 40];
+			st.jink_amp = sh_f[fo + 41];
+			st.g_limit_scale = sh_f[fo + 42];
+			st.def_roll_pref = sh_f[fo + 43];
+			st.range_aggr = sh_f[fo + 44];
+			st.fire_commit = sh_f[fo + 45];
+			st.flank_intensity = sh_f[fo + 46];
+			st.emcon_disc = sh_f[fo + 47];
+			st.max_tox = sh_f[fo + 48];
+			st.track_jerk_ema = sh_f[fo + 49];
+
+			const int vo = i * 8;
+			st.desired_up = sh_v[vo + 0];
+			const Vec hsz = sh_v[vo + 1];
+			st.move_pos = sh_v[vo + 2];
+			st.move_vel = sh_v[vo + 3];
+			st.torp_dir_world = sh_v[vo + 4];
+			st.jink_local = sh_v[vo + 5];
+			st.track_accel = sh_v[vo + 6];
+			st.cached_keel_lead = sh_v[vo + 7];
+
+			AiShipStatus &ss = g_ai_status[i];
+			ss.flags = 1;
+			ss.cond = 1.0f;
+			ss.pdc_ok = 0;
+			ss.hull_sz = hsz;
+			ss.radius = st.radius;
+			ss.length = st.length;
+		}
+		for (int m = 0; m < M; ++m) {
+			AiRailState &rs = g_ai_rails[m];
+			const int io = m * 6;
+			rs.rg_id = r_i[io + 0];
+			rs.is_keel = uint8_t(r_i[io + 1] & 1);
+			rs.coast_only = uint8_t(r_i[io + 2] & 1);
+			rs.superweapon = uint8_t(r_i[io + 3] & 1);
+			rs.tgt_bidx = r_i[io + 4];
+			rs.shots = r_i[io + 5];
+			const int fo = m * 5;
+			rs.max_range = r_f[fo + 0];
+			rs.muzzle_speed = r_f[fo + 1];
+			rs.barrel = r_f[fo + 2];
+			rs.tgt_t = r_f[fo + 3];
+			rs.lead_t = r_f[fo + 4];
+			const int vo = m * 3;
+			rs.mount_pos = r_v[vo + 0];
+			rs.normal = r_v[vo + 1];
+			rs.pivot = r_v[vo + 2];
+			if (rs.rg_id >= 0 && size_t(rs.rg_id) < g_rg_to_ai_rail.size()) g_rg_to_ai_rail[rs.rg_id] = m;
+		}
+		g_ai_ready = true;
+		int32_t *out = resize_result(result, 1);
+		out[0] = S;
+	} catch (...) {
+		g_ai_ready = false;
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+// ai_sync_state(seen_p0, seen_b0, seen_p1, seen_b1, live_p0, live_p1,
+//               rail_p0, rail_b0, rail_m0, rail_p1, rail_b1, rail_m1,
+//               st_bidx, st_fl, st_cond, st_pdc, st_hsz,
+//               ord_bidx, ord_i [D*6], ord_v [D*4], ord_f [D*3]) -> PackedInt32Array[1]
+void ai_sync_state(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto sp0 = a.vectors(); auto sb0 = a.ints();
+		auto sp1 = a.vectors(); auto sb1 = a.ints();
+		auto lp0 = a.vectors(); auto lp1 = a.vectors();
+		auto rp0 = a.vectors(); auto rb0 = a.ints(); auto rm0 = a.floats();
+		auto rp1 = a.vectors(); auto rb1 = a.ints(); auto rm1 = a.floats();
+		auto st_b = a.ints(); auto st_fl = a.ints(); auto st_c = a.floats(); auto st_p = a.ints(); auto st_hsz = a.vectors();
+		auto o_b = a.ints(); auto o_i = a.ints(); auto o_v = a.vectors(); auto o_f = a.floats();
+		if (a.remaining || !g_ai_ready) throw Invalid{};
+
+		const bool upd_idx = (sp0.n != 0 || sp1.n != 0 || lp0.n != 0 || lp1.n != 0 || (st_hsz.n > 0 && st_hsz.n == int(g_ai_status.size())));
+		if (upd_idx) {
+			if (sp0.n != sb0.n || sp1.n != sb1.n || rp0.n != rb0.n || rp0.n != rm0.n || rp1.n != rb1.n || rp1.n != rm1.n)
+				throw Invalid{};
+			auto load_v = [](std::vector<Vec> &dst, std::vector<ScreenBlock16> &blks, const View<Vec> &src) {
+				dst.resize(size_t(src.n));
+				for (int i = 0; i < src.n; ++i) dst[i] = src[i];
+				build_screen16(blks, src.n, [&](int i) { return dst[i]; });
+			};
+			load_v(g_ai_seen_pos[0], g_ai_seen_blk[0], sp0);
+			load_v(g_ai_seen_pos[1], g_ai_seen_blk[1], sp1);
+			g_ai_seen_bidx[0].assign(sb0.n, 0); for (int i = 0; i < sb0.n; ++i) g_ai_seen_bidx[0][i] = sb0[i];
+			g_ai_seen_bidx[1].assign(sb1.n, 0); for (int i = 0; i < sb1.n; ++i) g_ai_seen_bidx[1][i] = sb1[i];
+			load_v(g_ai_live_pos[0], g_ai_live_blk[0], lp0);
+			load_v(g_ai_live_pos[1], g_ai_live_blk[1], lp1);
+			load_v(g_ai_rail_pos[0], g_ai_rail_blk[0], rp0);
+			load_v(g_ai_rail_pos[1], g_ai_rail_blk[1], rp1);
+			g_ai_rail_bidx[0].assign(rb0.n, 0); g_ai_rail_muz[0].assign(rm0.n, 9500.0f);
+			for (int i = 0; i < rb0.n; ++i) { g_ai_rail_bidx[0][i] = rb0[i]; g_ai_rail_muz[0][i] = rm0[i]; }
+			g_ai_rail_bidx[1].assign(rb1.n, 0); g_ai_rail_muz[1].assign(rm1.n, 9500.0f);
+			for (int i = 0; i < rb1.n; ++i) { g_ai_rail_bidx[1][i] = rb1[i]; g_ai_rail_muz[1][i] = rm1[i]; }
+		}
+
+		const int NS = st_b.n;
+		if (st_fl.n != NS || st_c.n != NS || st_p.n != NS || (st_hsz.n != 0 && st_hsz.n != NS)) throw Invalid{};
+		const bool has_hsz = (st_hsz.n == NS);
+		for (int i = 0; i < NS; ++i) {
+			const int b = st_b[i];
+			if (unsigned(b) >= g_ai_status.size()) continue;
+			auto &ss = g_ai_status[b];
+			ss.flags = uint8_t(st_fl[i] & 7);
+			ss.cond = st_c[i];
+			ss.pdc_ok = st_p[i];
+			if (has_hsz) ss.hull_sz = st_hsz[i];
+		}
+
+		const int DO = o_b.n;
+		if (o_i.n != DO * 6 || o_v.n != DO * 4 || o_f.n != DO * 3) throw Invalid{};
+		for (int i = 0; i < DO; ++i) {
+			const int b = o_b[i];
+			if (unsigned(b) >= g_ai_ships.size()) continue;
+			auto &st = g_ai_ships[b];
+			const int io = i * 6, vo = i * 4, fo = i * 3;
+			st.ord_type = o_i[io + 0];
+			st.ord_target = o_i[io + 1];
+			st.ord_anchor = o_i[io + 2];
+			st.ord_protect = o_i[io + 3];
+			st.ord_wingman = o_i[io + 4];
+			st.ord_flags = uint8_t(o_i[io + 5] & 0xFF);
+			st.ord_offset = o_v[vo + 0];
+			st.ord_side = o_v[vo + 1];
+			st.ord_threat_axis = o_v[vo + 2];
+			st.ord_wing_offset = o_v[vo + 3];
+			st.ord_range = o_f[fo + 0];
+			st.ord_speed = o_f[fo + 1];
+			st.ord_aggression = o_f[fo + 2];
+			if ((o_i[io + 5] & 128) == 0) st.move_inited = false;
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = NS + DO;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// ai_sync_rail_shots(rg_id_arr, shots_arr, tgt_bidx_arr) -> PackedInt32Array[1]
+// Updates shot count after a railgun fires (or turret target after rare GDScript fallback).
+void ai_sync_rail_shots(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto rg_arr = a.ints(), sh_arr = a.ints(), tb_arr = a.ints();
+		const int K = rg_arr.n;
+		if (a.remaining || !g_ai_ready || sh_arr.n != K || tb_arr.n != K) throw Invalid{};
+		for (int i = 0; i < K; ++i) {
+			const int rg = rg_arr[i];
+			if (unsigned(rg) >= g_rg_to_ai_rail.size()) continue;
+			const int m = g_rg_to_ai_rail[rg];
+			if (unsigned(m) >= g_ai_rails.size()) continue;
+			auto &rs = g_ai_rails[m];
+			if (sh_arr[i] >= 0) rs.shots = sh_arr[i];
+			if (tb_arr[i] != -2) rs.tgt_bidx = tb_arr[i];
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = K;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// ai_step_tactical_batch(
+//   step_bidx [N], step_dt [N], step_flags [N], step_f [N*19],
+//   cmd_vecs [16], cmd_ints [4],
+//   tp_pos [T], tp_vel [T], tp_tgt [T],
+//   th_si [TH], th_ti [TH]
+// ) -> PackedFloat32Array:
+//   Header [4]: n_upd, n_fires, n_tcmds, n_tfb
+//   n_upd   * 4: [bidx, tgt_bidx, juice_01, want_pdc_mode (-1 if unchanged)]
+//   n_fires * 12: [bidx, ri, lead(3), extra_sig, mp(3), ap(3)]
+//   n_tcmds * 5: [bidx, ri, cmd_dir(3)]
+//   n_tfb   * 2: [bidx, ri]
+void ai_step_tactical_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto s_bidx = a.ints();
+		auto s_dt = a.floats();
+		auto s_fl = a.ints();
+		auto s_f = a.floats(); // 19 floats per stepping ship
+		auto c_v = a.vectors(); // 16 vecs (8 per faction)
+		auto c_i = a.ints(); // 4 ints: prio0, prio1, flag0, flag1
+		auto tp_pos = a.vectors(), tp_vel = a.vectors();
+		auto tp_tgt = a.ints();
+		auto th_si = a.ints(), th_ti = a.ints();
+		if (a.remaining || !g_ai_ready || !g_fleet_pose_valid) throw Invalid{};
+
+		const int N = s_bidx.n;
+		const int S = int(g_ai_ships.size());
+		if (s_dt.n != N || s_fl.n != N || s_f.n != N * 19 || c_v.n != 16 || c_i.n != 4 ||
+				tp_pos.n != tp_vel.n || tp_pos.n != tp_tgt.n || th_si.n != th_ti.n ||
+				int(g_fleet_pose.size()) != S) throw Invalid{};
+
+		if (int(g_pilot_cache.size()) < S) g_pilot_cache.resize(S);
+		if (int(g_pilot_avoid.size()) < S) g_pilot_avoid.resize(S, Vec{0, 0, 0});
+		g_pilot_sync_gen++;
+		const uint32_t cur_gen = g_pilot_sync_gen;
+
+		if (N == 0) {
+			float *out = alloc_f32(result, 4);
+			out[0] = out[1] = out[2] = out[3] = 0.0f;
+			return;
+		}
+
+		// Build compact per-step-ship threat slice offsets (th_si is sorted by step index).
+		static std::vector<int32_t> th_off, th_cnt;
+		th_off.assign(size_t(N), 0);
+		th_cnt.assign(size_t(N), 0);
+		const int TH = th_si.n;
+		for (int k = 0; k < TH; ++k) {
+			const int si = th_si[k];
+			if (unsigned(si) < unsigned(N)) {
+				if (th_cnt[si] == 0) th_off[si] = k;
+				th_cnt[si]++;
+			}
+		}
+
+		struct CmdData {
+			Vec axis, fr_x, fr_y, fr_z, up, en_center, en_vel, own_vel;
+			int prio_tgt, flagship;
+		};
+		CmdData cmd[2];
+		for (int f = 0; f < 2; ++f) {
+			const int vo = f * 8;
+			cmd[f].axis = c_v[vo + 0];
+			cmd[f].fr_x = c_v[vo + 1];
+			cmd[f].fr_y = c_v[vo + 2];
+			cmd[f].fr_z = c_v[vo + 3];
+			cmd[f].up = c_v[vo + 4];
+			cmd[f].en_center = c_v[vo + 5];
+			cmd[f].en_vel = c_v[vo + 6];
+			cmd[f].own_vel = c_v[vo + 7];
+			cmd[f].prio_tgt = c_i[f];
+			cmd[f].flagship = c_i[2 + f];
+		}
+
+		const int simd_lvl = flip_simd_level();
+		constexpr double G_ACC = 9.81;
+		constexpr double PI_D = 3.14159265358979323846;
+		constexpr double TAU_D = 6.28318530717958647692;
+		constexpr float EVASION_URGENT_PERIOD = 0.066f;
+		constexpr float EVASION_CLOSE_PERIOD = 0.10f;
+		constexpr float EVASION_MID_PERIOD = 0.15f;
+		constexpr float EVASION_CAP_PERIOD = 0.25f;
+		constexpr float EVASION_IDLE_PERIOD = 0.20f;
+		constexpr float SHOOTER_SCAN_PERIOD = 0.30f;
+		constexpr float TACTICAL_PERIOD = 0.40f;
+		constexpr float HEMISPHERE_PERIOD = 0.35f;
+		constexpr float HEMI_FORCE_PERIOD = 2.0f;
+		constexpr float MOVE_GOAL_PERIOD = 0.05f;
+		constexpr float ROLL_PERIOD = 0.08f;
+		constexpr float TURRET_TGT_PERIOD = 0.35f;
+		constexpr float TURRET_SLEW_LEAD = 0.085f;
+		constexpr float TURRET_OOR_LEAD = 0.15f;
+		constexpr float KEEL_SLEW_LEAD = 0.066f;
+		constexpr double TRACK_ACCEL_TAU = 0.45;
+		constexpr double KEEL_GIMBAL = 0.045;
+		constexpr double TURRET_ARC_COS = -0.1;
+
+		// Scratch per stepping ship across passes.
+		static std::vector<int32_t> tc_slot, ev_slot;
+		static std::vector<float> tc_in_buf, ev_in_buf, tc_out_buf, ev_out_buf;
+		static std::vector<uint8_t> step_active;
+		static std::vector<float> ship_upd_buf; // N * 4
+		tc_slot.assign(size_t(N), -1);
+		ev_slot.assign(size_t(N), -1);
+		step_active.assign(size_t(N), 0);
+		ship_upd_buf.assign(size_t(N) * 4, 0.0f);
+
+		// First update g_ai_status for the stepping ships themselves so references between stepping ships are fresh.
+		for (int i = 0; i < N; ++i) {
+			const int b = s_bidx[i];
+			if (unsigned(b) >= unsigned(S)) continue;
+			const int fl = s_fl[i];
+			g_ai_status[b].flags = uint8_t(fl & 7);
+			g_ai_status[b].cond = s_f[i * 19 + 2];
+			if ((fl & 1) != 0 && (fl & 2) == 0) step_active[i] = 1;
+		}
+
+		// --- Pass 1: Target selection, hemisphere/perf refresh, tactical_net input gather ---
+		static std::vector<float> tc_rows;
+		tc_rows.resize(size_t(N) * 16);
+		static std::vector<uint8_t> need_tc;
+		need_tc.assign(size_t(N), 0);
+
+		auto pass1_body = [&](int i) {
+			if (!step_active[i]) return;
+			const int b = s_bidx[i];
+			AiShipState &st = g_ai_ships[b];
+			const FleetPose &fp = g_fleet_pose[b];
+			const Vec pos = fp.pos;
+			const Vec vel = fp.vel;
+			const float dt = s_dt[i];
+			const int fl = s_fl[i];
+			const int fo = i * 19;
+			const float last_dmg_t = s_f[fo + 0];
+			const float cond = s_f[fo + 2];
+			const float torp_left = s_f[fo + 3];
+			const float max_tox_in = s_f[fo + 5];
+			const float max_accel_in = s_f[fo + 6];
+			const float turn_alpha_in = s_f[fo + 7];
+			const bool scram = (fl & 8) != 0;
+			const bool low_g_rep = (fl & 16) != 0;
+			const int fac = st.fac;
+			const int efac = 1 - fac;
+
+			// 1. Target selection
+			int tgt = st.ord_target;
+			if (tgt < 0 || ai_status_gone(tgt)) {
+				tgt = cmd[fac].prio_tgt;
+				if (tgt < 0 || ai_status_gone(tgt)) {
+					const int best_i = ai_nearest_in_blk(g_ai_seen_blk[efac], g_ai_seen_pos[efac], pos, simd_lvl);
+					tgt = (best_i >= 0) ? g_ai_seen_bidx[efac][best_i] : -1;
+				}
+			}
+			st.cur_tgt = tgt;
+
+			// 2. Hemisphere / perf / crew refresh (~3 Hz)
+			auto compute_flip_t = [&](float ta) -> float {
+				const double alpha = std::max(double(ta), 0.002);
+				const double w = double(st.max_ang_vel);
+				if (PI_D * alpha < w * w) return float(2.0 * std::sqrt(PI_D / alpha));
+				return float(PI_D / w + w / alpha);
+			};
+
+			bool fr_computed = false;
+			float fr_val = 0.0f;
+			bool en_near_val = false;
+			st.hemi_timer -= dt;
+			st.hemi_force_timer -= dt;
+			const bool hemi_fire = (st.hemi_timer <= 0.0f);
+			if (hemi_fire) {
+				st.hemi_timer += HEMISPHERE_PERIOD;
+				if (!st.hemi_inited || last_dmg_t != st.hemi_dmg_t || st.hemi_force_timer <= 0.0f) {
+					st.hemi_inited = true;
+					st.hemi_dmg_t = last_dmg_t;
+					st.hemi_force_timer = HEMI_FORCE_PERIOD;
+					if ((fl & 128) != 0) {
+						// Exact GDScript-supplied hemisphere vectors (damaged/broken ship).
+						st.own_pdc_frac = s_f[fo + 12];
+						st.pdc_best_x = s_f[fo + 13]; st.pdc_best_y = s_f[fo + 14];
+						st.dmg_armor_x = s_f[fo + 15]; st.dmg_armor_y = s_f[fo + 16];
+						st.turret_best_x = s_f[fo + 17]; st.turret_best_y = s_f[fo + 18];
+					} else {
+						// Fast native hemisphere from resident g_pdc_mounts + g_rail_mounts (undamaged ship).
+						double px = 0.0, py = 0.0;
+						int pdc_ok = 0;
+						if (unsigned(b) < g_pdc_ships.size()) {
+							const PdcShipState &ps = g_pdc_ships[b];
+							for (int k = 0; k < ps.m_cnt; ++k) {
+								const PdcMountState &pm = g_pdc_mounts[ps.m_off + k];
+								if (!pm.detached && pm.eff > 0.0f && pm.ammo > 0) {
+									++pdc_ok;
+									px += double(pm.normal.x) * double(pm.eff);
+									py += double(pm.normal.y) * double(pm.eff);
+								}
+							}
+						}
+						st.own_pdc_frac = std::clamp(float(pdc_ok) * st.inv_pdc_total, 0.0f, 1.0f);
+						const double pl2 = px * px + py * py;
+						if (pl2 > 0.04) {
+							const double inv_l = 1.0 / std::sqrt(pl2);
+							st.pdc_best_x = float(px * inv_l);
+							st.pdc_best_y = float(py * inv_l);
+						} else {
+							st.pdc_best_x = 0.0f; st.pdc_best_y = 0.0f;
+						}
+						st.dmg_armor_x = 0.0f; st.dmg_armor_y = 0.0f;
+						if ((st.static_flags & 16) != 0) {
+							double tx = 0.0, ty = 0.0;
+							const bool pwr_ok = !scram;
+							for (int ri = 0; ri < st.r_cnt; ++ri) {
+								const AiRailState &ar = g_ai_rails[st.r_off + ri];
+								if (!ar.is_keel && ar.rg_id >= 0 && unsigned(ar.rg_id) < g_rail_mounts.size()) {
+									const RailMountState &rm = g_rail_mounts[ar.rg_id];
+									if (rm.eff > 0.0f && pwr_ok && rm.powered_sec) {
+										tx += double(ar.normal.x) * double(rm.eff);
+										ty += double(ar.normal.y) * double(rm.eff);
+									}
+								}
+							}
+							const double tl2 = tx * tx + ty * ty;
+							if (tl2 > 0.04) {
+								const double inv_l = 1.0 / std::sqrt(tl2);
+								st.turret_best_x = float(tx * inv_l);
+								st.turret_best_y = float(ty * inv_l);
+							} else {
+								st.turret_best_x = 0.0f; st.turret_best_y = 0.0f;
+							}
+						} else {
+							st.turret_best_x = 0.0f; st.turret_best_y = 0.0f;
+						}
+					}
+				}
+				// Check whether tactical_net will ALSO fire this tick -> compute both in 1 SIMD pass!
+				if (st.tc_timer - dt <= 0.0f) {
+					ai_force_ratio_in_blk(g_ai_live_blk[fac], g_ai_seen_blk[efac], g_ai_live_pos[fac], g_ai_seen_pos[efac], pos, simd_lvl, fr_val, en_near_val);
+					fr_computed = true;
+					st.enemy_near = en_near_val;
+				} else {
+					st.enemy_near = ai_enemy_within_90k(g_ai_seen_blk[efac], g_ai_seen_pos[efac], pos, simd_lvl);
+				}
+				st.max_tox = max_tox_in;
+				st.low_g_repair = low_g_rep;
+				st.cached_max_accel = max_accel_in;
+				st.cached_flip_t = compute_flip_t(turn_alpha_in);
+				st.perf_dmg_t = last_dmg_t;
+				st.perf_scram = scram;
+			} else if (last_dmg_t != st.perf_dmg_t || scram != st.perf_scram) {
+				st.cached_max_accel = max_accel_in;
+				st.cached_flip_t = compute_flip_t(turn_alpha_in);
+				st.perf_dmg_t = last_dmg_t;
+				st.perf_scram = scram;
+			}
+
+			// 3. Tactical net input build (~2.5 Hz)
+			st.tc_timer -= dt;
+			if (st.tc_timer <= 0.0f) {
+				st.tc_timer += TACTICAL_PERIOD;
+				float own_max_rail = 0.0f, max_charge = 0.0f;
+				const bool mag_sw_unpwr = (fl & 2048) != 0;
+				const bool has_pwr = !scram;
+				for (int ri = 0; ri < st.r_cnt; ++ri) {
+					const AiRailState &ar = g_ai_rails[st.r_off + ri];
+					if (ar.rg_id >= 0 && unsigned(ar.rg_id) < g_rail_mounts.size()) {
+						const RailMountState &rm = g_rail_mounts[ar.rg_id];
+						bool op = (rm.eff > 0.0f) && has_pwr && rm.powered_sec;
+						if (op && ar.superweapon && (st.static_flags & 64) != 0 && mag_sw_unpwr) op = false;
+						if (op) {
+							if (ar.max_range > own_max_rail) own_max_rail = ar.max_range;
+							if (rm.charge > max_charge) max_charge = rm.charge;
+						}
+					}
+				}
+				double dist = 40000.0, closing = 0.0;
+				float t_cond = 0.8f, t_pdc = 0.5f, t_size = 0.5f;
+				if (tgt >= 0 && !ai_status_gone(tgt)) {
+					const FleetPose &tp = g_fleet_pose[tgt];
+					const AiShipStatus &ts = g_ai_status[tgt];
+					const Vec rel = tp.pos - pos;
+					dist = vlen(rel);
+					if (dist > 1.0) closing = -double((tp.vel - vel).dot(rel * float(1.0 / dist)));
+					t_cond = ts.cond;
+					int tpdc = ts.pdc_ok;
+					if (unsigned(tgt) < g_pdc_ships.size() && g_pdc_ships[tgt].attached_mask == g_pdc_ships[tgt].full_mask) {
+						const PdcShipState &tps = g_pdc_ships[tgt];
+						tpdc = 0;
+						for (int k = 0; k < tps.m_cnt; ++k) {
+							const PdcMountState &pm = g_pdc_mounts[tps.m_off + k];
+							if (!pm.detached && pm.eff > 0.0f && pm.ammo > 0) ++tpdc;
+						}
+					}
+					t_pdc = float(tpdc) * 0.0625f;
+					t_size = std::clamp(ts.length * 0.002f, 0.05f, 1.0f);
+				}
+				if (!fr_computed) {
+					ai_force_ratio_in_blk(g_ai_live_blk[fac], g_ai_seen_blk[efac], g_ai_live_pos[fac], g_ai_seen_pos[efac], pos, simd_lvl, fr_val, en_near_val);
+				}
+				float *tc = tc_rows.data() + i * 16;
+				tc[0] = (st.static_flags & 1) ? 1.0f : 0.0f;
+				tc[1] = (st.static_flags & 2) ? 1.0f : 0.0f;
+				tc[2] = std::clamp(cond, 0.0f, 1.0f);
+				tc[3] = std::clamp(torp_left / float(st.torp_max), 0.0f, 1.0f);
+				tc[4] = std::clamp(max_charge, 0.0f, 1.0f);
+				tc[5] = std::clamp(own_max_rail / 55000.0f, 0.0f, 1.0f);
+				tc[6] = std::clamp(float(dist * 0.00002), 0.0f, 1.5f);
+				tc[7] = std::clamp(float(closing / 1500.0), -1.0f, 1.0f);
+				tc[8] = std::clamp(t_cond, 0.0f, 1.0f);
+				tc[9] = std::clamp(t_pdc, 0.0f, 1.5f);
+				tc[10] = std::clamp(fr_val, -1.0f, 1.0f);
+				tc[11] = std::clamp(st.stealth_range / 15000.0f, 0.0f, 1.0f);
+				tc[12] = (fl & 4) ? 1.0f : 0.0f;
+				tc[13] = st.ord_aggression;
+				tc[14] = st.own_pdc_frac;
+				tc[15] = t_size;
+				need_tc[i] = 1;
+			}
+		};
+
+#ifndef __EMSCRIPTEN__
+		constexpr int AI_NT = SimWorkerPool::NT;
+		if (N >= 32) {
+			g_pool.run4([&](int t) {
+				const int lo = (N * t) / AI_NT, hi = (N * (t + 1)) / AI_NT;
+				for (int i = lo; i < hi; ++i) pass1_body(i);
+			});
+		} else
+#endif
+		{
+			for (int i = 0; i < N; ++i) pass1_body(i);
+		}
+
+		// --- Pass 2: Batched SIMD tactical_net inference ---
+		int n_tc = 0;
+		for (int i = 0; i < N; ++i) {
+			if (need_tc[i]) tc_slot[i] = n_tc++;
+		}
+		if (n_tc > 0) {
+			tc_in_buf.resize(size_t(n_tc) * 16);
+			for (int i = 0; i < N; ++i) {
+				if (tc_slot[i] >= 0) std::memcpy(tc_in_buf.data() + tc_slot[i] * 16, tc_rows.data() + i * 16, 16 * sizeof(float));
+			}
+			ai_mlp_eval_batch(tc_in_buf.data(), n_tc, g_ai_tc_net, tc_out_buf);
+		}
+
+		// --- Pass 3: Unpack tactical_net, EMCON, phases, local threats, evasion_net gather ---
+		static std::vector<float> ev_rows;
+		ev_rows.resize(size_t(N) * 16);
+		static std::vector<uint8_t> need_ev;
+		need_ev.assign(size_t(N), 0);
+
+		auto pass3_body = [&](int i) {
+			if (!step_active[i]) return;
+			const int b = s_bidx[i];
+			AiShipState &st = g_ai_ships[b];
+			const FleetPose &fp = g_fleet_pose[b];
+			const Vec pos = fp.pos, vel = fp.vel;
+			const Mat3 inv_b{fp.bx, fp.by, fp.bz};
+			const float dt = s_dt[i];
+			const int fl = s_fl[i];
+			const int fo = i * 19;
+			const float mgs = s_f[fo + 1];
+			const float cond = s_f[fo + 2];
+			const int incoming = int(s_f[fo + 4]);
+			const float rf_eff = s_f[fo + 9];
+			const float ra_eff = s_f[fo + 10];
+			const bool hidden = (fl & 4) != 0;
+			const int fac = st.fac;
+			const int efac = 1 - fac;
+			const int tgt = st.cur_tgt;
+
+			if (tc_slot[i] >= 0) {
+				const float *r = tc_out_buf.data() + tc_slot[i] * 4;
+				st.range_aggr = std::clamp(r[0], -1.0f, 1.0f);
+				st.fire_commit = std::clamp(0.5f * (r[1] + 1.0f), 0.0f, 1.0f);
+				st.flank_intensity = std::clamp(0.5f * (r[2] + 1.0f), 0.0f, 1.0f);
+				st.emcon_disc = std::clamp(0.5f * (r[3] + 1.0f), 0.0f, 1.0f);
+			}
+
+			// EMCON
+			if (st.stealth_range <= 0.0f && (st.ord_flags & 8) == 0) {
+				st.emcon_active = false;
+			} else if (!hidden) {
+				st.emcon_active = false;
+			} else if (incoming > 0 && st.min_torp_eta < 8.0f) {
+				st.emcon_active = false;
+			} else {
+				float release_r = std::max(st.stealth_range * 1.05f, 9500.0f);
+				if (st.ord_type == 8) { // ambush
+					const float orng = (st.ord_range >= 0.0f) ? st.ord_range : (st.stealth_range * 1.05f);
+					release_r = std::max(orng, st.stealth_range * 0.92f);
+				}
+				if (tgt >= 0 && (pos - g_fleet_pose[tgt].pos).squared() <= double(release_r) * double(release_r)) {
+					st.emcon_active = false;
+				} else if ((st.ord_flags & 8) != 0) {
+					st.emcon_active = true;
+				} else {
+					st.emcon_active = st.emcon_disc > 0.56f;
+				}
+			}
+
+			// Phases
+			const double t_flight = (st.shooter_bidx >= 0) ? std::clamp(double(st.shooter_dist) / std::max(double(st.shooter_muzzle), 8000.0), 0.8, 5.5) : 3.0;
+			st.rail_phase = float(std::fmod(double(st.rail_phase) + TAU_D * double(dt) / std::max(1.0, t_flight * 1.6), TAU_D));
+			st.corkscrew_phase = float(std::fmod(double(st.corkscrew_phase) + double(dt) * ((st.static_flags & 1) ? 1.15 : 0.55), TAU_D));
+			st.ev_timer -= dt;
+			st.shooter_timer -= dt;
+			const bool urgent_torp_ev = (incoming > 0 && st.min_torp_eta < 4.5f);
+			if (st.ev_timer <= 0.0f || (urgent_torp_ev && st.ev_timer < EVASION_URGENT_PERIOD * 0.5f)) {
+				// _update_local_threats
+				if (st.shooter_timer <= 0.0f || st.shooter_bidx < 0 || ai_status_gone(st.shooter_bidx)) {
+					st.shooter_timer = SHOOTER_SCAN_PERIOD;
+					const int best_i = ai_nearest_in_blk(g_ai_rail_blk[efac], g_ai_rail_pos[efac], pos, simd_lvl);
+					if (best_i >= 0) {
+						st.shooter_bidx = g_ai_rail_bidx[efac][best_i];
+						st.shooter_dist = float(vlen(g_ai_rail_pos[efac][best_i] - pos));
+						st.shooter_muzzle = g_ai_rail_muz[efac][best_i];
+					} else {
+						st.shooter_bidx = -1;
+						st.shooter_dist = std::numeric_limits<float>::infinity();
+						st.shooter_muzzle = 9500.0f;
+					}
+				} else {
+					st.shooter_dist = float(vlen(g_fleet_pose[st.shooter_bidx].pos - pos));
+				}
+
+				st.min_torp_eta = std::numeric_limits<float>::infinity();
+				const int tcnt = th_cnt[i];
+				if (tcnt == 0) {
+					st.torp_dir_world = {0, 0, 0};
+				} else {
+					const int toff = th_off[i];
+					Vec tw{0, 0, 0};
+					for (int k = 0; k < tcnt; ++k) {
+						const int ti = th_ti[toff + k];
+						if (unsigned(ti) >= unsigned(tp_pos.n)) continue;
+						const Vec rel = tp_pos[ti] - pos;
+						const double d2 = rel.squared();
+						if (d2 < 1.0) continue;
+						const double d = std::sqrt(d2);
+						const Vec dir = rel * float(1.0 / d);
+						const double closing = std::max(-double((tp_vel[ti] - vel).dot(dir)), 100.0);
+						const double eta = d / closing;
+						const bool is_me = (tp_tgt[ti] == b);
+						const double w = (is_me ? 2.0 : 0.7) / std::max(eta, 0.8);
+						tw = tw + dir * float(w);
+						if (is_me && float(eta) < st.min_torp_eta) st.min_torp_eta = float(eta);
+					}
+					st.torp_dir_world = (tw.squared() > 1e-6) ? vnorm(tw) : Vec{0, 0, 0};
+				}
+
+				const bool urgent_now = (incoming > 0 && st.min_torp_eta < 4.5f);
+				const bool close_thr = (st.shooter_bidx >= 0 && st.shooter_dist < 22000.0f) || (incoming > 0 && st.min_torp_eta < 8.0f);
+				const bool any_thr = (st.shooter_bidx >= 0 && st.shooter_dist < 50000.0f) || incoming > 0 || tcnt > 0;
+				if (urgent_now) st.ev_timer = EVASION_URGENT_PERIOD;
+				else if (st.size_scale <= 0.02f) st.ev_timer = EVASION_CAP_PERIOD;
+				else if (close_thr) st.ev_timer = EVASION_CLOSE_PERIOD;
+				else if (any_thr) st.ev_timer = EVASION_MID_PERIOD;
+				else st.ev_timer = EVASION_IDLE_PERIOD;
+
+				// Build 16 evasion_net inputs
+				const bool has_sh = (st.shooter_bidx >= 0 && st.shooter_dist < 50000.0f);
+				Vec s_local{0, 0, 0};
+				if (has_sh) {
+					const Vec srel = (g_fleet_pose[st.shooter_bidx].pos - pos) * float(1.0 / std::max(double(st.shooter_dist), 1.0));
+					s_local = inv_b.mul_t(srel);
+				}
+				const bool has_torp = (st.torp_dir_world.x != 0.0f || st.torp_dir_world.y != 0.0f || st.torp_dir_world.z != 0.0f) && (incoming > 0 || tcnt > 0);
+				const Vec t_local = has_torp ? inv_b.mul_t(st.torp_dir_world) : Vec{0, 0, 0};
+				const float drive_rcs = std::clamp(0.5f * (st.cached_max_accel / std::max(st.max_accel, 1.0f)) + 0.25f * (rf_eff + ra_eff), 0.0f, 1.0f);
+				double rel_spd = 0.0;
+				if (has_sh) rel_spd = vlen(vel - g_fleet_pose[st.shooter_bidx].vel);
+				else if (tgt >= 0) rel_spd = vlen(vel - g_fleet_pose[tgt].vel);
+
+				float *ev = ev_rows.data() + i * 16;
+				ev[0] = has_sh ? std::clamp(1.0f - st.shooter_dist * 0.00002f, 0.0f, 1.0f) : 0.0f;
+				ev[1] = std::clamp(s_local.x, -1.0f, 1.0f);
+				ev[2] = std::clamp(s_local.y, -1.0f, 1.0f);
+				ev[3] = std::clamp(s_local.z, -1.0f, 1.0f);
+				ev[4] = has_sh ? std::sin(st.rail_phase) : 0.0f;
+				ev[5] = has_sh ? std::cos(st.rail_phase) : 0.0f;
+				ev[6] = std::clamp(float(incoming) * 0.16666667f, 0.0f, 1.0f);
+				ev[7] = (incoming > 0 && std::isfinite(st.min_torp_eta)) ? std::clamp(1.0f - st.min_torp_eta * 0.05f, 0.0f, 1.0f) : 0.0f;
+				ev[8] = std::clamp(t_local.x, -1.0f, 1.0f);
+				ev[9] = std::clamp(t_local.y, -1.0f, 1.0f);
+				ev[10] = std::clamp(mgs * 0.125f, 0.0f, 1.5f);
+				ev[11] = std::clamp(st.max_tox, 0.0f, 1.0f);
+				ev[12] = std::clamp(cond, 0.0f, 1.0f);
+				ev[13] = drive_rcs;
+				ev[14] = std::clamp(float(rel_spd * 0.0005), 0.0f, 1.5f);
+				ev[15] = st.agility;
+				need_ev[i] = 1;
+			}
+		};
+
+#ifndef __EMSCRIPTEN__
+		if (N >= 32) {
+			g_pool.run4([&](int t) {
+				const int lo = (N * t) / AI_NT, hi = (N * (t + 1)) / AI_NT;
+				for (int i = lo; i < hi; ++i) pass3_body(i);
+			});
+		} else
+#endif
+		{
+			for (int i = 0; i < N; ++i) pass3_body(i);
+		}
+
+		// --- Pass 4: Batched SIMD evasion_net inference ---
+		int n_ev = 0;
+		for (int i = 0; i < N; ++i) {
+			if (need_ev[i]) ev_slot[i] = n_ev++;
+		}
+		if (n_ev > 0) {
+			ev_in_buf.resize(size_t(n_ev) * 16);
+			for (int i = 0; i < N; ++i) {
+				if (ev_slot[i] >= 0) std::memcpy(ev_in_buf.data() + ev_slot[i] * 16, ev_rows.data() + i * 16, 16 * sizeof(float));
+			}
+			ai_mlp_eval_batch(ev_in_buf.data(), n_ev, g_ai_ev_net, ev_out_buf);
+		}
+
+		// --- Pass 5: Juice/g_limit, defensive up, movement goal, LIDAR track, keel lead, g_pilot_cache write, gunnery ---
+#ifndef __EMSCRIPTEN__
+		constexpr int OUT_NT = SimWorkerPool::NT;
+#else
+		constexpr int OUT_NT = 1;
+#endif
+		static std::vector<float> t_fires[OUT_NT], t_tcmds[OUT_NT], t_tfb[OUT_NT];
+		for (int t = 0; t < OUT_NT; ++t) { t_fires[t].clear(); t_tcmds[t].clear(); t_tfb[t].clear(); }
+
+		auto pass5_body = [&](int i, int tid) {
+			if (!step_active[i]) return;
+			const int b = s_bidx[i];
+			AiShipState &st = g_ai_ships[b];
+			const FleetPose &fp = g_fleet_pose[b];
+			const Vec pos = fp.pos, vel = fp.vel;
+			const Mat3 basis{fp.bx, fp.by, fp.bz};
+			const Vec fwd{-fp.bz.x, -fp.bz.y, -fp.bz.z};
+			const Vec cur_up = fp.by;
+			const float dt = s_dt[i];
+			const int fl = s_fl[i];
+			const int fo = i * 19;
+			const float mgs = s_f[fo + 1];
+			const float cond = s_f[fo + 2];
+			const int incoming = int(s_f[fo + 4]);
+			const float sq = s_f[fo + 8];
+			const float wpn_sf = s_f[fo + 11];
+			const bool scram = (fl & 8) != 0;
+			const bool want_rb = (fl & 64) != 0;
+			const int cur_pdc_mode = (fl >> 8) & 7;
+			const bool mag_sw_unpwr = (fl & 2048) != 0;
+			const int fac = st.fac;
+			const int efac = 1 - fac;
+			const int tgt = st.cur_tgt;
+			const CmdData &fc = cmd[fac];
+			const Mat3 fr{fc.fr_x, fc.fr_y, fc.fr_z};
+
+			if (ev_slot[i] >= 0) {
+				const float *r = ev_out_buf.data() + ev_slot[i] * 5;
+				Vec jv{r[0], r[1], 0.0f};
+				if (jv.squared() > 1.0) jv = vnorm(jv);
+				st.jink_local = jv;
+				st.jink_amp = std::clamp(0.5f * (r[2] + 1.0f), 0.0f, 1.0f);
+				st.g_limit_scale = std::clamp(0.5f * (r[3] + 1.0f), 0.0f, 1.0f);
+				st.def_roll_pref = std::clamp(r[4], -1.0f, 1.0f);
+			}
+
+			// Juice & g-limit
+			const bool urgent_torp = (incoming > 0 && st.min_torp_eta < 6.0f);
+			const bool juice = st.enemy_near && (urgent_torp || st.max_tox < 0.84f) && !st.emcon_active;
+			const float def_max_g = st.def_max_g;
+			const float max_allowed = std::min(def_max_g, juice ? 9.0f : 3.2f);
+			float g_limit = 2.4f + (max_allowed - 2.4f) * st.g_limit_scale;
+			if (!juice && g_limit > 3.2f) g_limit = 3.2f;
+			if (mgs > 6.4f && !urgent_torp) g_limit = std::min(g_limit, 2.4f);
+			else if (mgs > 4.6f) g_limit = std::min(g_limit, urgent_torp ? 5.0f : 3.2f);
+			else if (st.max_tox > 0.72f && !urgent_torp) g_limit = std::min(g_limit, 4.5f);
+			if (!urgent_torp && (st.low_g_repair || scram)) g_limit = std::min(g_limit, 2.8f);
+			g_limit = std::clamp(g_limit, 1.5f, def_max_g);
+
+			// Emit compact per-ship update
+			int want_pdc = -1;
+			if ((st.static_flags & 4) == 0) {
+				const int wm = st.emcon_active ? 2 : 0; // DEFENSIVE (2) : NET_AUTO (0)
+				if (cur_pdc_mode != wm) want_pdc = wm;
+			}
+			ship_upd_buf[i * 4 + 0] = float(b);
+			ship_upd_buf[i * 4 + 1] = float(tgt);
+			ship_upd_buf[i * 4 + 2] = juice ? 1.0f : 0.0f;
+			ship_upd_buf[i * 4 + 3] = float(want_pdc);
+
+			// Defensive roll orientation
+			st.roll_timer -= dt;
+			if (st.roll_timer <= 0.0f) {
+				const double rdt = double(ROLL_PERIOD) - double(st.roll_timer);
+				st.roll_timer = ROLL_PERIOD;
+				const bool has_pdc_xy = (st.pdc_best_x != 0.0f || st.pdc_best_y != 0.0f);
+				const bool has_dmg_xy = (st.dmg_armor_x != 0.0f || st.dmg_armor_y != 0.0f);
+				const bool has_tur_xy = (st.turret_best_x != 0.0f || st.turret_best_y != 0.0f);
+				if (!has_pdc_xy && !has_dmg_xy && !has_tur_xy) {
+					st.desired_up = cur_up;
+				} else {
+					Vec target_world{0, 0, 0};
+					float lax = 0.0f, lay = 0.0f, strength = 0.0f;
+					Vec torp_vec = st.torp_dir_world;
+					if (torp_vec.x == 0.0f && torp_vec.y == 0.0f && torp_vec.z == 0.0f &&
+							(st.ord_flags & 4) != 0 && (st.ord_type == 4 || st.ord_type == 5)) {
+						torp_vec = st.ord_threat_axis;
+					}
+					if ((torp_vec.x != 0.0f || torp_vec.y != 0.0f || torp_vec.z != 0.0f) && has_pdc_xy &&
+							(st.def_roll_pref > 0.08f || st.min_torp_eta < 12.0f)) {
+						target_world = torp_vec;
+						lax = st.pdc_best_x; lay = st.pdc_best_y;
+						strength = std::clamp(std::max(st.def_roll_pref, st.min_torp_eta < 12.0f ? 0.65f : 0.0f), 0.25f, 1.0f);
+					} else if (has_dmg_xy && st.shooter_bidx >= 0 && st.shooter_dist < 45000.0f &&
+							(st.def_roll_pref < -0.05f || cond < 0.75f)) {
+						target_world = vnorm(g_fleet_pose[st.shooter_bidx].pos - pos);
+						lax = -st.dmg_armor_x; lay = -st.dmg_armor_y;
+						strength = std::clamp(std::max(-st.def_roll_pref, 0.5f), 0.25f, 1.0f);
+					} else if (has_tur_xy && tgt >= 0) {
+						target_world = vnorm(g_fleet_pose[tgt].pos - pos);
+						lax = st.turret_best_x; lay = st.turret_best_y;
+						strength = 0.55f;
+					}
+					if (strength <= 0.0f || (target_world.x == 0.0f && target_world.y == 0.0f && target_world.z == 0.0f)) {
+						st.desired_up = cur_up;
+					} else {
+						const Vec fwd_n = vnorm(fwd);
+						const Vec proj = target_world - fwd_n * target_world.dot(fwd_n);
+						const double proj2 = proj.squared();
+						if (proj2 < 1e-4) {
+							st.desired_up = cur_up;
+						} else {
+							const Vec t_dir = proj * float(1.0 / std::sqrt(proj2));
+							const double ang = -std::atan2(double(lax), double(lay));
+							const Vec ideal_up = vnorm(ai_vec_rotated(t_dir, fwd_n, ang));
+							Vec cur_proj = st.desired_up - fwd_n * st.desired_up.dot(fwd_n);
+							const double cp2 = cur_proj.squared();
+							cur_proj = (cp2 > 1e-4) ? (cur_proj * float(1.0 / std::sqrt(cp2))) : cur_up;
+							const double roll_diff = signed_angle_to(cur_proj, ideal_up, fwd_n);
+							const double max_step = rdt * (2.5 + 3.0 * double(strength));
+							st.desired_up = vnorm(ai_vec_rotated(cur_proj, fwd_n, std::clamp(roll_diff, -max_step, max_step)));
+						}
+					}
+				}
+			}
+
+			// Movement goal (20 Hz exact, dead-reckoned otherwise)
+			st.move_timer -= dt;
+			if (st.move_timer <= 0.0f || !st.move_inited) {
+				const float mdt = st.move_inited ? (MOVE_GOAL_PERIOD - st.move_timer) : dt;
+				st.move_timer = MOVE_GOAL_PERIOD;
+				st.move_inited = true;
+				const Vec axis = fc.axis;
+				const Vec fc_up = fc.up;
+				const float range_mult = std::clamp(1.0f - 0.28f * st.range_aggr, 0.65f, 1.38f);
+				Vec mpos = pos, mvel = vel;
+				float mspd = 0.0f, murg = 0.0f;
+				bool mslash = false;
+				const bool long_rail_thr = !st.emcon_active && st.shooter_bidx >= 0 && st.shooter_dist > 12000.0f && st.shooter_dist < 52000.0f;
+
+				switch (st.ord_type) {
+					case 0: { // formation
+						const int anc = st.ord_anchor;
+						if (anc < 0 || anc == b || ai_status_out(anc)) {
+							mpos = pos + axis * 5000.0f;
+							mspd = 320.0f; murg = 1.0f;
+						} else {
+							mpos = g_fleet_pose[anc].pos + fr.mul(st.ord_offset);
+							if (long_rail_thr) {
+								const float w_amp = std::clamp(st.shooter_dist * 0.14f, 1800.0f, 5500.0f);
+								mpos = mpos + (fr.x * std::cos(st.corkscrew_phase * 0.50f) + fr.y * std::sin(st.corkscrew_phase * 0.33f)) * (w_amp * st.orbit_sign);
+							}
+							mvel = g_fleet_pose[anc].vel;
+							mspd = 950.0f; murg = 1.0f;
+						}
+					} break;
+					case 1: { // advance
+						const float rng = ((st.ord_range >= 0.0f) ? st.ord_range : 25000.0f) * range_mult;
+						mpos = fc.en_center - axis * rng;
+						if (long_rail_thr) {
+							const float d_goal = float(vlen(mpos - pos));
+							const float tack_amp = std::clamp(std::max(d_goal * 0.55f, 4500.0f), 3500.0f, 14000.0f);
+							mpos = mpos + (fr.x * std::cos(st.corkscrew_phase * 0.42f) + fr.y * std::sin(st.corkscrew_phase * 0.29f)) * (tack_amp * st.orbit_sign);
+						}
+						mvel = fc.en_vel;
+						mspd = (st.ord_speed > 0.0f) ? st.ord_speed : 520.0f;
+						murg = 1.0f;
+					} break;
+					case 2: { // standoff
+						if (tgt >= 0) {
+							const float rng = ((st.ord_range >= 0.0f) ? st.ord_range : 18000.0f) * range_mult;
+							const Vec tpos = g_fleet_pose[tgt].pos;
+							Vec away = pos - tpos;
+							const double d = vlen(away);
+							away = away * float(1.0 / std::max(d, 1.0));
+							Vec lateral = vcross(away, fc_up);
+							const double lat2 = lateral.squared();
+							lateral = ((lat2 > 1e-4) ? (lateral * float(1.0 / std::sqrt(lat2))) : fr.x) * st.orbit_sign;
+							const float lat_w = 0.22f + (0.55f - 0.22f) * st.flank_intensity;
+							mpos = tpos + vnorm(away + lateral * lat_w) * rng;
+							if (long_rail_thr) {
+								const float d_goal = float(vlen(mpos - pos));
+								const float tack_amp = std::clamp(std::max(d_goal * 0.55f, 4000.0f), 3500.0f, 14000.0f);
+								mpos = mpos + (fr.x * std::cos(st.corkscrew_phase * 0.48f) + fr.y * std::sin(st.corkscrew_phase * 0.31f)) * (tack_amp * st.orbit_sign);
+							}
+							mvel = fc.en_vel;
+							mspd = 720.0f;
+							murg = std::clamp(float(std::abs(d - double(rng)) / std::max(double(rng) * 0.45, 1000.0)), 0.0f, 1.0f);
+						}
+					} break;
+					case 3: { // kite
+						if (tgt >= 0) {
+							const float base_rng = ((st.ord_range >= 0.0f) ? st.ord_range : 24000.0f) * std::clamp(1.0f - 0.18f * st.range_aggr, 0.82f, 1.35f);
+							const Vec tpos = g_fleet_pose[tgt].pos;
+							Vec away = pos - tpos;
+							const double d = vlen(away);
+							away = away * float(1.0 / std::max(d, 1.0));
+							Vec lat = (st.ord_flags & 2) ? st.ord_side : vcross(away, fc_up);
+							const double lat2 = lat.squared();
+							lat = ((lat2 > 1e-4) ? (lat * float(1.0 / std::sqrt(lat2))) : fr.x) * st.orbit_sign;
+							const float pressed = std::clamp(float((double(base_rng) - d) / std::max(double(base_rng) * 0.35, 1000.0)), 0.0f, 1.0f);
+							mpos = tpos + vnorm(away * (1.0f + 0.6f * pressed) + lat * 0.55f) * base_rng;
+							if (long_rail_thr) {
+								const float d_goal = float(vlen(mpos - pos));
+								const float tack_amp = std::clamp(std::max(d_goal * 0.50f, 3500.0f), 3000.0f, 12000.0f);
+								mpos = mpos + (fr.x * std::cos(st.corkscrew_phase * 0.46f) + fr.y * std::sin(st.corkscrew_phase * 0.31f)) * (tack_amp * st.orbit_sign);
+							}
+							mvel = fc.en_vel;
+							mspd = 900.0f;
+							murg = std::clamp(std::max(pressed * 1.1f, float(std::abs(d - double(base_rng)) / std::max(double(base_rng) * 0.5, 1000.0))), 0.0f, 1.0f);
+						}
+					} break;
+					case 4: { // screen
+						const int p = st.ord_protect;
+						if (p >= 0 && !ai_status_out(p)) {
+							const Vec off = (st.ord_flags & 1) ? st.ord_offset : Vec{0, 0, -2500.0f};
+							const Vec ppos = g_fleet_pose[p].pos;
+							Vec goal = ppos + fr.mul(off);
+							if (st.ord_flags & 4) {
+								const float slot_d = std::clamp(float(vlen(off)), 1500.0f, 4000.0f);
+								const Vec ta_goal = ppos + st.ord_threat_axis * slot_d;
+								goal = goal + (ta_goal - goal) * 0.45f;
+							}
+							mpos = goal;
+							mvel = g_fleet_pose[p].vel;
+							mspd = 900.0f;
+							murg = std::clamp(float(vlen(goal - pos) / 2800.0), 0.0f, 1.0f);
+						}
+					} break;
+					case 5: { // cover
+						const int p = st.ord_protect;
+						if (p >= 0 && !ai_status_out(p)) {
+							const Vec ppos = g_fleet_pose[p].pos;
+							Vec ta = st.ord_threat_axis;
+							if ((st.ord_flags & 4) == 0) ta = (tgt >= 0) ? vnorm(g_fleet_pose[tgt].pos - ppos) : axis;
+							const float stand = std::clamp((st.ord_range >= 0.0f) ? st.ord_range : 1450.0f, 900.0f, 3200.0f);
+							Vec goal = ppos + ta * stand;
+							if (st.ord_flags & 1) goal = goal + fr.mul(st.ord_offset) * 0.25f;
+							mpos = goal;
+							mvel = g_fleet_pose[p].vel;
+							mspd = 1150.0f;
+							murg = std::clamp(float(vlen(goal - pos) / 2200.0), 0.0f, 1.0f);
+						}
+					} break;
+					case 6: { // flank
+						if (tgt >= 0) {
+							const Vec side = (st.ord_flags & 2) ? st.ord_side : (fr.x * st.orbit_sign);
+							const float rng = ((st.ord_range >= 0.0f) ? st.ord_range : 7000.0f) * range_mult;
+							Vec weave{0, 0, 0};
+							if (st.static_flags & 1) {
+								Vec up_w = vcross(side, axis);
+								const double uw2 = up_w.squared();
+								up_w = (uw2 > 1e-4) ? (up_w * float(1.0 / std::sqrt(uw2))) : fr.y;
+								weave = up_w * (std::sin(st.corkscrew_phase) * rng * 0.22f * st.flank_intensity);
+							}
+							const Vec goal = g_fleet_pose[tgt].pos + side * rng + weave;
+							mpos = goal;
+							mvel = g_fleet_pose[tgt].vel;
+							mspd = 1100.0f + (1750.0f - 1100.0f) * st.flank_intensity;
+							murg = std::clamp(float(vlen(goal - pos) / std::max(double(rng) * 1.1, 1000.0)), 0.0f, 1.0f);
+						}
+					} break;
+					case 7: { // pincer
+						if (tgt >= 0) {
+							const Vec side = (st.ord_flags & 2) ? st.ord_side : (fr.x * st.orbit_sign);
+							const float rng = ((st.ord_range >= 0.0f) ? st.ord_range : 7500.0f) * range_mult;
+							const Vec tpos = g_fleet_pose[tgt].pos;
+							const Vec to_ship = vnorm(pos - tpos);
+							Vec goal;
+							if (to_ship.dot(side) < 0.35f) {
+								goal = tpos + side * (rng * 1.45f);
+							} else {
+								const Vec stern = g_fleet_pose[tgt].bz; // -(-bz) = bz
+								const Vec anvil_dir = vnorm(side * 0.72f + stern * 0.28f);
+								goal = tpos + anvil_dir * rng;
+							}
+							mpos = goal;
+							mvel = g_fleet_pose[tgt].vel;
+							mspd = 1250.0f + (1850.0f - 1250.0f) * st.flank_intensity;
+							murg = std::clamp(float(vlen(goal - pos) / std::max(double(rng) * 1.2, 1200.0)), 0.0f, 1.0f);
+						}
+					} break;
+					case 8: { // ambush
+						if (tgt >= 0) {
+							const Vec side = (st.ord_flags & 2) ? st.ord_side : (fr.x * st.orbit_sign);
+							const float rng = (st.ord_range >= 0.0f) ? st.ord_range : std::max(st.stealth_range * 0.95f, 6500.0f);
+							const Vec tpos = g_fleet_pose[tgt].pos;
+							Vec goal;
+							if (st.emcon_active) {
+								goal = tpos + side * (rng * 0.85f);
+								mspd = 850.0f;
+							} else {
+								goal = tpos + side * (rng * 0.58f * range_mult);
+								mspd = 1650.0f;
+							}
+							mpos = goal;
+							mvel = g_fleet_pose[tgt].vel;
+							murg = std::clamp(float(vlen(goal - pos) / std::max(double(rng), 1000.0)), 0.0f, 1.0f);
+							mslash = !st.emcon_active && ((st.static_flags & 1) != 0);
+						}
+					} break;
+					case 9: { // slash
+						if (tgt >= 0) {
+							const Vec side = (st.ord_flags & 2) ? st.ord_side : (fr.x * st.orbit_sign);
+							const float rng = ((st.ord_range >= 0.0f) ? st.ord_range : 5500.0f) * range_mult;
+							Vec pass_axis = vcross(side, fc_up);
+							const double pa2 = pass_axis.squared();
+							pass_axis = (pa2 > 1e-4) ? (pass_axis * float(1.0 / std::sqrt(pa2))) : axis;
+							const Vec cork_up = vnorm(vcross(side, pass_axis));
+							const Vec tpos = g_fleet_pose[tgt].pos;
+							const Vec rel_pos = pos - tpos;
+							const float along = rel_pos.dot(pass_axis);
+							const double dist_t = vlen(rel_pos);
+							if (mdt > 0.0f) {
+								st.slash_timer -= mdt;
+								if (st.slash_timer <= 0.0f && ((st.slash_leg > 0.0f && along > rng * 1.15f) || (st.slash_leg < 0.0f && along < -rng * 1.15f))) {
+									st.slash_leg = -st.slash_leg;
+									st.slash_timer = 4.0f;
+								}
+							}
+							const Vec cork = (side * std::cos(st.corkscrew_phase) + cork_up * std::sin(st.corkscrew_phase)) * (rng * 0.45f * st.flank_intensity);
+							mpos = tpos + side * (rng * 0.65f) + pass_axis * (st.slash_leg * rng * 1.65f) + cork;
+							mvel = g_fleet_pose[tgt].vel;
+							mspd = 1350.0f + (2100.0f - 1350.0f) * st.flank_intensity;
+							murg = std::clamp(float(dist_t / std::max(double(rng) * 1.4, 1200.0)), 0.0f, 1.0f);
+							mslash = true;
+						}
+					} break;
+					case 10: { // withdraw
+						const int fs = fc.flagship;
+						if (fs < 0 || fs == b || ai_status_out(fs)) {
+							mpos = pos - axis * 3000.0f;
+							mvel = fc.own_vel;
+							mspd = 260.0f; murg = 1.0f;
+						} else {
+							mpos = g_fleet_pose[fs].pos - axis * 12000.0f;
+							mvel = g_fleet_pose[fs].vel;
+							mspd = 700.0f; murg = 1.0f;
+						}
+					} break;
+					default: break;
+				}
+				if (st.ord_speed > 10.0f) mspd = st.ord_speed;
+
+				// Wingman cohesion
+				const int wing = st.ord_wingman;
+				if (wing >= 0 && wing != b && !ai_status_out(wing)) {
+					const Vec wpos = g_fleet_pose[wing].pos;
+					const float sep = float(vlen(wpos - pos));
+					if (st.ord_flags & 16) {
+						const Vec wing_slot = wpos + fr.mul(st.ord_wing_offset);
+						const float blend = std::clamp((sep - 550.0f) / 2800.0f, 0.18f, 0.65f);
+						mpos = mpos + (wing_slot - mpos) * blend;
+					} else if (sep > 3200.0f) {
+						mpos = mpos + (wpos - mpos) * 0.18f;
+					}
+				}
+				st.move_pos = mpos;
+				st.move_vel = mvel;
+				st.move_speed = mspd;
+				st.move_urgency = murg;
+				st.move_slash = mslash;
+			} else {
+				st.move_pos = st.move_pos + st.move_vel * dt;
+			}
+
+			// LIDAR acceleration tracker
+			if (tgt >= 0 && !ai_status_gone(tgt)) {
+				const Vec tacc = g_fleet_pose[tgt].acc;
+				if (tgt != st.track_tgt) {
+					st.track_tgt = tgt;
+					st.track_accel = tacc * 0.5f;
+					st.track_jerk_ema = 0.0f;
+				} else {
+					const double tau = TRACK_ACCEL_TAU * (1.65 + (1.0 - 1.65) * double(sq));
+					const double alpha = std::clamp(double(dt) / std::max(tau, double(dt)), 0.0, 1.0);
+					const double accel_err = vlen(tacc - st.track_accel);
+					const double ja = std::clamp(double(dt) * 2.4, 0.0, 1.0);
+					st.track_jerk_ema = float(double(st.track_jerk_ema) + (accel_err - double(st.track_jerk_ema)) * ja);
+					st.track_accel = st.track_accel + (tacc - st.track_accel) * float(alpha);
+				}
+			} else {
+				st.track_tgt = -1;
+				st.track_accel = {0, 0, 0};
+				st.track_jerk_ema = 0.0f;
+			}
+
+			// Helper for railgun operational check
+			const bool has_pwr = !scram;
+			auto rail_operational = [&](const AiRailState &ar, const RailMountState &rm) -> bool {
+				if (rm.eff <= 0.0f || !has_pwr || !rm.powered_sec) return false;
+				if (ar.superweapon && (st.static_flags & 64) != 0 && mag_sw_unpwr) return false;
+				return true;
+			};
+
+			// Keel steering lead
+			Vec gun_face{0, 0, 0};
+			Vec keel_mp{0, 0, 0};
+			double keel_dist = std::numeric_limits<double>::infinity();
+			bool keel_lead_fresh = false;
+			bool keel_off_bow = false;
+			if (!st.emcon_active && tgt >= 0 && st.keel_ri >= 0) {
+				const AiRailState &kr = g_ai_rails[st.r_off + st.keel_ri];
+				if (kr.rg_id >= 0 && unsigned(kr.rg_id) < g_rail_mounts.size()) {
+					const RailMountState &krm = g_rail_mounts[kr.rg_id];
+					const float k_thr = (st.fire_commit > 0.6f) ? 0.72f : 0.82f;
+					if (krm.charge > k_thr && rail_operational(kr, krm)) {
+						const bool has_cl = (st.cached_keel_lead.x != 0.0f || st.cached_keel_lead.y != 0.0f || st.cached_keel_lead.z != 0.0f);
+						const bool lined_up = (st.cached_keel_tgt == tgt && has_cl && fwd.dot(st.cached_keel_lead) > 0.99f);
+						st.keel_lead_timer -= dt;
+						if (lined_up || st.keel_lead_timer <= 0.0f || st.cached_keel_tgt != tgt) {
+							st.keel_lead_timer = KEEL_SLEW_LEAD;
+							st.cached_keel_tgt = tgt;
+							keel_mp = pos + basis.mul(kr.mount_pos);
+							const Vec tap = ai_aim_point_cpp(st.aim_seed, st.track_tgt, st.track_jerk_ema, tgt, 0, kr.shots);
+							const double kd2 = (tap - keel_mp).squared();
+							if (kd2 < double(kr.max_range) * double(kr.max_range)) {
+								keel_dist = std::sqrt(kd2);
+								const Vec ld = lead_dir(keel_mp, vel, tap, g_fleet_pose[tgt].vel, st.track_accel, double(kr.muzzle_speed));
+								st.cached_keel_lead = ld;
+								keel_lead_fresh = true;
+								gun_face = ld;
+							} else {
+								st.cached_keel_lead = {0, 0, 0};
+								keel_off_bow = true;
+							}
+						} else {
+							gun_face = st.cached_keel_lead;
+							keel_off_bow = true;
+						}
+					} else {
+						st.cached_keel_lead = {0, 0, 0};
+					}
+				} else {
+					st.cached_keel_lead = {0, 0, 0};
+				}
+			} else {
+				st.cached_keel_lead = {0, 0, 0};
+			}
+
+			// Check coast_block BEFORE _gunnery (matches ShipAI.update:561)
+			bool coast_block = false;
+			if ((st.static_flags & 32) != 0 && st.ord_type != 10 && st.min_torp_eta > 4.5f) {
+				for (int ri = 0; ri < st.r_cnt; ++ri) {
+					const AiRailState &ar = g_ai_rails[st.r_off + ri];
+					if (!ar.coast_only || ar.rg_id < 0 || unsigned(ar.rg_id) >= g_rail_mounts.size()) continue;
+					const RailMountState &rm = g_rail_mounts[ar.rg_id];
+					if (rm.has_cmd && rm.charge > 0.7f && rail_operational(ar, rm)) {
+						const Vec wd = basis.mul(rm.aim);
+						double err_a = ai_vec_angle_to(wd, rm.cmd_dir);
+						if (ar.is_keel) err_a = std::max(0.0, err_a - KEEL_GIMBAL);
+						if (err_a > 0.01) { coast_block = true; break; }
+					}
+				}
+			}
+
+			// Direct write into g_pilot_cache[b] (eliminates pilot_sync FFI!)
+			const float amax = float(std::min(double(g_limit) * G_ACC, double(st.cached_max_accel)));
+			const float stealth_amax = float(std::min(double(std::min(g_limit, 2.5f)) * G_ACC, double(st.cached_max_accel)));
+			const bool has_gf = (gun_face.x != 0.0f || gun_face.y != 0.0f || gun_face.z != 0.0f);
+			int pflags = 0;
+			if (st.emcon_active) pflags |= 1;
+			if (st.move_slash) pflags |= 2;
+			if (coast_block) pflags |= 4;
+			if (urgent_torp) pflags |= 8;
+			if (juice) pflags |= 16;
+			if (st.shooter_bidx >= 0) pflags |= 32;
+			if (has_gf) pflags |= 64;
+			if (want_rb) pflags |= 128;
+			const float react_t = float((0.22 + (0.45 - 0.22) * std::clamp(double(st.length) / 420.0, 0.0, 1.0)) / std::max(double(sq), 0.35));
+
+			PilotCache &pc = g_pilot_cache[b];
+			if (!pc.valid) pc.avoid_timer = float(b % 12) * (0.20f / 12.0f);
+			pc.mpos = st.move_pos;
+			pc.mvel = st.move_vel;
+			pc.gface = gun_face;
+			pc.wup = st.desired_up;
+			pc.jloc = st.jink_local;
+			pc.fac = fac;
+			pc.flags = pflags;
+			pc.dirty_gen = cur_gen;
+			pc.sp[0] = amax;
+			pc.sp[1] = stealth_amax;
+			pc.sp[2] = st.cached_flip_t;
+			pc.sp[3] = st.rcs_accel;
+			pc.sp[4] = st.move_speed;
+			pc.sp[5] = st.move_urgency;
+			pc.sp[6] = st.fire_commit;
+			pc.sp[7] = st.jink_amp;
+			pc.sp[8] = st.size_scale;
+			pc.sp[9] = st.length;
+			pc.sp[10] = st.shooter_dist;
+			pc.sp[11] = st.rail_phase;
+			pc.sp[12] = def_max_g;
+			pc.sp[13] = g_limit;
+			pc.sp[14] = react_t;
+			pc.sp[15] = st.half_beam;
+			pc.sp[16] = st.radius;
+			pc.sp[17] = float(incoming);
+			pc.valid = true;
+
+			// Gunnery (keel + turret railguns)
+			if ((st.static_flags & 8) != 0 && st.r_cnt > 0) {
+				auto &fires_out = t_fires[tid];
+				auto &tcmds_out = t_tcmds[tid];
+				auto &tfb_out = t_tfb[tid];
+				for (int ri = 0; ri < st.r_cnt; ++ri) {
+					AiRailState &ar = g_ai_rails[st.r_off + ri];
+					if (ar.rg_id < 0 || unsigned(ar.rg_id) >= g_rail_mounts.size()) continue;
+					RailMountState &rm = g_rail_mounts[ar.rg_id];
+					auto set_cmd = [&](Vec new_cmd) {
+						if (rm.cmd_dir.x != new_cmd.x || rm.cmd_dir.y != new_cmd.y || rm.cmd_dir.z != new_cmd.z) {
+							rm.cmd_dir = new_cmd;
+							rm.has_cmd = (new_cmd.x != 0.0f || new_cmd.y != 0.0f || new_cmd.z != 0.0f);
+							tcmds_out.push_back(float(b));
+							tcmds_out.push_back(float(ar.rg_id));
+							tcmds_out.push_back(new_cmd.x);
+							tcmds_out.push_back(new_cmd.y);
+							tcmds_out.push_back(new_cmd.z);
+						}
+					};
+					if (rm.eff <= 0.0f) {
+						set_cmd({0, 0, 0});
+						continue;
+					}
+					const bool ready = (rm.charge >= 1.0f && wpn_sf > 0.0f);
+					if (ar.is_keel) {
+						if (tgt < 0 || st.emcon_active || !ready) continue;
+						if (ri == st.keel_ri && keel_off_bow) continue;
+						Vec mp, ld;
+						double dist;
+						const Vec t_acc = (tgt == st.track_tgt) ? st.track_accel : (g_fleet_pose[tgt].acc * 0.55f);
+						if (ri == st.keel_ri && keel_lead_fresh) {
+							mp = keel_mp; dist = keel_dist; ld = gun_face;
+						} else {
+							mp = pos + basis.mul(ar.mount_pos);
+							const Vec ap = ai_aim_point_cpp(st.aim_seed, st.track_tgt, st.track_jerk_ema, tgt, ri, ar.shots);
+							const double d2 = (ap - mp).squared();
+							if (d2 > double(ar.max_range) * double(ar.max_range)) continue;
+							dist = std::sqrt(d2);
+							ld = lead_dir(mp, vel, ap, g_fleet_pose[tgt].vel, t_acc, double(ar.muzzle_speed));
+						}
+						if (ld.x == 0.0f && ld.y == 0.0f && ld.z == 0.0f) continue;
+						if (dist > double(ar.max_range)) continue;
+						const double base_tol = std::max(std::atan2(double(g_ai_status[tgt].radius) * 0.35, dist), 0.0006);
+						const double tol = base_tol * (0.65 + (1.35 - 0.65) * double(st.fire_commit));
+						const Vec wd = basis.mul(rm.aim);
+						const double aerr = std::max(0.0, ai_vec_angle_to(wd, ld) - KEEL_GIMBAL);
+						if (aerr >= tol) continue;
+						const float esig = ai_rail_sigma_cpp(st.track_tgt, st.track_jerk_ema, tgt, dist, double(ar.muzzle_speed));
+						const Vec tap = g_fleet_pose[tgt].aim;
+						fires_out.push_back(float(b)); fires_out.push_back(float(ar.rg_id));
+						fires_out.push_back(ld.x); fires_out.push_back(ld.y); fires_out.push_back(ld.z);
+						fires_out.push_back(esig);
+						fires_out.push_back(mp.x); fires_out.push_back(mp.y); fires_out.push_back(mp.z);
+						fires_out.push_back(tap.x); fires_out.push_back(tap.y); fires_out.push_back(tap.z);
+					} else {
+						// Turret railgun
+						int tt = ar.tgt_bidx;
+						ar.tgt_t -= dt;
+						if (tt < 0 || ai_status_gone(tt) || ar.tgt_t <= 0.0f) {
+							ar.tgt_t = TURRET_TGT_PERIOD;
+							const Vec mp_t = pos + basis.mul(ar.pivot + rm.aim * ar.barrel);
+							bool fb_needed = false;
+							int chosen = -1;
+							if (tgt >= 0 && !ai_status_gone(tgt)) {
+								const Vec rel = g_fleet_pose[tgt].pos - mp_t;
+								const double d2 = rel.squared();
+								if (d2 > 1.0) {
+									const double d = std::sqrt(d2);
+									const Vec ldir = basis.mul_t(rel * float(1.0 / d));
+									if (double(ldir.dot(ar.normal)) >= TURRET_ARC_COS) {
+										const int hc = ai_hull_clear_local(b, ar.pivot + ldir * ar.barrel, ldir, d);
+										if (hc == 1) chosen = tgt;
+										else if (hc < 0) fb_needed = true;
+									}
+								}
+							}
+							if (chosen < 0 && !fb_needed) {
+								const auto &epos = g_ai_seen_pos[efac];
+								const auto &ebidx = g_ai_seen_bidx[efac];
+								const int en = int(epos.size());
+								double best_d2 = double(ar.max_range) * double(ar.max_range);
+								int best_b = -1;
+								for (int ei = 0; ei < en; ++ei) {
+									const Vec op = epos[ei];
+									const double d2 = (op - pos).squared();
+									if (d2 >= best_d2) continue;
+									const Vec rel = op - mp_t;
+									const double rd2 = rel.squared();
+									if (rd2 <= 1.0) continue;
+									const double rd = std::sqrt(rd2);
+									const Vec ldir = basis.mul_t(rel * float(1.0 / rd));
+									if (double(ldir.dot(ar.normal)) < TURRET_ARC_COS) continue;
+									const int hc = ai_hull_clear_local(b, ar.pivot + ldir * ar.barrel, ldir, rd);
+									if (hc < 0) { fb_needed = true; break; }
+									if (hc == 1) { best_d2 = d2; best_b = ebidx[ei]; }
+								}
+								chosen = (best_b >= 0) ? best_b : tgt;
+							}
+							if (fb_needed) {
+								tfb_out.push_back(float(b));
+								tfb_out.push_back(float(ar.rg_id));
+								continue;
+							}
+							tt = chosen;
+							ar.tgt_bidx = tt;
+						}
+						if (tt < 0) {
+							set_cmd({0, 0, 0});
+							continue;
+						}
+						const float max_r = ar.max_range;
+						const double approx_d2 = (g_fleet_pose[tt].pos - pos).squared();
+						const double margin_r = double(max_r) + double(st.radius) + double(g_ai_status[tt].radius);
+						const bool out_of_range = approx_d2 > margin_r * margin_r;
+						const Vec t_acc = (tt == st.track_tgt) ? st.track_accel : (g_fleet_pose[tt].acc * 0.55f);
+						bool defer_lead = out_of_range || st.emcon_active || (!ready && rm.charge < 0.78f);
+						if (!defer_lead && rm.has_cmd) {
+							defer_lead = double(basis.mul(rm.aim).dot(rm.cmd_dir)) < 0.9982;
+						}
+						if (defer_lead) {
+							ar.lead_t -= dt;
+							if (ar.lead_t <= 0.0f) {
+								ar.lead_t = out_of_range ? TURRET_OOR_LEAD : TURRET_SLEW_LEAD;
+								const Vec mp_c = pos + basis.mul(ar.pivot + rm.aim * ar.barrel);
+								const Vec ap_c = ai_aim_point_cpp(st.aim_seed, st.track_tgt, st.track_jerk_ema, tt, ri, ar.shots);
+								const double d2_c = (ap_c - mp_c).squared();
+								const double pre_r = double(max_r) * 1.25;
+								if (d2_c <= pre_r * pre_r) {
+									const Vec ld_c = lead_dir(mp_c, vel, ap_c, g_fleet_pose[tt].vel, t_acc, double(ar.muzzle_speed));
+									if (ld_c.x != 0.0f || ld_c.y != 0.0f || ld_c.z != 0.0f) set_cmd(ld_c);
+								} else if (d2_c > 1.0) {
+									set_cmd((ap_c - mp_c) * float(1.0 / std::sqrt(d2_c)));
+								}
+							}
+							continue;
+						}
+						const Vec mp = pos + basis.mul(ar.pivot + rm.aim * ar.barrel);
+						const Vec ap = ai_aim_point_cpp(st.aim_seed, st.track_tgt, st.track_jerk_ema, tt, ri, ar.shots);
+						const double d2 = (ap - mp).squared();
+						const double dist = std::sqrt(d2);
+						const Vec ld = lead_dir(mp, vel, ap, g_fleet_pose[tt].vel, t_acc, double(ar.muzzle_speed));
+						if (ld.x == 0.0f && ld.y == 0.0f && ld.z == 0.0f) continue;
+						set_cmd(ld);
+						if (!ready || dist > double(max_r)) continue;
+						const double base_tol = std::max(std::atan2(double(g_ai_status[tt].radius) * 0.35, dist), 0.0006);
+						const double tol = base_tol * (0.65 + (1.35 - 0.65) * double(st.fire_commit));
+						const double aerr = ai_vec_angle_to(basis.mul(rm.aim), ld);
+						if (aerr >= tol) continue;
+						const float esig = ai_rail_sigma_cpp(st.track_tgt, st.track_jerk_ema, tt, dist, double(ar.muzzle_speed));
+						fires_out.push_back(float(b)); fires_out.push_back(float(ar.rg_id));
+						fires_out.push_back(ld.x); fires_out.push_back(ld.y); fires_out.push_back(ld.z);
+						fires_out.push_back(esig);
+						fires_out.push_back(mp.x); fires_out.push_back(mp.y); fires_out.push_back(mp.z);
+						fires_out.push_back(ap.x); fires_out.push_back(ap.y); fires_out.push_back(ap.z);
+					}
+				}
+			}
+		};
+
+#ifndef __EMSCRIPTEN__
+		if (N >= 32) {
+			g_pool.run4([&](int t) {
+				const int lo = (N * t) / AI_NT, hi = (N * (t + 1)) / AI_NT;
+				for (int i = lo; i < hi; ++i) pass5_body(i, t);
+			});
+		} else
+#endif
+		{
+			for (int i = 0; i < N; ++i) pass5_body(i, 0);
+		}
+
+		// Pack deterministic outputs
+		int n_upd = 0;
+		for (int i = 0; i < N; ++i) if (step_active[i]) ++n_upd;
+		size_t tot_fires = 0, tot_tcmds = 0, tot_tfb = 0;
+		for (int t = 0; t < OUT_NT; ++t) {
+			tot_fires += t_fires[t].size();
+			tot_tcmds += t_tcmds[t].size();
+			tot_tfb += t_tfb[t].size();
+		}
+		const size_t total_f = 4 + size_t(n_upd) * 4 + tot_fires + tot_tcmds + tot_tfb;
+		float *out = alloc_f32(result, int64_t(total_f));
+		out[0] = float(n_upd);
+		out[1] = float(tot_fires / 12);
+		out[2] = float(tot_tcmds / 5);
+		out[3] = float(tot_tfb / 2);
+		size_t wp = 4;
+		for (int i = 0; i < N; ++i) {
+			if (!step_active[i]) continue;
+			std::memcpy(out + wp, ship_upd_buf.data() + i * 4, 4 * sizeof(float));
+			wp += 4;
+		}
+		for (int t = 0; t < OUT_NT; ++t) {
+			if (!t_fires[t].empty()) {
+				std::memcpy(out + wp, t_fires[t].data(), t_fires[t].size() * sizeof(float));
+				wp += t_fires[t].size();
+			}
+		}
+		for (int t = 0; t < OUT_NT; ++t) {
+			if (!t_tcmds[t].empty()) {
+				std::memcpy(out + wp, t_tcmds[t].data(), t_tcmds[t].size() * sizeof(float));
+				wp += t_tcmds[t].size();
+			}
+		}
+		for (int t = 0; t < OUT_NT; ++t) {
+			if (!t_tfb[t].empty()) {
+				std::memcpy(out + wp, t_tfb[t].data(), t_tfb[t].size() * sizeof(float));
+				wp += t_tfb[t].size();
+			}
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// ===========================================================================
+// Wave-3 Pillar 2: Resident C++17 Projectile Pool & Resumable Serial Cursor
+// ===========================================================================
+struct ProjPool {
+	std::vector<Vec> pos, vel;
+	std::vector<float> v_step, pen, dmg;
+	std::vector<double> t0, expire;
+	std::vector<int32_t> kind, fac, src_bidx, aim, trail, slot;
+
+	int size() const { return int(pos.size()); }
+	void clear() {
+		pos.clear(); vel.clear(); v_step.clear(); pen.clear(); dmg.clear();
+		t0.clear(); expire.clear();
+		kind.clear(); fac.clear(); src_bidx.clear(); aim.clear(); trail.clear(); slot.clear();
+	}
+	void resize(int n) {
+		pos.resize(size_t(n)); vel.resize(size_t(n)); v_step.resize(size_t(n));
+		pen.resize(size_t(n)); dmg.resize(size_t(n));
+		t0.resize(size_t(n)); expire.resize(size_t(n));
+		kind.resize(size_t(n)); fac.resize(size_t(n)); src_bidx.resize(size_t(n));
+		aim.resize(size_t(n)); trail.resize(size_t(n)); slot.resize(size_t(n));
+	}
+	inline void swap_remove(int i, int last, std::vector<int32_t> &close_pdc, std::vector<int32_t> &close_rail) {
+		if (slot[i] >= 0) {
+			if (kind[i] == 0) close_pdc.push_back(slot[i]);
+			else close_rail.push_back(slot[i]);
+		}
+		if (i != last) {
+			pos[i] = pos[last];
+			vel[i] = vel[last];
+			v_step[i] = v_step[last];
+			t0[i] = t0[last];
+			expire[i] = expire[last];
+			kind[i] = kind[last];
+			fac[i] = fac[last];
+			pen[i] = pen[last];
+			dmg[i] = dmg[last];
+			src_bidx[i] = src_bidx[last];
+			aim[i] = aim[last];
+			trail[i] = trail[last];
+			slot[i] = slot[last];
+		}
+	}
+};
+
+static ProjPool g_proj;
+static std::vector<int32_t> g_proj_grid_head, g_proj_grid_body, g_proj_grid_link;
+static int g_proj_grid_bits = 5;
+static std::vector<Result> g_proj_todo;
+static std::vector<int32_t> g_proj_pre_idx;
+static std::vector<int32_t> g_proj_eb_idx, g_proj_eb_seq;
+static std::vector<double> g_proj_eb_data;
+static std::vector<int32_t> g_proj_u_of_ship, g_proj_u_flags, g_proj_u_seq_cur;
+static std::vector<uint8_t> g_proj_u_dirty, g_proj_geom_dirty;
+static int g_proj_lo = 0, g_proj_hi = 0, g_proj_alive_n = 0;
+static int g_proj_n_ships = 0, g_proj_tear_cnt = 0;
+static bool g_proj_has_pre = false, g_proj_has_eb = false, g_proj_tear_use_flag = false, g_proj_have_cam = false;
+static double g_proj_dt = 0.0, g_proj_now = 0.0;
+static Vec g_proj_tb_lo{0, 0, 0}, g_proj_tb_hi{0, 0, 0}, g_proj_cam_pos{0, 0, 0};
+
+static void proj_reset_state() {
+	g_proj.clear();
+	g_proj_grid_head.clear();
+	g_proj_grid_body.clear();
+	g_proj_grid_link.clear();
+	g_proj_todo.clear();
+	g_proj_pre_idx.clear();
+	g_proj_eb_idx.clear();
+	g_proj_eb_seq.clear();
+	g_proj_eb_data.clear();
+	g_proj_u_of_ship.clear();
+	g_proj_u_flags.clear();
+	g_proj_u_seq_cur.clear();
+	g_proj_u_dirty.clear();
+	g_proj_geom_dirty.clear();
+	g_proj_lo = g_proj_hi = g_proj_alive_n = 0;
+	g_proj_has_pre = g_proj_has_eb = false;
+}
+
+// proj_clear() -> PackedInt32Array of [kind, slot] pairs to close
+void proj_clear(void *, void *, const GDExtensionConstVariantPtr *, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		if (n != 0) throw Invalid{};
+		static std::vector<int32_t> pairs;
+		pairs.clear();
+		const int sz = g_proj.size();
+		for (int i = 0; i < sz; ++i) {
+			if (g_proj.slot[i] >= 0) {
+				pairs.push_back(g_proj.kind[i]);
+				pairs.push_back(g_proj.slot[i]);
+			}
+		}
+		proj_reset_state();
+		if (!pairs.empty()) {
+			int32_t *out = resize_result(result, int64_t(pairs.size()));
+			std::memcpy(out, pairs.data(), pairs.size() * sizeof(int32_t));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_add_one(p, v, v_step, t_launch, exp_t, kind, fac, pen, dmg, src_bidx, aim, trail, slot) -> PackedInt32Array[1]
+void proj_add_one(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec p = a.vector(), v = a.vector();
+		const float vs = float(a.scalar());
+		const double t_l = a.scalar(), exp_t = a.scalar();
+		const int k = a.signed_int(), f = a.signed_int();
+		const float pn = float(a.scalar()), dm = float(a.scalar());
+		const int sb = a.signed_int(), am = a.signed_int(), tr = a.signed_int(), sl = a.signed_int();
+		if (a.remaining) throw Invalid{};
+		g_proj.pos.push_back(p);
+		g_proj.vel.push_back(v);
+		g_proj.v_step.push_back(vs);
+		g_proj.t0.push_back(t_l);
+		g_proj.expire.push_back(exp_t);
+		g_proj.kind.push_back(k);
+		g_proj.fac.push_back(f);
+		g_proj.pen.push_back(pn);
+		g_proj.dmg.push_back(dm);
+		g_proj.src_bidx.push_back(sb);
+		g_proj.aim.push_back(am);
+		g_proj.trail.push_back(tr);
+		g_proj.slot.push_back(sl);
+		int32_t *out = resize_result(result, 1);
+		out[0] = g_proj.size();
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_spawn_pdc_batch(out_f32, off, shot_n, t_launch, dt, exp_t, exp_t_ship, pdc_pen, pdc_dmg,
+//                      sh_fac, tp_uid, cull_far_tr, cp_tr) -> PackedFloat32Array
+// Returns [fired_cnt, new_n, open_cnt, (proj_idx, p(3), v(3), rvel(3)) * open_cnt]
+void proj_spawn_pdc_batch(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto out_f = a.floats();
+		const int off = a.count(), shot_n = a.count();
+		const double t_launch = a.scalar(), dt = a.scalar(), exp_t = a.scalar(), exp_t_ship = a.scalar();
+		const float pdc_pen = float(a.scalar()), pdc_dmg = float(a.scalar());
+		auto sh_fac = a.ints(), tp_uid = a.ints();
+		const int cull_far = a.count();
+		const Vec cp_tr = a.vector();
+		if (a.remaining || off + shot_n * 8 > out_f.n) throw Invalid{};
+
+		const int old_n = g_proj.size();
+		const int new_n = old_n + shot_n;
+		g_proj.resize(new_n);
+		static std::vector<float> opens;
+		opens.clear();
+		const bool have_pose = g_fleet_pose_valid;
+		const int pose_n = int(g_fleet_pose.size());
+		int fired_cnt = 0;
+		int k = old_n;
+		int o = off;
+		for (int i = 0; i < shot_n; ++i) {
+			const int si = int(out_f[o]);
+			const int ti_enc = int(out_f[o + 1]);
+			const Vec p{out_f[o + 2], out_f[o + 3], out_f[o + 4]};
+			const Vec v{out_f[o + 5], out_f[o + 6], out_f[o + 7]};
+			o += 8;
+			const int ti = (ti_enc >= 0) ? (ti_enc & 0xFFFF) : -1;
+			const int mult = (ti_enc >= 0) ? ((ti_enc >> 16) + 1) : ((ti_enc <= -2) ? -ti_enc : 1);
+			const double v_len = std::sqrt(v.squared());
+			const double exp_i = (ti < 0 && mult > 1) ? exp_t_ship : exp_t;
+			const int f_id = (unsigned(si) < unsigned(sh_fac.n)) ? sh_fac[si] : 0;
+			const int uid_a = (ti >= 0 && ti < tp_uid.n) ? tp_uid[ti] : -1;
+			g_proj.pos[k] = p;
+			g_proj.vel[k] = v;
+			g_proj.v_step[k] = float(v_len * dt);
+			g_proj.t0[k] = t_launch;
+			g_proj.expire[k] = exp_i;
+			g_proj.kind[k] = 0;
+			g_proj.fac[k] = f_id;
+			g_proj.pen[k] = pdc_pen;
+			g_proj.dmg[k] = pdc_dmg * float(mult);
+			g_proj.src_bidx[k] = si;
+			g_proj.aim[k] = uid_a;
+			g_proj.trail[k] = -1;
+			g_proj.slot[k] = -1;
+
+			const double tr_reach = 20100.0 + v_len * (exp_i - t_launch);
+			if (!cull_far || (p - cp_tr).squared() <= tr_reach * tr_reach) {
+				const Vec sv = (have_pose && unsigned(si) < unsigned(pose_n)) ? g_fleet_pose[si].vel : Vec{0, 0, 0};
+				const Vec rv = v - sv;
+				opens.push_back(float(k));
+				opens.push_back(float(si));
+				opens.push_back(p.x); opens.push_back(p.y); opens.push_back(p.z);
+				opens.push_back(v.x); opens.push_back(v.y); opens.push_back(v.z);
+				opens.push_back(rv.x); opens.push_back(rv.y); opens.push_back(rv.z);
+			}
+			fired_cnt += mult;
+			++k;
+		}
+		float *res = alloc_f32(result, int64_t(3 + opens.size()));
+		res[0] = float(fired_cnt);
+		res[1] = float(new_n);
+		res[2] = float(opens.size() / 11);
+		if (!opens.empty()) std::memcpy(res + 3, opens.data(), opens.size() * sizeof(float));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_set_slots(p_ids, s_ids) -> PackedInt32Array[1]
+void proj_set_slots(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto pids = a.ints(), sids = a.ints();
+		if (a.remaining || pids.n != sids.n) throw Invalid{};
+		const int sz = g_proj.size();
+		for (int k = 0; k < pids.n; ++k) {
+			const int pi = pids[k];
+			if (unsigned(pi) < unsigned(sz)) g_proj.slot[pi] = sids[k];
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = pids.n;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_cam_tracers(cp, now, dt_pad) -> PackedFloat32Array [open_cnt, (proj_idx, p(3), v(3), rvel(3), t0)*open_cnt]
+void proj_cam_tracers(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const Vec cp = a.vector();
+		const double now = a.scalar(), dt_pad = a.scalar();
+		if (a.remaining) throw Invalid{};
+		const int sz = g_proj.size();
+		static std::vector<float> opens;
+		opens.clear();
+		const bool have_pose = g_fleet_pose_valid;
+		const int pose_n = int(g_fleet_pose.size());
+		for (int i = 0; i < sz; ++i) {
+			if (g_proj.slot[i] >= 0 || g_proj.kind[i] != 0) continue;
+			const double rem = g_proj.expire[i] - now;
+			if (rem <= 0.0) continue;
+			const Vec v = g_proj.vel[i];
+			const Vec p = g_proj.pos[i];
+			const Vec p_cur = p + v * float(now - g_proj.t0[i]);
+			const double v_len = std::sqrt(v.squared());
+			const double tr_reach = 20100.0 + v_len * (rem + dt_pad);
+			if ((p_cur - cp).squared() <= tr_reach * tr_reach) {
+				const int si = g_proj.src_bidx[i];
+				const Vec sv = (have_pose && unsigned(si) < unsigned(pose_n)) ? g_fleet_pose[si].vel : Vec{0, 0, 0};
+				const Vec rv = v - sv;
+				opens.push_back(float(i));
+				opens.push_back(float(si));
+				opens.push_back(p.x); opens.push_back(p.y); opens.push_back(p.z);
+				opens.push_back(v.x); opens.push_back(v.y); opens.push_back(v.z);
+				opens.push_back(rv.x); opens.push_back(rv.y); opens.push_back(rv.z);
+				opens.push_back(float(g_proj.t0[i]));
+			}
+		}
+		float *res = alloc_f32(result, int64_t(1 + opens.size()));
+		res[0] = float(opens.size() / 12);
+		if (!opens.empty()) std::memcpy(res + 1, opens.data(), opens.size() * sizeof(float));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_grid_cell(enemy, cx, cy, cz) -> PackedInt32Array of body indices in that grid cell
+void proj_grid_cell(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int enemy = a.count(), cx = a.signed_int(), cy = a.signed_int(), cz = a.signed_int();
+		if (a.remaining || unsigned(enemy) > 1 || g_proj_grid_head.empty()) return;
+		const int bits = g_proj_grid_bits;
+		const int mask = (1 << bits) - 1;
+		const int cell = (enemy << (bits * 3)) | ((cx & mask) << (2 * bits)) | ((cy & mask) << bits) | (cz & mask);
+		if (unsigned(cell) >= g_proj_grid_head.size()) return;
+		static std::vector<int32_t> tmp;
+		tmp.clear();
+		for (int e = g_proj_grid_head[cell]; e >= 0; e = g_proj_grid_link[e]) {
+			tmp.push_back(g_proj_grid_body[e]);
+		}
+		if (!tmp.empty()) {
+			int32_t *out = resize_result(result, int64_t(tmp.size()));
+			std::memcpy(out, tmp.data(), tmp.size() * sizeof(int32_t));
+		}
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_scan_begin(dt, now, bits, inv_cell, grid_step, torp_r,
+//   s_pos, s_prev, s_rad, s_move, s_ix, s_iy, s_iz, s_bmin, s_bmax, s_boff, s_bcnt, b_min, b_max,
+//   alive0, alive1, t_pos, t_prev, th_uid, th_idx, n_ships) -> PackedInt32Array [todo_n, unique_ship_bidxs...]
+void proj_scan_begin(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const double dt = a.scalar(), now = a.scalar();
+		const int bits = a.count();
+		const double inv_cell = a.scalar(), grid_step = a.scalar(), torp_r = a.scalar();
+		auto s_pos = a.vectors(), s_prev = a.vectors();
+		auto s_rad = a.doubles(), s_move = a.doubles();
+		auto s_ix = a.vectors(), s_iy = a.vectors(), s_iz = a.vectors();
+		auto s_bmin = a.vectors(), s_bmax = a.vectors();
+		auto s_boff = a.ints(), s_bcnt = a.ints();
+		auto b_min = a.vectors(), b_max = a.vectors();
+		View<int> alive[2] = {a.ints(), a.ints()};
+		Targets targets{a.vectors(), a.vectors(), a.ints(), a.ints(), torp_r};
+		const int n_ships = a.count();
+		if (a.remaining) throw Invalid{};
+
+		const int N = g_proj.size();
+		g_proj_dt = dt; g_proj_now = now; g_proj_n_ships = n_ships;
+		g_proj_grid_bits = bits;
+		g_proj_todo.clear();
+		g_proj_has_pre = false;
+		g_proj_has_eb = false;
+		g_proj_lo = 0; g_proj_hi = 0; g_proj_alive_n = N;
+
+		if (N == 0) {
+			int32_t *out = resize_result(result, 1);
+			out[0] = 0;
+			return;
+		}
+
+		build_grid_core(bits, inv_cell, grid_step, s_pos, s_rad, s_move, alive[0], alive[1],
+			g_proj_grid_head, g_proj_grid_body, g_proj_grid_link);
+
+		Snapshot ships{s_pos, s_prev, s_rad, s_move, s_ix, s_iy, s_iz, s_bmin, s_bmax, s_boff, s_bcnt, b_min, b_max, 0};
+		if (ships.pos.n < ships.radius.n && g_pm_pose_valid && int(g_pm_pose.size()) + ships.pos.n == ships.radius.n) {
+			ships.pose_n = int(g_pm_pose.size());
+		}
+
+		auto mk_v = [](const auto &vec) {
+			using T = typename std::decay_t<decltype(vec)>::value_type;
+			return View<T>{vec.empty() ? nullptr : reinterpret_cast<const unsigned char *>(vec.data()), int(vec.size())};
+		};
+		scan_core(dt, now, N, bits, inv_cell, grid_step,
+			mk_v(g_proj.pos), mk_v(g_proj.vel), mk_v(g_proj.v_step),
+			mk_v(g_proj.t0), mk_v(g_proj.expire),
+			mk_v(g_proj.fac), mk_v(g_proj.aim), mk_v(g_proj.trail),
+			mk_v(g_proj_grid_head), mk_v(g_proj_grid_link), mk_v(g_proj_grid_body),
+			alive, ships, targets, g_proj_todo);
+
+		const int hi = int(g_proj_todo.size());
+		g_proj_hi = hi;
+		g_proj_pre_idx.assign(size_t(hi), -1);
+
+		static std::vector<uint32_t> seen_mark;
+		static uint32_t seen_gen = 0;
+		static std::vector<int32_t> uniq_ships;
+		uniq_ships.clear();
+		if (int(seen_mark.size()) < n_ships) seen_mark.resize(size_t(n_ships), 0);
+		if (++seen_gen == 0) { seen_mark.assign(seen_mark.size(), 0); seen_gen = 1; }
+		for (int k = 0; k < hi; ++k) {
+			const auto &td = g_proj_todo[k];
+			if ((td.flags & NEAR) == 0) continue;
+			const int hj = td.body;
+			if (hj < 0 || hj >= n_ships) continue;
+			if (g_proj.kind[td.index] != 0 || g_proj.dmg[td.index] > 12.0f) continue;
+			if (seen_mark[hj] != seen_gen) {
+				seen_mark[hj] = seen_gen;
+				uniq_ships.push_back(hj);
+			}
+		}
+
+		int32_t *out = resize_result(result, int64_t(1 + uniq_ships.size()));
+		out[0] = hi;
+		if (!uniq_ships.empty()) std::memcpy(out + 1, uniq_ships.data(), uniq_ships.size() * sizeof(int32_t));
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_prepass_eval(u_bidx, u_flags, u_aw_arr, u_cw_arr,
+//                   tear_cnt, tear_use_flag, tb_lo, tb_hi, cam_pos, have_cam) -> PackedInt32Array[1] (pc)
+void proj_prepass_eval(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(I32, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		auto u_bidx = a.ints(), u_flags = a.ints();
+		void *aw_arr = a.next(ARR_T);
+		void *cw_arr = a.next(ARR_T);
+		const int tear_cnt = a.count(), tear_use_flag = a.count();
+		const Vec tb_lo = a.vector(), tb_hi = a.vector(), cam_pos = a.vector();
+		const int have_cam = a.count();
+		if (a.remaining) throw Invalid{};
+
+		g_proj_tear_cnt = tear_cnt;
+		g_proj_tear_use_flag = (tear_use_flag != 0);
+		g_proj_tb_lo = tb_lo;
+		g_proj_tb_hi = tb_hi;
+		g_proj_cam_pos = cam_pos;
+		g_proj_have_cam = (have_cam != 0);
+		g_proj_geom_dirty.assign(size_t(g_proj_n_ships), 0);
+
+		const int nu = u_bidx.n;
+		if (u_flags.n != nu) throw Invalid{};
+		g_proj_has_pre = false;
+		g_proj_has_eb = false;
+		g_proj_u_of_ship.assign(size_t(g_proj_n_ships), -1);
+		g_proj_u_flags.resize(size_t(nu));
+		g_proj_u_seq_cur.assign(size_t(nu), 0);
+		g_proj_u_dirty.assign(size_t(nu), 0);
+		for (int u = 0; u < nu; ++u) {
+			const int bi = u_bidx[u];
+			if (unsigned(bi) < unsigned(g_proj_n_ships)) g_proj_u_of_ship[bi] = u;
+			g_proj_u_flags[u] = u_flags[u];
+		}
+
+		const int hi = g_proj_hi;
+		g_proj_pre_idx.assign(size_t(hi), -1);
+		if (nu == 0 || hi == 0 || !g_fleet_pose_valid) {
+			int32_t *out = resize_result(result, 1);
+			out[0] = 0;
+			return;
+		}
+
+		static std::vector<int32_t> pre_round, pre_ship, pre_flags, pre_todo_idx;
+		pre_round.clear(); pre_ship.clear(); pre_flags.clear(); pre_todo_idx.clear();
+		for (int ti_p = 0; ti_p < hi; ++ti_p) {
+			const auto &td = g_proj_todo[ti_p];
+			if ((td.flags & NEAR) == 0) continue;
+			const int hj = td.body;
+			if (hj < 0 || hj >= g_proj_n_ships) continue;
+			const int u = g_proj_u_of_ship[hj];
+			if (u < 0) continue;
+			const int ri = td.index;
+			if (g_proj.kind[ri] != 0 || g_proj.dmg[ri] > 12.0f) continue;
+			const int pc = int(pre_round.size());
+			g_proj_pre_idx[ti_p] = pc;
+			pre_todo_idx.push_back(ti_p);
+			pre_round.push_back(ri);
+			pre_ship.push_back(hj);
+			pre_flags.push_back(g_proj_u_flags[u]);
+		}
+
+		const int pc = int(pre_round.size());
+		if (pc == 0) {
+			int32_t *out = resize_result(result, 1);
+			out[0] = 0;
+			return;
+		}
+
+		auto mk_v = [](const auto &vec) {
+			using T = typename std::decay_t<decltype(vec)>::value_type;
+			return View<T>{vec.empty() ? nullptr : reinterpret_cast<const unsigned char *>(vec.data()), int(vec.size())};
+		};
+		eval_pdc_prepass_core_views(g_proj_dt, g_proj_now,
+			mk_v(pre_round), mk_v(pre_ship), mk_v(pre_flags),
+			mk_v(g_proj.pos), mk_v(g_proj.vel), mk_v(g_proj.t0), false);
+		g_proj_has_pre = true;
+
+		// Build positive-hit eb arrays directly in C++
+		g_proj_eb_idx.assign(size_t(pc), -1);
+		static std::vector<int32_t> eb_pc, eb_u, eb_flags, u_cnt;
+		static std::vector<float> eb_pen, eb_dmg;
+		eb_pc.clear(); eb_u.clear(); eb_pen.clear(); eb_dmg.clear();
+		g_proj_eb_seq.clear();
+		eb_flags.assign(g_proj_u_flags.begin(), g_proj_u_flags.end());
+		u_cnt.assign(size_t(nu), 0);
+
+		for (int pk = 0; pk < pc; ++pk) {
+			if (g_pre_cands[pk].status <= 0) continue;
+			const int ti_e = pre_todo_idx[pk];
+			const int ri_e = pre_round[pk];
+			const int hj_e = pre_ship[pk];
+			const int u = g_proj_u_of_ship[hj_e];
+			if ((g_proj_todo[ti_e].flags & TORP) != 0) eb_flags[u] |= 4;
+			const int nh = int(eb_pc.size());
+			g_proj_eb_idx[pk] = nh;
+			eb_pc.push_back(pk);
+			eb_u.push_back(u);
+			const int sq = u_cnt[u]++;
+			g_proj_eb_seq.push_back(sq);
+			eb_pen.push_back(g_proj.pen[ri_e]);
+			eb_dmg.push_back(g_proj.dmg[ri_e]);
+		}
+
+		const int nh = int(eb_pc.size());
+		if (nh > 0) {
+			if (!gd.size[ARR_T] || !gd.arr_const || !gd.size[F32] || !gd.floats) throw Invalid{};
+			int64_t an = 0, cn = 0;
+			gd.size[ARR_T](aw_arr, nullptr, &an, 0);
+			gd.size[ARR_T](cw_arr, nullptr, &cn, 0);
+			if (an != nu || cn != nu) throw Invalid{};
+			static std::vector<const float *> aw_ptrs, cw_ptrs;
+			static std::vector<int32_t> aw_offs, aw_lens, cw_offs, cw_lens;
+			aw_ptrs.resize(size_t(nu)); cw_ptrs.resize(size_t(nu));
+			aw_offs.resize(size_t(nu)); aw_lens.resize(size_t(nu));
+			cw_offs.resize(size_t(nu)); cw_lens.resize(size_t(nu));
+			int aw_tot = 0, cw_tot = 0;
+			for (int u = 0; u < nu; ++u) {
+				GDExtensionConstVariantPtr av = gd.arr_const(aw_arr, u);
+				GDExtensionConstVariantPtr cv = gd.arr_const(cw_arr, u);
+				if (!av || !cv || gd.type(av) != F32 || gd.type(cv) != F32) throw Invalid{};
+				void *ap = gd.data[F32](const_cast<void *>(av));
+				void *cp = gd.data[F32](const_cast<void *>(cv));
+				int64_t al = 0, cl = 0;
+				gd.size[F32](ap, nullptr, &al, 0);
+				gd.size[F32](cp, nullptr, &cl, 0);
+				if (al < 0 || al > INT32_MAX || cl < 0 || cl > INT32_MAX) throw Invalid{};
+				const float *afp = al ? gd.floats(ap, 0) : nullptr;
+				const float *cfp = cl ? gd.floats(cp, 0) : nullptr;
+				if ((al && !afp) || (cl && !cfp)) throw Invalid{};
+				aw_ptrs[u] = afp; aw_offs[u] = aw_tot; aw_lens[u] = int(al);
+				cw_ptrs[u] = cfp; cw_offs[u] = cw_tot; cw_lens[u] = int(cl);
+				aw_tot += int(al);
+				cw_tot += int(cl);
+			}
+			pdc_eval_pre_entries_batch_core(mk_v(eb_pc), mk_v(eb_u), mk_v(eb_pen), mk_v(eb_dmg),
+				mk_v(eb_flags), nu, aw_tot, cw_tot, aw_ptrs, aw_offs, aw_lens, cw_ptrs, cw_offs, cw_lens,
+				g_proj_eb_data);
+			g_proj_has_eb = int(g_proj_eb_data.size()) >= nh;
+		}
+		int32_t *out = resize_result(result, 1);
+		out[0] = pc;
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
+// proj_cursor_step(prev_action, dirty_ships_i32, clear_aim_i) -> PackedFloat64Array
+// Header[8]: [n_events, tail_pending, done, n_close_pdc, n_close_rail, n_trails, n_bounces, alive_n]
+//   close_pdc[n_close_pdc], close_rail[n_close_rail]
+//   trails[n_trails * 9]: trail_id, p1(3), v(3), fac, age
+//   bounces[n_bounces * 8]: ship_bidx, face, new_w, ci_w, new_cw, max_w, src_bidx, was_alive
+//   events[n_events]: each starts with 28 doubles:
+//     i, sc, hj, pc_i, pre_status, eb_state, p0(3), p1(3), v(3), age, kind, fac, pen, dmg,
+//     src_bidx, aim, trail, wp(3), g_load, eb_len, followed by eb_record[eb_len]
+void proj_cursor_step(void *, void *, const GDExtensionConstVariantPtr *args, int64_t n,
+		void *result, GDExtensionCallError *err) {
+	*err = {};
+	gd.construct(F64, result, nullptr, 0, err);
+	if (err->error) return;
+	try {
+		Arguments a{args, n};
+		const int prev_action = a.signed_int(); // -1=init, 0=survived(lo++), 1=removed(swap), 2=continue(no pending tail)
+		auto dirty_ships = a.ints();            // each entry: low24=ship_idx, bit24=geom_dirty
+		const int clear_aim_i = a.signed_int(); // -1=none, else round idx to clear aim=-1
+		if (a.remaining) throw Invalid{};
+
+		static std::vector<int32_t> close_pdc, close_rail;
+		static std::vector<double> out_trails, out_bounces, out_events;
+		static std::vector<uint32_t> batch_seen;
+		static uint32_t batch_gen = 0;
+		close_pdc.clear(); close_rail.clear();
+		out_trails.clear(); out_bounces.clear(); out_events.clear();
+		if (int(batch_seen.size()) < g_proj_n_ships) batch_seen.resize(size_t(g_proj_n_ships), 0);
+		if (++batch_gen == 0) { batch_seen.assign(batch_seen.size(), 0); batch_gen = 1; }
+
+		if (clear_aim_i >= 0 && clear_aim_i < g_proj.size()) {
+			g_proj.aim[clear_aim_i] = -1;
+		}
+		for (int di = 0; di < dirty_ships.n; ++di) {
+			const int darg = dirty_ships[di];
+			if (darg < 0) continue;
+			const int ds = darg & 0xFFFFFF;
+			const bool gd_bit = (darg & (1 << 24)) != 0;
+			if (ds >= 0 && ds < g_proj_n_ships) {
+				if (ds < int(g_proj_u_of_ship.size())) {
+					const int u = g_proj_u_of_ship[ds];
+					if (u >= 0 && u < int(g_proj_u_dirty.size())) g_proj_u_dirty[u] = 1;
+				}
+				if (gd_bit && ds < int(g_proj_geom_dirty.size())) g_proj_geom_dirty[ds] = 1;
+			}
+		}
+
+		auto do_remove_lo = [&](int i_rm) {
+			const int last = --g_proj_alive_n;
+			g_proj.swap_remove(i_rm, last, close_pdc, close_rail);
+			if (last != i_rm && g_proj_hi > g_proj_lo && g_proj_todo[g_proj_hi - 1].index == last) {
+				g_proj_todo[g_proj_lo].flags = g_proj_todo[g_proj_hi - 1].flags;
+				g_proj_todo[g_proj_lo].body = g_proj_todo[g_proj_hi - 1].body;
+				if (g_proj_has_pre) g_proj_pre_idx[g_proj_lo] = g_proj_pre_idx[g_proj_hi - 1];
+				--g_proj_hi;
+			} else {
+				++g_proj_lo;
+			}
+		};
+
+		if (prev_action == 0 && g_proj_lo < g_proj_hi) {
+			++g_proj_lo;
+		} else if (prev_action == 1 && g_proj_lo < g_proj_hi) {
+			do_remove_lo(g_proj_todo[g_proj_lo].index);
+		}
+
+		int n_events = 0;
+		bool tail_pending = false;
+
+		const double dt = g_proj_dt, now = g_proj_now;
+		const double spark_lim_alive = (g_proj_n_ships >= 600) ? 16000000.0 : ((g_proj_n_ships >= 120) ? 64000000.0 : 484000000.0);
+
+		while (g_proj_lo < g_proj_hi) {
+			const int lo = g_proj_lo;
+			const int i = g_proj_todo[lo].index;
+			const int sc = g_proj_todo[lo].flags;
+			const int hj = g_proj_todo[lo].body;
+
+			// If this round targets a ship already queued in this batch, flush the batch first!
+			if (n_events > 0 && hj >= 0 && hj < g_proj_n_ships && batch_seen[hj] == batch_gen) {
+				break;
+			}
+
+			// Fast-skip 1: pure F_NEAR prepass miss
+			if (sc == NEAR && g_proj_has_pre && (g_proj_tear_cnt == 0 || g_proj_tear_use_flag)) {
+				const int pc_m = g_proj_pre_idx[lo];
+				if (pc_m >= 0 && g_pre_cands[pc_m].status == 0 && hj >= 0 && hj < g_proj_n_ships && !g_proj_geom_dirty[hj]) {
+					++g_proj_lo;
+					continue;
+				}
+			}
+
+			// Fast-skip 2: pure F_GONE expiry
+			if (sc == GONE || ((g_proj_tear_cnt == 0 || (g_proj_tear_use_flag && (sc & TEAR) == 0))
+					&& (sc & (TORP | NEAR | TRAIL)) == 0 && (sc & GONE) != 0)) {
+				do_remove_lo(i);
+				continue;
+			}
+
+			// Fast-skip 3: pure F_LOST
+			if (sc == LOST) {
+				g_proj.aim[i] = -1;
+				++g_proj_lo;
+				continue;
+			}
+
+			// Fast-skip 4: pure F_TRAIL (tear miss)
+			if (sc == TRAIL) {
+				const Vec vt = g_proj.vel[i];
+				const double aget = now - g_proj.t0[i];
+				const Vec p1t = g_proj.pos[i] + vt * float(aget);
+				bool tear_miss = true;
+				if (g_proj_tear_cnt > 0 && !g_proj_tear_use_flag) {
+					const Vec p0t = p1t - vt * float(dt);
+					if (std::max(p0t.x, p1t.x) >= g_proj_tb_lo.x && std::min(p0t.x, p1t.x) <= g_proj_tb_hi.x &&
+							std::max(p0t.y, p1t.y) >= g_proj_tb_lo.y && std::min(p0t.y, p1t.y) <= g_proj_tb_hi.y &&
+							std::max(p0t.z, p1t.z) >= g_proj_tb_lo.z && std::min(p0t.z, p1t.z) <= g_proj_tb_hi.z) {
+						tear_miss = false;
+					}
+				}
+				if (tear_miss) {
+					out_trails.push_back(double(g_proj.trail[i]));
+					out_trails.push_back(double(p1t.x)); out_trails.push_back(double(p1t.y)); out_trails.push_back(double(p1t.z));
+					out_trails.push_back(double(vt.x)); out_trails.push_back(double(vt.y)); out_trails.push_back(double(vt.z));
+					out_trails.push_back(double(g_proj.fac[i]));
+					out_trails.push_back(aget);
+					++g_proj_lo;
+					continue;
+				}
+			}
+
+			// Fast-skip 5: prepassed PDC open-hole pass_miss OR clean distant non-penetrating bounce
+			if (g_proj_has_pre && g_proj.aim[i] < 0 && (sc & NEAR) != 0 && (sc & (TORP | LOST | TEAR | TRAIL)) == 0 && hj >= 0 && hj < g_proj_n_ships && !g_proj_geom_dirty[hj]) {
+				const int pc_i = g_proj_pre_idx[lo];
+				if (pc_i >= 0) {
+					const int st_v = g_pre_cands[pc_i].status;
+					if (st_v == 0) {
+						if ((sc & (GONE | MULTI)) == 0 && (g_proj_tear_cnt == 0 || g_proj_tear_use_flag)) {
+							++g_proj_lo;
+							continue;
+						}
+					} else if (st_v > 0 && g_proj_has_eb) {
+						const int u = g_proj_u_of_ship[hj];
+						const int hk = g_proj_eb_idx[pc_i];
+						if (u >= 0 && !g_proj_u_dirty[u] && hk >= 0 && g_proj_eb_seq[hk] == g_proj_u_seq_cur[u]) {
+							const int b_val = int(g_proj_eb_data[hk]);
+							if (b_val == -2) {
+								if ((sc & (GONE | MULTI)) == 0 && (g_proj_tear_cnt == 0 || g_proj_tear_use_flag)) {
+									g_proj_u_seq_cur[u]++;
+									++g_proj_lo;
+									continue;
+								}
+							} else if (b_val >= 0) {
+								const double *eb = g_proj_eb_data.data() + b_val;
+								if (int(eb[0]) <= 1 && int(eb[6]) == 0 && int(eb[23]) == 0 && (int(eb[10]) & 16) == 0) {
+									const bool was_alive = (g_proj_u_flags[u] & 2) != 0;
+									const double slim = was_alive ? spark_lim_alive : 484000000.0;
+									const FleetPose &fp = g_fleet_pose[hj];
+									const Mat3 sb{fp.bx, fp.by, fp.bz};
+									const Vec bp{float(eb[14]), float(eb[15]), float(eb[16])};
+									const Vec wp_b = fp.pos + sb.mul(bp);
+									const double cd2 = (wp_b - g_proj_cam_pos).squared();
+									if (g_proj_have_cam && cd2 >= slim) {
+										g_proj_u_seq_cur[u]++;
+										out_bounces.push_back(double(hj));
+										out_bounces.push_back(eb[1]);
+										out_bounces.push_back(eb[2]);
+										out_bounces.push_back(eb[3]);
+										out_bounces.push_back(eb[4]);
+										out_bounces.push_back(eb[5]);
+										out_bounces.push_back(double(g_proj.src_bidx[i]));
+										out_bounces.push_back(was_alive ? 1.0 : 0.0);
+										do_remove_lo(i);
+										continue;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// Actionable event: evaluate eb details
+			const Vec ev_v = g_proj.vel[i];
+			const double ev_age = now - g_proj.t0[i];
+			const Vec ev_p1 = g_proj.pos[i] + ev_v * float(ev_age);
+			const Vec ev_p0 = ev_p1 - ev_v * float(dt);
+			const int ev_pc = g_proj_has_pre ? g_proj_pre_idx[lo] : -1;
+			int ev_pre_st = -2, ev_eb_st = -1, ev_eb_off = -1, ev_eb_len = 0;
+			Vec ev_wp{0, 0, 0};
+			double ev_g_load = -1.0;
+			if (ev_pc >= 0 && hj >= 0 && hj < g_proj_n_ships && !g_proj_geom_dirty[hj]) {
+				ev_pre_st = g_pre_cands[ev_pc].status;
+				if (ev_pre_st > 0) {
+					const FleetPose &fp = g_fleet_pose[hj];
+					const Mat3 sb{fp.bx, fp.by, fp.bz};
+					ev_wp = fp.pos + sb.mul(g_pre_cands[ev_pc].p);
+					ev_g_load = double(fp.g_load);
+					if (g_proj_has_eb) {
+						const int u = g_proj_u_of_ship[hj];
+						const int hk = g_proj_eb_idx[ev_pc];
+						if (u >= 0 && !g_proj_u_dirty[u] && hk >= 0) {
+							if (g_proj_eb_seq[hk] == g_proj_u_seq_cur[u]) {
+								g_proj_u_seq_cur[u]++;
+								const int b_val = int(g_proj_eb_data[hk]);
+								if (b_val == -2) {
+									ev_eb_st = -2;
+								} else if (b_val >= 0) {
+									ev_eb_st = 1;
+									ev_eb_off = b_val;
+									const double *eb = g_proj_eb_data.data() + b_val;
+									const int n_hext = int(eb[23]);
+									const int n_path = int(eb[24]);
+									const int has_far_bits = int(eb[10]);
+									ev_eb_len = 25 + n_hext + n_path * 4 + ((has_far_bits & 8) ? 14 : 0);
+									if ((has_far_bits & 16) != 0 && n_path > 0) {
+										const Vec op_p = g_pre_cands[ev_pc].p + g_pre_cands[ev_pc].dir * float(eb[25 + n_hext]);
+										ev_wp = fp.pos + sb.mul(op_p);
+									}
+								}
+							} else {
+								g_proj_u_dirty[u] = 1;
+							}
+						}
+					}
+				}
+			}
+
+			// Emit event into out_events
+			const size_t base_e = out_events.size();
+			out_events.resize(base_e + 28 + size_t(ev_eb_len));
+			double *ep = out_events.data() + base_e;
+			ep[0] = double(i);
+			ep[1] = double(sc);
+			ep[2] = double(hj);
+			ep[3] = double(ev_pc);
+			ep[4] = double(ev_pre_st);
+			ep[5] = double(ev_eb_st);
+			ep[6] = double(ev_p0.x); ep[7] = double(ev_p0.y); ep[8] = double(ev_p0.z);
+			ep[9] = double(ev_p1.x); ep[10] = double(ev_p1.y); ep[11] = double(ev_p1.z);
+			ep[12] = double(ev_v.x); ep[13] = double(ev_v.y); ep[14] = double(ev_v.z);
+			ep[15] = ev_age;
+			ep[16] = double(g_proj.kind[i]);
+			ep[17] = double(g_proj.fac[i]);
+			ep[18] = double(g_proj.pen[i]);
+			ep[19] = double(g_proj.dmg[i]);
+			ep[20] = double(g_proj.src_bidx[i]);
+			ep[21] = double(g_proj.aim[i]);
+			ep[22] = double(g_proj.trail[i]);
+			ep[23] = double(ev_wp.x); ep[24] = double(ev_wp.y); ep[25] = double(ev_wp.z);
+			ep[26] = ev_g_load;
+			ep[27] = double(ev_eb_len);
+			if (ev_eb_st == 1 && ev_eb_len > 0) {
+				std::memcpy(ep + 28, g_proj_eb_data.data() + ev_eb_off, size_t(ev_eb_len) * sizeof(double));
+			}
+			++n_events;
+
+			// Guaranteed-hit batchable event: remove immediately and keep scanning independent ships!
+			const bool guaranteed_hit = (ev_eb_st == 1 && g_proj.aim[i] < 0
+				&& (sc & (TORP | LOST | TEAR | TRAIL)) == 0 && hj >= 0 && hj < g_proj_n_ships);
+			if (guaranteed_hit) {
+				batch_seen[hj] = batch_gen;
+				do_remove_lo(i);
+				if (n_events >= 64) break;
+				continue;
+			}
+			// Non-guaranteed tail event: pause so GDScript resolves and tells us prev_action (0 or 1).
+			tail_pending = true;
+			break;
+		}
+
+		const bool done = (g_proj_lo >= g_proj_hi && !tail_pending);
+		if (done && g_proj_alive_n != g_proj.size()) {
+			g_proj.resize(g_proj_alive_n);
+		}
+
+		const size_t total_d = 8 + close_pdc.size() + close_rail.size() + out_trails.size() + out_bounces.size() + out_events.size();
+		double *out = alloc_f64(result, int64_t(total_d));
+		out[0] = double(n_events);
+		out[1] = tail_pending ? 1.0 : 0.0;
+		out[2] = done ? 1.0 : 0.0;
+		out[3] = double(close_pdc.size());
+		out[4] = double(close_rail.size());
+		out[5] = double(out_trails.size() / 9);
+		out[6] = double(out_bounces.size() / 8);
+		out[7] = double(g_proj_alive_n);
+		size_t wp = 8;
+		for (int32_t s : close_pdc) out[wp++] = double(s);
+		for (int32_t s : close_rail) out[wp++] = double(s);
+		if (!out_trails.empty()) { std::memcpy(out + wp, out_trails.data(), out_trails.size() * sizeof(double)); wp += out_trails.size(); }
+		if (!out_bounces.empty()) { std::memcpy(out + wp, out_bounces.data(), out_bounces.size() * sizeof(double)); wp += out_bounces.size(); }
+		if (!out_events.empty()) { std::memcpy(out + wp, out_events.data(), out_events.size() * sizeof(double)); }
+	} catch (...) {
+		gd.destroy(result);
+		gd.nil(result);
+	}
+}
+
+
 void initialize(void *resize) {
 	auto builtin = load<GDExtensionInterfaceVariantGetPtrBuiltinMethod>("variant_get_ptr_builtin_method");
 	resize_f32 = builtin(F32, resize, 848867239);
 	resize_f64 = builtin(F64, resize, 848867239);
+	resize_v2 = builtin(GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR2_ARRAY, resize, 848867239);
 	resize_v3 = builtin(V3, resize, 848867239);
 	write_f32 = load<decltype(write_f32)>("packed_float32_array_operator_index");
 	write_f64 = load<decltype(write_f64)>("packed_float64_array_operator_index");
+	write_v2 = load<decltype(write_v2)>("packed_vector2_array_operator_index");
 	write_v3 = load<decltype(write_v3)>("packed_vector3_array_operator_index");
 }
 
@@ -9028,7 +12296,11 @@ void deinitialize() {
 	g_lod_ph_buf.clear();
 	g_lod_pl_buf.clear();
 	g_lod_fl_buf.clear();
+	g_lod_near_idx.clear();
+	for (int i = 0; i < 3; ++i) g_hud_brk[i].clear();
 	g_lod_num_classes = 0;
+	ai_reset_state();
+	proj_reset_state();
 }
 
 } // namespace sim

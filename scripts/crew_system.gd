@@ -67,7 +67,8 @@ var _seated := false             # all stations manned, no pending handoffs
 var _c_dirty := true             # true when GDScript mutated crew state since last C++ sync
 var _c_reject_cd := 0            # cooldown steps after native crew dry-run rejection (avoids sync/pull thrash)
 var _c_in_native := false        # true when C++ CrewFleet holds newer physiology than GDScript
-var _c_native_disabled := false  # true once crew roster count shrinks (breakup/ejection)
+var _c_any_bleed := false        # true when C++ CrewFleet reported active bleeding on this ship
+var _c_native_disabled := false  # true only if native sync fails unexpectedly
 var _crew_ver := 0               # bumped when crew die/move so ray cache avoids seated copies
 var _last_liv_cnt := -1
 
@@ -489,7 +490,7 @@ func _expose(si: int, opening: Vector3, normal: Vector3, aperture: float, pressu
 ## Their suit and medical state continue independently outside the hull.
 func leave_ship(c: CrewMember, launch: Dictionary) -> void:
 	_sync_from_native()
-	_c_native_disabled = true
+	_c_dirty = true
 	_crew_ver += 1
 	_clear_crew_job(c)
 	for helper in _job_target.keys():
@@ -596,7 +597,7 @@ func on_break_away(piece: PackedInt32Array, group_count: int, torn: Array) -> Pa
 			_clear_crew_job(c)
 	ship.crew = kept_crew
 	if kept_crew.size() != prev_cn:
-		_c_native_disabled = true
+		_c_dirty = true
 		_crew_ver += 1
 	for st in Ship.STATIONS:
 		if ship.stations[st] != null and not ship.crew.has(ship.stations[st]):
@@ -855,8 +856,10 @@ func update_repairs(dt: float) -> void:
 	# so we defer _sync_from_native() until we confirm actual repair or re-buckling work exists.
 	var jobs: Array = []
 	var native_clean := _c_in_native and not _c_dirty
-	# 1. Bleeding crewmates (medical triage) — impossible when native_clean (bleeding > 0 sets flag 4)
-	if not native_clean:
+	# 1. Bleeding crewmates (medical triage) — pull from C++ if active bleeding is tracked natively
+	if not native_clean or _c_any_bleed:
+		if _c_any_bleed:
+			_sync_from_native()
 		for p in ship.crew:
 			if p.bleeding > CrewMember.BLEED_THRESHOLD and p.hp > 0.0:
 				var pri := -3.0 if _is_station_crew(p) or p.hp < 55.0 else -1.5

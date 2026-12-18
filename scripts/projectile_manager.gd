@@ -126,6 +126,21 @@ var _tracers: Array[GpuPool] = []          # indexed by kind
 var _scans: Array[Scan] = []
 var _native_scan := false
 var _native_grid := false
+var _use_native_pool := false
+var _native_n := 0
+var _sh_fac_buf := PackedInt32Array()
+var _tp_uid_buf := PackedInt32Array()
+var _np_pid_buf := PackedInt32Array()
+var _np_sid_buf := PackedInt32Array()
+var _np_u_bidx := PackedInt32Array()
+var _np_u_flags := PackedInt32Array()
+var _np_u_aw: Array = []
+var _np_u_cw: Array = []
+var _np_u_bver := PackedInt32Array()
+var _np_u_cver := PackedInt32Array()
+var _np_u_dver := PackedInt32Array()
+var _np_u_kver := PackedInt32Array()
+var _np_dirty_buf := PackedInt32Array()
 var _scan_dt := 0.0
 var _scan_now := 0.0
 var _last_dt := 1.0 / 60.0
@@ -168,6 +183,11 @@ func setup(p_battle: Node) -> void:
 	battle = p_battle
 	_native_scan = _load_native_scan()
 	_native_grid = _native_scan and ClassDB.class_has_method(&"FleetBroadphase", &"build_grid")
+	_use_native_pool = _native_scan and _native_grid and not Net.is_multiplayer() and not Game.autotest \
+		and ClassDB.class_has_method(&"FleetBroadphase", &"proj_cursor_step")
+	if _use_native_pool:
+		ClassDB.class_call_static(&"FleetBroadphase", &"proj_clear")
+		_native_n = 0
 	_grid_head.resize(GRID_VOLUME * 2)
 	_grid_head.fill(-1)
 	_th_uid.resize(TORP_HASH_SIZE); _th_uid.fill(-1)
@@ -216,12 +236,62 @@ func spawn_pdc(p: Vector3, v: Vector3, shooter: Ship, torp: Torpedo) -> void:
 		battle.net_sync.server_record_pdc_visual(p, v, shooter.velocity)
 
 
+func live_count() -> int:
+	return _native_n if _use_native_pool else pos.size()
+
+
 ## Batch-spawns `shot_n` PDC rounds from a flat native output buffer with ONE
 ## resize per Packed*Array instead of `shot_n * 13` dynamic appends.
 func spawn_pdc_batch(ships: Array[Ship], tp_list: Array, out: PackedFloat32Array, off: int, shot_n: int) -> void:
 	if shot_n <= 0:
 		return
 	var is_srv := battle != null and battle.net_sync != null and Net.is_server()
+	if _use_native_pool and not is_srv:
+		var sn := ships.size()
+		if _sh_fac_buf.size() != sn:
+			_sh_fac_buf.resize(sn)
+			for si in sn:
+				_sh_fac_buf[si] = ships[si].faction_id
+		var tn := tp_list.size()
+		if _tp_uid_buf.size() != tn:
+			_tp_uid_buf.resize(tn)
+		for ti in tn:
+			_tp_uid_buf[ti] = (tp_list[ti] as Torpedo).uid
+		var dt_n := _last_dt
+		var t_launch_n: float = battle.time - dt_n
+		var exp_tn := t_launch_n + (PDC_LIFE_TORP_SUPER if sn >= 600 else PDC_LIFE)
+		var exp_ts := t_launch_n + PDC_LIFE_SHIP
+		var cull_far_n := sn >= 600 and _have_cam
+		var cp_trn := _last_tr_cam_pos if _last_tr_cam_pos != Vector3.INF else _cam_pos
+		var res_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_spawn_pdc_batch",
+			out, off, shot_n, t_launch_n, dt_n, exp_tn, exp_ts, PDC.PEN, PDC.DMG,
+			_sh_fac_buf, _tp_uid_buf, 1 if cull_far_n else 0, cp_trn)
+		if res_v is PackedFloat32Array and (res_v as PackedFloat32Array).size() >= 3:
+			var res: PackedFloat32Array = res_v
+			stats.pdc_fired += int(res[0])
+			_native_n = int(res[1])
+			var oc := int(res[2])
+			if oc > 0:
+				var tr_n := _tracers[KIND_PDC]
+				var cust_n := Color(t_launch_n, 1.0, 0.0, 0.0)
+				var use_pose_v: bool = battle != null and battle._batch != null and battle._batch.fleet_pose_valid
+				if _np_pid_buf.size() < oc:
+					_np_pid_buf.resize(oc)
+					_np_sid_buf.resize(oc)
+				var ro := 3
+				for oi in oc:
+					var pk := int(res[ro])
+					var si_o := int(res[ro + 1])
+					var p_o := Vector3(res[ro + 2], res[ro + 3], res[ro + 4])
+					var v_o := Vector3(res[ro + 5], res[ro + 6], res[ro + 7])
+					var rv_o := Vector3(res[ro + 8], res[ro + 9], res[ro + 10]) if use_pose_v else (v_o - ships[si_o].velocity)
+					ro += 11
+					_np_pid_buf[oi] = pk
+					_np_sid_buf[oi] = tr_n.open(Transform3D(Basis(v_o, rv_o, Vector3.ZERO), p_o), cust_n)
+				var pid_a := _np_pid_buf if oc == _np_pid_buf.size() else _np_pid_buf.slice(0, oc)
+				var sid_a := _np_sid_buf if oc == _np_sid_buf.size() else _np_sid_buf.slice(0, oc)
+				ClassDB.class_call_static(&"FleetBroadphase", &"proj_set_slots", pid_a, sid_a)
+			return
 	var old_n := pos.size()
 	var new_n := old_n + shot_n
 	pos.resize(new_n); vel.resize(new_n); v_step.resize(new_n)
@@ -276,9 +346,8 @@ func spawn_pdc_batch(ships: Array[Ship], tp_list: Array, out: PackedFloat32Array
 
 
 func spawn_rail(p: Vector3, v: Vector3, shooter: Ship, p_pen: float, p_dmg: float, superweapon := false) -> void:
-	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null)
 	var tid: int = battle.effects.rail_trail(p, superweapon)
-	trail[trail.size() - 1] = tid
+	_add(p, v, RAIL_LIFE, KIND_RAIL, shooter, p_pen, p_dmg, null, tid)
 	rail_pos.append(p)
 	rail_vel.append(v)
 	rail_fac.append(shooter.faction_id)
@@ -327,6 +396,16 @@ func step_visual_only() -> void:
 
 ## Clears all active rounds and releases all GPU tracer slots (round resets).
 func clear_all() -> void:
+	if _use_native_pool:
+		var pairs_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_clear")
+		if pairs_v is PackedInt32Array:
+			var pairs: PackedInt32Array = pairs_v
+			var pn := pairs.size()
+			var pi := 0
+			while pi + 1 < pn:
+				_tracers[pairs[pi]].close(pairs[pi + 1])
+				pi += 2
+		_native_n = 0
 	var n := pos.size()
 	for i in n:
 		if slot[i] >= 0:
@@ -335,8 +414,17 @@ func clear_all() -> void:
 	rail_pos.resize(0); rail_vel.resize(0); rail_fac.resize(0); rail_age.resize(0); rail_uid.resize(0)
 
 
-func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float, p_dmg: float, torp: Torpedo) -> void:
+func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float, p_dmg: float, torp: Torpedo, p_trail := -1) -> void:
 	var t_launch: float = battle.time - _last_dt
+	var sl := _tracers[k].open(Transform3D(Basis(v, v - shooter.velocity, Vector3.ZERO), p), Color(t_launch, 1.0, 0.0, 0.0))
+	if _use_native_pool:
+		var sb_i: int = shooter.battle_idx if shooter != null else -1
+		var res_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_add_one",
+			p, v, v.length() * _last_dt, t_launch, t_launch + l, k, shooter.faction_id,
+			p_pen, p_dmg, sb_i, torp.uid if torp != null else -1, p_trail, sl)
+		if res_v is PackedInt32Array and not (res_v as PackedInt32Array).is_empty():
+			_native_n = (res_v as PackedInt32Array)[0]
+		return
 	pos.append(p)
 	vel.append(v)
 	v_step.append(v.length() * _last_dt)
@@ -348,11 +436,8 @@ func _add(p: Vector3, v: Vector3, l: float, k: int, shooter: Ship, p_pen: float,
 	dmg.append(p_dmg)
 	src.append(shooter)
 	aim.append(torp.uid if torp != null else -1)
-	trail.append(-1)
-	# Tracer launch data: position `p` at time t_launch, velocity, velocity relative to
-	# the shooter. Always allocate a GPU tracer slot (MAX_PDC_VIS = 96,000) so approaching
-	# rounds and observer cuts never miss tracers; tracer.gdshader vertex-culls past far_fade_end.
-	slot.append(_tracers[k].open(Transform3D(Basis(v, v - shooter.velocity, Vector3.ZERO), p), Color(t_launch, 1.0, 0.0, 0.0)))
+	trail.append(p_trail)
+	slot.append(sl)
 
 
 func _swap_slot(i: int, last: int) -> void:
@@ -399,6 +484,41 @@ func sync_camera_tracers(cp: Vector3) -> void:
 	if cp.distance_squared_to(_last_tr_cam_pos) <= 250000.0:
 		return
 	_last_tr_cam_pos = cp
+	if _use_native_pool:
+		if _native_n == 0 or _tracers.is_empty():
+			return
+		var res_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_cam_tracers", cp, battle.time, _last_dt)
+		if res_v is PackedFloat32Array and not (res_v as PackedFloat32Array).is_empty():
+			var res: PackedFloat32Array = res_v
+			var oc := int(res[0])
+			if oc > 0:
+				var tr_n: GpuPool = _tracers[KIND_PDC]
+				var use_pose_v: bool = battle != null and battle._batch != null and battle._batch.fleet_pose_valid
+				var ships_c: Array = battle.ships if battle != null else []
+				var sn_c := ships_c.size()
+				if _np_pid_buf.size() < oc:
+					_np_pid_buf.resize(oc)
+					_np_sid_buf.resize(oc)
+				var ro := 1
+				for oi in oc:
+					var pk := int(res[ro])
+					var si_o := int(res[ro + 1])
+					var p_o := Vector3(res[ro + 2], res[ro + 3], res[ro + 4])
+					var v_o := Vector3(res[ro + 5], res[ro + 6], res[ro + 7])
+					var rv_o: Vector3
+					if use_pose_v:
+						rv_o = Vector3(res[ro + 8], res[ro + 9], res[ro + 10])
+					else:
+						var s_ref: Ship = ships_c[si_o] if (si_o >= 0 and si_o < sn_c and is_instance_valid(ships_c[si_o])) else null
+						rv_o = v_o - (s_ref.velocity if s_ref != null else Vector3.ZERO)
+					var t0_o := res[ro + 11]
+					ro += 12
+					_np_pid_buf[oi] = pk
+					_np_sid_buf[oi] = tr_n.open(Transform3D(Basis(v_o, rv_o, Vector3.ZERO), p_o), Color(t0_o, 1.0, 0.0, 0.0))
+				var pid_a := _np_pid_buf if oc == _np_pid_buf.size() else _np_pid_buf.slice(0, oc)
+				var sid_a := _np_sid_buf if oc == _np_sid_buf.size() else _np_sid_buf.slice(0, oc)
+				ClassDB.class_call_static(&"FleetBroadphase", &"proj_set_slots", pid_a, sid_a)
+		return
 	var n := pos.size()
 	if n == 0 or _tracers.is_empty():
 		return
@@ -422,6 +542,9 @@ func sync_camera_tracers(cp: Vector3) -> void:
 
 func step(dt: float) -> void:
 	_last_dt = dt
+	if _use_native_pool:
+		_step_native_pool(dt)
+		return
 	var n := pos.size()
 	if n == 0:
 		if not rail_pos.is_empty():
@@ -900,16 +1023,362 @@ func step(dt: float) -> void:
 	Prof.end(&"pm.serial", t_pm)
 
 
-## Sweeps round i (p0 -> p1) against body j, a ship or a piece of wreckage; on
-## a hit resolves it and leaves the impact point in _hit_wp.
-func _hit_body(j: int, i: int, k: int, p0: Vector3, p1: Vector3) -> bool:
+## Resident C++17 pool step: scans + prepasses + fast-skips in C++, pausing ONLY
+## on actionable events while preserving bit-exact swap/wear/RNG/FX ordering.
+func _step_native_pool(dt: float) -> void:
+	var n := _native_n
+	if n == 0:
+		if not rail_pos.is_empty():
+			rail_pos.resize(0); rail_vel.resize(0); rail_fac.resize(0); rail_age.resize(0); rail_uid.resize(0)
+		return
+	var now: float = battle.time
+	var cam: Camera3D = battle.camera
+	_have_cam = cam != null
+	if _have_cam:
+		_cam_pos = cam.global_position
+	var t_pm := Prof.begin()
+	_snapshot(battle.ships, battle.effects.fragments, battle.effects.fragments_ver, false, true)
+	_snapshot_torps()
+	t_pm = Prof.end(&"pm.snap", t_pm)
+	var super_coal: bool = _n_ships >= 600 and not Net.is_multiplayer() and not Game.autotest
+	_scan_torp_r = TORP_HIT_R * 1.55 if super_coal else TORP_HIT_R
+	_scan_torp_r2 = _scan_torp_r * _scan_torp_r
+	_last_scan_native = true
+	var scan_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_scan_begin",
+		dt, now, GRID_BITS, INV_CELL, GRID_STEP, _scan_torp_r,
+		_ship_pos, _ship_prev, _ship_rad, _ship_move, _ship_ix, _ship_iy, _ship_iz,
+		_ship_bmin, _ship_bmax, _ship_box_off, _ship_box_cnt, _box_min, _box_max,
+		_alive0, _alive1, _torp_pos, _torp_prev, _th_uid, _th_idx, _n_ships)
+	t_pm = Prof.end(&"pm.scan", t_pm)
+	if not (scan_v is PackedInt32Array) or (scan_v as PackedInt32Array).is_empty():
+		Prof.end(&"pm.serial", t_pm)
+		return
+	var scan_res: PackedInt32Array = scan_v
+	var hi := scan_res[0]
+	rail_pos.resize(0)
+	rail_vel.resize(0)
+	rail_fac.resize(0)
+	rail_age.resize(0)
+	rail_uid.resize(0)
+	if hi == 0:
+		Prof.end(&"pm.serial", t_pm)
+		return
+	var t_pre := Prof.begin()
+	var fx_ref: Effects = battle.effects
+	var tear_cnt: int = fx_ref._tear_free_count
+	var tear_use_flag: bool = tear_cnt > 0 and fx_ref._tear_native_synced and fx_ref._tear_native_count == tear_cnt
+	var tb_lo: Vector3 = fx_ref._tear_free_bounds.position - Vector3(2.5, 2.5, 2.5) if tear_cnt > 0 else Vector3.ZERO
+	var tb_hi: Vector3 = fx_ref._tear_free_bounds.end + Vector3(2.5, 2.5, 2.5) if tear_cnt > 0 else Vector3.ZERO
+	var batch: FleetBatch = battle._batch if battle != null else null
+	var n_uniq := scan_res.size() - 1
+	var nu := 0
+	_pre_gen += 1
+	var cur_pg := _pre_gen
+	_np_u_aw.clear()
+	_np_u_cw.clear()
+	if n_uniq > 0 and _use_pose_snap and batch != null and batch._has_pdc_prepass and batch._has_pdc_prepass_v2 and batch.fleet_pose_valid:
+		if _np_u_bidx.size() < n_uniq:
+			_np_u_bidx.resize(n_uniq); _np_u_flags.resize(n_uniq)
+			_np_u_bver.resize(n_uniq); _np_u_cver.resize(n_uniq); _np_u_dver.resize(n_uniq); _np_u_kver.resize(n_uniq)
+		var bid := batch.get_instance_id()
+		for uk in range(1, scan_res.size()):
+			var hj_u := scan_res[uk]
+			var o_p: Ship = _bodies[hj_u]
+			if o_p.is_player or o_p.structure == null or o_p.armor_mesh == null:
+				continue
+			var cs_p := o_p.crew_sys
+			if cs_p == null:
+				continue
+			if o_p.battle_idx < 0 or o_p.battle_idx >= batch._pf_box_ver.size():
+				continue
+			if o_p._boxes_ver != batch._pf_box_ver[o_p.battle_idx]:
+				batch.sync_ship_boxes(o_p)
+			if o_p._surf_batch_id != bid or o_p._surf_sync_ver != (o_p._mod_detach_ver ^ (o_p._boxes_ver << 16)):
+				if not batch.ensure_ship_surface(o_p):
+					continue
+			if o_p._chunk_sync_ver != o_p.structure.chunk_ver:
+				if not batch.ensure_ship_chunks(o_p):
+					continue
+			var want_mv := 0 if o_p.structure.attached == o_p._full_mask else (o_p._boxes_ver + 1)
+			if o_p._mesh_sync_ver != want_mv:
+				if not batch.ensure_ship_mesh(o_p):
+					continue
+			var cver_check := cs_p._crew_ver
+			var rkey_p: int = o_p.structure.attached ^ (o_p._mod_detach_ver << 16)
+			if o_p._ray_sync_batch_id != bid or o_p._ray_sync_jnt_ver != rkey_p or o_p._jnt_ver != rkey_p \
+					or o_p._ray_sync_crew_ver != cver_check or o_p._crew_ray_ver != cver_check \
+					or o_p._mod_lo.size() != o_p.modules.size() or o_p._crew_pos_buf.size() != o_p.crew.size():
+				if not batch.ensure_ship_ray(o_p):
+					continue
+			o_p._pm_batch_gen = cur_pg
+			o_p._pm_batch_u = nu
+			_np_u_bidx[nu] = hj_u
+			_np_u_flags[nu] = (1 if o_p.structure.has_lost_chunks() else 0) | (2 if o_p.alive else 0)
+			_np_u_bver[nu] = o_p._boxes_ver
+			_np_u_cver[nu] = o_p.structure.chunk_ver
+			_np_u_dver[nu] = o_p._mod_detach_ver
+			_np_u_kver[nu] = cver_check
+			_np_u_aw.append(o_p.armor_wear)
+			_np_u_cw.append(o_p.structure.chunk_wear)
+			nu += 1
+	var ub_arg := _np_u_bidx if nu == _np_u_bidx.size() else _np_u_bidx.slice(0, nu)
+	var uf_arg := _np_u_flags if nu == _np_u_flags.size() else _np_u_flags.slice(0, nu)
+	ClassDB.class_call_static(&"FleetBroadphase", &"proj_prepass_eval",
+		ub_arg, uf_arg, _np_u_aw, _np_u_cw,
+		tear_cnt, 1 if tear_use_flag else 0, tb_lo, tb_hi, _cam_pos, 1 if _have_cam else 0)
+	Prof.end(&"pm.pre", t_pre)
+	var prev_action := -1
+	var clear_aim_i := -1
+	var tr_pdc := _tracers[KIND_PDC]
+	var tr_rail := _tracers[KIND_RAIL]
+	var grid_v2 := (GRID_STEP / dt) * (GRID_STEP / dt)
+	var use_pose := _use_pose_snap
+	_np_dirty_buf.resize(0)
+	while true:
+		var res_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_cursor_step",
+			prev_action, _np_dirty_buf, clear_aim_i)
+		prev_action = 2
+		_np_dirty_buf.resize(0)
+		clear_aim_i = -1
+		if not (res_v is PackedFloat64Array) or (res_v as PackedFloat64Array).size() < 8:
+			break
+		var res: PackedFloat64Array = res_v
+		var n_ev := int(res[0])
+		var tail_pend := int(res[1]) != 0
+		var is_done := int(res[2]) != 0
+		var n_cp := int(res[3])
+		var n_cr := int(res[4])
+		var n_tr := int(res[5])
+		var n_bn := int(res[6])
+		var alive_n := int(res[7])
+		var rp := 8
+		for _c in n_cp:
+			tr_pdc.close(int(res[rp]))
+			rp += 1
+		for _c in n_cr:
+			tr_rail.close(int(res[rp]))
+			rp += 1
+		for _t in n_tr:
+			var tid := int(res[rp])
+			var p1t := Vector3(res[rp + 1], res[rp + 2], res[rp + 3])
+			var vt := Vector3(res[rp + 4], res[rp + 5], res[rp + 6])
+			var ft := int(res[rp + 7])
+			var aget := res[rp + 8]
+			rp += 9
+			fx_ref.update_rail_trail(tid, p1t, false)
+			rail_pos.append(p1t); rail_vel.append(vt); rail_fac.append(ft); rail_age.append(aget); rail_uid.append(tid)
+		for _b in n_bn:
+			var b_si := int(res[rp])
+			var b_face := int(res[rp + 1])
+			var b_nw := res[rp + 2]
+			var b_ciw := int(res[rp + 3])
+			var b_ncw := res[rp + 4]
+			var b_mw := res[rp + 5]
+			var b_src := int(res[rp + 6])
+			var b_alive := int(res[rp + 7]) != 0
+			rp += 8
+			var o_b: Ship = _bodies[b_si]
+			if b_alive:
+				o_b.last_damage_time = now
+				o_b.last_attacker = _bodies[b_src] if (b_src >= 0 and b_src < _n_ships) else null
+				o_b.revealed_until = maxf(o_b.revealed_until, now + Ship.REVEAL_TIME)
+			else:
+				stats.wreck_hits += 1
+			o_b.armor_wear[b_face] = b_nw
+			if b_ciw >= 0:
+				o_b.structure.chunk_wear[b_ciw] = b_ncw
+			if b_mw > o_b._max_wear_mm:
+				o_b._max_wear_mm = b_mw
+		for ei in n_ev:
+			var is_tail := tail_pend and (ei == n_ev - 1)
+			var ev_i := int(res[rp])
+			var sc := int(res[rp + 1])
+			var hj := int(res[rp + 2])
+			var pc_i := int(res[rp + 3])
+			var pre_st_v := int(res[rp + 4])
+			var eb_st_v := int(res[rp + 5])
+			var p0 := Vector3(res[rp + 6], res[rp + 7], res[rp + 8])
+			var p1 := Vector3(res[rp + 9], res[rp + 10], res[rp + 11])
+			var v := Vector3(res[rp + 12], res[rp + 13], res[rp + 14])
+			var age := res[rp + 15]
+			var k := int(res[rp + 16])
+			var f_id := int(res[rp + 17])
+			var p_pen := res[rp + 18]
+			var p_dmg := res[rp + 19]
+			var src_bi := int(res[rp + 20])
+			var tu := int(res[rp + 21])
+			var tr_id := int(res[rp + 22])
+			var ev_wp := Vector3(res[rp + 23], res[rp + 24], res[rp + 25])
+			var ev_gl := res[rp + 26]
+			var eb_len := int(res[rp + 27])
+			var eb_off := rp + 28
+			rp = eb_off + eb_len
+			var shooter: Ship = _bodies[src_bi] if (src_bi >= 0 and src_bi < _n_ships and is_instance_valid(_bodies[src_bi])) else null
+			if not is_tail:
+				# Guaranteed-hit prepassed PDC event (already removed in C++ in exact swap order).
+				var o_g: Ship = _bodies[hj]
+				var u_g := o_g._pm_batch_u
+				var cs_g := o_g.crew_sys
+				var prc_g := o_g.pdc_hit_prepassed_v2(pc_i, p1, p_pen, p_dmg, shooter, self,
+					_have_cam, _cam_pos, _n_ships, res, eb_off, ev_wp, ev_gl)
+				var kver_ag := cs_g._crew_ver if cs_g != null else -2
+				if o_g._boxes_ver != _np_u_bver[u_g] or o_g.structure.chunk_ver != _np_u_cver[u_g] \
+						or o_g._mod_detach_ver != _np_u_dver[u_g] or kver_ag != _np_u_kver[u_g] \
+						or (o_g.alive != ((_np_u_flags[u_g] & 2) != 0)):
+					_np_dirty_buf.append(hj | (1 << 24))
+				elif prc_g < 0:
+					_np_dirty_buf.append(hj)
+				continue
+			var hit := false
+			var hit_point := p1
+			if k == KIND_PDC and tu >= 0:
+				var ti := ((sc & ~(F_MULTI | F_TEAR)) >> TORP_SHIFT) - 1
+				if ti >= 0 and _torp_live[ti] == 1:
+					if sc & F_TORP:
+						var tp := _torps[ti]
+						var torp_ok := true
+						if _scan_torp_r > TORP_HIT_R and p_dmg <= PDC.DMG * 1.5:
+							var rel1 := p1 - _torp_pos[ti]
+							var rel0 := p0 - _torp_prev[ti]
+							var drel := rel1 - rel0
+							var drel2 := drel.length_squared()
+							var d_sq := rel0.length_squared() if drel2 < 1e-9 else (rel0 + drel * clampf(-rel0.dot(drel) / drel2, 0.0, 1.0)).length_squared()
+							torp_ok = d_sq < TORP_HIT_R2
+						if torp_ok:
+							_torp_live[ti] = 0
+							tp.kill(false)
+							stats.pdc_torp_kills += 1
+							battle.on_torpedo_intercepted(tp, shooter)
+							hit = true
+							if (sc & F_NEAR) != 0 and hj >= 0 and hj < _n_ships:
+								_np_dirty_buf.append(hj)
+				else:
+					clear_aim_i = ev_i
+			if not hit and (sc & F_NEAR) != 0:
+				var pre_handled := false
+				if pc_i >= 0 and hj >= 0 and hj < _n_ships:
+					var o_pr: Ship = _bodies[hj]
+					if pre_st_v == 0:
+						if o_pr._pm_batch_gen == cur_pg:
+							var u_m := o_pr._pm_batch_u
+							if o_pr._boxes_ver == _np_u_bver[u_m] and o_pr.structure.chunk_ver == _np_u_cver[u_m]:
+								pre_handled = true
+					elif pre_st_v > 0 and o_pr._pm_batch_gen == cur_pg:
+						var u_p := o_pr._pm_batch_u
+						var cs_pr := o_pr.crew_sys
+						var kver_pr := cs_pr._crew_ver if cs_pr != null else -2
+						if o_pr._boxes_ver == _np_u_bver[u_p] and o_pr.structure.chunk_ver == _np_u_cver[u_p] \
+								and o_pr._mod_detach_ver == _np_u_dver[u_p] and kver_pr == _np_u_kver[u_p]:
+							if eb_st_v == -2:
+								pre_handled = true
+							else:
+								var prc := o_pr.pdc_hit_prepassed_v2(pc_i, p1, p_pen, p_dmg, shooter, self,
+									_have_cam, _cam_pos, _n_ships,
+									res if eb_st_v == 1 else Ship._EMPTY_F64,
+									eb_off if eb_st_v == 1 else -1,
+									ev_wp, ev_gl)
+								var kver_after := cs_pr._crew_ver if cs_pr != null else -2
+								if o_pr._boxes_ver != _np_u_bver[u_p] or o_pr.structure.chunk_ver != _np_u_cver[u_p] \
+										or o_pr._mod_detach_ver != _np_u_dver[u_p] or kver_after != _np_u_kver[u_p] \
+										or (o_pr.alive != ((_np_u_flags[u_p] & 2) != 0)):
+									_np_dirty_buf.append(hj | (1 << 24))
+								elif prc < 0:
+									_np_dirty_buf.append(hj)
+								if prc >= 0:
+									pre_handled = true
+									if prc > 0:
+										hit = true
+										hit_point = _hit_wp
+				if not pre_handled and hj >= 0:
+					if _hit_body_vals(hj, k, p0, p1, v, p_pen, p_dmg, shooter):
+						if hj < _n_ships:
+							var o_fb: Ship = _bodies[hj]
+							if o_fb._pm_batch_gen == cur_pg:
+								var u_f := o_fb._pm_batch_u
+								var kv_f := o_fb.crew_sys._crew_ver if o_fb.crew_sys != null else -2
+								if o_fb._boxes_ver != _np_u_bver[u_f] or o_fb.structure.chunk_ver != _np_u_cver[u_f] \
+										or o_fb._mod_detach_ver != _np_u_dver[u_f] or kv_f != _np_u_kver[u_f] \
+										or (o_fb.alive != ((_np_u_flags[u_f] & 2) != 0)):
+									_np_dirty_buf.append(hj | (1 << 24))
+								else:
+									_np_dirty_buf.append(hj)
+						hit = true
+						hit_point = _hit_wp
+				elif not hit and (sc & F_MULTI) != 0:
+					var enemy := 1 - f_id
+					var step_len := v.length() * dt
+					var use_all := v.length_squared() > grid_v2
+					var drift_pad := maxf(200.0, battle.index.max_speed * 0.25 + 200.0) if use_pose else 200.0
+					var cands: PackedInt32Array
+					if use_all:
+						cands = _alive0 if enemy == 0 else _alive1
+					else:
+						var gc_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"proj_grid_cell",
+							enemy, floori(p1.x * INV_CELL), floori(p1.y * INV_CELL), floori(p1.z * INV_CELL))
+						cands = gc_v if gc_v is PackedInt32Array else PackedInt32Array()
+					for ci_m in cands.size():
+						var j := cands[ci_m]
+						if j == hj:
+							continue
+						var sp: Vector3
+						var pp: Vector3
+						var mv: float
+						if use_pose:
+							if j < _n_ships:
+								var os: Ship = _bodies[j]
+								var cr := _ship_rad[j] + step_len + drift_pad
+								if p1.distance_squared_to(os.sim_pos) > cr * cr:
+									continue
+								batch.sync_ship_pose(os)
+								sp = os.sim_pos; pp = os.prev_position; mv = sp.distance_to(pp)
+							else:
+								var fk := j - _n_ships
+								sp = _ship_pos[fk]; pp = _ship_prev[fk]; mv = _ship_move[fk]
+						else:
+							sp = _ship_pos[j]; pp = _ship_prev[j]; mv = _ship_move[j]
+						var rad := _ship_rad[j]
+						var reach := rad + step_len + mv
+						if p1.distance_squared_to(sp) > reach * reach:
+							continue
+						var pa_m := p0 + (sp - pp)
+						if Ballistics.point_segment_distance(sp, pa_m, p1) > rad:
+							continue
+						if not _hit_body_vals(j, k, p0, p1, v, p_pen, p_dmg, shooter):
+							continue
+						if j < _n_ships:
+							_np_dirty_buf.append(j | (1 << 24))
+						hit = true
+						hit_point = _hit_wp
+						break
+			if not hit and tear_cnt > 0 and (not tear_use_flag or (sc & F_TEAR) != 0):
+				if tear_use_flag or (maxf(p0.x, p1.x) >= tb_lo.x and minf(p0.x, p1.x) <= tb_hi.x \
+						and maxf(p0.y, p1.y) >= tb_lo.y and minf(p0.y, p1.y) <= tb_hi.y \
+						and maxf(p0.z, p1.z) >= tb_lo.z and minf(p0.z, p1.z) <= tb_hi.z):
+					var tc_wp: Vector3 = fx_ref.hit_tear_chunk(p0, p1, k, v, dt, shooter, false, true)
+					if tc_wp != Vector3.INF:
+						stats.wreck_hits += 1
+						hit = true
+						hit_point = tc_wp
+			var expired := (sc & F_GONE) != 0
+			if tr_id >= 0:
+				fx_ref.update_rail_trail(tr_id, hit_point, hit or expired)
+				if not hit and not expired:
+					rail_pos.append(p1); rail_vel.append(v); rail_fac.append(f_id); rail_age.append(age); rail_uid.append(tr_id)
+			prev_action = 1 if (hit or expired) else 0
+		if is_done:
+			_native_n = alive_n
+			break
+	Prof.end(&"pm.serial", t_pm)
+
+
+## Sweeps round (p0 -> p1) against body j using explicit values (shared by native pool & GDScript pool).
+func _hit_body_vals(j: int, k: int, p0: Vector3, p1: Vector3, p_vel: Vector3, p_pen: float, p_dmg: float, shooter: Ship) -> bool:
 	if j < _n_ships:
 		var o: Ship = _bodies[j]
 		if _use_pose_snap and (o._pose_tick != battle._batch._kin_tick or o._prev_stale):
 			battle._batch.sync_ship_pose(o)
-		if k == KIND_PDC and not o.is_player and dmg[i] <= 12.0:
-			var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
-			var fast_rc := o.pdc_hit_fast(p0, p1, pen[i], dmg[i], shooter, self, _have_cam, _cam_pos, _n_ships)
+		if k == KIND_PDC and not o.is_player and p_dmg <= 12.0:
+			var fast_rc := o.pdc_hit_fast(p0, p1, p_pen, p_dmg, shooter, self, _have_cam, _cam_pos, _n_ships)
 			if fast_rc >= 0:
 				return fast_rc > 0
 		var h := o.hit_test(p0, p1)
@@ -917,12 +1386,12 @@ func _hit_body(j: int, i: int, k: int, p0: Vector3, p1: Vector3) -> bool:
 			return false
 		if o.alive:
 			o._pm_wear_dirty_gen = _pre_gen
-			_hit_wp = _resolve_ship_hit(i, k, o, h)
+			_hit_wp = _resolve_ship_hit_vals(k, o, h, p_pen, p_dmg, shooter)
 		else:
 			o._pm_wear_dirty_gen = _pre_gen
 			_hit_wp = o.sim_pos + o.sim_basis * (h.point as Vector3)
 			stats.wreck_hits += 1
-			o.take_kinetic(h, pen[i], dmg[i], 0, 0, 0, null)
+			o.take_kinetic(h, p_pen, p_dmg, 0, 0, 0, null)
 			if not _have_cam or _hit_wp.distance_squared_to(_cam_pos) < 22000.0 * 22000.0:
 				battle.effects.spark(_hit_wp)
 			if k == KIND_RAIL:
@@ -934,31 +1403,37 @@ func _hit_body(j: int, i: int, k: int, p0: Vector3, p1: Vector3) -> bool:
 	var hf := fr.hit_test(p0, p1)
 	if hf.is_empty():
 		return false
-	_hit_wp = _resolve_fragment_hit(i, k, fr, hf)
+	_hit_wp = _resolve_fragment_hit_vals(k, fr, hf, p_vel)
 	return true
+
+
+## Sweeps round i (p0 -> p1) against body j, a ship or a piece of wreckage; on
+## a hit resolves it and leaves the impact point in _hit_wp.
+func _hit_body(j: int, i: int, k: int, p0: Vector3, p1: Vector3) -> bool:
+	var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
+	return _hit_body_vals(j, k, p0, p1, vel[i], pen[i], dmg[i], shooter)
 
 
 ## A round strikes wreckage: sparks (a slug blows debris off it) and the
 ## piece takes the round's momentum.
-func _resolve_fragment_hit(i: int, k: int, fr: ShipFragment, h: Dictionary) -> Vector3:
+func _resolve_fragment_hit_vals(k: int, fr: ShipFragment, h: Dictionary, p_vel: Vector3) -> Vector3:
 	var wp: Vector3 = fr.position + fr.basis * (h.point as Vector3)
 	stats.wreck_hits += 1
-	fr.impulse((vel[i] - fr.velocity) * (RAIL_SLUG_T if k == KIND_RAIL else PDC_ROUND_T), wp)
+	fr.impulse((p_vel - fr.velocity) * (RAIL_SLUG_T if k == KIND_RAIL else PDC_ROUND_T), wp)
 	battle.effects.spark(wp)
 	if k == KIND_RAIL:
 		battle.effects.debris(wp, fr.velocity, 6, 0.8, fr.livery)
 	return wp
 
 
-func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
-	var shooter: Ship = src[i] if is_instance_valid(src[i]) else null
+func _resolve_ship_hit_vals(k: int, o: Ship, h: Dictionary, p_pen: float, p_dmg: float, shooter: Ship) -> Vector3:
 	var sb := o.sim_basis
 	var wp: Vector3 = o.sim_pos + sb * (h.point as Vector3)
 	if k == KIND_RAIL:
 		stats.rail_hits += 1
 		if shooter != null:
 			shooter.rail_hits += 1
-		var rep := o.take_kinetic(h, pen[i], dmg[i], 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
+		var rep := o.take_kinetic(h, p_pen, p_dmg, 8, maxf(12.0, o.length * 0.15), 30.0, shooter)
 		var penetrated: bool = h.penetrated
 		battle.effects.rail_hit(o, h, penetrated)
 		if penetrated:
@@ -970,9 +1445,8 @@ func _resolve_ship_hit(i: int, k: int, o: Ship, h: Dictionary) -> Vector3:
 		battle.on_kinetic_hit(o, shooter, rep, true, h)
 	else:
 		var need_rep := o.is_player
-		var d_val := dmg[i]
-		var hits := maxi(1, roundi(d_val / PDC.DMG)) if d_val > 12.0 else 1
-		var rep := o.take_kinetic(h, pen[i], PDC.DMG if hits > 1 else d_val, 1, 4.0, 6.0, shooter, need_rep, hits)
+		var hits := maxi(1, roundi(p_dmg / PDC.DMG)) if p_dmg > 12.0 else 1
+		var rep := o.take_kinetic(h, p_pen, PDC.DMG if hits > 1 else p_dmg, 1, 4.0, 6.0, shooter, need_rep, hits)
 		var cam_d2 := wp.distance_squared_to(_cam_pos) if _have_cam else 0.0
 		var spark_lim := 16000000.0 if _n_ships >= 600 else (64000000.0 if _n_ships >= 120 else 484000000.0)
 		if not _have_cam or cam_d2 < spark_lim:
@@ -1367,7 +1841,7 @@ static func _local_boxes_hit(da: Vector3, db: Vector3, ix: Vector3, iy: Vector3,
 
 
 ## Takes the per-tick lock-free Packed*Array snapshot of ships and torpedoes.
-func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int, force_full := false) -> void:
+func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int, force_full := false, skip_grid := false) -> void:
 	var n := ships.size()
 	var nb := n + frags.size()
 	_n_ships = n
@@ -1518,7 +1992,7 @@ func _snapshot(ships: Array, frags: Array[ShipFragment], frags_ver: int, force_f
 			if not _native_grid:
 				_grid_add(0, j, fr.position, r)
 				_grid_add(1, j, fr.position, r)
-	if _native_grid and not _build_native_grid():
+	if _native_grid and not skip_grid and not _build_native_grid():
 		# Retry this read-only snapshot once with the portable builder.
 		_native_grid = false
 		_snapshot(ships, frags, frags_ver)
@@ -1643,6 +2117,8 @@ func _snapshot_torps() -> void:
 
 
 func count_pdc() -> int:
+	if _use_native_pool:
+		return maxi(0, _native_n - rail_pos.size())
 	var n := 0
 	for k in kind:
 		if k == KIND_PDC:

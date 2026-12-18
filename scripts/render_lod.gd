@@ -36,8 +36,13 @@ static var near_node_ships := PackedInt32Array()
 static var _vis_battle_id := -1
 static var _lod_inited_bid := -1
 static var _lod_has_nat := false
+static var _lod_has_near_nat := false
 static var _lod_nat_checked := false
 static var _lod_sync_cursor := 0
+static var _last_near_kin_tick := -1
+static var _hold_ships: Array[Ship] = []
+static var _active_light_ships: Array[Ship] = []
+static var _active_light_seen: Dictionary = {}
 static var _hull_mmis: Array[MultiMeshInstance3D] = []
 static var _hull_mms: Array[MultiMesh] = []
 static var _dirty_ships: Array[Ship] = []
@@ -79,6 +84,10 @@ static func _reset(battle_id: int) -> void:
 	_vis_battle_id = -1
 	_lod_inited_bid = -1
 	_lod_sync_cursor = 0
+	_last_near_kin_tick = -1
+	_hold_ships.clear()
+	_active_light_ships.clear()
+	_active_light_seen.clear()
 	_hull_mmis.clear()
 	_hull_mms.clear()
 	_dirty_ships.clear()
@@ -112,6 +121,10 @@ static func cleanup() -> void:
 	_vis_battle_id = -1
 	_lod_inited_bid = -1
 	_lod_sync_cursor = 0
+	_last_near_kin_tick = -1
+	_hold_ships.clear()
+	_active_light_ships.clear()
+	_active_light_seen.clear()
 	_hull_mmis.clear()
 	_hull_mms.clear()
 	_dirty_ships.clear()
@@ -200,6 +213,7 @@ static func _apply_sync_provisional_cut(s: Ship, lost_p: PackedInt32Array) -> vo
 	s._uploaded_chunk_stage = 1
 	s._uploaded_mask = s.structure.attached
 	s._lod_promo_pending = false
+	mark_ship_dirty(s)
 	if not ShipBuilder.has_pending_instance_fracture(s, true):
 		s.request_stage2_upgrade()
 
@@ -210,10 +224,13 @@ static func _ship_lod_flags(s: Ship) -> int:
 	var full_sil := s.structure == null or s.structure.attached == s._full_mask
 	var can_mm := alive and shown and not s._has_hull_mod and s._chunk_rev == 0 and not s.is_player and full_sil
 	var can_far_mm := shown and not s.is_player and full_sil and not can_mm
+	var is_spec := s._lod_promo_pending or (s._uploaded_chunk_stage == 1 and s._uploaded_chunk_rev == s._chunk_rev and not s._visible_holes.is_empty())
 	# Never substitute the intact full-ship MultiMesh for broken multi-section wrecks in view
 	# (off-screen wrecks >3 km still drop Node3D updates via native offscreen_far).
 	return (1 if alive else 0) | (2 if shown else 0) | (4 if s._vis_flare else 0) \
-		| (8 if can_mm else 0) | (16 if can_far_mm else 0)
+		| (8 if can_mm else 0) | (16 if can_far_mm else 0) \
+		| (64 if s.faction_id != 0 else 0) | (128 if s.derelict else 0) \
+		| (256 if s.hidden else 0) | (512 if s._vis_lit else 0) | (1024 if is_spec else 0)
 
 
 static func _init_native_lod(battle: Node, bid: int) -> bool:
@@ -254,7 +271,12 @@ static func _init_native_lod(battle: Node, bid: int) -> bool:
 		sh_pseed[si] = s._plume_seed
 		var dtint: Color = s._drive_tint
 		sh_tint[si] = Vector3(dtint.r, dtint.g, dtint.b)
-		sh_fl[si] = _ship_lod_flags(s)
+		sh_fl[si] = _ship_lod_flags(s) \
+			| ((1 if s._lod_shadow else 0) << 11) \
+			| ((1 if s._lod_pdc else 0) << 12) \
+			| ((1 if s._lod_rail else 0) << 13) \
+			| ((1 if s._lod_rcs else 0) << 14) \
+			| ((1 if s.lod_near else 0) << 15)
 		for p in s._plumes:
 			p_ship.append(si)
 			p_r.append(float(p[2]))
@@ -610,6 +632,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 			and ClassDB.class_exists(&"FleetBroadphase") \
 			and ClassDB.class_has_method(&"FleetBroadphase", &"lod_step_fleet") \
 			and ClassDB.class_has_method(&"FleetBroadphase", &"lod_get_buf")
+		_lod_has_near_nat = _lod_has_nat and ClassDB.class_has_method(&"FleetBroadphase", &"lod_eval_near")
 	var use_nat_lod: bool = super_n and pooled_drives and _lod_has_nat and battle._batch != null and battle._batch.fleet_pose_valid
 	if use_nat_lod and _lod_inited_bid != bid:
 		use_nat_lod = _init_native_lod(battle, bid)
@@ -696,9 +719,12 @@ static func update(battle: Node, dt: float, force := false) -> void:
 					var s := ships_arr[si]
 					s._lod_mm_active = false
 					s._lod_far = false
+					s._lod_in_view = true
 					s._xf_stale = true
 					s._prev_stale = true
 					battle._batch.sync_ship_pose(s, true)
+					if s._proc_interp_hold and not _hold_ships.has(s):
+						_hold_ships.append(s)
 					if s.structure != null and s._chunk_rev > s._uploaded_chunk_rev:
 						var lost_p := s.structure.attached_lost_chunks()
 						if lost_p.is_empty():
@@ -739,6 +765,7 @@ static func update(battle: Node, dt: float, force := false) -> void:
 						_apply_sync_provisional_cut(s_pw, lost_pw)
 					else:
 						s_pw._lod_promo_pending = true
+						mark_ship_dirty(s_pw)
 						if not ShipBuilder.has_pending_instance_fracture(s_pw):
 							ShipBuilder.request_instance_fracture(s_pw.def, s_pw.structure.attached, lost_pw,
 								s_pw.hull_mesh, s_pw._tear_glow, s_pw, s_pw._chunk_rev, not s_pw.alive)
@@ -748,101 +775,238 @@ static func update(battle: Node, dt: float, force := false) -> void:
 			_upload_lod_mm(_plume_hi_mm, _plume_hi_mmi, -1, ph_cnt)
 			_upload_lod_mm(_plume_lo_mm, _plume_lo_mmi, -2, pl_cnt)
 			_upload_lod_mm(_flare_mm, _flare_mmi, -3, fl_cnt)
-			# Run close/damaged Node3D LOD (turrets, RCS, shadows, Stage-2 fractures, lights)
-			# ONLY on the ~20-80 ships in near_node_ships!
-			for ni in n_near:
-				var si := near_node_ships[ni]
-				var ship := ships_arr[si]
-				ship._lod_far = false
-				ship._lod_in_view = true
-				if ship._proc_interp_hold or ship._xf_stale or ship._prev_stale or ship._pose_tick != battle._batch._kin_tick:
-					battle._batch.sync_ship_pose(ship, true)
-				var pos := ship.sim_pos
-				var rel := pos - cp
-				var dist_sq := rel.length_squared()
-				var rad := ship.radius
-				var shown := ship.visible
-				var lamp_dist := dist_sq if single_eye else eye.distance_squared_to(pos)
-				if sun != null and shown and nearest > 0.0:
-					var reach := rad + nearest
-					if lamp_dist < reach * reach:
-						var local := ship.sim_inv_basis * (eye - pos)
-						var box := ship.hull_bounds
-						nearest = minf(nearest, local.distance_to(local.clamp(box.position, box.end)))
-				var dot_fwd := rel.dot(cfwd)
-				var near_cam_r := rad * 2.5
-				var in_view := true
-				if dist_sq > near_cam_r * near_cam_r:
-					var dist := sqrt(dist_sq)
-					if dot_fwd < dist * cos_cone - rad * 1.6:
-						in_view = false
-				if ship._lod_promo_pending and ship.structure != null and ship._chunk_rev > ship._uploaded_chunk_rev and is_instance_valid(ship.hull_mesh):
-					var lost_n := ship.structure.attached_lost_chunks()
-					if lost_n.is_empty():
-						if ship._uploaded_mask != ship.structure.attached:
-							ship.hull_mesh.mesh = ShipBuilder.section_mesh(ship.def, ship.structure.attached, ship._full_mask, false, true, ship)
-							if not ship.alive:
-								ShipBuilder.darken_hull(ship.def, ship.structure.attached, ship.hull_mesh)
-							ship._uploaded_mask = ship.structure.attached
-							ship._uploaded_chunk_stage = 2
-							ship._uploaded_extra = {}
-							ship._uploaded_tear = []
-							ship._uploaded_skin = {}
-							ship._prov_skin = {}
-							ship._prov_skin_chunks = {}
-						ship._uploaded_chunk_rev = ship._chunk_rev
-						ship._lod_promo_pending = false
-					elif ship == hero_subj or dist_sq < rad * rad * 9.0:
-						_apply_sync_provisional_cut(ship, lost_n)
-					else:
-						if frust_planes.is_empty():
-							frust_planes = cam.get_frustum()
-						if _sphere_in_frustum(frust_planes, ship.get_interpolated_pose().origin, rad * 1.25):
+			# Run close/damaged Node3D LOD (turrets, RCS, shadows, Stage-2 fractures, lights).
+			# Wave-3 Pillar 4B: C++ lod_eval_near evaluates all near_node_ships and emits ONLY
+			# changed LOD deltas, active light candidates, distant rail-pose rigs, specials & sun-near!
+			var near_handled := false
+			if _lod_has_near_nat and n_near > 0:
+				var kt_now: int = battle._batch._kin_tick
+				if kt_now != _last_near_kin_tick:
+					_last_near_kin_tick = kt_now
+					for ni in n_near:
+						var sn_p := ships_arr[near_node_ships[ni]]
+						sn_p._lod_far = false
+						sn_p._lod_in_view = true
+						if sn_p._proc_interp_hold or sn_p._xf_stale or sn_p._prev_stale or sn_p._pose_tick != kt_now:
+							battle._batch.sync_ship_pose(sn_p, true)
+							if sn_p._proc_interp_hold and not _hold_ships.has(sn_p):
+								_hold_ships.append(sn_p)
+				elif not _hold_ships.is_empty():
+					var hi_w := 0
+					for hi_r in _hold_ships.size():
+						var hs := _hold_ships[hi_r]
+						if is_instance_valid(hs) and hs._proc_interp_hold and not hs._lod_mm_active:
+							battle._batch.sync_ship_pose(hs, true)
+							if hs._proc_interp_hold:
+								_hold_ships[hi_w] = hs
+								hi_w += 1
+					_hold_ships.resize(hi_w)
+				var nr_v: Variant = ClassDB.class_call_static(&"FleetBroadphase", &"lod_eval_near",
+					cp, cfwd, eye, cos_cone, zoom_scale, shadow_zoom,
+					1 if single_eye else 0, 1 if sun != null else 0, 1 if lens == cam else 0,
+					DRIVE_LIGHT_RANGE, CLOSE_SHADOW_RANGE)
+				if nr_v is PackedFloat32Array and (nr_v as PackedFloat32Array).size() >= 5:
+					near_handled = true
+					var nr: PackedFloat32Array = nr_v
+					var n_del := int(nr[0])
+					var n_lgt := int(nr[1])
+					var n_rp := int(nr[2])
+					var n_sp := int(nr[3])
+					var n_sun := int(nr[4])
+					var np := 5
+					for _di in n_del:
+						var sd := ships_arr[int(nr[np])]
+						var nb := int(nr[np + 1])
+						np += 2
+						var w_sh := (nb & 1) != 0
+						if w_sh != sd._lod_shadow:
+							sd._lod_shadow = w_sh
+							if is_instance_valid(sd.hull_mesh):
+								sd.hull_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if w_sh else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						var w_pdc := (nb & 2) != 0
+						if w_pdc != sd._lod_pdc:
+							_set_ship_pdc_vis(sd, w_pdc)
+						var w_rail := (nb & 4) != 0
+						if w_rail != sd._lod_rail:
+							_set_ship_rail_vis(sd, w_rail)
+						var w_rcs := (nb & 8) != 0
+						if w_rcs != sd._lod_rcs:
+							sd._lod_rcs = w_rcs
+							if sd._rcs_fx != null:
+								sd._rcs_fx.set_lod_enabled(w_rcs)
+					_active_light_seen.clear()
+					for _li in n_lgt:
+						var sl := ships_arr[int(nr[np])]
+						var ldist2 := nr[np + 1]
+						var s_near := nr[np + 2] > 0.5
+						var lfade := nr[np + 3]
+						np += 4
+						_active_light_seen[sl] = true
+						if lfade > 0.01:
+							_light_cands.append([ldist2, sl, s_near, lfade])
+						elif sl.lod_near != s_near or sl.lod_drive_light or sl._drive_light_fade > 0.0:
+							sl.set_lod(s_near, false, 0.0, dt)
+					for _ri in n_rp:
+						var sr := ships_arr[int(nr[np])]
+						np += 1
+						for r in sr.railguns:
+							var rig: TurretRig = r.rig()
+							if rig != null:
+								rig.pose(r.aim_local)
+					for _si in n_sp:
+						var sp_s := ships_arr[int(nr[np])]
+						var sp_d2 := nr[np + 1]
+						var sp_iv := nr[np + 2] > 0.5
+						np += 3
+						if sp_s._lod_promo_pending and sp_s.structure != null and sp_s._chunk_rev > sp_s._uploaded_chunk_rev and is_instance_valid(sp_s.hull_mesh):
+							var lost_n := sp_s.structure.attached_lost_chunks()
+							if lost_n.is_empty():
+								if sp_s._uploaded_mask != sp_s.structure.attached:
+									sp_s.hull_mesh.mesh = ShipBuilder.section_mesh(sp_s.def, sp_s.structure.attached, sp_s._full_mask, false, true, sp_s)
+									if not sp_s.alive:
+										ShipBuilder.darken_hull(sp_s.def, sp_s.structure.attached, sp_s.hull_mesh)
+									sp_s._uploaded_mask = sp_s.structure.attached
+									sp_s._uploaded_chunk_stage = 2
+									sp_s._uploaded_extra = {}
+									sp_s._uploaded_tear = []
+									sp_s._uploaded_skin = {}
+									sp_s._prov_skin = {}
+									sp_s._prov_skin_chunks = {}
+								sp_s._uploaded_chunk_rev = sp_s._chunk_rev
+								sp_s._lod_promo_pending = false
+								mark_ship_dirty(sp_s)
+							elif sp_s == hero_subj or sp_d2 < sp_s.radius * sp_s.radius * 9.0:
+								_apply_sync_provisional_cut(sp_s, lost_n)
+							else:
+								if frust_planes.is_empty():
+									frust_planes = cam.get_frustum()
+								if _sphere_in_frustum(frust_planes, sp_s.get_interpolated_pose().origin, sp_s.radius * 1.25):
+									_apply_sync_provisional_cut(sp_s, lost_n)
+						elif sp_s._lod_promo_pending:
+							sp_s._lod_promo_pending = false
+							mark_ship_dirty(sp_s)
+						if sp_s._uploaded_chunk_stage == 1 and sp_s._uploaded_chunk_rev == sp_s._chunk_rev and not sp_s._visible_holes.is_empty():
+							if (sp_s == hero_subj or (sp_iv and sp_d2 < s2_r_sq) or (not obs_scene.is_empty() and obs_scene.has(sp_s))) \
+									and not ShipBuilder.has_pending_instance_fracture(sp_s, true):
+								sp_s.request_stage2_upgrade()
+					if sun != null and nearest > 0.0:
+						for _ui in n_sun:
+							var su := ships_arr[int(nr[np])]
+							var u_ld2 := nr[np + 1]
+							np += 2
+							var u_reach := su.radius + nearest
+							if u_ld2 < u_reach * u_reach:
+								var u_local := su.sim_inv_basis * (eye - su.sim_pos)
+								var u_box := su.hull_bounds
+								nearest = minf(nearest, u_local.distance_to(u_local.clamp(u_box.position, u_box.end)))
+					# Fade out any previously active drive lights no longer in v_lights.
+					if not _active_light_ships.is_empty():
+						var lw := 0
+						for lr_i in _active_light_ships.size():
+							var al_s := _active_light_ships[lr_i]
+							if not is_instance_valid(al_s) or al_s._lod_mm_active:
+								continue
+							if not _active_light_seen.has(al_s):
+								if al_s.lod_drive_light or al_s._drive_light_fade > 0.0:
+									al_s.set_lod(al_s.lod_near, false, 0.0, dt)
+							if al_s.lod_drive_light or al_s._drive_light_fade > 0.0:
+								_active_light_ships[lw] = al_s
+								lw += 1
+						_active_light_ships.resize(lw)
+			if not near_handled:
+				for ni in n_near:
+					var si := near_node_ships[ni]
+					var ship := ships_arr[si]
+					ship._lod_far = false
+					ship._lod_in_view = true
+					if ship._proc_interp_hold or ship._xf_stale or ship._prev_stale or ship._pose_tick != battle._batch._kin_tick:
+						battle._batch.sync_ship_pose(ship, true)
+					var pos := ship.sim_pos
+					var rel := pos - cp
+					var dist_sq := rel.length_squared()
+					var rad := ship.radius
+					var shown := ship.visible
+					var lamp_dist := dist_sq if single_eye else eye.distance_squared_to(pos)
+					if sun != null and shown and nearest > 0.0:
+						var reach := rad + nearest
+						if lamp_dist < reach * reach:
+							var local := ship.sim_inv_basis * (eye - pos)
+							var box := ship.hull_bounds
+							nearest = minf(nearest, local.distance_to(local.clamp(box.position, box.end)))
+					var dot_fwd := rel.dot(cfwd)
+					var near_cam_r := rad * 2.5
+					var in_view := true
+					if dist_sq > near_cam_r * near_cam_r:
+						var dist := sqrt(dist_sq)
+						if dot_fwd < dist * cos_cone - rad * 1.6:
+							in_view = false
+					if ship._lod_promo_pending and ship.structure != null and ship._chunk_rev > ship._uploaded_chunk_rev and is_instance_valid(ship.hull_mesh):
+						var lost_n := ship.structure.attached_lost_chunks()
+						if lost_n.is_empty():
+							if ship._uploaded_mask != ship.structure.attached:
+								ship.hull_mesh.mesh = ShipBuilder.section_mesh(ship.def, ship.structure.attached, ship._full_mask, false, true, ship)
+								if not ship.alive:
+									ShipBuilder.darken_hull(ship.def, ship.structure.attached, ship.hull_mesh)
+								ship._uploaded_mask = ship.structure.attached
+								ship._uploaded_chunk_stage = 2
+								ship._uploaded_extra = {}
+								ship._uploaded_tear = []
+								ship._uploaded_skin = {}
+								ship._prov_skin = {}
+								ship._prov_skin_chunks = {}
+							ship._uploaded_chunk_rev = ship._chunk_rev
+							ship._lod_promo_pending = false
+						elif ship == hero_subj or dist_sq < rad * rad * 9.0:
 							_apply_sync_provisional_cut(ship, lost_n)
-				elif ship._lod_promo_pending:
-					ship._lod_promo_pending = false
-				if ship._uploaded_chunk_stage == 1 and ship._uploaded_chunk_rev == ship._chunk_rev and not ship._visible_holes.is_empty():
-					if (ship == hero_subj or (in_view and dist_sq < s2_r_sq) or (not obs_scene.is_empty() and obs_scene.has(ship))) \
-							and not ShipBuilder.has_pending_instance_fracture(ship, true):
-						ship.request_stage2_upgrade()
-				var mega_lod := ships_arr.size() >= 600
-				var sh_base := 2200.0 if mega_lod else SHADOW_MAX_DIST
-				var sh_r := (sh_base * shadow_zoom + rad) * (1.08 if ship._lod_shadow else 1.0)
-				var want_shadow := shown and in_view and dist_sq <= sh_r * sh_r
-				if want_shadow != ship._lod_shadow:
-					ship._lod_shadow = want_shadow
-					ship.hull_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if want_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				var pdc_r := (clampf(ship.length * 10.0, 1800.0, 2800.0) if mega_lod else clampf(ship.length * 14.0, 2600.0, 4200.0)) * zoom_scale * (1.08 if ship._lod_pdc else 1.0)
-				var want_pdc := shown and in_view and dist_sq <= pdc_r * pdc_r
-				if want_pdc != ship._lod_pdc:
-					_set_ship_pdc_vis(ship, want_pdc)
-				var rail_r := (clampf(ship.length * 18.0, 4200.0, 8500.0) if mega_lod else clampf(ship.length * 28.0, 6000.0, OUTER_RANGE)) * zoom_scale * (1.08 if ship._lod_rail else 1.0)
-				var want_rail := shown and in_view and dist_sq <= rail_r * rail_r
-				if want_rail != ship._lod_rail:
-					_set_ship_rail_vis(ship, want_rail)
-				var rcs_r := clampf(ship.length * 24.0, 3200.0, 6000.0) * zoom_scale * (1.08 if ship._lod_rcs else 1.0)
-				var want_rcs := ship.alive and shown and in_view and dist_sq <= rcs_r * rcs_r
-				if want_rcs != ship._lod_rcs:
-					ship._lod_rcs = want_rcs
-					if ship._rcs_fx != null:
-						ship._rcs_fx.set_lod_enabled(want_rcs)
-				var ship_near := want_pdc or want_rcs
-				if want_rail and not ship_near:
-					for r in ship.railguns:
-						var rig: TurretRig = r.rig()
-						if rig != null:
-							rig.pose(r.aim_local)
-				var lr := DRIVE_LIGHT_RANGE + rad
-				if ship.alive and shown and ship._vis_lit and lamp_dist <= lr * lr and not ship._plumes.is_empty() \
-						and (lens != cam or dot_fwd > -rad * 2.5):
-					var ldist := sqrt(lamp_dist)
-					var lfade := 1.0 - smoothstep(DRIVE_LIGHT_RANGE * 0.62, lr, ldist)
-					if lfade > 0.01:
-						_light_cands.append([lamp_dist, ship, ship_near, lfade])
+						else:
+							if frust_planes.is_empty():
+								frust_planes = cam.get_frustum()
+							if _sphere_in_frustum(frust_planes, ship.get_interpolated_pose().origin, rad * 1.25):
+								_apply_sync_provisional_cut(ship, lost_n)
+					elif ship._lod_promo_pending:
+						ship._lod_promo_pending = false
+					if ship._uploaded_chunk_stage == 1 and ship._uploaded_chunk_rev == ship._chunk_rev and not ship._visible_holes.is_empty():
+						if (ship == hero_subj or (in_view and dist_sq < s2_r_sq) or (not obs_scene.is_empty() and obs_scene.has(ship))) \
+								and not ShipBuilder.has_pending_instance_fracture(ship, true):
+							ship.request_stage2_upgrade()
+					var mega_lod := ships_arr.size() >= 600
+					var sh_base := 2200.0 if mega_lod else SHADOW_MAX_DIST
+					var sh_r := (sh_base * shadow_zoom + rad) * (1.08 if ship._lod_shadow else 1.0)
+					var want_shadow := shown and in_view and dist_sq <= sh_r * sh_r
+					if want_shadow != ship._lod_shadow:
+						ship._lod_shadow = want_shadow
+						ship.hull_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if want_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					var pdc_r := (clampf(ship.length * 10.0, 1800.0, 2800.0) if mega_lod else clampf(ship.length * 14.0, 2600.0, 4200.0)) * zoom_scale * (1.08 if ship._lod_pdc else 1.0)
+					var want_pdc := shown and in_view and dist_sq <= pdc_r * pdc_r
+					if want_pdc != ship._lod_pdc:
+						_set_ship_pdc_vis(ship, want_pdc)
+					var rail_r := (clampf(ship.length * 18.0, 4200.0, 8500.0) if mega_lod else clampf(ship.length * 28.0, 6000.0, OUTER_RANGE)) * zoom_scale * (1.08 if ship._lod_rail else 1.0)
+					var want_rail := shown and in_view and dist_sq <= rail_r * rail_r
+					if want_rail != ship._lod_rail:
+						_set_ship_rail_vis(ship, want_rail)
+					var rcs_r := clampf(ship.length * 24.0, 3200.0, 6000.0) * zoom_scale * (1.08 if ship._lod_rcs else 1.0)
+					var want_rcs := ship.alive and shown and in_view and dist_sq <= rcs_r * rcs_r
+					if want_rcs != ship._lod_rcs:
+						ship._lod_rcs = want_rcs
+						if ship._rcs_fx != null:
+							ship._rcs_fx.set_lod_enabled(want_rcs)
+					var ship_near := want_pdc or want_rcs
+					if want_rail and not ship_near:
+						for r in ship.railguns:
+							var rig: TurretRig = r.rig()
+							if rig != null:
+								rig.pose(r.aim_local)
+					var lr := DRIVE_LIGHT_RANGE + rad
+					if ship.alive and shown and ship._vis_lit and lamp_dist <= lr * lr and not ship._plumes.is_empty() \
+							and (lens != cam or dot_fwd > -rad * 2.5):
+						var ldist := sqrt(lamp_dist)
+						var lfade := 1.0 - smoothstep(DRIVE_LIGHT_RANGE * 0.62, lr, ldist)
+						if lfade > 0.01:
+							_light_cands.append([lamp_dist, ship, ship_near, lfade])
+						elif ship.lod_near != ship_near or ship.lod_drive_light or ship._drive_light_fade > 0.0:
+							ship.set_lod(ship_near, false, 0.0, dt)
 					elif ship.lod_near != ship_near or ship.lod_drive_light or ship._drive_light_fade > 0.0:
 						ship.set_lod(ship_near, false, 0.0, dt)
-				elif ship.lod_near != ship_near or ship.lod_drive_light or ship._drive_light_fade > 0.0:
-					ship.set_lod(ship_near, false, 0.0, dt)
 			_update_pending_turrets()
 			if sun != null:
 				_fit_shadows(sun, nearest, shadow_zoom)
@@ -857,6 +1021,8 @@ static func update(battle: Node, dt: float, force := false) -> void:
 				if admit:
 					rem_l -= cost
 				c_ship.set_lod(c[2], admit, float(c[3]) if admit else 0.0, dt)
+				if near_handled and (c_ship.lod_drive_light or c_ship._drive_light_fade > 0.0) and not _active_light_ships.has(c_ship):
+					_active_light_ships.append(c_ship)
 			_light_cands.clear()
 			Prof.end(&"frame.lod", t0)
 			return
